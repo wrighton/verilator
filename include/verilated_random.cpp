@@ -59,6 +59,9 @@ static constexpr size_t diversityChunkTerms = 256;
 // terms it ties, which over a large array is many times the solve itself. Past it, a random
 // sample of the terms is spread, and the others keep the solution's values.
 static constexpr size_t diversityMaxTerms = 4096;
+static constexpr uint64_t compositionMaxCells = 1 << 20;  // Ways an exact draw counts, most
+// Places per part of a stars and bars draw below which it shuffles them all
+static constexpr size_t compositionShuffleParts = 4;
 static constexpr int diversityWideBits = 64;  // Parts wider than this may stay unsplit
 static constexpr int diversitySlotConflicts = 4;  // Elements conflicting to drop a part of all
 static constexpr int diversitySlotSamples = 4;  // Elements checked for a part dropped for all
@@ -5054,6 +5057,16 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     // left as it is: it is likely one of a few constants, which random parts never fit,
     // so splitting would cost a check per part down to single bits. Past
     // diversityMaxChecks checks the literals kept so far are the result.
+    // The groups of sums, which their terms are tied in after the others are, as one's
+    // targets follow the sum the model then gives it: a variable it equals is spread first.
+    // Their targets fit them, so they are not sampled as other terms are.
+    std::vector<SumGroup> sumGroups;
+    if (!m_spreadSums.empty()) takeSumGroups(terms, sumGroups);
+    size_t sumTerms = 0;
+    for (const SumGroup& group : sumGroups) sumTerms += group.terms.size();
+    // How each variable a group sums to is drawn, see sumTotals
+    std::unordered_map<VarRowKey, TotalDraw, VarRowKeyHash> totals;
+    if (!sumGroups.empty()) sumTotals(sumGroups, totals);
     // A random sample of the terms, past diversityMaxTerms
     if (terms.size() > diversityMaxTerms) {
         for (size_t i = 0; i < diversityMaxTerms; ++i) {
@@ -5069,8 +5082,8 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         if (!whole) os << ')';
     };
     // Checks spreading more terms (variables and array elements, not bits) take more work,
-    // about the square of their number
-    const uint64_t nterms = std::min<uint64_t>(terms.size(), 65536);
+    // about the square of their number, of the terms sampled and of the groups of sums
+    const uint64_t nterms = std::min<uint64_t>(terms.size() + sumTerms, diversityMaxTerms);
     const uint64_t checkLimit = std::min(
         diversityCheckLimitMax, diversityCheckLimit + diversityCheckLimitSquare * nterms * nterms);
     const VlSolverLimit limit{sess, checkLimit};
@@ -5134,7 +5147,16 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     if (!rowTies.selectors.empty()) markRowTerms(terms, rowTies);
     bool chunked = false;  // The terms not kept are tied again in chunks, see pending
     std::vector<PinTerm> pending;  // Terms to tie in chunks, the next last
-    while ((!terms.empty() || !pending.empty()) && checksLeft > 0) {
+    while ((!terms.empty() || !pending.empty() || !sumGroups.empty()) && checksLeft > 0) {
+        if (terms.empty() && pending.empty()) {
+            // The groups of sums, from the model of the last check, if that held
+            if (!settled) break;
+            if (!sumTargets(rngr, sess, sumGroups, terms)) {
+                m_spreadFailed = true;
+                return false;
+            }
+            sumGroups.clear();
+        }
         // The next chunk, after the parts split from the last one's conflicting terms
         while (terms.size() < diversityChunkTerms && !pending.empty()) {
             terms.push_back(pending.back());
@@ -5167,7 +5189,12 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
                     rowTargetp = &rowTargetIt->second.target;
                 }
             }
-            if (rowValuep) {
+            if (term.targeted) {
+                for (int b = term.width - 1; b >= 0; --b) {
+                    os << ((term.target >> b) & 1 ? '1' : '0');
+                }
+                term.value0 = (term.target >> (term.width - 1)) & 1;
+            } else if (rowValuep) {
                 const QData value = *rowValuep;
                 for (int b = term.width - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
                 term.value0 = (value >> (term.width - 1)) & 1;
@@ -5177,6 +5204,14 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
                 term.value0 = (value >> (term.width - 1)) & 1;
             } else if (tiedIt != tiedGuards.end() && term.width == term.varp->width()) {
                 const QData value = tiedIt->second;
+                for (int b = term.width - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
+                term.value0 = (value >> (term.width - 1)) & 1;
+            } else if (const TotalDraw* const drawp = sumTotalOf(totals, term)) {
+                // Within its own ranges too, if any
+                const bool own = targetIt != targets.end() && targetIt->second.width == term.width
+                                 && !targetIt->second.isSigned;
+                const QData value
+                    = drawTotal(rngr, *drawp, term.width, own ? &targetIt->second : nullptr);
                 for (int b = term.width - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
                 term.value0 = (value >> (term.width - 1)) & 1;
             } else if (targetIt != targets.end() && targetIt->second.width == term.width) {
@@ -5249,7 +5284,13 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
             }
         }
         // Out of checks, the last model, which satisfies keep, is the result
-        if (conflicted.empty() || checksLeft <= 0) break;
+        if (checksLeft <= 0) break;
+        if (conflicted.empty()) {
+            // Else the groups of sums are tied next, from that model
+            if (sumGroups.empty()) break;
+            pending.clear();
+            continue;
+        }
         // Which conflicted terms can differ from the last model's values at all
         os << "(get-value (";
         for (const PinTerm& term : conflicted) emitTerm(term);
@@ -5357,6 +5398,353 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         sess.limitChecks(0);
         os << "(check-sat-assuming (" << keep << "))\n";
         return sess.readStatus() == VlSolverStatus::SAT;
+    }
+    return true;
+}
+
+// The first index of element j of the array var, as registered (see ArrayInfo)
+static int64_t firstIndex(const VlRandomVar& var, int j) {
+    const auto it = var.m_arrVarsRefp->find({var.name(), j});
+    // Callers take j from elementCount(), which counts these same keys
+    if (VL_UNCOVERABLE(it == var.m_arrVarsRefp->end())) {
+        // LCOV_EXCL_START
+        VL_FATAL_MT(__FILE__, __LINE__, "randomize", "indexed_name not found in m_arr_vars");
+        return -1;
+        // LCOV_EXCL_STOP
+    }
+    return it->second->m_indices[0];
+}
+
+void VlRandomizerState::takeSumGroups(std::vector<PinTerm>& termsr,
+                                      std::vector<SumGroup>& groupsr) const {
+    // Of each array, the hint of a sum of all its elements, else of each of its rows by its
+    // first index, found once
+    struct Summed final {
+        const SumHint* wholep = nullptr;
+        std::unordered_map<int64_t, const SumHint*> rows;
+    };
+    std::unordered_map<const VlRandomVar*, Summed> summeds;
+    // Of each hint, its group, the groups in the order of their first terms
+    std::unordered_map<const SumHint*, size_t> groupIndices;
+    std::vector<PinTerm> others;
+    for (const PinTerm& term : termsr) {
+        // Sums of at most 32 bits a part
+        if (term.lsb || term.width != term.varp->width() || term.width > VL_IDATASIZE
+            || !term.varp->isArray()) {
+            others.push_back(term);
+            continue;
+        }
+        const auto pair = summeds.emplace(term.varp, Summed{});
+        Summed& summed = pair.first->second;
+        if (pair.second) {
+            const std::string name = term.varp->name();
+            for (auto it = m_spreadSums.lower_bound({name, -1});
+                 it != m_spreadSums.end() && it->first.first == name; ++it) {
+                if (it->first.second < 0) {
+                    summed.wholep = &it->second;
+                } else {
+                    summed.rows.emplace(it->first.second, &it->second);
+                }
+            }
+        }
+        const SumHint* hintp = summed.wholep;
+        if (!hintp && !summed.rows.empty()) {
+            const auto rowIt = summed.rows.find(firstIndex(*term.varp, term.elem));
+            if (rowIt != summed.rows.end()) hintp = rowIt->second;
+        }
+        if (!hintp) {
+            others.push_back(term);
+            continue;
+        }
+        const auto groupPair = groupIndices.emplace(hintp, groupsr.size());
+        if (groupPair.second) groupsr.push_back(SumGroup{hintp, {}});
+        groupsr[groupPair.first->second].terms.push_back(term);
+    }
+    termsr.swap(others);
+}
+
+bool VlRandomizerState::sumWraps(const FastRanges& ranges, bool isSigned, int width, size_t count,
+                                 const SumHint& hint) {
+    // The largest value of 'bits' bits
+    const auto most = [](int bits) { return bits >= 64 ? ~QData{0} : (QData{1} << bits) - 1; };
+    const QData parts = count;
+    if (!isSigned) {
+        // Of values of at most 32 bits, fewer than 2^31, so not wrapping 64 bits
+        return parts * ranges.back().hi > most(hint.isSigned ? hint.width - 1 : hint.width);
+    }
+    const int64_t bias = int64_t{1} << (width - 1);
+    const int64_t least
+        = static_cast<int64_t>(parts) * (static_cast<int64_t>(ranges.front().lo) - bias);
+    const int64_t largest
+        = static_cast<int64_t>(parts) * (static_cast<int64_t>(ranges.back().hi) - bias);
+    if (!hint.isSigned) return least < 0 || static_cast<QData>(largest) > most(hint.width);
+    const int64_t limit = static_cast<int64_t>(most(hint.width - 1));
+    return least < -limit - 1 || largest > limit;
+}
+
+void VlRandomizerState::sumTotals(
+    const std::vector<SumGroup>& groups,
+    std::unordered_map<VarRowKey, TotalDraw, VarRowKeyHash>& totalsr) const {
+    std::unordered_map<const void*, FastTarget> targets;
+    fastTargets(targets, true, nullptr);
+    for (const SumGroup& group : groups) {
+        if (group.hintp->total.first.empty()) continue;
+        const PinTerm& first = group.terms.front();
+        const auto targetIt = targets.find(first.varp->VlRandomVar::datap(0));
+        FastTarget elems{{FastRange{0, VL_MASK_Q(first.width), 1, 1}}, first.width, false, 0};
+        if (targetIt != targets.end() && targetIt->second.width == first.width) {
+            elems = targetIt->second;
+        }
+        if (elems.isSigned
+            || sumWraps(elems.ranges, false, first.width, group.terms.size(), *group.hintp)) {
+            continue;
+        }
+        elems.count = rangesCount(elems.ranges);
+        const QData parts = group.terms.size();
+        const TotalDraw made{group.terms.size(), elems, parts * elems.ranges.front().lo,
+                             parts * elems.ranges.back().hi};
+        // The compiler names a rand variable of the class, which registration declares
+        const auto varIt = m_vars.find(group.hintp->total.first);
+        if (VL_UNCOVERABLE(varIt == m_vars.end())) {
+            // LCOV_EXCL_START
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                        "Internal: total of a sum not registered");
+            continue;
+            // LCOV_EXCL_STOP
+        }
+        const auto pair
+            = totalsr.emplace(VarRowKey{varIt->second.get(), group.hintp->total.second}, made);
+        if (!pair.second) {
+            TotalDraw& drawr = pair.first->second;
+            drawr.lo = std::max(drawr.lo, made.lo);
+            drawr.hi = std::min(drawr.hi, made.hi);
+        }
+    }
+}
+
+const VlRandomizerState::TotalDraw* VlRandomizerState::sumTotalOf(
+    const std::unordered_map<VarRowKey, TotalDraw, VarRowKeyHash>& totals, const PinTerm& term) {
+    if (totals.empty() || term.lsb || term.width != term.varp->width()) return nullptr;
+    auto it = totals.find({term.varp, -1});
+    if (it == totals.end() && term.varp->isArray()) {
+        it = totals.find({term.varp, firstIndex(*term.varp, term.elem)});
+    }
+    return it == totals.end() ? nullptr : &it->second;
+}
+
+QData VlRandomizerState::drawTotal(VlRNG& rngr, const TotalDraw& draw, int width,
+                                   const FastTarget* ownp) {
+    static constexpr int totalTrials = 16;
+    for (int trial = 0; trial < totalTrials; ++trial) {
+        QData value = 0;
+        for (size_t i = 0; i < draw.count; ++i) value += fastTargetValue(rngr, draw.elems);
+        if (value >= draw.lo && value <= draw.hi && (!ownp || inRanges(ownp->ranges, value))) {
+            return value;
+        }
+    }
+    FastTarget total{{FastRange{draw.lo, draw.hi, 1, 1}}, width, false, 0};
+    if (ownp) total.ranges = fastIntersect(total.ranges, ownp->ranges);
+    total.count = rangesCount(total.ranges);
+    return fastTargetValue(rngr, total);
+}
+
+bool VlRandomizerState::inRanges(const FastRanges& ranges, QData value) {
+    const auto it = std::upper_bound(ranges.begin(), ranges.end(), value,
+                                     [](QData v, const FastRange& range) { return v < range.lo; });
+    return it != ranges.begin() && value <= std::prev(it)->hi;
+}
+
+void VlRandomizerState::drawCompositionExact(VlRNG& rngr, const FastRanges& ranges, size_t count,
+                                             QData excess, std::vector<QData>& partsr) {
+    const QData lo = ranges.front().lo;
+    const size_t width = excess + 1;
+    // Of each number of parts, the ways of making up each excess, scaled by the largest of
+    // them, as they overflow a double: the draws below compare the ways of one count only
+    std::vector<double> ways((count + 1) * width, 0.0);
+    ways[0] = 1.0;
+    std::vector<double> prefix(width + 1);  // Of the ways of one count, sums of the first ones
+    for (size_t k = 1; k <= count; ++k) {
+        const double* const fewerp = &ways[(k - 1) * width];
+        for (size_t s = 0; s < width; ++s) prefix[s + 1] = prefix[s] + fewerp[s];
+        double* const waysp = &ways[k * width];
+        double most = 0.0;
+        for (size_t s = 0; s < width; ++s) {
+            for (const FastRange& range : ranges) {
+                if (range.lo - lo > s) break;
+                const QData last = std::min<QData>(range.hi - lo, s);
+                waysp[s] += prefix[s - (range.lo - lo) + 1] - prefix[s - last];
+            }
+            most = std::max(most, waysp[s]);
+        }
+        for (size_t s = 0; s < width; ++s) waysp[s] /= most;
+    }
+    // Each part, the last first, as likely as the ways the others make up what it leaves
+    QData left = excess;
+    for (size_t k = count; k > 0; --k) {
+        const double* const fewerp = &ways[(k - 1) * width];
+        double total = 0.0;
+        for (const FastRange& range : ranges) {
+            for (QData part = range.lo - lo; part <= range.hi - lo && part <= left; ++part) {
+                total += fewerp[left - part];
+            }
+        }
+        static constexpr QData drawUnits = QData{1} << 53;
+        double pick = total * (static_cast<double>(vl_fastBelow(rngr, drawUnits)) + 0.5)
+                      / static_cast<double>(drawUnits);
+        QData chosen = 0;
+        for (const FastRange& range : ranges) {
+            for (QData part = range.lo - lo; part <= range.hi - lo && part <= left && pick > 0.0;
+                 ++part) {
+                if (fewerp[left - part] == 0.0) continue;
+                chosen = part;
+                pick -= fewerp[left - part];
+            }
+        }
+        partsr[k - 1] = chosen;
+        left -= chosen;
+    }
+}
+
+bool VlRandomizerState::drawComposition(VlRNG& rngr, const FastRanges& ranges, size_t count,
+                                        QData total, std::vector<QData>& partsr) {
+    static constexpr int compositionTrials = 16;
+    const QData lo = ranges.front().lo;
+    const QData hi = ranges.back().hi;
+    const QData span = hi - lo;
+    // A total no values make up, as the ranges are targets of spreading the model need not
+    // obey, is drawn of none
+    if (total < count * lo || total - count * lo > count * span) return false;
+    // An excess over the least past half the most is drawn as its complement, of the values
+    // reflected: the ways of making up an excess past the likeliest, of the exact draw, lose
+    // their precision, and stars and bars draw the complement far more likely within span
+    const bool complement = total - count * lo > count * span / 2;
+    FastRanges reflected;
+    if (complement) {
+        for (auto it = ranges.rbegin(); it != ranges.rend(); ++it) {
+            reflected.push_back(
+                FastRange{lo + hi - it->hi, lo + hi - it->lo, it->weight, it->scale});
+        }
+    }
+    const FastRanges& drawn = complement ? reflected : ranges;
+    const QData excess = complement ? count * span - (total - count * lo) : total - count * lo;
+    partsr.assign(count, 0);
+    const auto fits = [&]() {
+        for (const QData part : partsr) {
+            if (part > span || !inRanges(drawn, lo + part)) return false;
+        }
+        return true;
+    };
+    if (count * (excess + 1) <= compositionMaxCells) {
+        drawCompositionExact(rngr, drawn, count, excess, partsr);
+    } else {
+        // The k - 1 bars among excess + k - 1 places, those of the stars the others
+        const QData places = excess + count - 1;
+        std::vector<QData> bars;
+        bool fit = false;
+        for (int trial = 0; trial < compositionTrials && !fit; ++trial) {
+            bars.clear();
+            if (places < compositionShuffleParts * count) {
+                // Few places: the first of them shuffled
+                for (QData i = 0; i < places; ++i) bars.push_back(i);
+                for (size_t i = 0; i + 1 < count; ++i) {
+                    std::swap(bars[i], bars[i + vl_fastBelow(rngr, places - i)]);
+                }
+                bars.resize(count - 1);
+            } else {
+                std::unordered_set<QData> taken;
+                while (bars.size() + 1 < count) {
+                    const QData bar = vl_fastBelow(rngr, places);
+                    if (taken.insert(bar).second) bars.push_back(bar);
+                }
+            }
+            std::sort(bars.begin(), bars.end());
+            QData last = 0;  // Places before the next part
+            for (size_t i = 0; i < count; ++i) {
+                const QData end = i + 1 < count ? bars[i] : places;
+                partsr[i] = end - last;
+                last = end + 1;
+            }
+            fit = fits();
+        }
+        if (!fit) {
+            // Each part in turn, in a random order, within span of what the others can make up
+            std::vector<size_t> order(count);
+            for (size_t i = 0; i < count; ++i) order[i] = i;
+            for (size_t i = count; i > 1; --i) {
+                std::swap(order[i - 1], order[vl_fastBelow(rngr, i)]);
+            }
+            QData left = excess;
+            for (size_t i = 0; i + 1 < count; ++i) {
+                const QData rest = (count - 1 - i) * span;
+                const QData least = left > rest ? left - rest : 0;
+                const QData most = std::min(span, left);
+                partsr[order[i]] = least + vl_fastBelow(rngr, most - least + 1);
+                left -= partsr[order[i]];
+            }
+            partsr[order[count - 1]] = left;
+        }
+    }
+    if (complement) {
+        for (QData& part : partsr) part = span - part;
+    }
+    // Parts making up the total within the ranges, else none
+    QData sum = 0;
+    for (const QData part : partsr) {
+        if (part > span || !inRanges(ranges, lo + part)) return false;
+        sum += part;
+    }
+    return sum == total - count * lo;
+}
+
+bool VlRandomizerState::sumTargets(VlRNG& rngr, VlSolverSession& sess,
+                                   const std::vector<SumGroup>& groups,
+                                   std::vector<PinTerm>& termsr) VL_REQUIRES(sess.m_mutex) {
+    std::vector<PinTerm> all;
+    for (const SumGroup& group : groups) {
+        all.insert(all.end(), group.terms.begin(), group.terms.end());
+    }
+    std::iostream& os = sess.os();
+    os << "(get-value (";
+    for (const PinTerm& term : all) term.varp->emitElement(os, term.elem);
+    os << "))\n";
+    std::vector<std::string> values;
+    if (!readValues(sess, all, values)) return false;
+    // The ranges of the elements of each array, of however few terms
+    std::unordered_map<const void*, FastTarget> targets;
+    fastTargets(targets, true, nullptr);
+    size_t k = 0;
+    std::vector<QData> parts;
+    for (const SumGroup& sumGroup : groups) {
+        const std::vector<PinTerm>& group = sumGroup.terms;
+        const PinTerm& first = group.front();
+        const int width = first.width;
+        // In the constraints' ordered coordinates, else every value
+        const auto targetIt = targets.find(first.varp->VlRandomVar::datap(0));
+        const bool ranged = targetIt != targets.end() && targetIt->second.width == width;
+        const bool isSigned = ranged && targetIt->second.isSigned;
+        const FastRanges whole{{0, VL_MASK_Q(width), 1, 1}};
+        const FastRanges& ranges = ranged ? targetIt->second.ranges : whole;
+        const QData flip = isSigned ? QData{1} << (width - 1) : 0;
+        QData total = 0;
+        bool read = true;
+        for (size_t i = 0; i < group.size(); ++i) {
+            std::string bits;
+            read &= smtLiteralBits(values[k + i], width, bits);
+            QData value = 0;
+            for (const char c : bits) value = (value << 1) | (c == '1');
+            total += value ^ flip;
+        }
+        // Of a sum that may wrap, the model's total is one of several the sum's value has
+        const bool drawn = read && !ranges.empty()
+                           && !sumWraps(ranges, isSigned, width, group.size(), *sumGroup.hintp)
+                           && drawComposition(rngr, ranges, group.size(), total, parts);
+        for (size_t i = 0; i < group.size(); ++i) {
+            termsr.push_back(group[i]);
+            if (!drawn) continue;
+            termsr.back().targeted = true;
+            termsr.back().target = (ranges.front().lo + parts[i]) ^ flip;
+        }
+        k += group.size();
     }
     return true;
 }
@@ -7836,6 +8224,7 @@ void VlRandomizerState::clearConstraints() {
     m_rowGuards.clear();
     m_rowGuardNames.clear();
     m_rowTargets.clear();
+    m_spreadSums.clear();
     m_fastDisabled = false;
     m_constraints.clear();
     m_freshVars.clear();
@@ -7900,6 +8289,7 @@ void VlRandomizerState::clearAll() {
     m_rowGuards.clear();
     m_rowGuardNames.clear();
     m_rowTargets.clear();
+    m_spreadSums.clear();
     m_fastDisabled = false;
     clearConstraints();
     m_vars.clear();
