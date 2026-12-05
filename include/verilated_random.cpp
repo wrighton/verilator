@@ -31,6 +31,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <numeric>
 #include <sstream>
 #include <streambuf>
 #include <tuple>
@@ -62,6 +63,15 @@ static constexpr size_t diversityMaxTerms = 4096;
 static constexpr uint64_t compositionMaxCells = 1 << 20;  // Ways an exact draw counts, most
 // Places per part of a stars and bars draw below which it shuffles them all
 static constexpr size_t compositionShuffleParts = 4;
+// Of a weighted composition too large to draw exactly (see drawWeightedComposition): the
+// passes over its parts making independent draws add up, and the moves of its chain per part
+static constexpr int compositionRepairPasses = 4;
+static constexpr uint64_t compositionMovesPerPart = 128;
+
+// Whether drawWeightedComposition draws count values totalling total exactly
+static bool vl_compositionExact(size_t count, QData total) {
+    return total < compositionMaxCells && count * (total + 1) <= compositionMaxCells;
+}
 static constexpr int diversityWideBits = 64;  // Parts wider than this may stay unsplit
 static constexpr int diversitySlotConflicts = 4;  // Elements conflicting to drop a part of all
 static constexpr int diversitySlotSamples = 4;  // Elements checked for a part dropped for all
@@ -3059,6 +3069,8 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     const VerilatedLockGuard lock{sess.m_mutex};
     m_checkOnly = checkOnly;
     m_sizeSolve = sizeSolve;
+    m_prePinned.clear();
+    m_prePinnedTerms.clear();
     // A large uniqueness group is solved lazily, see refineUnique, unless the solve is of the
     // array sizes or checks the values, randc values a discarded solve would use up, or UniGen2
     // samples the space, which a change of the constraints would restart; a group of nearly as
@@ -3855,7 +3867,20 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         }
         if (relaxSoftConstraints(sess) != VlSolverStatus::SAT) return false;
         if (!boundSizes(sess, uniqueExprs, bounded)) return false;
-        const VlSolverStatus status = checkFree(rngr, sess, free);
+        // The sums drawn before, and held, asserted: unless elements are free, the check is of
+        // the same assumptions as the one that held them, which the solver answers at once
+        const size_t prePins
+            = !m_checkOnly && !attempt && (spreads() || distDraws()) ? prePinSums(rngr, sess) : 0;
+        for (size_t k = 0; k < prePins; ++k) os << "(assert __Vpre" << k << ")\n";
+        VlSolverStatus status;
+        if (prePins && free.empty()) {
+            os << "(check-sat-assuming (";
+            for (size_t k = 0; k < prePins; ++k) os << " __Vpre" << k;
+            os << "))\n";
+            status = sess.readStatus();
+        } else {
+            status = checkFree(rngr, sess, free);
+        }
 
         if (status != VlSolverStatus::SAT) {
             if (status != VlSolverStatus::UNSAT) return false;
@@ -5060,6 +5085,14 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     // The groups of sums, which their terms are tied in after the others are, as one's
     // targets follow the sum the model then gives it: a variable it equals is spread first.
     // Their targets fit them, so they are not sampled as other terms are.
+    // The elements prePinSums kept are drawn already
+    if (!m_prePinned.empty()) {
+        terms.erase(std::remove_if(terms.begin(), terms.end(),
+                                   [&](const PinTerm& term) {
+                                       return m_prePinned.count({term.varp, term.elem});
+                                   }),
+                    terms.end());
+    }
     std::vector<SumGroup> sumGroups;
     if (!m_spreadSums.empty()) takeSumGroups(terms, sumGroups);
     size_t sumTerms = 0;
@@ -5763,6 +5796,351 @@ bool VlRandomizerState::sumTargets(VlRNG& rngr, VlSolverSession& sess,
     return true;
 }
 
+bool VlRandomizerState::drawWeightedComposition(VlRNG& rngr,
+                                                const std::vector<ValueWeights>& weights,
+                                                QData total, std::vector<QData>& valuesr) {
+    static constexpr QData drawUnits = QData{1} << 53;
+    // A uniform fraction of below one
+    const auto fraction
+        = [&]() { return static_cast<double>(vl_fastBelow(rngr, drawUnits)) / drawUnits; };
+    const size_t count = weights.size();
+    valuesr.assign(count, 0);
+    if (vl_compositionExact(count, total)) {
+        // Exactly: of the first k elements, the logarithm of the weight of all their values
+        // making up each sum, as the weights of sums far from the likeliest would underflow;
+        // then backwards each element's value by its weight times that of the elements before
+        // it making up the rest
+        const double none = -std::numeric_limits<double>::infinity();
+        // The logarithm of the sum of the values of two logarithms
+        const auto logAdd = [&](double a, double b) {
+            if (a < b) std::swap(a, b);
+            return b == none ? a : a + std::log1p(std::exp(b - a));
+        };
+        const size_t sums = static_cast<size_t>(total) + 1;
+        std::vector<double> rows((count + 1) * sums, none);
+        rows[0] = 0;
+        std::vector<double> pre(sums);  // Of the row before, sums within blocks to each sum
+        std::vector<double> suf(sums);  // And from each sum
+        for (size_t k = 1; k <= count; ++k) {
+            const double* const lastp = &rows[(k - 1) * sums];
+            double* const rowp = &rows[k * sums];
+            for (const ValuePiece& piece : weights[k - 1].pieces) {
+                if (piece.first > total) continue;
+                // The sums of the row before over windows of the piece's values, each of a
+                // block of its count, or of the ends of two
+                const size_t len = static_cast<size_t>(std::min<QData>(piece.count, sums));
+                for (size_t j = 0; j < sums; ++j) {
+                    pre[j] = (j % len) != 0 ? logAdd(lastp[j], pre[j - 1]) : lastp[j];
+                }
+                for (size_t j = sums; j-- > 0;) {
+                    suf[j] = (j + 1) % len != 0 && j + 1 < sums ? logAdd(lastp[j], suf[j + 1])
+                                                                : lastp[j];
+                }
+                const double weight = std::log(piece.weight);
+                for (size_t sum = static_cast<size_t>(piece.first); sum < sums; ++sum) {
+                    const size_t last = sum - static_cast<size_t>(piece.first);
+                    double window;
+                    if (last + 1 < len) {
+                        window = pre[last];
+                    } else {
+                        const size_t first = last + 1 - len;
+                        window = (first % len) != 0 ? logAdd(suf[first], pre[last]) : suf[first];
+                    }
+                    if (window != none) rowp[sum] = logAdd(rowp[sum], weight + window);
+                }
+            }
+        }
+        if (rows[count * sums + total] == none) return false;
+        QData left = total;
+        for (size_t k = count; k > 0; --k) {
+            const double* const lastp = &rows[(k - 1) * sums];
+            const auto forEach = [&](const std::function<bool(QData, double)>& visit) {
+                for (const ValuePiece& piece : weights[k - 1].pieces) {
+                    const double weight = std::log(piece.weight);
+                    for (QData value = piece.first;
+                         value <= left && value - piece.first < piece.count; ++value) {
+                        if (visit(value, weight + lastp[left - value])) return;
+                    }
+                }
+            };
+            // Of the odds, relative to the likeliest
+            double most = none;
+            forEach([&](QData, double odds) {
+                most = std::max(most, odds);
+                return false;
+            });
+            double mass = 0;
+            forEach([&](QData, double odds) {
+                mass += std::exp(odds - most);
+                return false;
+            });
+            double pick = mass * fraction();
+            QData chosen = left + 1;
+            forEach([&](QData value, double odds) {
+                const double share = std::exp(odds - most);
+                if (share > 0) chosen = value;
+                pick -= share;
+                return share > 0 && pick < 0;
+            });
+            valuesr[k - 1] = chosen;
+            left -= chosen;
+        }
+        return true;
+    }
+    // A value of w, by its weights
+    const auto draw = [&](const ValueWeights& w) {
+        double pick = w.total * fraction();
+        for (const ValuePiece& piece : w.pieces) {
+            const double mass = piece.weight * static_cast<double>(piece.count);
+            if (pick < mass || &piece == &w.pieces.back()) {
+                return piece.first + vl_fastBelow(rngr, piece.count);
+            }
+            pick -= mass;
+        }
+        return QData{0};  // LCOV_EXCL_LINE  // Pieces are never empty
+    };
+    QData sum = 0;
+    for (size_t i = 0; i < count; ++i) {
+        valuesr[i] = draw(weights[i]);
+        sum += valuesr[i];
+    }
+    // Independent draws made to add up: in a random order, each part moved as far toward the
+    // total as its values go
+    std::vector<size_t> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    for (int pass = 0; pass < compositionRepairPasses && sum != total; ++pass) {
+        for (size_t i = count; i > 1; --i) std::swap(order[i - 1], order[vl_fastBelow(rngr, i)]);
+        for (const size_t i : order) {
+            if (sum == total) break;
+            const QData value = valuesr[i];
+            QData best = value;
+            if (total > sum) {
+                const QData want = value + (total - sum);
+                for (const ValuePiece& piece : weights[i].pieces) {
+                    if (piece.first <= want) {
+                        best = std::max(best, std::min(want, piece.first + piece.count - 1));
+                    }
+                }
+            } else {
+                const QData want = sum - total > value ? 0 : value - (sum - total);
+                for (const ValuePiece& piece : weights[i].pieces) {
+                    if (piece.first + piece.count - 1 >= want) {
+                        best = std::min(best, std::max(want, piece.first));
+                    }
+                }
+            }
+            sum = sum - value + best;
+            valuesr[i] = best;
+        }
+    }
+    if (sum != total) return false;
+    // A chain of moves keeping the total, each between two parts, whose values are drawn
+    // anew by the product of their weights among those keeping their sum (Gibbs sampling),
+    // so the odds of the values tend to the product of all the weights
+    if (count < 2) return true;
+    std::vector<ValuePiece> spans;  // Of the first's values, where the odds are constant
+    const uint64_t moves = compositionMovesPerPart * count;
+    for (uint64_t move = 0; move < moves; ++move) {
+        const size_t i = vl_fastBelow(rngr, count);
+        size_t j = vl_fastBelow(rngr, count - 1);
+        if (j >= i) ++j;
+        const QData both = valuesr[i] + valuesr[j];
+        spans.clear();
+        double mass = 0;
+        for (const ValuePiece& first : weights[i].pieces) {
+            for (const ValuePiece& second : weights[j].pieces) {
+                // The first's value, of first, leaving the second's in second
+                const QData secondLast = second.first + second.count - 1;
+                if (both < second.first) continue;
+                const QData lo = std::max(first.first, both > secondLast ? both - secondLast : 0);
+                const QData hi = std::min(first.first + first.count - 1, both - second.first);
+                if (lo > hi) continue;
+                spans.push_back({lo, hi - lo + 1, first.weight * second.weight});
+                mass += spans.back().weight * static_cast<double>(spans.back().count);
+            }
+        }
+        double pick = mass * fraction();
+        for (const ValuePiece& span : spans) {
+            const double spanMass = span.weight * static_cast<double>(span.count);
+            if (pick < spanMass || &span == &spans.back()) {
+                valuesr[i] = span.first + vl_fastBelow(rngr, span.count);
+                valuesr[j] = both - valuesr[i];
+                break;
+            }
+            pick -= spanMass;
+        }
+    }
+    return true;
+}
+
+size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
+    VL_REQUIRES(sess.m_mutex) {
+    // The arrays of sums of constants, of their elements each a term
+    std::set<std::string> names;
+    for (const auto& pair : m_spreadSums) {
+        if (pair.second.known && !pair.second.isSigned) names.insert(pair.first.first);
+    }
+    std::vector<PinTerm> terms;
+    for (const std::string& name : names) {
+        const auto varIt = m_vars.find(name);
+        if (varIt == m_vars.end() || !varIt->second->isArray()) continue;
+        const VlRandomVar* const varp = varIt->second.get();
+        const int count = static_cast<int>(varp->countMatchingElements(m_arr_vars, name));
+        for (int elem = 0; elem < count; ++elem) {
+            terms.push_back(PinTerm{varp, elem, 0, varp->width(), 0});
+        }
+    }
+    std::vector<SumGroup> groups;
+    if (!terms.empty()) takeSumGroups(terms, groups);
+    if (groups.empty()) return 0;
+    // The dists drawn by their weights, by their targets
+    std::unordered_map<std::string, const DistSite*> sites;
+    for (const DistSite& site : m_dists) {
+        if (distKept(site) && !site.buckets.empty()) sites.emplace(site.target, &site);
+    }
+    std::unordered_map<const void*, FastTarget> targets;
+    fastTargets(targets, true, nullptr);
+    // Of each group drawn, its elements' solver terms and values, and dists
+    struct Drawn final {
+        const SumGroup* groupp = nullptr;
+        std::vector<std::string> names;
+        std::vector<QData> values;
+        std::vector<const DistSite*> sitesp;
+    };
+    std::vector<Drawn> drawns;
+    for (const SumGroup& group : groups) {
+        const SumHint& hint = *group.hintp;
+        if (!hint.known) continue;
+        const int width = group.terms.front().width;
+        const auto targetIt = targets.find(group.terms.front().varp->VlRandomVar::datap(0));
+        const FastTarget* const targetp
+            = targetIt != targets.end() && targetIt->second.width == width
+                      && !targetIt->second.isSigned && !targetIt->second.ranges.empty()
+                  ? &targetIt->second
+                  : nullptr;
+        Drawn drawn{&group, {}, {}, {}};
+        std::vector<ValueWeights> weights;
+        bool usable = true;
+        bool weighted = false;  // Of an element of a dist
+        bool gapped = false;  // Of an element of runs of values apart, see below
+        QData most = 0;  // The sum of the elements' most values
+        for (const PinTerm& term : group.terms) {
+            std::ostringstream termOs;
+            term.varp->emitElement(termOs, term.elem);
+            std::string termName = termOs.str();
+            if (!termName.empty() && termName[0] == ' ') termName.erase(0, 1);
+            ValueWeights w;
+            const auto siteIt = sites.find(termName);
+            const DistSite* const sitep = siteIt != sites.end() ? siteIt->second : nullptr;
+            if (sitep) {
+                if (sitep->soft || sitep->width != width) {
+                    usable = false;
+                    break;
+                }
+                weighted = true;
+                // Of the element's width, at most 32, as takeSumGroups groups no wider term
+                const QData values = QData{1} << width;
+                for (const DistBucket& bucket : sitep->buckets) {
+                    const auto toQ = [&](const DistWords& words) {
+                        QData q = words.empty() ? 0 : words[0];
+                        if (words.size() > 1) q |= static_cast<QData>(words[1]) << VL_EDATASIZE;
+                        return q;
+                    };
+                    double bucketValues = 0;
+                    for (const DistPiece& piece : bucket.pieces) {
+                        bucketValues += static_cast<double>(std::min(toQ(piece.count), values));
+                    }
+                    const double perValue = static_cast<double>(toQ(bucket.mass)) / bucketValues;
+                    for (const DistPiece& piece : bucket.pieces) {
+                        const QData first = toQ(piece.first) & (values - 1);
+                        const QData pieceCount = std::min(toQ(piece.count), values);
+                        // Within the width: a sum equals a constant only of unsigned elements
+                        // (see spread_sum), whose dist pieces do not wrap
+                        if (VL_UNCOVERABLE(pieceCount > values - first)) {
+                            // LCOV_EXCL_START
+                            VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                                        "Internal: dist piece wraps");
+                            // LCOV_EXCL_STOP
+                        }
+                        w.pieces.push_back({first, pieceCount, perValue});
+                    }
+                }
+            } else if (targetp) {
+                for (const FastRange& range : targetp->ranges) {
+                    w.pieces.push_back({range.lo, range.hi - range.lo + 1, 1.0});
+                }
+            } else {
+                usable = false;
+                break;
+            }
+            // Of values of one run, the moves of the chain of drawWeightedComposition reach
+            // every composition; between runs apart they may move elements rarely, as the
+            // elements of {1, [120:128]} keep about how many take the larger. Of items that
+            // overlap, a value's weight is the sum of theirs, as drawn alone (see solveDist).
+            std::sort(w.pieces.begin(), w.pieces.end(),
+                      [](const ValuePiece& a, const ValuePiece& b) { return a.first < b.first; });
+            QData runEnd = w.pieces.front().first + w.pieces.front().count;
+            for (const ValuePiece& piece : w.pieces) {
+                gapped |= piece.first > runEnd;
+                runEnd = std::max(runEnd, piece.first + piece.count);
+            }
+            QData high = 0;
+            for (const ValuePiece& piece : w.pieces) {
+                w.total += piece.weight * static_cast<double>(piece.count);
+                high = std::max(high, piece.first + piece.count - 1);
+            }
+            most += high;
+            weights.push_back(std::move(w));
+            drawn.names.push_back(std::move(termName));
+            drawn.sitesp.push_back(sitep);
+        }
+        // Of a sum that cannot wrap
+        if (!usable || (weighted && gapped && !vl_compositionExact(group.terms.size(), hint.value))
+            || hint.value > most || (hint.width < VL_QUADSIZE && (most >> hint.width))) {
+            continue;
+        }
+        bool made = false;
+        if (weighted) {
+            made = drawWeightedComposition(rngr, weights, hint.value, drawn.values);
+        } else {
+            std::vector<QData> parts;
+            made = drawComposition(rngr, targetp->ranges, group.terms.size(), hint.value, parts);
+            for (const QData part : parts)
+                drawn.values.push_back(targetp->ranges.front().lo + part);
+        }
+        if (made) drawns.push_back(std::move(drawn));
+    }
+    if (drawns.empty()) return 0;
+    std::iostream& os = sess.os();
+    for (size_t k = 0; k < drawns.size(); ++k) {
+        const Drawn& drawn = drawns[k];
+        const int width = drawn.groupp->terms.front().width;
+        os << "(declare-fun __Vpre" << k << " () Bool)\n(assert (=> __Vpre" << k << " (and";
+        for (size_t i = 0; i < drawn.names.size(); ++i) {
+            os << " (= " << drawn.names[i] << " (_ bv" << drawn.values[i] << ' ' << width << "))";
+        }
+        os << ")))\n";
+    }
+    os << "(check-sat-assuming (";
+    for (size_t k = 0; k < drawns.size(); ++k) os << " __Vpre" << k;
+    os << "))\n";
+    // Else drawn as before
+    if (sess.readStatus() != VlSolverStatus::SAT) return 0;
+    for (const Drawn& drawn : drawns) {
+        for (size_t i = 0; i < drawn.names.size(); ++i) {
+            const PinTerm& term = drawn.groupp->terms[i];
+            m_prePinned.emplace(term.varp, term.elem);
+            m_prePinnedTerms.insert(drawn.names[i]);
+            if (drawn.sitesp[i]) {
+                DistWords words;
+                distWords(drawn.values[i], words);
+                recordDistValue(*drawn.sitesp[i], words);
+            }
+        }
+    }
+    return drawns.size();
+}
+
 void VlRandomizerState::resolveFresh(VlRNG& rngr, VlSolverSession& sess,
                                      const std::vector<std::string>& uniqueExprs, uint64_t limit)
     VL_REQUIRES(sess.m_mutex) {
@@ -6345,7 +6723,10 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     std::vector<const DistSite*> sites;
     for (const DistSite& site : m_dists) {
-        if (distKept(site) && !site.buckets.empty()) sites.push_back(&site);
+        // Those of the elements prePinSums kept drawn already
+        if (distKept(site) && !site.buckets.empty() && !m_prePinnedTerms.count(site.target)) {
+            sites.push_back(&site);
+        }
     }
     if (sites.empty()) return VlSolverStatus::SAT;
     const int count = static_cast<int>(sites.size());
