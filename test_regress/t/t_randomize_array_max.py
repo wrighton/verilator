@@ -25,6 +25,15 @@ test.file_grep(
     test.run_log_filename,
     r"randomize\(\) returns 0: the constraints give 'a' \d+ elements, over the 1048576")
 
+# An array of a member object is named through its handle, once per randomize()
+test.file_grep_count(test.run_log_filename,
+                     r"the constraints give 'b\.m' 134217728 elements, over the 1048576", 1)
+test.file_grep_not(test.run_log_filename, r"the constraints give 'm' ")
+test.file_grep_count(test.run_log_filename,
+                     r"the constraints give 'a\.b\.m' 134217730 elements, over the 1048576", 1)
+test.file_grep_count(test.run_log_filename,
+                     r"the constraints give 'b\.aa\[\]' 134217731 elements, over the 1048576", 1)
+
 # The limit the plusarg sets is the one checked
 test.execute(all_run_flags=["+verilator+rand+array+max+2", "+lowered"])
 
