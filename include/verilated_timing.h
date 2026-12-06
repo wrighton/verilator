@@ -460,13 +460,14 @@ public:
 // A 'wait fork' awaits co_await __VdynSched.forkEvaluation(vlProcess->forkDoneEvent()) instead
 // of evaluation(), as its trigger can only be set after a child of its process completes, which
 // fires that event, and is then resumed as eventEvaluation() resumes its waiters.
-// A coroutine waiting only on a clocking block event of a virtual interface, through tracked
-// handles (see V3Timing), awaits co_await __VdynSched.eventEvaluation(event) instead of
-// evaluation() while the handles are set. Its trigger can only be set after the event fires, or
-// after a tracked handle is written, which calls handlesWritten(). So only the next evaluate()
-// after either resumes it to evaluate its trigger as usual, among the coroutines awaiting
-// evaluation() in the order it would have been resumed in had it awaited evaluation() (see
-// startWait), so all triggers are evaluated, and all coroutines resumed, in the same order.
+// A coroutine waiting only on a clocking block event of a virtual interface, or on an event of a
+// class object, through tracked handles (see V3Timing), awaits co_await
+// __VdynSched.eventEvaluation(event) instead of evaluation() while the handles are set. Its
+// trigger can only be set after the event fires, or after a tracked handle is written, which calls
+// handlesWritten(). So only the next evaluate() after either resumes it to evaluate its trigger as
+// usual, among the coroutines awaiting evaluation() in the order it would have been resumed in had
+// it awaited evaluation() (see startWait), so all triggers are evaluated, and all coroutines
+// resumed, in the same order.
 
 class VlDynamicTriggerScheduler;
 class VlWaitQueue;
@@ -580,8 +581,8 @@ class VlDynamicTriggerScheduler final {
     // is pushed onto in parallel (see VlEventWaitLink)
     std::deque<VlEventWaitList> m_waitLists;  // All event wait lists, live or free (stable)
     std::vector<VlEventWaitList*> m_freeWaitLists;  // Event wait lists that are not live
-    // Wait lists that have had waiters to evaluate since the last takeHandleWaiters(), so only
-    // these are scanned after a handle write
+    // Wait lists that have had waiters to evaluate since the last takeHandleWaiters(), or kept
+    // some then, so only these are scanned after a handle write
     std::vector<VlEventWaitList*> m_evaluatorLists;
     // Wait lists fired, or with waiters killed, since evaluate()
     std::atomic<VlEventWaitLink*> m_pendingHeadp{nullptr};
@@ -660,10 +661,12 @@ class VlDynamicTriggerScheduler final {
     // Drops the killed waiters of a pending wait queue's list, and selects its first waiter to
     // resume if woken. Returns if one was selected.
     bool drainQueue(VlEventWaitList& list, VlCoroutineVec& killed);
-    // Adds a coroutine to the waiters of 'event'
+    // Adds a coroutine to the waiters of 'event', with the wait it may skip trigger evaluation
+    // for after a handle write if any (see takeHandleWaiters)
     void addWaiter(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
                    std::coroutine_handle<VlPromise> coro, VlProcessRef process,
-                   VlFileLineDebug fileline);
+                   VlFileLineDebug fileline,
+                   VlSkippableWait* skipWaitp = nullptr) VL_MT_UNSAFE_ONE;
     // Removes the empty slots of a wait list, keeping the order and slots of its waiters
     void compact(VlEventWaitList& list);
     // Detaches a wait list from its event or wait queue, while its storage is still alive
@@ -678,7 +681,8 @@ class VlDynamicTriggerScheduler final {
     // Moves the waiters of the fired wait lists to the resumption step, and the killed waiters
     // of the others to 'killed', freeing lists left without waiters. Returns if any list fired.
     bool wakePending(VlCoroutineVec& killed);
-    // Moves the waiters to evaluate of all wait lists to 'm_listWoken' (see handlesWritten)
+    // Moves the waiters to evaluate of all wait lists to 'm_listWoken', but those whose handles
+    // are unchanged and whose processes still wait (see handlesWritten)
     void takeHandleWaiters();
     // Resumes the coroutines awaiting trigger evaluation, with those woken on wait lists in the
     // order they would have been resumed in had they awaited trigger evaluation instead
@@ -754,6 +758,41 @@ class VlDynamicTriggerScheduler final {
                                 eventDescription, filename, lineno););
         return eventAwaitable(*event, std::shared_ptr<VlEvent>{event}, kind, std::move(process),
                               filename, lineno);
+    }
+    // Awaitable of trigger evaluation on the wait list of 'event', reached through the handles
+    // 'links' (see VlSkippableLinks), which a handle write only wakes if one of them changed
+    template <typename... T_Links>
+    auto linkedEventAwaitable(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
+                              VlProcessRef process, VlFileLineDebug fileline,
+                              const T_Links&... links) VL_MT_UNSAFE_ONE {
+        struct Awaitable final : public VlSkippableWait {
+            VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
+            VlEvent& m_event;  // The event waited on
+            std::shared_ptr<VlEvent> m_keepp;  // Keeps an assignable event's storage alive
+            VlProcessRef m_process;  // Data of the suspended process, null if not needed
+            const VlFileLineDebug m_fileline;  // Location of the wait
+            const VlSkippableLinks<T_Links...> m_links;  // The handles reaching the event
+
+            Awaitable(VlDynamicTriggerScheduler& sched, VlEvent& event,
+                      std::shared_ptr<VlEvent>&& keepp, VlProcessRef process,
+                      VlFileLineDebug fileline, const T_Links&... links)
+                : m_sched{sched}
+                , m_event{event}
+                , m_keepp{std::move(keepp)}
+                , m_process{std::move(process)}
+                , m_fileline{fileline}
+                , m_links{links...} {}
+            bool unchanged() const override { return m_links.unchanged(); }
+            bool await_ready() const { return false; }  // Always suspend
+            void await_suspend(std::coroutine_handle<VlPromise> coro) VL_MT_UNSAFE_ONE {
+                m_sched.startWait(coro);
+                coro.promise().m_listWait = VlPromise::ListWait::EVALUATE;
+                m_sched.addWaiter(m_event, std::move(m_keepp), coro, std::move(m_process),
+                                  m_fileline, this);
+            }
+            void await_resume() const {}
+        };
+        return Awaitable{*this, event, std::move(keepp), std::move(process), fileline, links...};
     }
     auto queueAwaitable(const VlWaitQueue& queue, VlProcessRef process, const char* filename,
                         int lineno) {
@@ -891,13 +930,33 @@ public:
                                    VlPromise::ListWait::REACTIVE);
     }
     /// Used by coroutines for co_awaiting trigger evaluation after a clocking block event of a
-    /// virtual interface fires, while the handles reaching the interface are set. Only called
-    /// while no MTask runs in parallel, as waits start.
+    /// virtual interface, or an event of a class object, fires, while the handles reaching it
+    /// are set. Only called while no MTask runs in parallel, as waits start.
     template <typename T_Event>
     auto eventEvaluation(T_Event& event, VlProcessRef process, const char* eventDescription,
                          const char* filename, int lineno) {
         return namedEventAwaitable(event, std::move(process), eventDescription, filename, lineno,
                                    VlPromise::ListWait::EVALUATE);
+    }
+    /// As eventEvaluation(), given the handles reaching the event, outermost first: a handle
+    /// write only resumes the coroutine to evaluate its trigger if one of them changed
+    template <typename T_Link, typename... T_Links>
+    auto eventEvaluation(VlEvent& event, VlProcessRef process, const char* eventDescription,
+                         const char* filename, int lineno, const T_Link& link,
+                         const T_Links&... links) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        return linkedEventAwaitable(event, nullptr, std::move(process),
+                                    VlFileLineDebug{filename, lineno}, link, links...);
+    }
+    template <typename T_Link, typename... T_Links>
+    auto eventEvaluation(VlAssignableEvent& event, VlProcessRef process,
+                         const char* eventDescription, const char* filename, int lineno,
+                         const T_Link& link, const T_Links&... links) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        return linkedEventAwaitable(*event, std::shared_ptr<VlEvent>{event}, std::move(process),
+                                    VlFileLineDebug{filename, lineno}, link, links...);
     }
     /// Used by coroutines in 'wait fork' for co_awaiting trigger evaluation after a child of
     /// their process completes, which fires 'event'. Only called while no MTask runs in
@@ -908,7 +967,9 @@ public:
                                    VlPromise::ListWait::EVALUATE_DIRECT);
     }
     /// Notes that a tracked handle (see V3Timing) was written, so the next evaluate() resumes the
-    /// coroutines waiting through any of them to evaluate their triggers. Called by logic in any
+    /// coroutines waiting through any of them to evaluate their triggers, but those given the
+    /// handles reaching their events that still have the values they had when they started
+    /// waiting, while their processes still wait (see takeHandleWaiters). Called by logic in any
     /// MTask.
     void handlesWritten() const VL_MT_SAFE {
         m_handlesWritten.store(true, std::memory_order_relaxed);
