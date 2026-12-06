@@ -134,6 +134,31 @@ module pull_forwarder (
   sibling_puller s (.p(p));
 endmodule
 
+module kindless_pulled_force_helper (
+    p,
+    take
+);
+  input [6:0] p;
+  input bit take;
+  always @(posedge take) force p = 7'h00;
+endmodule
+
+module kindless_sibling_puller (
+    p
+);
+  inout [6:0] p;
+  for (genvar bitno = 0; bitno < 7; ++bitno) begin
+    pullup (p[bitno]);
+  end
+endmodule
+
+module kindless_pull_forwarder (
+    p
+);
+  inout [6:0] p;
+  kindless_sibling_puller s (.p(p));
+endmodule
+
 module bit_puller (
     inout wire p
 );
@@ -157,6 +182,59 @@ module expression_rhs_helper (
     #1 force p = {7{q}};
     #2 release p;
   end
+endmodule
+
+// Input ports declared without a net kind, which are nets (IEEE 1800-2023 23.2.2.3), as one
+// declared a wire is
+module kindless_input (
+    input [6:0] p
+);
+endmodule
+
+module kindless_input_nonansi (
+    p
+);
+  input [6:0] p;
+endmodule
+
+module wire_input_nonansi (
+    p
+);
+  input wire [6:0] p;
+endmodule
+
+module kindless_input_forcer (
+    p
+);
+  input [6:0] p;
+  initial begin
+    #1 force p = 7'h2a;
+    #1.5 release p;
+  end
+endmodule
+
+// Input ports declared as variables, which an input port of an instance does not join
+module var_input_forcer (
+    input [6:0] p
+);
+  initial begin
+    #1 force p = 7'h2a;
+    #1.5 release p;
+  end
+endmodule
+
+module var_input_nonansi (
+    p
+);
+  input [6:0] p;
+  logic [6:0] p;
+  var_input_forcer c_forcer (.p(p));
+endmodule
+
+module var_input (
+    input var logic [6:0] p
+);
+  var_input_forcer c_forcer (.p(p));
 endmodule
 
 module t;
@@ -331,6 +409,23 @@ module t;
     `checkh(ph.p, 7'h15);
   end
 
+  // The same through a port declared without a net kind
+  bit kind_pull_take = 0;
+  wire [6:0] kind_pulled;
+  kindless_pulled_force_helper kph (
+      .p(kind_pulled),
+      .take(kind_pull_take)
+  );
+  kindless_pull_forwarder kpf (.p(kind_pulled));
+  initial begin
+    #1;
+    `checkh(kind_pulled, 7'h7f);
+    kind_pull_take = 1;
+    #1;
+    `checkh(kph.p, 7'h00);
+    `checkh(kind_pulled, 7'h7f);
+  end
+
   // A pull through a selected sibling connection keeps the input net separate.
   bit selected_en = 0;
   logic [6:0] selected_raw = 7'h15;
@@ -386,6 +481,69 @@ module t;
     #1;
     `checkh(xd.n, 7'h54);
     `checkh(xd.h.p, 7'h54);
+  end
+
+  // Each forced through its port is one net with the wire it connects to
+  logic [6:0] kind_raw = 7'h12;
+  wire [6:0] kind_a, kind_n, kind_w, kind_s;
+  assign kind_a = kind_raw;
+  assign kind_n = kind_raw;
+  assign kind_w = kind_raw;
+  assign kind_s = kind_raw;
+  kindless_input ka (.p(kind_a));
+  kindless_input_nonansi kn (.p(kind_n));
+  wire_input_nonansi kw (.p(kind_w));
+  kindless_input_forcer ks (.p(kind_s));
+  // Each variable keeps its value when the input port it drives is forced
+  wire [6:0] var_n, var_a;
+  assign var_n = kind_raw;
+  assign var_a = kind_raw;
+  var_input_nonansi vn (.p(var_n));
+  var_input va (.p(var_a));
+  initial begin
+    #1.75;
+    `checkh(vn.p, 7'h12);
+    `checkh(vn.c_forcer.p, 7'h2a);
+    `checkh(va.p, 7'h12);
+    `checkh(va.c_forcer.p, 7'h2a);
+    #1.25;
+    `checkh(vn.p, 7'h13);
+    `checkh(vn.c_forcer.p, 7'h13);
+    `checkh(va.p, 7'h13);
+    `checkh(va.c_forcer.p, 7'h13);
+  end
+  initial begin
+    #1;
+    force ka.p = 7'h6d;
+    force kn.p = 7'h6d;
+    force kw.p = 7'h6d;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    `checkh(kind_s, 7'h2a);
+    `checkh(ks.p, 7'h2a);
+    kind_raw = 7'h13;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    `checkh(kind_s, 7'h13);
+    release ka.p;
+    release kn.p;
+    release kw.p;
+    #1;
+    `checkh(kind_a, 7'h13);
+    `checkh(ka.p, 7'h13);
+    `checkh(kind_n, 7'h13);
+    `checkh(kn.p, 7'h13);
+    `checkh(kind_w, 7'h13);
+    `checkh(kw.p, 7'h13);
+    kind_raw = 7'h14;
+    #1;
+    `checkh(kind_a, 7'h14);
+    `checkh(kind_n, 7'h14);
+    `checkh(kind_s, 7'h14);
   end
 
   initial begin
