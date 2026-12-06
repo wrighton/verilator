@@ -746,6 +746,21 @@ class VlRandomizerState VL_NOT_FINAL {
     uint64_t m_softNamings = 0;  // Relaxations that named their softs (relaxSoftConstraints)
     // Per number of a soft constraint (m_softIds), whether the last relaxation kept it
     std::vector<bool> m_softKept;
+    // The soft constraints held, so taken as hard ones (see hold_softs): of the call in
+    // progress, not of the constraints, so a copy of a state starts with none, and a state is
+    // not assigned (see VlRandomizer::operator=)
+    struct SoftHold final {
+        // Per number of a soft constraint, its position in the setup, whether it is held, as the
+        // same setup made again registers the same constraints in the same order
+        std::vector<bool> held;
+        uint32_t count = 0;  // Of the setup held, the soft constraints and dist picks
+        const void* sourcep = nullptr;  // The randomizer this state's is a copy of, if any
+        bool on = false;  // Whether they are held
+        SoftHold() = default;
+        SoftHold(const SoftHold&) {}
+        SoftHold& operator=(const SoftHold&) = delete;
+    };
+    SoftHold m_softHold;
     // A dist whose value is drawn by weight against the solver (see solveDist), as dist_add()
     // and dist_bucket() registered it. Its numbers are words, least significant first.
     using DistWords = std::vector<EData>;
@@ -2896,6 +2911,24 @@ public:
         m_quietUnsat = flag;
         return true;
     }
+    /// Whether, until called with false, the constraints set up keep as hard constraints the
+    /// soft constraints the last solve before the first call with true kept, so that a solve
+    /// they then do not fit fails rather than drops them. Only for the same setup made again,
+    /// as a randomize() bounding sizes does: the same constraints registered in the same order,
+    /// in this randomizer, or one assigned again from the randomizer it was a copy of (see
+    /// VlRandomizer::operator=). The randomizer copied from is known by its address, so it must
+    /// not be assigned, moved or freed meanwhile; one that had no state when first copied from
+    /// is not known, so the hold is not carried from it. Returns true.
+    bool hold_softs(bool flag);
+    // As this state, of a copy of randomizer sourcep, replaces fromp: take the soft constraints
+    // fromp holds, if any, as of the same setup made again, if it was of a copy of it too
+    void takeSoftHold(VlRandomizerState* fromp, const void* sourcep) {
+        m_softHold.sourcep = sourcep;
+        if (!fromp || !fromp->m_softHold.on || fromp->m_softHold.sourcep != sourcep) return;
+        m_softHold.held.swap(fromp->m_softHold.held);
+        m_softHold.count = fromp->m_softHold.count;
+        m_softHold.on = true;
+    }
     /// Report why the constraints set up now, with the sizes excluded, are unsatisfied, as an
     /// unsatisfied solve does when not quiet. Returns true.
     bool report_unsat();
@@ -3028,7 +3061,12 @@ public:
         , m_pending{other.m_pending} {}
     VlRandomizer& operator=(const VlRandomizer& other) {
         if (this == &other) return *this;
+        // A randomize() with copies the constraints of its object into its randomizer again
+        // as it bounds sizes, keeping the soft constraints it holds (see hold_softs): only a
+        // copy of the randomizer it was a copy of, so of the same constraints
+        const std::unique_ptr<VlRandomizerState> oldp = std::move(m_statep);
         m_statep = stateCopy(other);
+        if (m_statep) m_statep->takeSoftHold(oldp.get(), &other);
         m_pending = other.m_pending;
         return *this;
     }
@@ -3250,6 +3288,7 @@ public:
     VL_RANDOMIZER_FORWARD(fast_range)
     VL_RANDOMIZER_FORWARD(fresh_const)
     VL_RANDOMIZER_FORWARD(func_round_final)
+    VL_RANDOMIZER_FORWARD(hold_softs)
     VL_RANDOMIZER_FORWARD(inline_begin)
     VL_RANDOMIZER_FORWARD(inline_capture)
     VL_RANDOMIZER_FORWARD(inline_load)

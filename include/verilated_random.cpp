@@ -7149,9 +7149,30 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     // each the last first
     std::vector<const std::string*> softps;
     softps.reserve(m_distPicks.size() + m_softConstraints.size());
+    std::vector<uint32_t> softpIds;  // The numbers of the soft constraints, first in softps
+    softpIds.reserve(m_softConstraints.size());
+    std::vector<uint32_t> heldIds;  // The numbers of those held
+#ifdef VL_DEBUG
+    // Held only of the same setup made again (see hold_softs), registering as many
+    if (VL_UNLIKELY(m_softHold.on && m_softIdNext != m_softHold.count)) {
+        VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                    "Internal: soft constraints held of another setup");
+    }
+#endif
+    for (size_t i = m_softConstraints.size(); i-- > 0;) {
+        const uint32_t id = m_softIds[i];
+        if (m_softHold.on && id < m_softHold.held.size() && m_softHold.held[id]) {
+            // Held, so asserted as a hard constraint (see hold_softs), in a scope of this
+            // solve, as the softs kept are
+            if (heldIds.empty()) sess.push();
+            heldIds.push_back(id);
+            os << "(assert (= #b1 " << m_softConstraints[i] << "))\n";
+            continue;
+        }
+        softps.push_back(&m_softConstraints[i]);
+        softpIds.push_back(id);
+    }
     const auto addressOf = [](const std::string& constraint) { return &constraint; };
-    std::transform(m_softConstraints.rbegin(), m_softConstraints.rend(),
-                   std::back_inserter(softps), addressOf);
     std::transform(m_distPicks.rbegin(), m_distPicks.rend(), std::back_inserter(softps),
                    addressOf);
     bool dropTried = softps.size() < softModelMin;
@@ -7170,10 +7191,8 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     }
     // The number of each soft constraint tried (m_softIds), by its term, to mark those kept
     std::unordered_map<const std::string*, uint32_t> softIdOf;
-    softIdOf.reserve(m_softConstraints.size());
-    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
-        softIdOf.emplace(softps[i], m_softIds[m_softConstraints.size() - 1 - i]);
-    }
+    softIdOf.reserve(softpIds.size());
+    for (size_t i = 0; i < softpIds.size(); ++i) softIdOf.emplace(softps[i], softpIds[i]);
     const auto markKept = [&](size_t from, size_t to) {
         for (size_t i = from; i < to; ++i) {
             const auto it = softIdOf.find(softps[i]);
@@ -7181,6 +7200,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
         }
     };
     m_softKept.assign(m_softIdNext, false);
+    for (const uint32_t id : heldIds) m_softKept[id] = true;
     size_t chunk = softps.size();  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
     for (size_t done = 0; done < softps.size();) {
@@ -8374,6 +8394,21 @@ void VlRandomizerState::soft(std::string constraint, std::initializer_list<std::
     m_softVarNames.insert(m_softVarNames.end(), varNames.begin(), varNames.end());
     m_softVarEnds.push_back(m_softVarNames.size());
     m_pendingTablesHash = 0;
+}
+
+bool VlRandomizerState::hold_softs(bool flag) {
+    if (!flag) {
+        m_softHold.held.clear();
+    } else if (!m_softHold.on) {
+        // The soft constraints, not the dist picks, the last solve kept
+        m_softHold.held.assign(m_softKept.size(), false);
+        for (const uint32_t id : m_softIds) {
+            if (id < m_softKept.size() && m_softKept[id]) m_softHold.held[id] = true;
+        }
+        m_softHold.count = m_softIdNext;
+    }
+    m_softHold.on = flag;
+    return true;
 }
 
 void VlRandomizerState::soft_dist(std::string constraint,
@@ -9629,6 +9664,11 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         if (!reused) {
             const VlSolverStatus status = checkFree(rngr, sess, free);
             if (status != VlSolverStatus::SAT) {
+                // Of the first phase, which no value of another pins, the constraints are
+                // unsatisfied, as nextFlat finds them
+                if (status == VlSolverStatus::UNSAT && !phase && (!excluded || restarted)) {
+                    m_unsat = true;
+                }
                 if (status != VlSolverStatus::UNSAT || !excluded || restarted) return false;
                 // Built again with the exhausted randc cycles restarted, as nextFlat does
                 sess.reset();
