@@ -183,6 +183,55 @@ class HB2;
   endfunction
 endclass
 
+// With the rand_mode() of a struct off, the objects of its handles are not randomized (IEEE
+// 1800-2023 18.8), also where the container solves the struct's other members
+class HM;
+  rand S s;
+  rand S sa[2];
+  rand N n;
+  rand bit [6:0] z;
+  constraint c_z {z > 7'd3;}
+  function new();
+    s.h = new;
+    foreach (sa[i]) sa[i].h = new;
+    n.inner.h = new;
+    foreach (n.arr[i]) n.arr[i] = new;
+  endfunction
+endclass
+
+class HMK;
+  rand S s;
+  constraint c_k {s.k == 4'd3;}
+  function new();
+    s.h = new;
+  endfunction
+endclass
+
+// One object of a class of a cycle of rand handles, reached through the handle of a struct whose
+// rand_mode() is off and through an array of handles in a struct whose rand_mode() is on, is
+// randomized through the latter, its callbacks called once
+class CY;
+  rand bit [6:0] x;
+  rand CY nxt;
+  int pre_count;
+  int post_count;
+  constraint c_x {x < 7'd20;}
+  function void pre_randomize();
+    ++pre_count;
+  endfunction
+  function void post_randomize();
+    ++post_count;
+  endfunction
+endclass
+
+typedef struct {rand CY h;} SY;
+typedef struct {rand CY a[2];} AY;
+
+class HY;
+  rand SY off_s;
+  rand AY on_s;
+endclass
+
 module t;
   task automatic check(C c, int calls);
     `checkd(c.pre_count, calls);
@@ -255,6 +304,70 @@ module t;
       `checkd(ok, 0);
       `checkd(hb2.s.h.x, 7'd99);
       `checkd(hb2.y, 4'd9);
+    end
+    begin
+      automatic HM hm = new;
+      automatic HMK hmk = new;
+      hm.s.rand_mode(0);
+      hm.sa.rand_mode(0);
+      hm.n.rand_mode(0);
+      hmk.s.k = 4'd3;
+      hmk.s.rand_mode(0);
+      repeat (10) begin
+        hm.s.h.c = 4'd6;
+        hm.sa[1].h.c = 4'd6;
+        hm.n.inner.h.c = 4'd6;
+        hm.n.arr[1].c = 4'd6;
+        hmk.s.h.c = 4'd6;
+        ok = hm.randomize();
+        `checkd(ok, 1);
+        `checkd(hm.z > 7'd3, 1'b1);
+        `checkd(hm.s.h.c, 4'd6);
+        `checkd(hm.sa[1].h.c, 4'd6);
+        `checkd(hm.n.inner.h.c, 4'd6);
+        `checkd(hm.n.arr[1].c, 4'd6);
+        ok = hmk.randomize();
+        `checkd(ok, 1);
+        `checkd(hmk.s.h.c, 4'd6);
+      end
+      `checkd(hm.s.h.post_count, 0);
+      `checkd(hm.sa[1].h.post_count, 0);
+      `checkd(hm.n.arr[1].post_count, 0);
+      `checkd(hmk.s.h.post_count, 0);
+      hm.s.rand_mode(1);
+      hm.sa.rand_mode(1);
+      hm.n.rand_mode(1);
+      ok = hm.randomize();
+      `checkd(ok, 1);
+      check(hm.s.h, 1);
+      check(hm.sa[1].h, 1);
+      check(hm.n.inner.h, 1);
+      check(hm.n.arr[1], 1);
+      hmk.s.rand_mode(1);
+      ok = hmk.randomize();
+      `checkd(ok, 1);
+      check(hmk.s.h, 1);
+      hm.rand_mode(0);
+      hm.z = 7'd5;
+      hm.s.h.c = 4'd6;
+      ok = hm.randomize();
+      `checkd(ok, 1);
+      `checkd(hm.z, 7'd5);
+      `checkd(hm.s.h.c, 4'd6);
+      `checkd(hm.s.h.post_count, 1);
+    end
+    begin
+      automatic HY hy = new;
+      automatic CY cy = new;
+      hy.off_s.h = cy;
+      hy.on_s.a[0] = cy;
+      hy.off_s.rand_mode(0);
+      cy.x = 7'd99;
+      ok = hy.randomize();
+      `checkd(ok, 1);
+      `checkd(cy.x < 7'd20, 1'b1);
+      `checkd(cy.pre_count, 1);
+      `checkd(cy.post_count, 1);
     end
     `checkd(seen.size() > 1, 1'b1);
     `checkd(h.s.plain.pre_count, 0);
