@@ -19139,13 +19139,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                                        newSolverCallp(genp)}};
     }
 
-    // Whether the solved size 'sizeRefp' of 'arrVarp' is one its elements can be allocated
-    // for, recording a failure of randomize() in the generator if not
-    static AstCExpr* newArraySizeOkp(FileLine* const fl, const AstVar* const arrVarp,
-                                     AstNodeExpr* const sizeRefp, AstVar* const genp) {
-        return newArraySizeOkp(fl, arrVarp->prettyName(), sizeRefp, genp);
-    }
-    // Likewise, of the array named 'name'
+    // Whether the solved size 'sizeRefp' of the array named 'name' is one its elements can be
+    // allocated for, recording a failure of randomize() in the generator if not
     static AstCExpr* newArraySizeOkp(FileLine* const fl, const std::string& name,
                                      AstNodeExpr* const sizeRefp, AstVar* const genp) {
         AstCExpr* const callp = new AstCExpr{fl};
@@ -19545,8 +19540,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         };
         stmts.checksp = AstNode::addNext(
             stmts.checksp, newLoopp(sizesVarp, [&](AstVar* const idxVarp) -> AstNodeStmt* {
-                return new AstStmtExpr{
-                    fl, newArraySizeOkp(fl, arrVarp->prettyName() + "[]", sizep(idxVarp), genp)};
+                // An array of a member object is named with the handles it is selected by
+                const std::string name
+                    = mselp ? AstNode::prettyName(buildMemberPath(mselp)) : arrVarp->prettyName();
+                return new AstStmtExpr{fl, newArraySizeOkp(fl, name + "[]", sizep(idxVarp), genp)};
             }));
         // Over the sizes, which an array of a member object not randomized has none of
         stmts.resizesp = AstNode::addNext(
@@ -20529,8 +20526,9 @@ public:
                 }
                 checkTaskp->addStmtsp(newIfNonNullp(
                     fl,
-                    new AstStmtExpr{fl, newArraySizeOkp(fl, queueVarp, newSizeRefp(),
-                                                        SmtUtil::getRandomGenerator(classp))},
+                    new AstStmtExpr{fl,
+                                    newArraySizeOkp(fl, AstNode::prettyName(path), newSizeRefp(),
+                                                    SmtUtil::getRandomGenerator(classp))},
                     memberRefp));
 
                 // Since size variable is signed int, we need additional constraint
@@ -21127,7 +21125,9 @@ public:
                         fl,
                         new AstIf{fl,
                                   new AstLogNot{
-                                      fl, newArraySizeOkp(fl, arrVarp,
+                                      fl, newArraySizeOkp(fl,
+                                                          mselp ? AstNode::prettyName(memberPath)
+                                                                : arrVarp->prettyName(),
                                                           buildMemberRefExprp(rootExprp, sizeVarp),
                                                           genp)},
                                   new AstAssign{fl, new AstVarRef{fl, sizesOkVarp, VAccess::WRITE},
@@ -21546,9 +21546,11 @@ public:
                         checkStmtsp,
                         newIfNonNullp(
                             fl,
-                            new AstStmtExpr{fl, newArraySizeOkp(fl, arrVarp,
-                                                                sizeExprp->cloneTree(false),
-                                                                localGenp)},
+                            new AstStmtExpr{
+                                fl, newArraySizeOkp(fl,
+                                                    viaMember ? AstNode::prettyName(memberPath)
+                                                              : arrVarp->prettyName(),
+                                                    sizeExprp->cloneTree(false), localGenp)},
                             mselp));
                     if (AstNodeConstraintItem* const boundp
                         = newQueueBoundConstraintp(fl, arrVarp, sizeVarp, rootExprp)) {
