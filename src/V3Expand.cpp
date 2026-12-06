@@ -1110,9 +1110,14 @@ class ExpandVisitor final : public VNVisitor {
                 // Replicate always unsigned
                 newp->dtypeChgWidthSigned(VL_EDATASIZE, VL_EDATASIZE, VSigning::UNSIGNED);
             } else {
-                newp = newAstWordSelClone(lhsp, w);
+                // Only the copies with bits in this word, found in 64 bits not to overflow
+                const uint64_t wordLsb = static_cast<uint64_t>(w) * VL_EDATASIZE;
+                const uint32_t firstRep = static_cast<uint32_t>(wordLsb / lhswidth);
+                const uint32_t endRep = static_cast<uint32_t>(
+                    std::min<uint64_t>(times, (wordLsb + VL_EDATASIZE + lhswidth - 1) / lhswidth));
                 FileLine* const rfl = rhsp->fileline();
-                for (unsigned repnum = 1; repnum < times; repnum++) {
+                newp = newWordGrabShift(rfl, w, lhsp, lhswidth * firstRep);
+                for (uint32_t repnum = firstRep + 1; repnum < endRep; ++repnum) {
                     newp = new AstOr{fl, newWordGrabShift(rfl, w, lhsp, lhswidth * repnum), newp};
                 }
             }
