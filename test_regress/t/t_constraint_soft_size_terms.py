@@ -19,10 +19,11 @@ test.timeout(60)
 
 test.compile(verilator_flags2=['--stats'])
 
-# One size reference kept of the 800 in the soft constraint, all in force under it alone, and
-# two of each other class, in force under different conditions
+# One size reference kept of the 800 in the soft constraint, all in force under it alone, two of
+# each of the next two classes, in force under different conditions, two of the next: one of the
+# four in the soft constraint, and one in the hard constraint, and one of each of the last three
 if test.vlt_all:
-    test.file_grep(test.stats, r'Randomize, Constraint size references kept\s+(\d+)', 5)
+    test.file_grep(test.stats, r'Randomize, Constraint size references kept\s+(\d+)', 10)
 
 test.execute()
 
