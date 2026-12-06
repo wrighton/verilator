@@ -2756,11 +2756,13 @@ bool VlRandomizerState::fastPinned(const FastConstraint& constraint) {
 }
 
 bool VlRandomizerState::fastView(FastDomain& domain) {
-    const QData physicalMask = VL_MASK_Q(domain.varp->width());
+    // Of a variable wider than 64 bits, its low 64 bits, the others zero (see fastDomains)
+    const int width = std::min(domain.varp->width(), VL_QUADSIZE);
+    const QData physicalMask = VL_MASK_Q(width);
     if (!domain.viewWidth) {
         const QData freeMask = physicalMask & ~domain.pinMask;
         if (!freeMask) {
-            domain.viewWidth = domain.varp->width();
+            domain.viewWidth = width;
         } else {
             const QData first = freeMask & -freeMask;
             domain.viewLsb = VL_COUNTONES_Q(first - 1);
@@ -2791,7 +2793,7 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
     std::unordered_set<void*> enumNeeded;
     for (const auto& namedVar : m_vars) {
         const VlRandomVar* const varp = namedVar.second.get();
-        if (varp->dimension() || varp->width() <= 0 || varp->width() > VL_QUADSIZE) return false;
+        if (varp->dimension() || varp->width() <= 0) return false;
         // Two symbolic names for one location require the full alias checks.
         if (!indices.emplace(varp->datap(0), domains.size()).second) return false;
         if (m_enumDomains.count(namedVar.first)) enumNeeded.insert(varp->datap(0));
@@ -2807,6 +2809,12 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
             || constraint.viewLsb < 0
             || constraint.viewLsb > constraint.width - constraint.viewWidth)
             return false;
+        // Of a variable wider than 64 bits, only its low 64 bits, under an upper bound holding
+        // the others zero, as the compiler describes it, never otherwise
+        if (VL_UNCOVERABLE(constraint.width > VL_QUADSIZE
+                           && (constraint.viewLsb || constraint.viewWidth != VL_QUADSIZE))) {
+            return false;  // LCOV_EXCL_LINE
+        }
         domain.covered = true;
         if (constraint.isEnum) {
             if (constraint.viewLsb || constraint.viewWidth != constraint.width) return false;
@@ -3008,8 +3016,12 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
             *static_cast<SData*>(varp->datap(0)) = values[i];
         } else if (varp->width() <= VL_IDATASIZE) {
             *static_cast<IData*>(varp->datap(0)) = values[i];
-        } else {
+        } else if (varp->width() <= VL_QUADSIZE) {
             *static_cast<QData*>(varp->datap(0)) = values[i];
+        } else {
+            const WDataOutP owp = WDataOutP::external(static_cast<EData*>(varp->datap(0)));
+            VL_ZERO_W(varp->width(), owp);
+            VL_SET_WQ(owp, values[i]);
         }
     }
     rngr = trialRng;
