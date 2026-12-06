@@ -249,6 +249,77 @@ AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
     return exprp;
 }
 
+bool SenExprBuilder::isSimpleCompare(const AstNodeExpr* const exprp) {
+    const AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
+    return biopp
+           && (VN_IS(exprp, Gte) || VN_IS(exprp, GteS) || VN_IS(exprp, Lte) || VN_IS(exprp, LteS)
+               || VN_IS(exprp, Gt) || VN_IS(exprp, GtS) || VN_IS(exprp, Lt) || VN_IS(exprp, LtS))
+           && isSimpleExpr(biopp->lhsp()) && isSimpleExpr(biopp->rhsp());
+}
+
+const SenExprBuilder::FuncVars& SenExprBuilder::funcVars(const AstCFunc* const funcp) {
+    const auto pair = m_funcVars.emplace(funcp, FuncVars{});
+    FuncVars& vars = pair.first->second;
+    if (pair.second) {
+        ++m_funcScans;
+        for (const AstNode* argp = funcp->argsp(); argp; argp = argp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(argp, Var)) vars.m_args.emplace(varp);
+        }
+        funcp->foreach([&vars](const AstNodeVarRef* const refp) {
+            if (refp->access().isWriteOrRW()) vars.m_written.emplace(refp->varp());
+        });
+    }
+    return vars;
+}
+
+bool SenExprBuilder::isUnchanging(const AstNodeExpr* const exprp, const FuncVars& vars) {
+    return !exprp->exists([](const AstMemberRef*) { return true; })
+           && exprp->forall([&vars](const AstNodeVarRef* const refp) {
+                  const AstVar* const varp = refp->varp();
+                  return varp->isInput() && vars.m_args.count(varp) && !vars.m_written.count(varp);
+              });
+}
+
+bool SenExprBuilder::isInRangeMember(const AstNodeExpr* const senp) {
+    if (!m_waitFuncp) return false;
+    const AstMemberRef* const memberp = VN_CAST(senp, MemberRef);
+    const AstCond* const condp = memberp ? VN_CAST(memberp->fromp(), Cond) : nullptr;
+    if (!condp || !isSimpleCompare(condp->condp()) || !VN_IS(condp->elsep(), Const)
+        || !VN_AS(condp->elsep(), Const)->num().isNull()) {
+        return false;
+    }
+    const AstArraySel* const selp = VN_CAST(condp->thenp(), ArraySel);
+    if (!selp || !isSimpleExpr(selp)) return false;
+    const AstNodeVarRef* const arrayRefp = VN_CAST(selp->fromp(), NodeVarRef);
+    if (!arrayRefp) return false;
+    const FuncVars& vars = funcVars(m_waitFuncp);
+    return !vars.m_written.count(arrayRefp->varp()) && isUnchanging(condp->condp(), vars)
+           && isUnchanging(selp->bitp(), vars);
+}
+
+AstNodeExpr* SenExprBuilder::getEvent(AstNodeExpr* senp) {
+    if (!isSimpleExpr(senp) && !v3Global.assignsEvents() && isInRangeMember(senp)) {
+        ++m_inPlaceEvents;
+        return senp->cloneTree(false);
+    }
+    return getCurr(senp);
+}
+
+void SenExprBuilder::markEventWritten(AstNodeExpr* const exprp, const AstNodeExpr* const eventp) {
+    if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+        markEventWritten(condp->thenp(), eventp);
+        markEventWritten(condp->elsep(), eventp);
+        return;
+    }
+    AstNodeExpr* const targetp = exprp->getVAccessTargetRecurse();
+    if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+        refp->access(VAccess::WRITE);
+    } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+        // An event member itself is not written, only the container selected from
+        if (refp != eventp) refp->access(VAccess::WRITE);
+    }
+}
+
 AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     FileLine* const flp = exprp->fileline();
     const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
@@ -333,14 +404,9 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
 
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
-        AstNodeExpr* const clearFromp = currp();
-        AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
-        if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
-            refp->access(VAccess::WRITE);
-        } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
-            // An event member itself is not written, only the container selected from
-            if (refp != clearFromp) refp->access(VAccess::WRITE);
-        }
+        AstNodeExpr* const clearFromp = getEvent(senp);
+        AstNodeExpr* const firedFromp = clearFromp->cloneTree(false);
+        markEventWritten(clearFromp, clearFromp);
         AstCMethodHard* const clearp
             = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
         clearp->dtypeSetVoid();
@@ -349,7 +415,8 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         m_results.m_destructivePostUpdates.push_back(clearStmtp);
 
         // Get 'fired' state
-        AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, firedFromp, VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
         AstNodeExpr* const firedp = guardExpr(callp);
         // Do not trigger user named-event processes after $finish.
