@@ -1182,6 +1182,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstScope* m_scopep = nullptr;  // Current scope
     AstActive* m_activep = nullptr;  // Current active
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
+    AstCFunc* m_cfuncp = nullptr;  // CFunc we're under, also in a fork branch
     bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
     int m_forkCnt = 0;  // Number of forks inside a module
@@ -1241,6 +1242,10 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statHandleEventWaits = 0;  // Number of event controls on an interface event's list
     size_t m_statClassEventWaits = 0;  // Number of event controls on a class object event's list
     size_t m_statSkippableWaits = 0;  // Number of event controls that may skip trigger evaluation
+    // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
+    size_t m_statInPlaceEvents = 0;
+    // Number of functions scanned for writes of what such events are selected by
+    size_t m_statSelectorFuncScans = 0;
     size_t m_statHandleWrites = 0;  // Number of writes of tracked handles notifying the scheduler
     size_t m_statHandleChangedWrites = 0;  // Number of those notifying only if the value changed
     size_t m_statHandleEffectWaits = 0;  // Number of those event controls whose 'iff' has effects
@@ -1869,6 +1874,8 @@ class TimingControlVisitor final : public VNVisitor {
             m_senExprBuilderp = &senExprBuilder;
             iterateChildren(nodep);
         }
+        m_statInPlaceEvents += senExprBuilder.inPlaceEvents();
+        m_statSelectorFuncScans += senExprBuilder.funcScans();
     }
     void visit(AstActive* nodep) override {
         VL_RESTORER(m_activep);
@@ -2012,8 +2019,10 @@ class TimingControlVisitor final : public VNVisitor {
     }
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_procp);
+        VL_RESTORER(m_cfuncp);
         VL_RESTORER(m_hasProcess);
         m_procp = nodep;
+        m_cfuncp = nodep;
         m_hasProcess = hasFlags(nodep, T_HAS_PROC);
         iterateChildren(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedsVlProcess();
@@ -2259,8 +2268,10 @@ class TimingControlVisitor final : public VNVisitor {
                 = new AstCAwait{flp, evalMethodp, getCreateDynamicTriggerSenTree()};
             // Construct the sen expression for this sentree
             UASSERT_OBJ(m_senExprBuilderp, nodep, "No SenExprBuilder for this scope");
+            m_senExprBuilderp->waitFunc(m_cfuncp);
             auto* const assignp = new AstAssign{flp, new AstVarRef{flp, trigvscp, VAccess::WRITE},
                                                 m_senExprBuilderp->build(sentreep).first};
+            m_senExprBuilderp->waitFunc(nullptr);
             // Get the SenExprBuilder results
             const SenExprBuilder::Results senResults = m_senExprBuilderp->getAndClearResults();
             localizeVars(m_procp, senResults.m_vars);
@@ -2695,6 +2706,10 @@ public:
         UASSERT(m_forkWaitSenTreeps.empty(), "'wait fork' control not lowered");
         V3Stats::addStat("Timing, event controls skipping unchanged trigger evaluations",
                          m_statSkippableWaits);
+        V3Stats::addStat("Timing, event controls on events of array elements read in place",
+                         m_statInPlaceEvents);
+        V3Stats::addStat("Timing, functions scanned for writes of event selectors",
+                         m_statSelectorFuncScans);
         V3Stats::addStat("Timing, event controls on interface events through handles",
                          m_statHandleEventWaits);
         V3Stats::addStat("Timing, event controls on class events through handles",
