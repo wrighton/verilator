@@ -9858,8 +9858,9 @@ private:
     }
     void editConstraintGuard(AstCond* const nodep) {
         FileLine* const fl = nodep->fileline();
-        AstBegin* const blockp
-            = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        // Unnamed, so the names of the declarations of the guards nested in its branches do not
+        // grow with their depth: each is made unique as its own (see V3Begin)
+        AstBegin* const blockp = new AstBegin{fl, "", nullptr, true};
         // A solver guard of each element of a foreach that does not depend on the element is
         // named once (see newTableTermp), else its text repeats for every element
         const bool elementInvariant = !m_foreachIdxVars.empty() && nodep->condp()->user1()
