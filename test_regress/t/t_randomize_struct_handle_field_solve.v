@@ -9,8 +9,9 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A constraint reading a member through a class handle in a rand unpacked struct is not
-// supported yet: randomize() fails, also when called again with the same constraints
+// A constraint reading a member through a class handle in a rand unpacked struct is solved with
+// the object holding the struct; through a null handle randomize() fails, also when called again
+// with the same constraints
 
 class Obj;
   rand bit [3:0] x;
@@ -42,7 +43,8 @@ module t;
     hs.s.h = new;
     repeat (3) begin
       ok = hs.randomize();
-      `checkd(ok, 0);
+      `checkd(ok, 1);
+      `checkd(hs.s.h.x, 7);
     end
     $write("*-* All Finished *-*\n");
     $finish;

@@ -32,6 +32,7 @@ module t;
     repeat (20) begin
       ok = copy.randomize();
       `checkd(ok, 1);
+      if (!copy.en) `checkd(copy.x, 3);
     end
     $write("*-* All Finished *-*\n");
     $finish;

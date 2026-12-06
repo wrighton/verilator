@@ -565,6 +565,7 @@ module t_scope_std_randomize;
     end
     test_struct_norand();
     disable_soft_prefix();
+    disable_soft_guarded();
 
     $write("*-* All Finished *-*\n");
     $finish;
