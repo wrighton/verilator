@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_tri_select_force_var_bad.v:18:11: Unsupported tristate construct (not in propagation graph): VARREF 'v'
+                                                        : ... note: In instance 't'
+   18 |     force v[1] = 1'b1;
+      |           ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_tri_select_force_var_bad.v:19:13: Unsupported tristate construct (not in propagation graph): VARREF 'v'
+                                                        : ... note: In instance 't'
+   19 |     release v[1];
+      |             ^
+%Error: Exiting due to
