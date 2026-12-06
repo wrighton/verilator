@@ -160,11 +160,16 @@ module t;
       past |= f.value >= (wide_t'(1) << 64);
     end
     `checkd(past, 1);
-    // A bound of 2^64 is also past them
-    f.m_size = 64;
-    randomize_result = f.randomize();
-    `checkd(randomize_result, 1);
-    `checkd(f.value < (wide_t'(1) << 64), 1);
+    // A bound of 2^65 is also past them
+    f.m_size = 65;
+    past = 0;
+    repeat (20) begin
+      randomize_result = f.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(f.value < (wide_t'(1) << 65), 1);
+      past |= f.value >= (wide_t'(1) << 64);
+    end
+    `checkd(past, 1);
     // A bound of one value
     f.m_size = 0;
     randomize_result = f.randomize();
