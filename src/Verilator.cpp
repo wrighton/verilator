@@ -731,9 +731,7 @@ static void process() {
         if (src_f_cnt >= V3EmitMk::PARALLEL_FILE_CNT_THRESHOLD) v3Global.useParallelBuild(true);
         if (v3Global.opt.makeJson()) V3EmitMkJson::emit();
         if (v3Global.opt.gmake()) V3EmitMk::emitmk();
-        if (v3Global.opt.vpi() || !v3Global.opt.libCreate().empty()) {
-            V3EmitMk::emitDynamicList();
-        }
+        if (V3EmitMk::dynamicListOn()) V3EmitMk::emitDynamicList();
     }
 
     // Final statistics

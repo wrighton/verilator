@@ -1,0 +1,3 @@
+%Error: Hierarchical block 'leaf' has no export list; looked for 'build/top/Vleaf/libleaf.dynamic.list'.
+        ... Suggest copying there the list the block's Verilation wrote; --make json lists it in 'needed_inputs'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
