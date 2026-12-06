@@ -9027,14 +9027,24 @@ class RandomizeProtectNames final {
         if (pos >= 3 && text.compare(pos - 3, 3, "(_ ") == 0) return true;
         return s_reserved.count(word) > 0;
     }
-    // The protected form of 'word', a name or the solver symbol of one renamed from a reserved
-    // word (see SmtUtil::smtSymbol), or empty if it is neither
+    // The protected form of 'word', a name or the solver symbol of one: renamed from a reserved
+    // word (see SmtUtil::smtSymbol), or reading an associative array by a random key (see
+    // VlRandomizer::key_set); or empty if it is none of these
     std::string protectSymbol(const std::string& word) const {
         static const std::string s_smtPrefix = "__Vsmt_";
+        static const std::string s_readPrefix = "__Vrd_";
         if (m_names.count(word)) return VIdProtect::protect(word);
         if (word.compare(0, s_smtPrefix.size(), s_smtPrefix) == 0
             && m_names.count(word.substr(s_smtPrefix.size()))) {
             return s_smtPrefix + VIdProtect::protect(word.substr(s_smtPrefix.size()));
+        }
+        if (word.size() > s_readPrefix.size()
+            && word.compare(0, s_readPrefix.size(), s_readPrefix) == 0) {
+            // Named from the array's name as the randomizer is given it, protected as text, so
+            // as a reserved word not at all
+            const std::string name = word.substr(s_readPrefix.size());
+            const std::string protectedName = protect(name);
+            if (protectedName != name) return s_readPrefix + protectedName;
         }
         return "";
     }
