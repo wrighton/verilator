@@ -106,6 +106,25 @@ class NestedSoft;
   }
 endclass
 
+// In a soft constraint of an integral type wider than one bit, holding where it is not zero,
+// of a higher priority than another soft constraint on the size
+class SoftIntegral;
+  rand int q[$];
+  constraint c_soft {
+    soft q.size() == 0;
+    soft (q.size() == 4 ? 7'sb1000000 : 0);
+  }
+endclass
+
+// A soft constraint of an integral type reading the size of an element of an array of arrays
+class SoftIntegralRow;
+  rand int qq[2][$];
+  constraint c_soft {
+    soft qq[0].size();
+    qq[1].size() == 1;
+  }
+endclass
+
 class Base;
   rand bit [6:0] q[$];
   constraint c_over {q.size() == 4;}
@@ -203,6 +222,18 @@ module t;
     `checkd(randomize_result, 1);
     `checkd(derived.q.size(), 2);
     `checkd(derived.y, 1);
+
+    // Test: a kept soft constraint of an integral type resizes
+    begin
+      automatic SoftIntegral soft_integral = new;
+      automatic SoftIntegralRow soft_integral_row = new;
+      randomize_result = soft_integral.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(soft_integral.q.size(), 4);
+      randomize_result = soft_integral_row.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(soft_integral_row.qq[1].size(), 1);
+    end
 
     // Test: inline constraints, in force or not
     c.mode = 0;
