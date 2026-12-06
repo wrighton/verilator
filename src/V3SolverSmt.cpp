@@ -14027,9 +14027,14 @@ private:
             }
 
             // A solver-sized container is resized between solve passes; joining the
-            // size-constrained set gets its element table refreshed in between
+            // size-constrained set gets its element table refreshed in between. One that no
+            // constraint lowered so far sizes is recorded as an array whose elements the
+            // constraints read, so that a derived class resizing it does so too (see
+            // addElemReadArrays)
             if (!memberRefp && varp->user4p() && m_sizeConstrainedArraysp) {
                 m_sizeConstrainedArraysp->insert(varp);
+            } else if (!memberRefp && resizable && m_elemReadArraysp) {
+                m_elemReadArraysp->insert(varp);
             }
 
             AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, smtName};
