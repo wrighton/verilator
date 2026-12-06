@@ -27,6 +27,7 @@
 
 #include "V3Depth.h"
 
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -35,6 +36,9 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 class DepthVisitor final : public VNVisitor {
     // NODE STATE
+    //  AstNodeExpr::user4()  -> bool. Location written through: a written reference, or a select
+    //                           from such a location
+    const VNUser4InUse m_inuser4;
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
@@ -42,11 +46,17 @@ class DepthVisitor final : public VNVisitor {
     int m_depth = 0;  // How deep in an expression
     int m_maxdepth = 0;  // Maximum depth in an expression
     V3UniqueNames m_tempNames;  // For generating unique temporary variable names
+    VDouble0 m_statTemps;  // Statistic tracking deep expressions assigned to temporaries
+    VDouble0 m_statSteps;  // Statistic tracking selects passed looking for where to split
+    // Top of the last written location under the current statement found not to split, which
+    // later searches from above stop at
+    AstNodeExpr* m_unsplitp = nullptr;
 
     // METHODS
 
     void createDeepTemp(AstNodeExpr* nodep) {
         UINFO(6, "  Deep  " << nodep);
+        ++m_statTemps;
         // UINFOTREE(9, nodep, "", "deep");
         AstVar* const varp = new AstVar{nodep->fileline(), VVarType::STMTTEMP,
                                         m_tempNames.get(nodep), nodep->dtypep()};
@@ -57,11 +67,27 @@ class DepthVisitor final : public VNVisitor {
         }
         // Replace node tree with reference to var
         AstVarRef* const newp = new AstVarRef{nodep->fileline(), varp, VAccess::READ};
+        newp->user4(nodep->user4());
         nodep->replaceWith(newp);
         // Put assignment before the referencing statement
         AstAssign* const assp = new AstAssign{
             nodep->fileline(), new AstVarRef{nodep->fileline(), varp, VAccess::WRITE}, nodep};
         m_stmtp->addHereThisAsNext(assp);
+    }
+
+    // The operand a select, or a method of the value it is called on, selects from, which is a
+    // location written through when the select is
+    static AstNodeExpr* selectFromp(AstNodeExpr* nodep) {
+        if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) return selp->fromp();
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) return selp->fromp();
+        if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) return selp->fromp();
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) return refp->fromp();
+        if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) return callp->fromp();
+        return nullptr;
+    }
+    // Whether a copy of the expression would not alias the location written through it
+    static bool isWrittenValue(const AstNodeExpr* nodep) {
+        return nodep->user4() && !VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType);
     }
 
     // VISITORS
@@ -77,9 +103,11 @@ class DepthVisitor final : public VNVisitor {
     }
     void visitStmt(AstNodeStmt* nodep) {
         VL_RESTORER(m_stmtp);
+        VL_RESTORER(m_unsplitp);
         VL_RESTORER(m_depth);
         VL_RESTORER(m_maxdepth);
         m_stmtp = nodep;
+        m_unsplitp = nullptr;
         m_depth = 0;
         m_maxdepth = 0;
         iterateChildren(nodep);
@@ -96,12 +124,32 @@ class DepthVisitor final : public VNVisitor {
             if (m_depth > m_maxdepth) m_maxdepth = m_depth;
             iterateChildren(nodep);
         }
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            nodep->user4(refp->access().isWriteOrRW());
+        } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            nodep->user4(refp->access().isWriteOrRW());
+        } else if (const AstNodeExpr* const fromp = selectFromp(nodep)) {
+            nodep->user4(fromp->user4());
+        }
         if (m_stmtp && (v3Global.opt.compLimitParens() >= 1)  // Else compiler doesn't need it
             && (m_maxdepth - m_depth) > v3Global.opt.compLimitParens()
             && !VN_IS(nodep->backp(), NodeStmt)  // Not much point if we're about to use it
         ) {
             m_maxdepth = m_depth;
-            createDeepTemp(nodep);
+            // A temporary holding a copy of a value written through would lose the write, so
+            // split below it instead, at the class handle or the value not written through that
+            // the location selects from. Selecting from a value emits no parentheses.
+            AstNodeExpr* splitp = nodep;
+            while (splitp != m_unsplitp && isWrittenValue(splitp)) {
+                ++m_statSteps;
+                splitp = selectFromp(splitp);
+                if (!splitp) break;
+            }
+            if (!splitp || splitp == m_unsplitp || VN_IS(splitp, NodeVarRef)) {
+                m_unsplitp = nodep;
+            } else {
+                createDeepTemp(splitp);
+            }
         }
     }
 
@@ -140,7 +188,10 @@ public:
         // Extracting expressions can effect purity
         VIsCached::clearCacheTree();
     }
-    ~DepthVisitor() override = default;
+    ~DepthVisitor() override {
+        V3Stats::addStat("Optimizations, Depth temporaries", m_statTemps);
+        V3Stats::addStat("Optimizations, Depth split search steps", m_statSteps);
+    }
 };
 
 //######################################################################
