@@ -1133,6 +1133,8 @@ void V3EmitMk::emitmk() {
     const EmitMk emitter;
 }
 
+bool V3EmitMk::dynamicListOn() { return v3Global.opt.vpi() || !v3Global.opt.libCreate().empty(); }
+
 void V3EmitMk::emitDynamicList() {
     UINFO(2, __FUNCTION__ << ":");
     // The globs also match any C function of the user's beginning so, which is harmless
@@ -1148,8 +1150,14 @@ void V3EmitMk::emitDynamicList() {
             const std::string filename
                 = v3Global.opt.makeDir() + "/V" + name + "/lib" + name + ".dynamic.list";
             const std::unique_ptr<std::ifstream> ifp{V3File::new_ifstream(filename)};
-            UASSERT(!ifp->fail(),
-                    "Hierarchical block's Verilation wrote no export list: " << filename);
+            if (ifp->fail()) {
+                v3fatal("Hierarchical block "
+                        << AstNode::prettyNameQ(name) << " has no export list; looked for '"
+                        << filename << "'.\n"
+                        << V3Error::warnMore()
+                        << "... Suggest copying there the list the block's Verilation wrote;"
+                           " --make json lists it in 'needed_inputs'.");
+            }
             std::string line;
             while (std::getline(*ifp, line)) {
                 // Its names are on lines "  {name};"
