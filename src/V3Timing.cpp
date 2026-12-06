@@ -58,20 +58,20 @@
 //       on the event's wait list in the dynamic trigger scheduler, resumed after the event fires;
 //       a wait on a wait queue of std::mailbox becomes a CAwait for its turn on the queue's wait
 //       list; other waits evaluate their trigger on every trigger evaluation
-//     - a wait only on a clocking block event of a virtual interface never assigned another
-//       event, through a chain of up to 16 class and virtual interface handle variables whose
-//       every write is a blocking assignment ("tracked handles", see TimingHandleVisitor), with
-//       an 'iff' without effects if any, still evaluates its trigger, but only at the trigger
-//       evaluations after the event fires or a tracked handle is written: while the handles are
-//       set, it awaits the event's wait list instead of every trigger evaluation, and each write
-//       of a tracked handle notifies the dynamic trigger scheduler (an assignment of a variable
-//       as a whole with a pure value only if it changed it). No wait is listed this way if
-//       evaluating a trigger may start or end a process, fire an event, or call a DPI import not
-//       declared pure, or if the design has user C++ code ('$c' not declared pure, '`systemc_*')
-//       or DPI export tasks that may suspend at a timing control. In a model with a wait listed
-//       this way, or with a 'wait fork', which awaits trigger evaluation on the wait list of the
-//       fork-done event of its process, the waits awaiting trigger evaluation are ordered among
-//       the listed ones (evaluationKeyed).
+//     - a wait only on a clocking block event of a virtual interface, or on an event of a class
+//       object, never assigned another event, through a chain of up to 16 class and virtual
+//       interface handle variables whose every write is a blocking assignment ("tracked handles",
+//       see TimingHandleVisitor), with an 'iff' without effects if any, still evaluates its
+//       trigger, but only at the trigger evaluations after the event fires or a tracked handle is
+//       written: while the handles are set, it awaits the event's wait list instead of every
+//       trigger evaluation, and each write of a tracked handle notifies the dynamic trigger
+//       scheduler (an assignment of a variable as a whole with a pure value only if it changed
+//       it). No wait is listed this way if evaluating a trigger may start or end a process, fire
+//       an event, or call a DPI import not declared pure, or if the design has user C++ code ('$c'
+//       not declared pure, '`systemc_*') or DPI export tasks that may suspend at a timing control.
+//       In a model with a wait listed this way, or with a 'wait fork', which awaits trigger
+//       evaluation on the wait list of the fork-done event of its process, the waits awaiting
+//       trigger evaluation are ordered among the listed ones (evaluationKeyed).
 // - for each wait(cond) statement:
 //     - replace it with a loop like: while (!cond) @(<vars from cond>)
 // - for each fork:
@@ -660,10 +660,6 @@ class TimingHandleVisitor final : public VNVisitorConst {
         const AstIfaceRefDType* const ifacep = VN_CAST(dtypep, IfaceRefDType);
         return VN_IS(dtypep, ClassRefDType) || (ifacep && ifacep->isVirtual());
     }
-    static bool isEvent(const AstVar* const varp) {
-        const AstBasicDType* const basicp = varp->dtypep()->skipRefp()->basicp();
-        return basicp && basicp->isEvent();
-    }
     void noteWrite(const AstNodeExpr* const refp, const AstVar* const varp) {
         if (isHandle(varp)) {
             // The reason is kept as text, as the write may be deleted before it is used
@@ -903,6 +899,10 @@ public:
     ~TimingHandleVisitor() override = default;
 
     // METHODS
+    static bool isEvent(const AstVar* const varp) {
+        const AstBasicDType* const basicp = varp->dtypep()->skipRefp()->basicp();
+        return basicp && basicp->isEvent();
+    }
     // The variable a reference writes as a whole, else nullptr
     static const AstVar* wholeWriteVarp(const AstNodeExpr* const exprp) {
         if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
@@ -1222,7 +1222,7 @@ class TimingControlVisitor final : public VNVisitor {
 
     // Other
     SenTreeFinder m_finder{m_netlistp};  // Sentree finder and uniquifier
-    // Tracked class and interface handles, if any wait on a clocking block event through handles
+    // Tracked class and interface handles, if any wait on an event through handles
     const std::unique_ptr<const TimingHandleVisitor> m_handlesp;
     std::unordered_set<const AstVar*> m_waitedHandles;  // Tracked handles waited through
     SenExprBuilder* m_senExprBuilderp = nullptr;  // Sens expression builder for current m_scope
@@ -1239,11 +1239,13 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statQueueWaits = 0;  // Number of event controls on a wait queue
     size_t m_statForkWaits = 0;  // Number of 'wait fork' on the fork-done event of the process
     size_t m_statHandleEventWaits = 0;  // Number of event controls on an interface event's list
+    size_t m_statClassEventWaits = 0;  // Number of event controls on a class object event's list
     size_t m_statSkippableWaits = 0;  // Number of event controls that may skip trigger evaluation
     size_t m_statHandleWrites = 0;  // Number of writes of tracked handles notifying the scheduler
     size_t m_statHandleChangedWrites = 0;  // Number of those notifying only if the value changed
     size_t m_statHandleEffectWaits = 0;  // Number of those event controls whose 'iff' has effects
     size_t m_statHandlePolledWaits = 0;  // Number of event controls on clocking events polled
+    size_t m_statClassPolledWaits = 0;  // Number of event controls on class events polled
 
     // METHODS
     // Replace valuep of a statement with a temporary assigned just before beforep. A pending
@@ -1428,22 +1430,28 @@ class TimingControlVisitor final : public VNVisitor {
         addEventDebugInfo(methodp, sentreep);
         return new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()};
     }
-    // Why a wait on the sentree, which waits on a clocking block event, does not wait on the wait
-    // list of the event, or "" if it does
-    string notListedReason(const AstSenTree* const sentreep) const {
+    // Why a wait on the sentree, which waits on a clocking block event if 'onClocking', and on a
+    // class event if 'onClass', through handles, does not wait on the wait list of the event, or
+    // "" if it does
+    string notListedReason(const AstSenTree* const sentreep, const bool onClocking,
+                           const bool onClass) const {
         if (!m_handlesp->userCReason().empty()) return m_handlesp->userCReason();
         if (v3Global.usesTimingControlExports()) return TimingHandleVisitor::exportReason();
         if (!m_handlesp->orderReason().empty()) return m_handlesp->orderReason();
         const AstSenItem* const itemp = sentreep->sensesp();
         const AstMemberRef* const eventp = VN_CAST(itemp->sensp(), MemberRef);
         if (itemp->nextp() || itemp->edgeType() != VEdgeType::ET_EVENT || !eventp
-            || !isClockingEvent(eventp)) {
-            return "not only on a clocking block event";
+            || !isHandleEvent(eventp)) {
+            if (!onClass) return "not only on a clocking block event";
+            return onClocking ? "not only on a clocking block or class event"
+                              : "not only on a class event";
         }
-        // The event of a clocking block lives as long as its interface. It stays the event waited
-        // on unless it is assigned another event.
+        // The event of a clocking block lives as long as its interface, and the event of a class
+        // object at least until a handle reaching it is written (see VlEventWaitLink). It stays
+        // the event waited on unless it is assigned another event.
         if (m_handlesp->isAssignedEvent(eventp->varp())) {
-            return "the clocking block event is assigned another event";
+            return isClockingEvent(eventp) ? "the clocking block event is assigned another event"
+                                           : "the class event is assigned another event";
         }
         const AstNodeExpr* linkp = eventp->fromp();
         int links = 0;
@@ -1477,18 +1485,28 @@ class TimingControlVisitor final : public VNVisitor {
     static bool isClockingEvent(const AstMemberRef* const refp) {
         return refp->varp()->isTemp() && VN_IS(refp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
     }
-    // Whether any event control waits on a clocking block event through handles
-    static bool hasHandleClockingWaits(AstNetlist* const netlistp) {
+    // Whether the event is an event member of a class object
+    static bool isClassEvent(const AstMemberRef* const refp) {
+        return TimingHandleVisitor::isEvent(refp->varp())
+               && VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+    }
+    // Whether the event is reached through a handle, so it may be waited on through handles
+    static bool isHandleEvent(const AstMemberRef* const refp) {
+        return isClockingEvent(refp) || isClassEvent(refp);
+    }
+    // Whether any event control waits on an event through handles
+    static bool hasHandleEventWaits(AstNetlist* const netlistp) {
         return netlistp->exists([](const AstSenItem* const itemp) {
             const AstMemberRef* const refp = VN_CAST(itemp->sensp(), MemberRef);
-            return refp && isClockingEvent(refp);
+            return refp && isHandleEvent(refp);
         });
     }
     // Return the event if the sentree only waits on a clocking block event of a virtual
-    // interface, through a chain of tracked handles (see TimingHandleVisitor), with an 'iff'
-    // without effects if any, else nullptr. Then the trigger can only be set at a trigger
-    // evaluation after the event fired or a tracked handle was written, so only these evaluate
-    // it, in the same order as all triggers (see VlDynamicTriggerScheduler::evaluate).
+    // interface, or an event of a class object, through a chain of tracked handles (see
+    // TimingHandleVisitor), with an 'iff' without effects if any, else nullptr. Then the trigger
+    // can only be set at a trigger evaluation after the event fired or a tracked handle was
+    // written, so only these evaluate it, in the same order as all triggers (see
+    // VlDynamicTriggerScheduler::evaluate).
     // Create the await of the trigger evaluation of an event control whose trigger only reads the
     // variables 'linkps' (see TimingSkippableTriggerVisitor): once the trigger was evaluated, and
     // while the handles among them are set, await an evaluation the scheduler may skip while the
@@ -1521,28 +1539,37 @@ class TimingControlVisitor final : public VNVisitor {
     AstMemberRef* handleEventp(const AstSenTree* const sentreep) {
         if (!m_handlesp) return nullptr;
         bool onClocking = false;
+        bool onClass = false;
         for (const AstSenItem* itemp = sentreep->sensesp(); itemp;
              itemp = VN_AS(itemp->nextp(), SenItem)) {
-            const AstMemberRef* const refp = VN_CAST(itemp->sensp(), MemberRef);
-            onClocking = onClocking || (refp && isClockingEvent(refp));
+            if (const AstMemberRef* const refp = VN_CAST(itemp->sensp(), MemberRef)) {
+                onClocking = onClocking || isClockingEvent(refp);
+                onClass = onClass || isClassEvent(refp);
+            }
         }
-        if (!onClocking) return nullptr;
-        const string reason = notListedReason(sentreep);
+        if (!onClocking && !onClass) return nullptr;
+        const string reason = notListedReason(sentreep, onClocking, onClass);
         if (!reason.empty()) {
             UINFO(4, "Polled, " << reason << ", wait at " << sentreep->fileline());
             if (reason == IFF_EFFECTS_REASON) ++m_statHandleEffectWaits;
-            ++m_statHandlePolledWaits;
+            // A wait on both kinds of events counts as each
+            if (onClocking) ++m_statHandlePolledWaits;
+            if (onClass) ++m_statClassPolledWaits;
             return nullptr;
         }
         return VN_AS(sentreep->sensesp()->sensp(), MemberRef);
     }
-    // Create the await of the trigger evaluation of an event control on an event of a virtual
-    // interface: while the handles are set, await the wait list of the event, else the evaluation
-    // step. Either way the trigger is then evaluated as usual.
+    // Create the await of the trigger evaluation of an event control on an event through handles:
+    // while the handles are set, await the wait list of the event, else the evaluation step.
+    // Either way the trigger is then evaluated as usual.
     AstIf* createHandleEventWait(AstSenTree* const sentreep, AstMemberRef* const eventp,
                                  AstCAwait* const evalAwaitp) {
         FileLine* const flp = sentreep->fileline();
-        ++m_statHandleEventWaits;
+        if (isClockingEvent(eventp)) {
+            ++m_statHandleEventWaits;
+        } else {
+            ++m_statClassEventWaits;
+        }
         // The handles are set if each is not null, as when the trigger is evaluated
         AstNodeExpr* const setp = SenExprBuilder::newNullGuard(eventp);
         UASSERT_OBJ(setp, eventp, "No handle to check");
@@ -1558,6 +1585,17 @@ class TimingControlVisitor final : public VNVisitor {
         methodp->dtypeSetVoid();
         addProcessInfo(methodp);
         addEventDebugInfo(methodp, sentreep);
+        // Then the handles reaching the event, outermost first, so a write of another handle
+        // does not make it evaluate its trigger (see VlDynamicTriggerScheduler::takeHandleWaiters)
+        std::vector<AstNodeExpr*> linkps;
+        for (AstNodeExpr* linkp = eventp->fromp(); linkp;) {
+            linkps.push_back(linkp);
+            AstMemberRef* const memberp = VN_CAST(linkp, MemberRef);
+            linkp = memberp ? memberp->fromp() : nullptr;
+        }
+        for (auto it = linkps.rbegin(); it != linkps.rend(); ++it) {
+            methodp->addPinsp((*it)->cloneTreePure(false));
+        }
         return new AstIf{flp, setp, new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()},
                          evalAwaitp};
     }
@@ -2620,11 +2658,11 @@ public:
     // CONSTRUCTORS
     explicit TimingControlVisitor(AstNetlist* nodep)
         : m_netlistp{nodep}
-        , m_handlesp{hasHandleClockingWaits(nodep) ? new TimingHandleVisitor{nodep} : nullptr} {
+        , m_handlesp{hasHandleEventWaits(nodep) ? new TimingHandleVisitor{nodep} : nullptr} {
         iterate(nodep);
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
-        const bool keyed = m_statHandleEventWaits || m_statForkWaits;
+        const bool keyed = m_statHandleEventWaits || m_statClassEventWaits || m_statForkWaits;
         if (keyed || !m_waitedHandles.empty()) {
             const TimingFinishVisitor finish{nodep, m_waitedHandles, keyed};
             notifyHandleWrites(finish.writeps());
@@ -2659,6 +2697,8 @@ public:
                          m_statSkippableWaits);
         V3Stats::addStat("Timing, event controls on interface events through handles",
                          m_statHandleEventWaits);
+        V3Stats::addStat("Timing, event controls on class events through handles",
+                         m_statClassEventWaits);
         V3Stats::addStat("Timing, writes of handles notifying event controls", m_statHandleWrites);
         V3Stats::addStat("Timing, writes of handles notifying event controls if changed",
                          m_statHandleChangedWrites);
@@ -2666,6 +2706,8 @@ public:
                          m_statHandleEffectWaits);
         V3Stats::addStat("Timing, event controls on clocking block events evaluated always",
                          m_statHandlePolledWaits);
+        V3Stats::addStat("Timing, event controls on class events through handles evaluated always",
+                         m_statClassPolledWaits);
         V3Stats::addStat("Timing, triggers changing the order of evaluation, keeping all polling",
                          m_handlesp && !m_handlesp->orderReason().empty() ? 1 : 0);
         V3Stats::addStat("Timing, user C++ code, keeping all polling",

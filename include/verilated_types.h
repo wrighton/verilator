@@ -661,8 +661,10 @@ public:
 struct VlEventWaitLink VL_NOT_FINAL {
     // Event waited on, while the list is live. It outlives the list while it has waiters: as
     // static storage, as a member of the class object of its waiters, which keep it alive, or
-    // as an assignable event the list keeps alive. When the model finishes, whichever of the
-    // event and the scheduler goes first unlinks the other (see ~VlEvent).
+    // as an assignable event the list keeps alive. As a member of a class object reached
+    // through tracked handles (see V3Timing), it may die once one is written, before the next
+    // trigger evaluation takes its waiters. Whichever of the event and the list goes first then
+    // unlinks the other (see ~VlEvent), as when the model finishes.
     VlEvent* m_eventp = nullptr;
     std::atomic<bool> m_pending{false};  // On the pending chain, or about to be pushed onto it
     std::atomic<bool> m_fired{false};  // Fired, so its waiters resume, and it takes no new ones
