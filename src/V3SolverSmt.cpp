@@ -3607,6 +3607,9 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*> m_loopVarps;  // Loop variables of the enclosing 'foreach'es
     AstNodeExpr* m_softExprp = nullptr;  // Expression of the enclosing soft constraint, if any
     std::vector<ConstraintSizeRef> m_refs;  // Found references, in order
+    // Arrays with a reference found under the current conditions and soft constraint, whose
+    // guard any further reference there would repeat
+    std::unordered_set<const AstVar*> m_seenArrs;
     VNDeleter* const m_deleterp;  // Deletes the guards later, if any
 
     // METHODS
@@ -3658,6 +3661,7 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
             iterateAndNextNull(nodep);
             return;
         }
+        VL_RESTORER_CLEAR(m_seenArrs);
         m_conds.push_back(cond);
         iterateAndNextNull(nodep);
         m_conds.pop_back();
@@ -3683,10 +3687,13 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     void visit(AstConstraintExpr* nodep) override {
         // A 'disable soft' constrains nothing
         if (nodep->isDisableSoft()) return;
-        VL_RESTORER(m_softExprp);
         // A soft constraint that cannot be copied is taken as a hard one
         if (nodep->isSoft() && !readsLoopVar(nodep->exprp()) && !uncopiable(nodep->exprp())) {
+            VL_RESTORER(m_softExprp);
+            VL_RESTORER_CLEAR(m_seenArrs);
             m_softExprp = nodep->exprp();
+            iterateChildren(nodep);
+            return;
         }
         iterateChildren(nodep);
     }
@@ -3708,6 +3715,8 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     void visit(AstVarRef* nodep) override {
         AstVar* const arrVarp = VN_CAST(nodep->user3p(), Var);
         if (!arrVarp) return;
+        // Under the same conditions and soft constraint, the same guard again adds nothing
+        if (!m_seenArrs.emplace(arrVarp).second) return;
         if (std::any_of(m_conds.begin(), m_conds.end(),
                         [](const Cond& cond) { return cond.uncopiable; })) {
             m_refs.push_back({arrVarp, nullptr});
@@ -3725,6 +3734,9 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     ConstraintSizeGuardVisitor(AstNode* nodep, VNDeleter* deleterp)
         : m_deleterp{deleterp} {
         iterateAndNextNull(nodep);
+        if (!m_refs.empty()) {
+            V3Stats::addStatSum("Randomize, Constraint size references kept", m_refs.size());
+        }
     }
 
 public:
