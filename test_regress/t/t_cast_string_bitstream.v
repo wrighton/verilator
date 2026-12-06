@@ -36,6 +36,18 @@ module t (
   int calls = 0;
   string str;
 
+  // Of constants, so folded when elaborated
+  localparam string S = "ab";
+  localparam string SCast = string'(S);
+  localparam string STypedef = str_t'(S);
+  localparam string SLiteral = string'("abc");
+  localparam string SPacked = string'(16'h6162);
+  localparam string SOdd = string'(12'h162);
+  localparam bit SPercentEq = $sformatf("%s", string'("a%%b")) == "a%%b";
+  localparam bit SEq = string'(S) == "ab";
+  localparam bit SFormatEq = $sformatf("%s", string'(S)) == "ab";
+  localparam bit SLiteralEq = string'("abc") == "abc";
+
   function automatic string getStr();
     return str;
   endfunction
@@ -76,6 +88,16 @@ module t (
       `checks(string'(str), "N0");
       `checks(str_t'(str), "N0");
       `checks(string'(getStr()), "N0");
+      // Of constants
+      `checks(SCast, "ab");
+      `checks(STypedef, "ab");
+      `checks(SLiteral, "abc");
+      `checks(SPacked, "ab");
+      `checkd(SEq, 1'b1);
+      `checkd(SFormatEq, 1'b1);
+      `checkd(SLiteralEq, 1'b1);
+      `checks(SOdd, "\001b");
+      `checkd(SPercentEq, 1'b1);
       $write("*-* All Finished *-*\n");
       $finish;
     end

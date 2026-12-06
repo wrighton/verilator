@@ -2820,6 +2820,22 @@ class ConstVisitor final : public VNVisitor {
         VL_DO_DANGLING(replaceNum(nodep, num), nodep);
     }
 
+    // Return true if each '%' of the format text is in an escaped '%%', which formatting halves.
+    static bool onlyEscapedPercents(const string& text) {
+        for (size_t pos = text.find('%'); pos != string::npos; pos = text.find('%', pos + 2)) {
+            if (pos + 1 >= text.size() || text[pos + 1] != '%') return false;
+        }
+        return true;
+    }
+    // Return true if the operand of a cast to string is a constant. The constant is a string, as a
+    // packed value cast to string is first converted by its CvtPackString.
+    static bool isStringConst(const AstNode* nodep) {
+        const AstConst* const constp = VN_CAST(nodep, Const);
+        if (!constp) return false;
+        UASSERT_OBJ(constp->num().isString(), constp,
+                    "Unexpected non-string constant under a cast to string.");
+        return true;
+    }
     void replaceConstString(AstNode* oldp, const string& num) {
         // Replace oldp node with a constant set to specified value
         UASSERT(oldp, "Null old");
@@ -5766,10 +5782,11 @@ class ConstVisitor final : public VNVisitor {
                 UINFO(9, "  Display out " << nodep);
             }
         }
-        if (!nodep->exprsp() && nodep->text().find('%') == string::npos && !nodep->hidden()) {
-            // Just a simple constant string - the formatting is pointless
+        if (!nodep->exprsp() && !nodep->hidden() && onlyEscapedPercents(nodep->text())) {
+            // The text is a constant string but for escaped '%%', which formatting only decodes.
             UINFO(9, "replaceConstStr");
-            VL_DO_DANGLING(replaceConstString(nodep, nodep->text()), nodep);
+            VL_DO_DANGLING(replaceConstString(nodep, VString::dequotePercent(nodep->text())),
+                           nodep);
             return;
         }
         if (!nodep->hidden()) {  // Can't remove under Display etc
@@ -6053,7 +6070,8 @@ class ConstVisitor final : public VNVisitor {
     // Lhs/rhs would be implied; for non-math operations you'd need $lhsp etc.
 
     //    v--- * * This op done on Verilog or C+++ mode, in all non-m_doConst stages
-    //    v--- *1* These ops are always first, as we warn before replacing
+    //    v--- *1* These ops are always first, as we warn before replacing, or come before a
+    //             more general op that would otherwise match
     //    v--- *C* This op is a (C)++ op, only in m_doCpp mode
     //    v--- *V* This op is a (V)erilog op, only in m_doV mode
     //    v--- *A* This op works on (A)ll constant children, allowed in m_doConst mode
@@ -6062,6 +6080,8 @@ class ConstVisitor final : public VNVisitor {
     TREEOP1("AstSel{warnSelect(nodep)}",        "NEVER");
     // Generic constants on both side.  Do this first to avoid other replacements
     TREEOPA("AstNodeBiop {$lhsp.castConst, $rhsp.castConst, nodep->isPredictOptimizable()}",  "replaceConst(nodep)");
+    // A cast to string of a string constant is that constant, as V3Number folds numbers
+    TREEOP1A("AstCastWrap{nodep->isString(), isStringConst(nodep->lhsp())}",  "replaceWChild(nodep, $lhsp)");
     TREEOPA("AstNodeUniop{$lhsp.castConst, nodep->isPredictOptimizable()}",  "replaceConst(nodep)");
     TREEOPA("AstNodeQuadop{$lhsp.castConst, $rhsp.castConst, $thsp.castConst, $fhsp.castConst}",  "replaceConst(nodep)");
     TREEOP ("AstEq     {matchAggregateEqConst(nodep)}",  "DONE");
