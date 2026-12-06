@@ -1208,6 +1208,28 @@ public:
 };
 
 //######################################################################
+// Sets of variables merged when connected
+
+class TristateNetSets final {
+    std::unordered_map<const AstVar*, const AstVar*> m_parentps;  // Parent of each member
+
+public:
+    // The representative of the set of varp, which becomes a member
+    const AstVar* find(const AstVar* varp) {
+        while (true) {
+            const AstVar*& parentpr = m_parentps.emplace(varp, varp).first->second;
+            if (parentpr == varp) return varp;
+            parentpr = m_parentps[parentpr];
+            varp = parentpr;
+        }
+    }
+    void unite(const AstVar* ap, const AstVar* bp) {
+        const AstVar* const rootp = find(bp);
+        m_parentps[find(ap)] = rootp;
+    }
+};
+
+//######################################################################
 // Forced input net ports that may be one net with all their connections
 
 // A port whose read state can be supplied by its parent without resolving local drivers.
@@ -1233,6 +1255,9 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     std::unordered_map<const AstVar*, std::vector<const AstVar*>>
         m_rhsVarps;  // RHS variables, read here or through a hierarchical reference
     std::unordered_set<const AstVar*> m_cellOutputps;  // Variables written by instance outputs
+    // Variables a continuous assignment drives with a z constant, by declaration: a variable
+    // qualifies for every instance of its module when any assignment of it does
+    std::unordered_set<const AstVar*> m_zDrivenps;
     // Pulls on a formal propagate to the nets connected to its instances.
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
     // Written other than by a force or release, or forced with a value of an enable not known
@@ -1446,7 +1471,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visit(AstAssignForce* nodep) override {
         AstNodeExpr* lhsp = nodep->lhsp();
         while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
-        // A constant, or a variable read here or through a hierarchical reference
+        // A constant, or a variable or net read here or through a hierarchical reference
         const AstNodeExpr* rhsp = nodep->rhsp();
         bool constantSelect = true;
         while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
@@ -1461,8 +1486,8 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
                 m_localForcedps.emplace(refp->varp());
             }
         });
-        const bool rhsVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isNet()
-                            && !rhsRefp->varp()->isIO() && !rhsRefp->varp()->isForced();
+        const bool rhsVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isIO()
+                            && !rhsRefp->varp()->isForced();
         const bool known = constantSelect
                            && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || rhsVar);
         if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
@@ -1473,7 +1498,16 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         iterateAndNextConstNull(nodep->rhsp());
     }
     void visit(AstRelease*) override {}
+    // Whether a value is a constant containing z bits, or a condition selecting one, as a
+    // tristate driver is
+    static bool drivesZ(const AstNodeExpr* exprp) {
+        if (const AstConst* const constp = VN_CAST(exprp, Const)) return constp->num().hasZ();
+        const AstCond* const condp = VN_CAST(exprp, Cond);
+        return condp && (drivesZ(condp->thenp()) || drivesZ(condp->elsep()));
+    }
     void visit(AstAssignW* nodep) override {
+        const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
+        if (lhsRefp && drivesZ(nodep->rhsp())) m_zDrivenps.emplace(lhsRefp->varp());
         // A strength may drop the inout's value, so such an assignment is another writer
         if (m_findRemote && !nodep->strengthSpecp() && forceTargetRuns(nodep->lhsp(), nullptr)) {
             std::vector<const AstVar*> writtenps;
@@ -1954,9 +1988,9 @@ public:
     struct Eligible final {
         // Input net ports nothing but a force writes, each connection of which is a plain wire
         // with no pull, alias or hierarchical writer, forced in their module with a constant, a
-        // variable read there or through a hierarchical reference, or an input of rhsInputps,
-        // and from another module with a constant. Collapsing them is optional coercion
-        // (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
+        // variable or tristate net read there or through a hierarchical reference, or an input
+        // of rhsInputps, and from another module with a constant. Collapsing them is optional
+        // coercion (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
         std::unordered_set<const AstVar*> inputps;
         // Whole force values of inputs nothing writes, reading no pull through any connection,
         // so their incoming enable is their drive state
@@ -2004,6 +2038,21 @@ public:
                 }
             }
         }
+        // Input ports connected to each other, or to the same net, which only a force to a net
+        // needs
+        TristateNetSets connectedNets;
+        const bool netValue = std::any_of(
+            visitor.m_rhsVarps.begin(), visitor.m_rhsVarps.end(), [](const auto& rhsPair) {
+                return std::any_of(rhsPair.second.begin(), rhsPair.second.end(),
+                                   [](const AstVar* rhsp) { return rhsp->isNet(); });
+            });
+        if (netValue) {
+            for (const auto& netsPair : visitor.m_netps) {
+                for (const AstVar* const netp : netsPair.second) {
+                    connectedNets.unite(netp, netsPair.first);
+                }
+            }
+        }
         for (const auto& pair : visitor.m_plainps) {
             bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
                       && !visitor.m_pulledps.count(pair.first)
@@ -2021,6 +2070,13 @@ public:
             for (const AstVar* const rhsp : visitor.m_rhsVarps[pair.first]) {
                 if (rhsp->dtypep()->skipRefp()->isFourstate()
                     && visitor.m_cellOutputps.count(rhsp)) {
+                    ok = false;
+                }
+                // A net has the enable of its drivers when one of them is tristate and it has
+                // no pull, and is not connected to the port through input ports
+                if (!rhsp->isNet()) continue;
+                if (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp)
+                    || connectedNets.find(rhsp) == connectedNets.find(pair.first)) {
                     ok = false;
                 }
             }
