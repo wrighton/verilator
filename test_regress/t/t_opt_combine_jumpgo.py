@@ -16,6 +16,6 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 test.execute()
 
 # The logic of the 3 initial blocks of 'u2' is shared with 'u1'
-test.file_grep(test.stats, r'Optimizations, Combined CFuncs\s+(\d+)', 4)
+test.file_grep(test.stats, r'Optimizations, Combine, CFuncs combined\s+(\d+)', 4)
 
 test.passes()

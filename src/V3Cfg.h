@@ -232,6 +232,7 @@ class CfgGraph final : public V3Graph {
     CfgBlock* m_exitp = nullptr;  // The singular exit vertex
     size_t m_nBlocks = 0;  // Number of CfgBlocks in this CfgGraph
     size_t m_nEdges = 0;  // Number of CfgEdges in this CfgGraph
+    bool m_infiniteLoop = false;  // Some block reachable from the entry cannot reach the exit
 
     // PRIVATE METHODS
 
@@ -305,6 +306,9 @@ public:
 
     // Number of basic blocks in this graph
     size_t nBlocks() const { return m_nBlocks; }
+    // Whether some block reachable from the entry cannot reach the exit: an infinite loop. Such
+    // a graph is not minimized or ordered, and liveness is not computed for it.
+    bool infiniteLoop() const { return m_infiniteLoop; }
     // Number of control flow edges in this graph
     size_t nEdges() const { return m_nEdges; }
 

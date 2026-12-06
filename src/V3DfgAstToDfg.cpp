@@ -285,6 +285,11 @@ class AstToDfgVisitor final : public VNVisitorConst {
         ++m_ctx.m_inputs;
         // Build CFG of AstAlways
         std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(nodep->stmtsp());
+        // An infinite loop cannot be synthesized
+        if (cfgp->infiniteLoop()) {
+            ++m_ctx.m_nonRepCfg;
+            return false;
+        }
         // Gather written variables, give up if any are not supported
         const std::unique_ptr<std::vector<DfgVertexVar*>> oVarpsp = gatherWritten(nodep);
         if (!oVarpsp) return false;
