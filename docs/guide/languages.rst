@@ -473,13 +473,18 @@ A forced net with a pull reads its pull, not high impedance, on its
 undriven bits while it is not forced (IEEE 1800-2023 6.6.5, 28.10).
 
 An input net port that is only forced or released can share that domain
-with its eligible wire connections (IEEE 1800-2023 23.3.3.7). This optional
-collapse applies only when all instances have compatible whole-net
-connections without pulls or hierarchical drivers and each force has a
-supported drive state, and not when every instance connects a value carried
-from an inout port, as described above. Such a value may be a variable of
-the module or interface, or one read through a hierarchical reference such
-as a member of an interface port, that is not forced. An input port
+with its eligible wire connections (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
+This optional collapse applies only when all instances have compatible
+whole-net connections without pulls or hierarchical drivers and each force
+has a supported drive state, and not when every instance connects a value
+carried from an inout port, as described above. Such a value may be a
+variable of the module or interface, or one read through a hierarchical
+reference such as a member of an interface port, that is not forced. It may
+also be a net a whole-net continuous assignment drives with a constant
+containing z bits, or with a conditional operator selecting one, as long as
+the net is not itself forced or pulled, no instance output or inout
+connection drives it, and it is not connected to the port through input
+ports. Such a net qualifies in every instance of its module. An input port
 declared without a port kind is a net of the default net type
 (IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
 wire or tri. An input port of a design top, driven from outside the design,
