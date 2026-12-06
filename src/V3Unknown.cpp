@@ -94,6 +94,14 @@ class UnknownVisitor final : public VNVisitor {
             prep = VN_AS(prep->backp(), NodeExpr);
         }
         if (VN_IS(prep->backp(), AssignForce) || VN_IS(prep->backp(), Release)) {
+            if (condp->isZero()) {
+                // Of no bit of the value, as of a constant position outside it, so nothing is
+                // forced or released (IEEE 1800-2023 11.5.1)
+                AstNode* const stmtp = prep->backp();
+                stmtp->replaceWith(new AstIf{stmtp->fileline(), condp});
+                VL_DO_DANGLING(pushDeletep(stmtp), stmtp);
+                return;
+            }
             // The conversion done in this function breaks force and release statements
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Force / release statement with complex select expression");

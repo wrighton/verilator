@@ -361,6 +361,33 @@ public:
 };
 
 //######################################################################
+// Whether a select position is constant once parameters are known: it reads no variable other
+// than a parameter, and calls nothing
+
+class WidthSelPositionVisitor final : public VNVisitorConst {
+    bool m_constant = true;  // Whether constant, so far
+
+    // VISITORS
+    void visit(AstNodeVarRef* nodep) override {
+        if (!nodep->varp() || !nodep->varp()->isParam()) m_constant = false;
+    }
+    void visit(AstNodeFTaskRef*) override { m_constant = false; }
+    void visit(AstNode* nodep) override {
+        if (m_constant) iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    WidthSelPositionVisitor() = default;
+
+public:
+    static bool apply(AstNode* nodep) {
+        WidthSelPositionVisitor visitor;
+        visitor.iterateConst(nodep);
+        return visitor.m_constant;
+    }
+};
+
+//######################################################################
 
 class WidthVisitor final : public VNVisitor {
     // TYPES
@@ -1454,7 +1481,13 @@ class WidthVisitor final : public VNVisitor {
             // parameter-dependent widths haven't been resolved yet.
             const bool inParameterizedTemplate
                 = m_modep && (m_modep->dead() || m_modep->parameterizedTemplate());
+            const bool generated = !m_doGenerate && !inParameterizedTemplate;
 
+            // Whether the position is a constant wholly below the value or beyond an int, taken
+            // as just above it; and the position, if a constant that is an int, with its last bit
+            bool lsbInt = false;
+            int64_t lsbPos = 0;
+            const bool constOutside = constSelOutside(nodep, generated, lsbInt, lsbPos);
             if (VN_IS(nodep->lsbp(), Const) && nodep->msbConst() < nodep->lsbConst()) {
                 // Likely impossible given above width check
                 nodep->v3warn(E_UNSUPPORTED,
@@ -1521,9 +1554,11 @@ class WidthVisitor final : public VNVisitor {
                     UINFO(1, "    Related node: " << nodep);
                 }
             }
-            if (VN_IS(nodep->fromp()->dtypep()->skipRefp(), PackArrayDType))
+            if (VN_IS(nodep->fromp()->dtypep()->skipRefp(), PackArrayDType)) {
                 V3Const::constifyEdit(nodep->lsbp());
-            if (VN_IS(nodep->lsbp(), Const) && nodep->msbConst() > frommsb) {
+                lsbInt = lsbConstInt(nodep, lsbPos);
+            }
+            if (lsbInt && lsbPos + nodep->widthConst() - 1 > frommsb) {
                 // See also warning in V3Const
                 // We need to check here, because the widthCheckSized may silently
                 // add another SEL which will lose the out-of-range check
@@ -1534,27 +1569,16 @@ class WidthVisitor final : public VNVisitor {
                 // actually generated.
                 if (m_doGenerate) {
                     UINFO(5, "Selection index out of range inside generate");
-                } else if (!inParameterizedTemplate) {
-                    const int indexDiv = nodep->widthConst() == elw ? elw : 1;
-                    if (nodep->declRange().ranged()) {
-                        nodep->v3warn(SELRANGE, "Selection index out of range: "
-                                                    << (nodep->msbConst() / indexDiv) << ":"
-                                                    << (nodep->lsbConst() / indexDiv)
-                                                    << " outside " << (frommsb / indexDiv) << ":"
-                                                    << (fromlsb / indexDiv));
-                    } else {
-                        nodep->v3warn(SELRANGE,
-                                      "Selection "
-                                          << nodep->msbConst() << ":" << nodep->lsbConst()
-                                          << " performed on an object without declared range");
-                    }
+                } else if (!inParameterizedTemplate && !constOutside && !nodep->rangeWarned()) {
+                    nodep->rangeWarned(true);
+                    warnSelRange(nodep, lsbPos + nodep->widthConst() - 1, lsbPos, frommsb);
                     UINFO(1, "    Related node: " << nodep);
                 }
                 // Extend unless it's a lvalue,
                 // because extending lvalue would lose write access.
                 if (!isWriteSelect) {
                     // Extend it
-                    const int extendTo = nodep->msbConst() + 1;
+                    const int extendTo = static_cast<int>(lsbPos + nodep->widthConst());
                     AstNodeDType* const subDTypep = nodep->findBitOrLogicDType(
                         extendTo, extendTo, nodep->fromp()->dtypep()->numeric(),
                         nodep->fromp()->dtypep()->isFourstate());
@@ -1567,7 +1591,10 @@ class WidthVisitor final : public VNVisitor {
             // If we have a width problem with GENERATE etc, this will reduce
             // it down and mask it, so we have no chance of finding a real
             // error in the future. So don't do this for them.
-            if (!m_doGenerate) {
+            // A constant position above the value is not truncated, which would wrap it to a bit
+            // within the value, so later passes find it out of range
+            const bool constAbove = lsbInt && lsbPos > frommsb;
+            if (!m_doGenerate && !constAbove) {
                 // lsbp() must be self-determined, however for performance
                 // we want the select to be truncated to fit within the
                 // maximum select range, e.g. turn Xs outside of the select
@@ -1576,6 +1603,132 @@ class WidthVisitor final : public VNVisitor {
                                 false /*NOWARN*/);
             }
             // UINFOTREE(9, nodep, "", "seldone");
+        }
+    }
+
+    // The position num of a select as later passes read it, an int, of a number of up to 32 bits
+    // as its int value; false if wider and not an int
+    static bool constPosition(const V3Number& num, int64_t& posr) {
+        if (num.width() <= VL_IDATASIZE) {
+            if (num.isFourState()) return false;
+            posr = num.toSInt();
+            return true;
+        }
+        // A wide value is read in one pass where it fits in an int, as usually
+        if (num.fitsInUInt()) {
+            if (num.toUInt() > std::numeric_limits<int32_t>::max()) return false;
+            posr = num.toUInt();
+            return true;
+        }
+        if (num.isFourState()) return false;
+        if (num.isSigned() && num.isNegative()) {
+            V3Number magnitude{num};
+            magnitude.opNegate(num);
+            if (!magnitude.fitsInUInt() || magnitude.toUInt() > 1ULL << (VL_IDATASIZE - 1)) {
+                return false;
+            }
+            posr = -static_cast<int64_t>(magnitude.toUInt());
+            return true;
+        }
+        return false;
+    }
+    // Whether the position of nodep is a constant that is an int, with its last bit, and set
+    // posr to it
+    static bool lsbConstInt(const AstSel* nodep, int64_t& posr) {
+        const AstConst* const constp = VN_CAST(nodep->lsbp(), Const);
+        return constp && constPosition(constp->num(), posr)
+               && posr + nodep->widthConst() <= std::numeric_limits<int32_t>::max();
+    }
+    // The bits of the value select nodep selects from, from zero, as nodep->msbConst() reads them
+    static int selMaxBit(const AstSel* nodep) {
+        return nodep->declRange().ranged()
+                   ? nodep->declRange().hiMaxSelect() * nodep->declElWidth() + nodep->declElWidth()
+                         - 1
+                   : nodep->fromp()->width() - 1;
+    }
+    // Whether constp, of a select of width bits from a value of bits 0 to maxBit, is outside the
+    // value, below it or beyond an int, or, if above, above it, as selects of no bit of the value
+    // (IEEE 1800-2023 11.5.1)
+    static bool constPositionOutside(const V3Number& num, int width, int maxBit, bool above) {
+        int64_t pos = 0;
+        if (!constPosition(num, pos)) return true;
+        return positionOutside(pos, width, maxBit, above);
+    }
+    // Whether int position pos of a select of width bits is outside a value of bits 0 to maxBit,
+    // as for constPositionOutside; one whose bit after its last is no int is beyond an int
+    static bool positionOutside(int64_t pos, int width, int maxBit, bool above) {
+        return pos + width - 1 < 0 || pos + width > std::numeric_limits<int32_t>::max()
+               || (above && pos > maxBit);
+    }
+    // For select nodep, report a constant position with unknown bits, and take it as zero; if
+    // generated, report a constant position selecting no bit of the value, as wholly below it or
+    // beyond an int, take it as the position just above the value, where later passes find it
+    // out of range, and return true. A position that is constant once parameters are known is
+    // replaced by its value only if it selects no bit of the value, so as not to change the
+    // tree of others.
+    bool constSelOutside(AstSel* nodep, bool generated, bool& lsbIntr, int64_t& posr) {
+        const int maxBit = nodep->fromp()->width() - 1;
+        if (!VN_IS(nodep->lsbp(), Const)) {
+            if (!generated || !WidthSelPositionVisitor::apply(nodep->lsbp())) return false;
+            AstNodeExpr* const valuep = V3Const::constifyEdit(nodep->lsbp()->cloneTree(false));
+            const AstConst* const valueConstp = VN_CAST(valuep, Const);
+            if (!valueConstp || valueConstp->num().isFourState()
+                || !constPositionOutside(valueConstp->num(), nodep->widthConst(), maxBit, true)) {
+                VL_DO_DANGLING(valuep->deleteTree(), valuep);
+                return false;
+            }
+            pushDeletep(nodep->lsbp()->unlinkFrBack());
+            nodep->lsbp(valuep);
+        }
+        AstConst* const lsbConstp = VN_AS(nodep->lsbp(), Const);
+        const V3Number& num = lsbConstp->num();
+        FileLine* const flp = lsbConstp->fileline();
+        const bool isInt = constPosition(num, posr);
+        if (!isInt && num.isFourState()) {
+            lsbConstp->v3error(
+                "Selection index is constantly unknown or tristated: " << lsbConstp->name());
+            lsbConstp->replaceWith(new AstConst{flp, AstConst::Unsized32{}, 0});
+            VL_DO_DANGLING(pushDeletep(lsbConstp), lsbConstp);
+            lsbIntr = true;
+            posr = 0;
+            return false;
+        }
+        const bool outside = !isInt || positionOutside(posr, nodep->widthConst(), maxBit, false);
+        lsbIntr = isInt && posr + nodep->widthConst() <= std::numeric_limits<int32_t>::max();
+        // Left as it is until the select is generated, as other selections out of range are
+        if (!generated || !outside) return false;
+        lsbIntr = true;
+        if (isInt) {
+            warnSelRange(nodep, posr + nodep->widthConst() - 1, posr, selMaxBit(nodep));
+        } else {
+            nodep->v3warn(SELRANGE, "Selection index out of range: " << num.ascii() << " outside "
+                                                                     << selMaxBit(nodep) << ":0");
+        }
+        nodep->rangeWarned(true);
+        posr = maxBit + 1;
+        lsbConstp->replaceWith(
+            new AstConst{flp, AstConst::Unsized32{}, static_cast<uint32_t>(maxBit + 1)});
+        VL_DO_DANGLING(pushDeletep(lsbConstp), lsbConstp);
+        return true;
+    }
+
+    // Report bits msb:lsb of select nodep out of range of the value's bits frommsb to zero
+    static void warnSelRange(AstSel* nodep, int64_t msb, int64_t lsb, int frommsb) {
+        const int elw = nodep->declElWidth();  // Must adjust to tell user bit ranges
+        const int indexDiv = nodep->widthConst() == elw ? elw : 1;
+        // Below the value, as of the element holding the bit, as above it
+        if (msb < 0) msb -= indexDiv - 1;
+        if (lsb < 0) lsb -= indexDiv - 1;
+        if (nodep->declRange().ranged()) {
+            const int fromlsb = nodep->declRange().lo() * elw;
+            nodep->v3warn(SELRANGE, "Selection index out of range: "
+                                        << (msb / indexDiv) << ":" << (lsb / indexDiv)
+                                        << " outside " << (frommsb / indexDiv) << ":"
+                                        << (fromlsb / indexDiv));
+        } else {
+            nodep->v3warn(SELRANGE, "Selection "
+                                        << msb << ":" << lsb
+                                        << " performed on an object without declared range");
         }
     }
 

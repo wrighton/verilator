@@ -2157,7 +2157,9 @@ List Of Warnings
    Warns that a selection index will go out of bounds.
 
    This also applies to constant selections of an outer packed-array dimension,
-   such as selecting ``[4]`` from ``logic [3:0][3:0] data``.
+   such as selecting ``[4]`` from ``logic [3:0][3:0] data``, and to constant
+   selections wholly below the value or beyond the range of an int, such as
+   ``vec[-1]``, which select no bit of it.
 
    Faulty example:
 

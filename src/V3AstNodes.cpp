@@ -4198,9 +4198,11 @@ void AstSel::dump(std::ostream& str) const {
         str << " decl" << declRange() << "]";
         if (declElWidth() != 1) str << "/" << declElWidth();
     }
+    if (rangeWarned()) str << " [RANGEWARNED]";
 }
 void AstSel::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, widthConst);
+    dumpJsonBoolFuncIf(str, rangeWarned);
     if (declRange().ranged()) {
         dumpJsonStr(str, "declRange", cvtToStr(declRange()));
         dumpJsonNumFunc(str, declElWidth);

@@ -1791,9 +1791,9 @@ class ConstVisitor final : public VNVisitor {
                                << nodep->lsbp()->name() << " width=" << nodep->widthConst());
                 // Replacing nodep will make a mess above, so we replace the offender
                 replaceZero(nodep->lsbp());
-            } else if (nodep->declRange().ranged()
+            } else if (nodep->declRange().ranged() && !nodep->rangeWarned()
                        && (nodep->msbConst() > maxDeclBit || nodep->lsbConst() > maxDeclBit)) {
-                // See also warning in V3Width
+                // See also warning in V3Width, which may have reported it already
                 // Must adjust by element width as declRange() is in number of elements
                 string msbLsbProtected;
                 if (nodep->declElWidth() == 0) {

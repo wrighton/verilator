@@ -468,6 +468,9 @@ module t;
                 +:1]) begin
                 $write("");
             end
+            if (ascending_packed[4]) begin
+                $write("");
+            end
             if ((uns_int > 32'sh0)) begin
                 $write("");
             end
