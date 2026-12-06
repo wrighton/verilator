@@ -452,6 +452,10 @@ module t (/*AUTOARG*/
     if (after_struct_packed) $write("");
     if (ps[0].a == ONE) $write("");
     if (ascending_packed[2]) $write("");
+    // A constant select outside the value
+    // verilator lint_off SELRANGE
+    if (ascending_packed[4]) $write("");
+    // verilator lint_on SELRANGE
     if (uns_int > 0) $write("");
     if (usarr.marr[0] != 0) $write("");
     if (arraymanyd[10][12][14][6][4][2]) $write("");

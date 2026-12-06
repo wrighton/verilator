@@ -9,6 +9,7 @@ module t;
   reg [72:1] in;
   initial begin
     if (in[((1'h0/1'b0))+:71] != 71'h0) $stop;
+    if (in[1'bx] != 1'b0) $stop;
   end
 
 endmodule

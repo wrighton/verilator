@@ -38,7 +38,7 @@ module submod (  /*AUTOARG*/
         if (~rst_n) r_rst[i] <= 1'b0;
         else begin
           if (i == 0) r_rst[i] <= 1'b1;
-          else r_rst[i] <= r_rst[i-1];  // i=0, so -1 wraps to 7
+          else r_rst[i] <= r_rst[i-1];  // i=0, so -1 is out of range
         end
       end
     end

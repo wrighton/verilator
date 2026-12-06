@@ -65,6 +65,10 @@
                                      : ... note: In instance 't'
    27 |     sel2 = mi[nonconst : nonconst];
       |                          ^~~~~~~~
+%Warning-SELRANGE: t/t_select_bad_range4.v:27:14: Selection index out of range: -39:-39 outside 45:40
+                                                : ... note: In instance 't'
+   27 |     sel2 = mi[nonconst : nonconst];
+      |              ^
 %Warning-WIDTHEXPAND: t/t_select_bad_range4.v:27:10: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's SEL generates 1 bits.
                                                    : ... note: In instance 't'
    27 |     sel2 = mi[nonconst : nonconst];

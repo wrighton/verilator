@@ -4254,6 +4254,7 @@ class AstSel final : public AstNodeBiop {
     int m_declElWidth;  // If a packed array, the number of bits per element
     // Selection width (!= this->width() from V3Clean onwards, != this->widthMin() in V3Width)
     int m_widthConst;
+    bool m_rangeWarned = false;  // Its constant position was reported out of range
 
 public:
     AstSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* lsbp, int bitwidth)
@@ -4292,6 +4293,7 @@ public:
     bool cleanRhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
+    // rangeWarned() only keeps a warning from repeating, so is not compared
     bool sameNode(const AstNode* otherp) const override {
         return widthConst() == VN_DBG_AS(otherp, Sel)->widthConst();
     }
@@ -4300,6 +4302,8 @@ public:
     }
     int widthConst() const { return m_widthConst; }
     void widthConst(int value) { m_widthConst = value; }
+    bool rangeWarned() const { return m_rangeWarned; }
+    void rangeWarned(bool flag) { m_rangeWarned = flag; }
     int lsbConst() const { return VN_AS(lsbp(), Const)->toSInt(); }
     int msbConst() const { return lsbConst() + widthConst() - 1; }
     VNumRange& declRange() VL_MT_STABLE { return m_declRange; }
