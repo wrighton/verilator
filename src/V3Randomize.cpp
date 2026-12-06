@@ -8236,6 +8236,10 @@ class RandomizeVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
+        // An empty constraint block, as of 'with () {}', adds no constraint (IEEE 1800-2023 18.7)
+        if (AstWith* emptyp = nodep->withp()) {
+            if (!emptyp->exprp()) VL_DO_DANGLING(pushDeletep(emptyp->unlinkFrBack()), emptyp);
+        }
         if (nodep->withp()) m_solverp->prepareWith();
 
         if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std") {
