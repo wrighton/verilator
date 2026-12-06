@@ -57,6 +57,28 @@ class IndexGuard;
   }
 endclass
 
+// Reading only the index, for the elements a shrinking queue or dynamic array drops
+class IndexOnly;
+  rand bit [6:0] q[$];
+  rand bit [6:0] d[];
+  constraint c {
+    q.size() == 1;
+    foreach (q[i]) i == 0;
+    d.size() == 1;
+    foreach (d[i]) i == 0;
+  }
+endclass
+
+// Reading only the index in a conjunct of an integral type, holding where it is not zero: wider
+// than one bit, so left as it is (a guard on the width, holding also without the gating)
+class IndexValue;
+  rand bit [6:0] q[$];
+  constraint c {
+    q.size() == 1;
+    foreach (q[i]) (32'd2 + i);
+  }
+endclass
+
 // The size of another array
 class Other;
   rand bit [6:0] q[$];
@@ -101,6 +123,8 @@ module t;
     automatic Other ot = new;
     automatic Rows rw = new;
     automatic Nested ns = new;
+    automatic IndexOnly io = new;
+    automatic IndexValue iv = new;
     automatic bit [6:0] blank[$];
     automatic int ok;
     for (int k = 0; k < 16; ++k) begin
@@ -131,6 +155,16 @@ module t;
       `checkd(ok, 1);
       `checkd(ig.q.size() inside {[1 : 3]}, 1'b1);
       `checkd(ig.q[0], 1);
+      io.q = '{1, 2, 3};
+      io.d = new[3];
+      ok = io.randomize();
+      `checkd(ok, 1);
+      `checkd(io.q.size(), 1);
+      `checkd(io.d.size(), 1);
+      iv.q = '{42};
+      ok = iv.randomize();
+      `checkd(ok, 1);
+      `checkd(iv.q.size(), 1);
       ot.q.delete();
       ot.r.delete();
       ok = ot.randomize();
