@@ -48,6 +48,13 @@ private:
     Results m_results;  // The builder result
 
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_prev;  // The 'previous value' signals
+    // The arguments of a function and the variables it writes (see funcVars)
+    struct FuncVars final {
+        std::unordered_set<const AstVar*> m_args;
+        std::unordered_set<const AstVar*> m_written;
+    };
+    std::unordered_map<const AstCFunc*, FuncVars> m_funcVars;
+    const AstCFunc* m_waitFuncp = nullptr;  // The function holding the wait being built, if any
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_curr;  // The 'current value' signals
     std::unordered_set<VNRef<AstNode>> m_hasPreUpdate;  // Whether the given sen expression already
                                                         // has an update statement in m_preUpdates
@@ -59,6 +66,8 @@ private:
     // 'previous value' starts from
     const std::unordered_map<const AstVarScope*, AstNodeExpr*>* const m_keptPortDriversp;
     size_t m_keptPortInits = 0;  // Number of 'previous value' initializers using them
+    size_t m_inPlaceEvents = 0;  // Number of events not simple read in place (see getEvent)
+    size_t m_funcScans = 0;  // Number of functions scanned by funcVars
     // Largest initializer read through to the connections, against reconverging paths
     static constexpr int MAX_CONNECTION_NODES = 1000;
 
@@ -330,6 +339,94 @@ private:
         return exprp;
     }
 
+    // Whether 'exprp' compares simple operands, as V3Unknown's check of an index against the
+    // bound of an array
+    static bool isSimpleCompare(const AstNodeExpr* const exprp) {
+        const AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
+        return biopp
+               && (VN_IS(exprp, Gte) || VN_IS(exprp, GteS) || VN_IS(exprp, Lte)
+                   || VN_IS(exprp, LteS) || VN_IS(exprp, Gt) || VN_IS(exprp, GtS)
+                   || VN_IS(exprp, Lt) || VN_IS(exprp, LtS))
+               && isSimpleExpr(biopp->lhsp()) && isSimpleExpr(biopp->rhsp());
+    }
+    // The arguments of the function, and the variables it writes directly, scanned once
+    const FuncVars& funcVars(const AstCFunc* const funcp) {
+        const auto pair = m_funcVars.emplace(funcp, FuncVars{});
+        FuncVars& vars = pair.first->second;
+        if (pair.second) {
+            ++m_funcScans;
+            for (const AstNode* argp = funcp->argsp(); argp; argp = argp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(argp, Var)) vars.m_args.emplace(varp);
+            }
+            funcp->foreach([&vars](const AstNodeVarRef* const refp) {
+                if (refp->access().isWriteOrRW()) vars.m_written.emplace(refp->varp());
+            });
+        }
+        return vars;
+    }
+    // Whether the expression keeps its value while the wait lasts, as it only reads constants
+    // and input arguments of the function holding the wait that the function never writes
+    // directly
+    static bool isUnchanging(const AstNodeExpr* const exprp, const FuncVars& vars) {
+        return !exprp->exists([](const AstMemberRef*) {
+            return true;
+        }) && exprp->forall([&vars](const AstNodeVarRef* const refp) {
+            const AstVar* const varp = refp->varp();
+            return varp->isInput() && vars.m_args.count(varp) && !vars.m_written.count(varp);
+        });
+    }
+    // Whether the event is a member, as a clocking block event, of an element of a fixed array of
+    // virtual interface or class handles, which V3Unknown reads as '(bound >= i) ? a[i] : null'
+    // to keep the index in range, the only thing making it not simple, selected by an index that
+    // keeps its value while the wait lasts from an array the function holding the wait never
+    // writes directly. Such an event is read as a simple one would be. Were the index to change
+    // while waiting, the event it selects next could have fired before.
+    bool isInRangeMember(const AstNodeExpr* const senp) {
+        if (!m_waitFuncp) return false;
+        const AstMemberRef* const memberp = VN_CAST(senp, MemberRef);
+        const AstCond* const condp = memberp ? VN_CAST(memberp->fromp(), Cond) : nullptr;
+        if (!condp || !isSimpleCompare(condp->condp()) || !VN_IS(condp->elsep(), Const)
+            || !VN_AS(condp->elsep(), Const)->num().isNull()) {
+            return false;
+        }
+        const AstArraySel* const selp = VN_CAST(condp->thenp(), ArraySel);
+        if (!selp || !isSimpleExpr(selp)) return false;
+        const AstNodeVarRef* const arrayRefp = VN_CAST(selp->fromp(), NodeVarRef);
+        if (!arrayRefp) return false;
+        const FuncVars& vars = funcVars(m_waitFuncp);
+        return !vars.m_written.count(arrayRefp->varp()) && isUnchanging(condp->condp(), vars)
+               && isUnchanging(selp->bitp(), vars);
+    }
+    // The event an event control waits on, as an expression reading the event itself, not a copy
+    // of it: clearing its fired state must clear the event's, and a copy of an event, unless the
+    // design assigns events, so they share their state, has its own (see VlEvent). This holds for
+    // simple expressions, and for a member of an element of a fixed array of handles selected by
+    // a simple index kept in range (see isInRangeMember). Other events are still read through a
+    // copy.
+    AstNodeExpr* getEvent(AstNodeExpr* senp) {
+        if (!isSimpleExpr(senp) && !v3Global.assignsEvents() && isInRangeMember(senp)) {
+            ++m_inPlaceEvents;
+            return senp->cloneTree(false);
+        }
+        return getCurr(senp);
+    }
+    // Mark the variables an event read through 'exprp' is selected from as written, as clearing
+    // its fired state modifies it, also through either branch of a '?:'
+    static void markEventWritten(AstNodeExpr* const exprp, const AstNodeExpr* const eventp) {
+        if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            markEventWritten(condp->thenp(), eventp);
+            markEventWritten(condp->elsep(), eventp);
+            return;
+        }
+        AstNodeExpr* const targetp = exprp->getVAccessTargetRecurse();
+        if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+            refp->access(VAccess::WRITE);
+        } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+            // An event member itself is not written, only the container selected from
+            if (refp != eventp) refp->access(VAccess::WRITE);
+        }
+    }
+
     AstVarScope* getPrev(AstNodeExpr* exprp) {
         FileLine* const flp = exprp->fileline();
         const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
@@ -422,14 +519,9 @@ private:
 
             // Clear 'fired' state when done (guarded if through a nullable reference)
             // The event is modified, so the select (e.g. assoc array) must be an lvalue
-            AstNodeExpr* const clearFromp = currp();
-            AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
-            if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
-                refp->access(VAccess::WRITE);
-            } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
-                // An event member itself is not written, only the container selected from
-                if (refp != clearFromp) refp->access(VAccess::WRITE);
-            }
+            AstNodeExpr* const clearFromp = getEvent(senp);
+            AstNodeExpr* const firedFromp = clearFromp->cloneTree(false);
+            markEventWritten(clearFromp, clearFromp);
             AstCMethodHard* const clearp
                 = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
@@ -439,7 +531,7 @@ private:
 
             // Get 'fired' state
             AstCMethodHard* const callp
-                = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+                = new AstCMethodHard{flp, firedFromp, VCMethod::EVENT_IS_FIRED};
             callp->dtypeSetBit();
             AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
             // Do not trigger user named-event processes after $finish.
@@ -537,6 +629,10 @@ public:
     Results getAndClearResults() VL_MT_DISABLED;
 
     size_t keptPortInits() const { return m_keptPortInits; }
+    size_t inPlaceEvents() const { return m_inPlaceEvents; }
+    size_t funcScans() const { return m_funcScans; }
+    // Set the function holding the waits built next, so their events may be read in place
+    void waitFunc(const AstCFunc* funcp) { m_waitFuncp = funcp; }
 
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module
