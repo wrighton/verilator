@@ -118,9 +118,6 @@ private:
     // a simple index kept in range (see isInRangeMember). Other events are still read through a
     // copy.
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
-    // Mark the variables an event read through 'exprp' is selected from as written, as clearing
-    // its fired state modifies it, also through either branch of a '?:'
-    static void markEventWritten(AstNodeExpr* exprp, const AstNodeExpr* eventp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
