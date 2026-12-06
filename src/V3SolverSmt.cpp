@@ -649,6 +649,11 @@ public:
         exprp->user1(lhsp->user1() || (rhsp && rhsp->user1()));  // Solver-dependent if either
         return exprp;
     }
+    // Disjunction of lhsp, if any, and rhsp
+    static AstNodeExpr* newOrp(AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+        if (!lhsp) return rhsp;
+        return logicOp(new AstLogOr{rhsp->fileline(), lhsp, rhsp}, lhsp, rhsp);
+    }
 
     // Whether a value of type dtypep is or holds an array whose elements can be added or
     // removed: a dynamic array, queue or associative array, also as an element of an unpacked
@@ -3592,7 +3597,9 @@ public:
 // its constraint, so a reference under a condition calling one is taken as always in force.
 // A reference in a soft constraint is in force only while the soft constraint also holds: one
 // discarded, as incompatible with the constraints kept, then holds in no solution
-// (IEEE 1800-2023 18.5.13).
+// (IEEE 1800-2023 18.5.13). The references to an array in one soft constraint are kept as one,
+// in force where any of their conditions holds, so the soft constraint is copied once for each
+// array.
 
 struct ConstraintSizeRef final {
     AstVar* arrVarp;  // The array
@@ -3634,6 +3641,18 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     // guard any further reference there would repeat
     std::unordered_set<const AstVar*> m_seenArrs;
     std::vector<ConstraintSizeDisable> m_disables;  // Found 'disable soft's, in order
+    // Of each array referenced in the enclosing soft constraint, its one reference, guarded by
+    // the soft constraint once and by the disjunction of the conditions of its references
+    struct SoftRef final {
+        size_t index;  // Of the reference in m_refs
+        AstNodeExpr* condsp;  // Disjunction of the conditions, nullptr if always in force
+        bool always;  // One is always in force under the soft constraint
+        // Under a condition that cannot be copied, so taken as always in force, as are then
+        // all the references in the soft constraint, see visit(AstVarRef)
+        bool forced;
+    };
+    std::unordered_map<const AstVar*, SoftRef> m_softRefs;
+    std::vector<const AstVar*> m_softArrps;  // The arrays of m_softRefs, in the order found
     VNDeleter* const m_deleterp;  // Deletes the guards later, if any
 
     // METHODS
@@ -3683,6 +3702,25 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         return SmtUtil::logicOp(
             new AstNeq{fl, exprp, new AstConst{fl, AstConst::WidthedValue{}, exprp->width(), 0}},
             exprp);
+    }
+    // Guard the references found in the soft constraint m_softExprp by it, copied once for each
+    // array
+    void finishSoftRefs() {
+        for (const AstVar* const arrVarp : m_softArrps) {
+            SoftRef& softRef = m_softRefs.at(arrVarp);
+            ConstraintSizeRef& ref = m_refs[softRef.index];
+            AstNodeExpr* guardp = softRef.condsp;
+            if (guardp && softRef.always) VL_DO_CLEAR(guardp->deleteTree(), guardp = nullptr);
+            if (!softRef.forced) {
+                guardp = newAndp(guardp, newSoftCondp());
+                ref.softItem = m_softItem;
+                ref.softVarsp = m_softVarsp;
+            }
+            if (m_deleterp && guardp) m_deleterp->pushDeletep(guardp);
+            ref.guardp = guardp;
+        }
+        m_softRefs.clear();
+        m_softArrps.clear();
     }
     // A condition holding where cond does
     static AstNodeExpr* newCondp(const Cond& cond) {
@@ -3745,6 +3783,7 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
             V3Stats::addStatSum("Randomize, Soft constraint variables collected", varps.size());
             m_softVarsp = std::make_shared<const std::vector<const AstVar*>>(std::move(varps));
             iterateChildren(nodep);
+            finishSoftRefs();
             return;
         }
         iterateChildren(nodep);
@@ -3769,20 +3808,33 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         if (!arrVarp) return;
         // Under the same conditions and soft constraint, the same guard again adds nothing
         if (!m_seenArrs.emplace(arrVarp).second) return;
-        if (std::any_of(m_conds.begin(), m_conds.end(),
-                        [](const Cond& cond) { return cond.uncopiable; })) {
-            m_refs.push_back({arrVarp, nullptr});
+        const bool forced = std::any_of(m_conds.begin(), m_conds.end(),
+                                        [](const Cond& cond) { return cond.uncopiable; });
+        AstNodeExpr* condsp = nullptr;
+        if (!forced) {
+            for (const Cond& cond : m_conds) condsp = newAndp(condsp, newCondp(cond));
+        }
+        if (m_softExprp) {
+            // References in one soft constraint under different conditions are kept as one, so
+            // the soft constraint is copied once (finishSoftRefs)
+            const auto pair
+                = m_softRefs.emplace(arrVarp, SoftRef{m_refs.size(), nullptr, false, false});
+            SoftRef& softRef = pair.first->second;
+            if (pair.second) {
+                m_refs.push_back({arrVarp, nullptr});
+                m_softArrps.push_back(arrVarp);
+            }
+            softRef.forced |= forced;
+            softRef.always |= !forced && !condsp;
+            if (condsp && softRef.always) {
+                VL_DO_DANGLING(condsp->deleteTree(), condsp);
+            } else if (condsp) {
+                softRef.condsp = SmtUtil::newOrp(softRef.condsp, condsp);
+            }
             return;
         }
-        AstNodeExpr* guardp = nullptr;
-        for (const Cond& cond : m_conds) guardp = newAndp(guardp, newCondp(cond));
-        if (m_softExprp) guardp = newAndp(guardp, newSoftCondp());
-        if (m_deleterp && guardp) m_deleterp->pushDeletep(guardp);
-        if (m_softExprp) {
-            m_refs.push_back({arrVarp, guardp, m_softItem, m_softVarsp});
-        } else {
-            m_refs.push_back({arrVarp, guardp});
-        }
+        if (m_deleterp && condsp) m_deleterp->pushDeletep(condsp);
+        m_refs.push_back({arrVarp, condsp});
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
@@ -17706,11 +17758,6 @@ class SolverSmtLowering final : public V3SolverLowering {
     static void deleteTerms(const SizeTerms& arrTerms) {
         for (AstNodeExpr* termp : arrTerms.termps) VL_DO_DANGLING(termp->deleteTree(), termp);
     }
-    // Disjunction of lhsp, if any, and rhsp
-    static AstNodeExpr* newOrp(AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
-        if (!lhsp) return rhsp;
-        return SmtUtil::logicOp(new AstLogOr{rhsp->fileline(), lhsp, rhsp}, lhsp, rhsp);
-    }
     // Constraints keeping the size of each array in arrVars unless one of its terms holds. The
     // size kept is the one at the start of randomize(), saved into a new member of classp if
     // any, else into a new variable of funcp, so the solve after resizing arrays keeps the
@@ -17732,7 +17779,9 @@ class SolverSmtLowering final : public V3SolverLowering {
                     = AstNode::addNext(defaults.snapshotsp, newElemSizesSyncp(fl, arrVarp, true));
                 // Not always, so has a term, each of an element, at the index the guards use
                 AstNodeExpr* anyp = nullptr;
-                for (AstNodeExpr* const termp : arrTerms.termps) anyp = newOrp(anyp, termp);
+                for (AstNodeExpr* const termp : arrTerms.termps) {
+                    anyp = SmtUtil::newOrp(anyp, termp);
+                }
                 AstNodeExpr* const nonep = SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp);
                 AstVar* const guardIdxVarp = m_elemSizesIdxVars.at(arrVarp);
                 defaults.itemsp = AstNode::addNext(
@@ -17777,7 +17826,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 = SmtUtil::logicOp(new AstEq{fl, sizeRefp, startRefp}, sizeRefp, startRefp);
             // Not always, so has a term
             AstNodeExpr* anyp = nullptr;
-            for (AstNodeExpr* const termp : arrTerms.termps) anyp = newOrp(anyp, termp);
+            for (AstNodeExpr* const termp : arrTerms.termps) anyp = SmtUtil::newOrp(anyp, termp);
             AstNodeExpr* const nonep = SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp);
             exprp = SmtUtil::logicOp(new AstLogIf{fl, nonep, exprp}, nonep, exprp);
             defaults.itemsp = AstNode::addNext(defaults.itemsp, new AstConstraintExpr{fl, exprp});
