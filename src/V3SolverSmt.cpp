@@ -3597,6 +3597,17 @@ public:
 struct ConstraintSizeRef final {
     AstVar* arrVarp;  // The array
     AstNodeExpr* guardp;  // Conjunction of the conditions, nullptr if always in force
+    // Of the enclosing soft constraint, if any, the place of its item among the items, and the
+    // random variables it reads, a 'disable soft' of one of which, of a higher priority,
+    // removes it (IEEE 1800-2023 18.5.13.2)
+    int softItem = -1;
+    std::shared_ptr<const std::vector<const AstVar*>> softVarsp{};  // Each once, in order
+};
+
+// A 'disable soft' under no condition: the place of its item among the items, and its variable
+struct ConstraintSizeDisable final {
+    int item;
+    const AstVar* varp;
 };
 
 class ConstraintSizeGuardVisitor final : public VNVisitor {
@@ -3614,10 +3625,15 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     std::vector<Cond> m_conds;  // Enclosing conditions reading no loop variable
     std::unordered_set<const AstVar*> m_loopVarps;  // Loop variables of the enclosing 'foreach'es
     AstNodeExpr* m_softExprp = nullptr;  // Expression of the enclosing soft constraint, if any
+    int m_item = 0;  // Items visited, numbering them
+    int m_softItem = -1;  // Of the enclosing soft constraint, if any
+    // Random variables the soft constraint reads
+    std::shared_ptr<const std::vector<const AstVar*>> m_softVarsp;
     std::vector<ConstraintSizeRef> m_refs;  // Found references, in order
     // Arrays with a reference found under the current conditions and soft constraint, whose
     // guard any further reference there would repeat
     std::unordered_set<const AstVar*> m_seenArrs;
+    std::vector<ConstraintSizeDisable> m_disables;  // Found 'disable soft's, in order
     VNDeleter* const m_deleterp;  // Deletes the guards later, if any
 
     // METHODS
@@ -3703,13 +3719,31 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         iterateUnder(nodep->elsep(), {nodep->condp(), true, fixed});
     }
     void visit(AstConstraintExpr* nodep) override {
+        const int item = m_item++;
         // A 'disable soft' constrains nothing
-        if (nodep->isDisableSoft()) return;
+        if (nodep->isDisableSoft()) {
+            const AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+            if (refp && m_conds.empty() && m_loopVarps.empty()) {
+                m_disables.push_back({item, refp->varp()});
+            }
+            return;
+        }
         // A soft constraint that cannot be copied is taken as a hard one
         if (nodep->isSoft() && !readsLoopVar(nodep->exprp()) && !uncopiable(nodep->exprp())) {
             VL_RESTORER(m_softExprp);
+            VL_RESTORER(m_softItem);
+            VL_RESTORER_COPY(m_softVarsp);
             VL_RESTORER_CLEAR(m_seenArrs);
             m_softExprp = nodep->exprp();
+            m_softItem = item;
+            // The size of an array is a variable of its own, as the solver takes it
+            std::vector<const AstVar*> varps;
+            std::unordered_set<const AstVar*> seen;
+            nodep->exprp()->foreach([&](const AstVarRef* refp) {
+                if (seen.insert(refp->varp()).second) varps.push_back(refp->varp());
+            });
+            V3Stats::addStatSum("Randomize, Soft constraint variables collected", varps.size());
+            m_softVarsp = std::make_shared<const std::vector<const AstVar*>>(std::move(varps));
             iterateChildren(nodep);
             return;
         }
@@ -3744,7 +3778,11 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         for (const Cond& cond : m_conds) guardp = newAndp(guardp, newCondp(cond));
         if (m_softExprp) guardp = newAndp(guardp, newSoftCondp());
         if (m_deleterp && guardp) m_deleterp->pushDeletep(guardp);
-        m_refs.push_back({arrVarp, guardp});
+        if (m_softExprp) {
+            m_refs.push_back({arrVarp, guardp, m_softItem, m_softVarsp});
+        } else {
+            m_refs.push_back({arrVarp, guardp});
+        }
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
@@ -3758,10 +3796,28 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     }
 
 public:
-    // The size references in the constraint items from nodep on, in order; their guards are
-    // deleted by deleterp if any, else owned by the caller
-    static std::vector<ConstraintSizeRef> apply(AstNode* nodep, VNDeleter* deleterp) {
-        return ConstraintSizeGuardVisitor{nodep, deleterp}.m_refs;
+    // Of the constraint items from nodep on, the size references, in order, their guards
+    // deleted by deleterp if any, else owned by the caller; and the 'disable soft's under no
+    // condition, in order
+    struct Found final {
+        std::vector<ConstraintSizeRef> refs;
+        std::vector<ConstraintSizeDisable> disables;
+    };
+    static Found apply(AstNode* nodep, VNDeleter* deleterp) {
+        ConstraintSizeGuardVisitor visitor{nodep, deleterp};
+        return {std::move(visitor.m_refs), std::move(visitor.m_disables)};
+    }
+    // The variables of the 'disable soft's under no condition among the items from nodep on
+    static std::vector<const AstVar*> disabledVars(const AstNode* nodep) {
+        std::vector<const AstVar*> varps;
+        for (; nodep; nodep = nodep->nextp()) {
+            const AstConstraintExpr* const exprp = VN_CAST(nodep, ConstraintExpr);
+            if (!exprp || !exprp->isDisableSoft()) continue;
+            if (const AstVarRef* const refp = VN_CAST(exprp->exprp(), VarRef)) {
+                varps.push_back(refp->varp());
+            }
+        }
+        return varps;
     }
 };
 
@@ -16589,6 +16645,10 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstClass* m_solveClassp = nullptr;  // Class whose solve is lowered, naming foreign statics
     // Array size references of each class constraint, in order
     std::unordered_map<const AstConstraint*, std::vector<ConstraintSizeRef>> m_sizeRefs;
+    // Of each constraint, its 'disable soft's under no condition (see ConstraintSizeGuardVisitor)
+    std::unordered_map<const AstConstraint*, std::vector<ConstraintSizeDisable>> m_sizeDisables;
+    // 'disable soft's of a variable a soft constraint holding a size reference reads, examined
+    size_t m_statDisablesExamined = 0;
     // Of each array with size references, whether one is always in force, else the
     // conditions under which each is
     struct SizeTerms final {
@@ -16596,6 +16656,19 @@ class SolverSmtLowering final : public V3SolverLowering {
         std::vector<AstNodeExpr*> termps;
     };
     // The size references of the constraints of a randomize(), by array
+    // The 'disable soft's under no condition of the constraints of a class, each removing the
+    // soft constraints of a lower priority, set up before it, reading its variable (IEEE
+    // 1800-2023 18.5.13.2)
+    struct SizeDisables final {
+        struct Disable final {
+            size_t constrIdx;  // Of its constraint, in the order they are set up
+            int item;  // Of its item in the constraint
+            AstConstraint* constrp;  // Its constraint
+        };
+        // Of each variable, in the order the constraints are set up
+        std::unordered_map<const AstVar*, std::vector<Disable>> classDisables;
+        std::unordered_set<const AstVar*> laterVarps;  // Of a higher priority, as of a 'with'
+    };
     struct SizeRefTerms final {
         VInsertionSet<AstVar*> arrVars;  // Arrays whose size is referenced, in order
         std::unordered_map<const AstVar*, SizeTerms> terms;  // Their terms
@@ -17375,21 +17448,40 @@ class SolverSmtLowering final : public V3SolverLowering {
             arrTerms.always = true;
         }
     }
-    void addClassSizeRefs(AstClass* classp, SizeRefTerms& refs) {
+    // Add the size references of the constraints of classp, of whose soft constraints a
+    // 'disable soft' of laterVarps, of a higher priority, as in a 'with', removes those reading
+    // its variable
+    void addClassSizeRefs(AstClass* classp, SizeRefTerms& refs,
+                          const std::vector<const AstVar*>& laterVarps = {}) {
         std::vector<AstConstraint*> constrps;
         classp->foreachMember(
             [&](AstClass*, AstConstraint* constrp) { constrps.push_back(constrp); });
         // A constraint of a derived class overrides one of the same name of a base class
         std::unordered_map<std::string, const AstConstraint*> namedps;
         for (const AstConstraint* const constrp : constrps) namedps[constrp->name()] = constrp;
-        for (AstConstraint* const constrp : constrps) addSizeRefs(classp, constrp, namedps, refs);
+        // In the order the constraints are set up, those of member objects, taken as always in
+        // force, aside
+        SizeDisables disables;
+        disables.laterVarps.insert(laterVarps.begin(), laterVarps.end());
+        for (size_t i = 0; i < constrps.size(); ++i) {
+            const auto it = m_sizeDisables.find(constrps[i]);
+            if (it == m_sizeDisables.end() || m_cloneObjps.count(constrps[i])) continue;
+            for (const ConstraintSizeDisable& disable : it->second) {
+                disables.classDisables[disable.varp].push_back({i, disable.item, constrps[i]});
+            }
+        }
+        for (size_t i = 0; i < constrps.size(); ++i) {
+            addSizeRefs(classp, constrps[i], namedps, refs, i, disables);
+        }
     }
-    // Add the size references of constrp of classp
+    // Add the size references of constrp of classp, set up at constrIdx among its constraints
     void addSizeRefs(AstClass* classp, AstConstraint* constrp,
                      const std::unordered_map<std::string, const AstConstraint*>& namedps,
-                     SizeRefTerms& refs) {
+                     SizeRefTerms& refs, size_t constrIdx, const SizeDisables& disables) {
         const auto it = m_sizeRefs.find(constrp);
-        if (it != m_sizeRefs.end()) addSizeRefs(classp, constrp, namedps, it->second, refs);
+        if (it != m_sizeRefs.end()) {
+            addSizeRefs(classp, constrp, namedps, it->second, refs, constrIdx, disables);
+        }
         const auto sitesIt = m_elemSizeSites.find(constrp);
         if (sitesIt == m_elemSizeSites.end()) return;
         AstNodeExpr* const onp = newRefOnp(classp, constrp, namedps);
@@ -17401,13 +17493,63 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
     void addSizeRefs(AstClass* classp, AstConstraint* constrp,
                      const std::unordered_map<std::string, const AstConstraint*>& namedps,
-                     const std::vector<ConstraintSizeRef>& sizeRefs, SizeRefTerms& refs) {
+                     const std::vector<ConstraintSizeRef>& sizeRefs, SizeRefTerms& refs,
+                     size_t constrIdx, const SizeDisables& disables) {
         if (m_cloneObjps.count(constrp)) {
             // A constraint of a member object is taken as always in force
             for (const auto& ref : sizeRefs) addSizeRef(ref.arrVarp, nullptr, refs);
-        } else {
-            addRefTerms(sizeRefs, newRefOnp(classp, constrp, namedps), refs);
+            return;
         }
+        AstNodeExpr* const onp = newRefOnp(classp, constrp, namedps);
+        for (const ConstraintSizeRef& ref : sizeRefs) {
+            AstNodeExpr* termp = newRefTermp(ref, onp);
+            if (AstNodeExpr* const removedp
+                = newRemovedp(classp, namedps, ref, constrIdx, disables)) {
+                termp = newKeptTermp(termp, removedp);
+            }
+            addSizeRef(ref.arrVarp, termp, refs);
+        }
+    }
+    // Where a 'disable soft' of a higher priority removes the soft constraint holding size
+    // reference ref, of the constraint set up at constrIdx; nullptr if none does
+    AstNodeExpr* newRemovedp(AstClass* classp,
+                             const std::unordered_map<std::string, const AstConstraint*>& namedps,
+                             const ConstraintSizeRef& ref, size_t constrIdx,
+                             const SizeDisables& disables) {
+        if (!ref.softVarsp) return nullptr;
+        FileLine* const fl = ref.arrVarp->fileline();
+        AstNodeExpr* removedp = nullptr;
+        const auto alwaysp = [&]() -> AstNodeExpr* {
+            if (removedp) VL_DO_DANGLING(removedp->deleteTree(), removedp);
+            return new AstConst{fl, AstConst::BitTrue{}};
+        };
+        for (const AstVar* const varp : *ref.softVarsp) {
+            if (disables.laterVarps.count(varp)) return alwaysp();
+            const auto it = disables.classDisables.find(varp);
+            if (it == disables.classDisables.end()) continue;
+            for (const SizeDisables::Disable& disable : it->second) {
+                ++m_statDisablesExamined;
+                if (disable.constrIdx < constrIdx
+                    || (disable.constrIdx == constrIdx && disable.item < ref.softItem)) {
+                    continue;
+                }
+                // Where the constraint of the 'disable soft' is switched on
+                AstNodeExpr* const onp = newRefOnp(classp, disable.constrp, namedps);
+                if (!onp) return alwaysp();
+                AstNodeExpr* const thisOnp = onp->cloneTree(false);
+                removedp = removedp ? SmtUtil::logicOp(new AstLogOr{fl, removedp, thisOnp},
+                                                       removedp, thisOnp)
+                                    : thisOnp;
+            }
+        }
+        return removedp;
+    }
+    // Term termp, nullptr if always in force, where removedp does not hold
+    static AstNodeExpr* newKeptTermp(AstNodeExpr* termp, AstNodeExpr* removedp) {
+        AstNodeExpr* const keptp
+            = SmtUtil::logicOp(new AstLogNot{removedp->fileline(), removedp}, removedp);
+        if (!termp) return keptp;
+        return SmtUtil::logicOp(new AstLogAnd{termp->fileline(), termp, keptp}, termp, keptp);
     }
     // Whether constrp of classp is switched on, nullptr if always; a false constant if overridden,
     // as never in force, though its arrays' sizes are still solved; of one cloned from the
@@ -17435,11 +17577,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         FileLine* const fl = constrp->fileline();
         return SmtUtil::logicOp(
             new AstNeq{fl, modep, new AstConst{fl, AstConst::WidthedValue{}, 32, 0}}, modep);
-    }
-    // Add the terms of size references sizeRefs of a constraint switched on where onp holds
-    static void addRefTerms(const std::vector<ConstraintSizeRef>& sizeRefs, AstNodeExpr* onp,
-                            SizeRefTerms& refs) {
-        for (const auto& ref : sizeRefs) addSizeRef(ref.arrVarp, newRefTermp(ref, onp), refs);
     }
     // The term of size reference ref of a constraint switched on where onp holds, nullptr if
     // always in force
@@ -20862,6 +20999,10 @@ public:
         SolverSmtDistSetupVisitor::apply(v3Global.rootp(), m_derivedClasses, m_phasedDistClasses);
     }
     ~SolverSmtLowering() override {
+        if (m_statDisablesExamined) {
+            V3Stats::addStatSum("Randomize, Disable soft matches examined",
+                                m_statDisablesExamined);
+        }
         s_unformattedDeleter.doDeletes();
         for (auto& sites : m_elemSizeSites) {
             for (ElemSizeSite& site : sites.second) {
@@ -21479,8 +21620,10 @@ public:
 
                 if (constrp->itemsp()) {
                     // The guards are cloned for each randomize(), so deleted later
-                    m_sizeRefs[constrp]
+                    ConstraintSizeGuardVisitor::Found found
                         = ConstraintSizeGuardVisitor::apply(constrp->itemsp(), &m_deleter);
+                    m_sizeRefs[constrp] = std::move(found.refs);
+                    m_sizeDisables[constrp] = std::move(found.disables);
                     // Capture the original items under the same mode guard as the
                     // SMT setup. Inherited setup tasks retain their own metadata.
                     if (AstNodeStmt* fastp = FastConstraintBuilder::apply(
@@ -22377,7 +22520,8 @@ public:
                 }
             });
             SizeRefTerms sizeRefs;  // Size references
-            addClassSizeRefs(classp, sizeRefs);
+            addClassSizeRefs(classp, sizeRefs,
+                             ConstraintSizeGuardVisitor::disabledVars(capturedTreep));
             for (AstCMethodHard* const methodp : sizeMethodps) {
                 // Extract array variable from fromp (VarRef or MemberRef after capture)
                 AstVar* arrVarp = nullptr;
@@ -22463,8 +22607,28 @@ public:
                 methodp->replaceWith(sizeNodeExprp);
                 VL_DO_DANGLING(methodp->deleteTree(), methodp);
             }
-            for (const auto& ref : ConstraintSizeGuardVisitor::apply(capturedTreep, nullptr)) {
-                addSizeRef(ref.arrVarp, ref.guardp, sizeRefs);
+            const ConstraintSizeGuardVisitor::Found found
+                = ConstraintSizeGuardVisitor::apply(capturedTreep, nullptr);
+            const std::vector<ConstraintSizeRef>& inlineRefs = found.refs;
+            // Of each variable, the last 'disable soft'
+            std::unordered_map<const AstVar*, int> lastDisables;
+            for (const ConstraintSizeDisable& disable : found.disables) {
+                lastDisables[disable.varp] = disable.item;
+            }
+            for (const ConstraintSizeRef& ref : inlineRefs) {
+                // Removed by a 'disable soft' after it
+                const bool removed = ref.softVarsp
+                                     && std::any_of(ref.softVarsp->begin(), ref.softVarsp->end(),
+                                                    [&](const AstVar* varp) {
+                                                        const auto it = lastDisables.find(varp);
+                                                        return it != lastDisables.end()
+                                                               && it->second > ref.softItem;
+                                                    });
+                addSizeRef(ref.arrVarp,
+                           removed ? newKeptTermp(ref.guardp, new AstConst{nodep->fileline(),
+                                                                           AstConst::BitTrue{}})
+                                   : ref.guardp,
+                           sizeRefs);
             }
             ForeachSizeConjunctMover::apply(capturedTreep);
             const SizeDefaults defaults
