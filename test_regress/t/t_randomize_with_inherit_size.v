@@ -28,6 +28,31 @@ class Leaf extends Mid;
   rand bit [2:0] x;
 endclass
 
+// A base class constraining the elements of an array and randomized itself, so lowered before
+// the derived class sizing the array
+class EBase;
+  rand int q[$];
+  rand int x;
+  constraint c_e { foreach (q[i]) q[i] == 7; }
+endclass
+
+class EDer extends EBase;
+  rand bit [2:0] y;
+  constraint c_len { q.size() == 2; }
+endclass
+
+// The same with a base class reading only the size, so the derived class's randomize() solves
+// once
+class SBase;
+  rand int q[$];
+  rand int x;
+  constraint c_s { x < q.size(); }
+endclass
+
+class SDer extends SBase;
+  constraint c_len { q.size() == 2; }
+endclass
+
 class PBase #(int N = 2);
   rand bit [3:0] q[$];
   constraint c_q { q.size() == N; }
@@ -48,6 +73,10 @@ module t;
     automatic Mid md = new;
     automatic InMod im = new;
     automatic PDer pd = new;
+    automatic EBase eb = new;
+    automatic EDer ed = new;
+    automatic SBase sb = new;
+    automatic SDer sd = new;
     automatic int randomize_result;
     repeat (10) begin
       randomize_result = lf.randomize() with { x == 3; };
@@ -72,6 +101,28 @@ module t;
       randomize_result = pd.randomize();
       `checkd(randomize_result, 1);
       `checkd(pd.q.size(), 3);
+      randomize_result = eb.randomize();
+      `checkd(randomize_result, 1);
+      // Only checked, the base object resizing nothing
+      eb.x = 11;
+      randomize_result = eb.randomize(null) with { x == 11; };
+      `checkd(randomize_result, 1);
+      randomize_result = ed.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ed.q.size(), 2);
+      foreach (ed.q[i]) `checkd(ed.q[i], 7);
+      ed.q.delete();
+      randomize_result = ed.randomize() with { y == 1; };
+      `checkd(randomize_result, 1);
+      `checkd(ed.y, 1);
+      `checkd(ed.q.size(), 2);
+      foreach (ed.q[i]) `checkd(ed.q[i], 7);
+      randomize_result = sb.randomize();
+      `checkd(randomize_result, 1);
+      randomize_result = sd.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sd.q.size(), 2);
+      `checkd(sd.x < 2, 1'b1);
     end
     $write("*-* All Finished *-*\n");
     $finish;
