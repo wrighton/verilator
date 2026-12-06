@@ -37,6 +37,12 @@ module t (
     while (1) body_uncond = body_uncond + a;
   end
 
-  assign q = empty_cond ^ body_cond ^ empty_uncond ^ body_uncond;
+  logic [3:0] sens_list;
+  always @(a) begin
+    sens_list = a;
+    if (a[2]) while (1);
+  end
+
+  assign q = empty_cond ^ body_cond ^ empty_uncond ^ body_uncond ^ sens_list;
 
 endmodule

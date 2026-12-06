@@ -6154,10 +6154,10 @@ private:
         // LCOV_EXCL_STOP
     }
 
-    // Flag hierarchical refs in a parameter value, or in a generate condition. Single top-down
-    // pass.
-    void checkParamNotHierRecurse(AstNode* nodesp, bool underTypeQuery = false,
-                                  bool genCond = false) {
+    // Flag hierarchical refs, and specparam refs unless allowed, in a parameter value, or in a
+    // generate condition. Single top-down pass.
+    void checkParamNotHierRecurse(AstNode* nodesp, bool specparamOk = false,
+                                  bool underTypeQuery = false, bool genCond = false) {
         for (AstNode* const nodep : VNList<AstNode>{nodesp}) {
             // Refs read only for their type ($bits etc.) are allowed
             const AstAttrOf* const attrp = VN_CAST(nodep, AttrOf);
@@ -6185,6 +6185,14 @@ private:
                                                 " (IEEE 1800-2023 6.20.2)");
                     }
                 }
+            } else if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                if (!specparamOk && refp->varp()->varType() == VVarType::SPECPARAM) {
+                    refp->v3error("Parameter values and generate conditions cannot use specparam "
+                                  << refp->prettyNameQ() << " (IEEE 1800-2023 6.20.5, 27.3)");
+                    refp->replaceWith(new AstConst{refp->fileline(), AstConst::Unsized32{}, 1});
+                    VL_DO_DANGLING(pushDeletep(refp), refp);
+                    continue;
+                }
             } else if (AstNodeFTaskRef* const refp
                        = genCond ? nullptr : VN_CAST(nodep, NodeFTaskRef)) {
                 if (refp->dotted() != "") {
@@ -6196,10 +6204,10 @@ private:
                     continue;
                 }
             }
-            checkParamNotHierRecurse(nodep->op1p(), childUnderQuery, genCond);
-            checkParamNotHierRecurse(nodep->op2p(), childUnderQuery, genCond);
-            checkParamNotHierRecurse(nodep->op3p(), childUnderQuery, genCond);
-            checkParamNotHierRecurse(nodep->op4p(), childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op1p(), specparamOk, childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op2p(), specparamOk, childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op3p(), specparamOk, childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op4p(), specparamOk, childUnderQuery, genCond);
         }
     }
 
@@ -7547,7 +7555,7 @@ private:
         m_inGenerateCond = true;
         // A parameter of another instance would read as its module's default. Before
         // iterating, which may replace the condition.
-        checkParamNotHierRecurse(nodep, false, true);
+        checkParamNotHierRecurse(nodep, true, false, true);
         specializeGenCondTypeQueryRefs(nodep);
         m_processor.linkIfaceTypeQueries(nodep, m_modp, ifaceSpecializer());
         iterateAndNextNull(nodep);
@@ -7558,7 +7566,8 @@ private:
     void visit(AstGenIf* nodep) override {
         UINFO(9, "  GENIF " << nodep);
         iterateGenerateCond(nodep->condp());
-        checkParamNotHierRecurse(nodep->condp());
+        // Only specparams: the hierarchical references were checked before iterating
+        checkParamNotHierRecurse(nodep->condp(), false, true, true);
         // We suppress errors when widthing params since short-circuiting in
         // the conditional evaluation may mean these error can never occur. We
         // then make sure that short-circuiting is used by constifyParamsEdit.

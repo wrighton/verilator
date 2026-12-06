@@ -12879,8 +12879,12 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
     static bool mayKill(const AstAssertCtl* ctlp) {
-        return ctlp->ctlType() == VAssertCtlType::KILL
-               || ctlp->ctlType() == VAssertCtlType::_TO_BE_EVALUATED;
+        if (ctlp->ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {
+            return ctlp->ctlType() == VAssertCtlType::KILL;
+        }
+        // Not yet evaluated, but a constant, e.g. of $asserton, is known
+        const AstConst* const constp = VN_CAST(ctlp->controlTypep(), Const);
+        return !constp || constp->toUInt() == VAssertCtlType::KILL;
     }
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
