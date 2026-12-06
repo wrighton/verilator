@@ -442,6 +442,12 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                 false};
     case VEdgeType::ET_EVENT: {
         UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
+        // A conditional of events with a condition with X or Z bits folds to no event
+        if (VN_IS(senp, Const)) {
+            senp->v3warn(E_UNSUPPORTED, "Unsupported: event control on a conditional of events "
+                                        "with a condition with X or Z bits");
+            return {new AstConst{flp, AstConst::BitFalse{}}, false};
+        }
 
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
