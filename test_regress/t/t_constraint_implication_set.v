@@ -713,6 +713,43 @@ module t;
     end
 
     begin
+      automatic DisSoftOrdered dso = new();
+      automatic int widened[3] = '{0, 0, 0};
+      dso.c_later.constraint_mode(0);
+      dso.en = 1'b1;
+      repeat (32) begin
+        ok = dso.randomize();
+        `checkd(ok, 1);
+        `checkh(dso.p == 7'd5 || dso.p == 7'd8, 1'b1);
+        `checkh(dso.q == 7'd5 || dso.q == 7'd8, 1'b1);
+        `checkh(dso.r == 7'd5 || dso.r == 7'd8, 1'b1);
+        if (dso.p == 7'd8) ++widened[0];
+        if (dso.q == 7'd8) ++widened[1];
+        if (dso.r == 7'd8) ++widened[2];
+      end
+      foreach (widened[i]) `checkh(widened[i] > 0, 1'b1);
+      dso.en = 1'b0;
+      repeat (8) begin
+        ok = dso.randomize();
+        `checkd(ok, 1);
+        `checkd(dso.p, 5);
+        `checkd(dso.q, 5);
+        `checkd(dso.r, 5);
+      end
+      dso.en = 1'b1;
+      dso.c_widen.constraint_mode(0);
+      ok = dso.randomize();
+      `checkd(ok, 1);
+      `checkd(dso.p, 5);
+      `checkd(dso.r, 5);
+      dso.c_widen.constraint_mode(1);
+      dso.c_later.constraint_mode(1);
+      ok = dso.randomize();
+      `checkd(ok, 1);
+      `checkd(dso.p, 13);
+    end
+
+    begin
       automatic DisSoftForeachIf dsf = new();
       automatic bit widened = 1'b0;
       dsf.en = 1'b1;
@@ -784,6 +821,87 @@ module t;
         ok = dsn.randomize();
         `checkd(ok, 1);
         `checkd(dsn.p, 5);
+      end
+    end
+
+    begin
+      automatic DisSoftMaskedGuard dsm = new();
+      automatic bit widened = 1'b0;
+      dsm.c_or_swap.constraint_mode(0);
+      dsm.c_and.constraint_mode(0);
+      dsm.c_true_rand.constraint_mode(0);
+      dsm.c_false_rand.constraint_mode(0);
+      dsm.c_deep_and.constraint_mode(0);
+      dsm.c_deep_or.constraint_mode(0);
+      dsm.c_deep_not.constraint_mode(0);
+      repeat (8) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkd(dsm.p, 5);
+      end
+      dsm.c_or.constraint_mode(0);
+      dsm.c_or_swap.constraint_mode(1);
+      repeat (8) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkd(dsm.p, 5);
+      end
+      dsm.c_or_swap.constraint_mode(0);
+      dsm.c_and.constraint_mode(1);
+      repeat (32) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkh(dsm.p == 7'd5 || dsm.p == 7'd8, 1'b1);
+        if (dsm.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsm.c_and.constraint_mode(0);
+      dsm.c_deep_and.constraint_mode(1);
+      repeat (8) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkd(dsm.p, 5);
+      end
+      dsm.c_deep_and.constraint_mode(0);
+      dsm.c_deep_or.constraint_mode(1);
+      widened = 1'b0;
+      repeat (32) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkh(dsm.p == 7'd5 || dsm.p == 7'd8, 1'b1);
+        if (dsm.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsm.c_deep_or.constraint_mode(0);
+      dsm.c_deep_not.constraint_mode(1);
+      widened = 1'b0;
+      repeat (32) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkh(dsm.p == 7'd5 || dsm.p == 7'd8, 1'b1);
+        if (dsm.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsm.c_deep_not.constraint_mode(0);
+      dsm.c_r.constraint_mode(0);
+      dsm.c_true_rand.constraint_mode(1);
+      dsm.h = new();
+      dsm.h.y = 4'h1;
+      widened = 1'b0;
+      repeat (32) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkh(dsm.p == 7'd5 || dsm.p == 7'd8, 1'b1);
+        if (dsm.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsm.c_true_rand.constraint_mode(0);
+      dsm.c_false_rand.constraint_mode(1);
+      dsm.h.y = 4'h0;
+      repeat (8) begin
+        ok = dsm.randomize();
+        `checkd(ok, 1);
+        `checkd(dsm.p, 5);
       end
     end
 
