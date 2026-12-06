@@ -18,7 +18,7 @@ test.execute()
 if test.vlt_all:
     test.file_grep(test.stats,
                    r'Timing, event controls on interface events through handles\s+(\d+)', 18)
-    test.file_grep(test.stats, r'Timing, writes of handles notifying event controls\s+(\d+)', 60)
+    test.file_grep(test.stats, r'Timing, writes of handles notifying event controls\s+(\d+)', 61)
     test.file_grep(test.stats,
                    r'Timing, writes of handles notifying event controls if changed\s+(\d+)', 10)
     test.file_grep(test.stats,
