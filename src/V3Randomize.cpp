@@ -8990,6 +8990,62 @@ public:
 //######################################################################
 // Protect the names of variables in the randomizer's strings
 
+// Collects, for RandomizeProtectNames, the nodes of a tree holding strings of constraint text,
+// each once: not those in a value of the design the text reads, whose strings, as a key "k" of
+// an associative array, are no names. Such a value is a key of an associative array or an
+// argument of its methods, an operand of a method of a string, an argument of a function, or
+// the string operand of an operation giving another value, as a comparison, with all below it.
+class RandomizeStringCollector final : public VNVisitorConst {
+    std::vector<AstNode*>& m_nodepsr;  // Where collected
+    std::unordered_set<AstNode*>& m_seenr;  // Those collected, of any tree
+    bool m_value = false;  // In a value of the design
+
+    void collect(AstNode* nodep) {
+        if (!m_value && m_seenr.insert(nodep).second) m_nodepsr.push_back(nodep);
+    }
+    // Iterate nodep, a value of the design if 'value'
+    void iterateValue(AstNode* nodep, bool value) {
+        VL_RESTORER(m_value);
+        m_value = m_value || value;
+        iterateAndNextConstNull(nodep);
+    }
+
+    void visit(AstConst* nodep) override { collect(nodep); }
+    void visit(AstText* nodep) override { collect(nodep); }
+    void visit(AstSFormatF* nodep) override {
+        collect(nodep);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeSel* nodep) override {
+        iterateConst(nodep->fromp());
+        iterateValue(nodep->bitp(), true);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        const AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
+        const bool ofString = nodep->fromp()->isString();
+        iterateValue(nodep->fromp(), ofString);
+        iterateValue(nodep->pinsp(), ofString || VN_IS(fromDtp, AssocArrayDType)
+                                         || VN_IS(fromDtp, WildcardArrayDType));
+    }
+    void visit(AstArg* nodep) override { iterateValue(nodep->exprp(), true); }
+    void visit(AstNodeBiop* nodep) override {
+        iterateValue(nodep->lhsp(), !nodep->isString() && nodep->lhsp()->isString());
+        iterateValue(nodep->rhsp(), !nodep->isString() && nodep->rhsp()->isString());
+    }
+    void visit(AstNodeUniop* nodep) override {
+        iterateValue(nodep->lhsp(), !nodep->isString() && nodep->lhsp()->isString());
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    RandomizeStringCollector(AstNode* nodep, std::vector<AstNode*>& nodepsr,
+                             std::unordered_set<AstNode*>& seenr)
+        : m_nodepsr{nodepsr}
+        , m_seenr{seenr} {
+        iterateConst(nodep);
+    }
+};
+
 // Under --protect-ids, the names of variables in the strings the randomizer is given, as the
 // names of the solver's variables in write_var() and the constraints of hard(), are protected
 // as the C++ names are, so that the generated code holds none of them. The randomizer reads
@@ -9093,17 +9149,7 @@ class RandomizeProtectNames final {
                    || method == VCMethod::RANDOMIZER_SOFT_DIST
                    || method == VCMethod::RANDOMIZER_DIST_ADD);
     }
-    // Add to nodepsr the nodes of rootp holding strings, each once
-    static void collectStrings(AstNode* rootp, std::vector<AstNode*>& nodepsr,
-                               std::unordered_set<AstNode*>& seenr) {
-        rootp->foreach([&](AstNode* nodep) {
-            if ((VN_IS(nodep, Const) || VN_IS(nodep, SFormatF) || VN_IS(nodep, Text))
-                && seenr.insert(nodep).second) {
-                nodepsr.push_back(nodep);
-            }
-        });
-    }
-    // Protect the names in the string of nodep, one of collectStrings()
+    // Protect the names in the string of nodep, one RandomizeStringCollector collected
     void protectString(AstNode* nodep) const {
         if (AstConst* const constp = VN_CAST(nodep, Const)) {
             if (!constp->num().isString()) return;
@@ -9186,7 +9232,7 @@ public:
                 // (see V3EmitCFunc)
                 if (isFileNamePin(callp->method(), pin)) continue;
                 addTextVars(pinp);
-                collectStrings(pinp, nodeps, seen);
+                RandomizeStringCollector{pinp, nodeps, seen};
             }
         }
         // Each variable once, each write once, as a variable is listed once
@@ -9195,7 +9241,7 @@ public:
             if (it == writersp.end()) continue;
             for (AstNode* const writep : it->second) {
                 addTextVars(writep);
-                collectStrings(writep, nodeps, seen);
+                RandomizeStringCollector{writep, nodeps, seen};
             }
         }
         for (AstNode* const nodep : nodeps) protectString(nodep);
