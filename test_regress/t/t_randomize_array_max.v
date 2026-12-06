@@ -101,6 +101,57 @@ class LastRead;
   }
 endclass
 
+// An array of a member object, sized over the limit both by its own class and by the holder
+class Member;
+  rand int m[$];
+  int n;
+  constraint c {m.size() == n;}
+endclass
+
+class Holder;
+  rand Member b;
+  constraint c {b.m.size() == b.n;}
+  function new;
+    b = new;
+  endfunction
+endclass
+
+// An array of a member object of a member object, sized over the limit only by a with clause
+class WLeaf;
+  rand int m[$];
+endclass
+
+class WMid;
+  rand WLeaf b;
+  function new;
+    b = new;
+  endfunction
+endclass
+
+class WTop;
+  rand WMid a;
+  function new;
+    a = new;
+  endfunction
+endclass
+
+// The elements of an array of arrays of a member object, sized over the limit
+class Elems;
+  rand int aa[][$];
+  function new;
+    aa = new[2];
+  endfunction
+endclass
+
+class ElemsHolder;
+  rand Elems b;
+  int n;
+  constraint c {foreach (b.aa[i]) b.aa[i].size() == n;}
+  function new;
+    b = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Handles handles = new;
@@ -114,11 +165,27 @@ module t;
     automatic LastByte lastByte = new;
     automatic LastDyn lastDyn = new;
     automatic LastRead lastRead = new;
+    automatic Holder holder = new;
+    automatic WTop wtop = new;
+    automatic ElemsHolder elemsHolder = new;
     int ok;
     // An oversize fails, leaving the array as it was
     ok = handles.randomize();
     `checkh(ok, 0);
     `checkh(handles.q.size(), 0);
+    // Reported once, as the member it is
+    holder.b.n = 32'h0800_0000;
+    holder.b.m = '{5};
+    ok = holder.randomize();
+    `checkh(ok, 0);
+    `checkh(holder.b.m.size(), 1);
+    ok = wtop.randomize() with {a.b.m.size() == 32'h0800_0002;};
+    `checkh(ok, 0);
+    `checkh(wtop.a.b.m.size(), 0);
+    elemsHolder.n = 32'h0800_0003;
+    ok = elemsHolder.randomize();
+    `checkh(ok, 0);
+    `checkh(elemsHolder.b.aa[0].size(), 0);
     values.w = '{1, 2, 3};
     ok = values.randomize();
     `checkh(ok, 0);
