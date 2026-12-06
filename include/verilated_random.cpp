@@ -1058,15 +1058,34 @@ void VlRandomizer::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbool ((v (_ BitVec 1))) Bool (= #b1 v))\n";
 }
 
-void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
+void VlRandomizer::upperBound(const void* datap, int bits) {
+    const auto pair = m_upperBits.emplace(datap, bits);
+    if (!pair.second && bits < pair.first->second) pair.first->second = bits;
+}
+
+int VlRandomizer::boundedWidth(const VlRandomVar& var) const {
+    const auto it = m_upperBits.find(var.datap(0));
+    return it == m_upperBits.end() ? var.width() : std::max(1, std::min(it->second, var.width()));
+}
+
+void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent, bool whole) const {
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
             auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
             var.second->setArrayInfo(arrVarsp);
         }
-        os << "(declare-fun " << var.first << " () ";
-        var.second->emitType(os);
-        os << ")\n";
+        const int width = var.second->width();
+        const int bits = whole || var.second->dimension() ? width : boundedWidth(*var.second);
+        if (bits < width) {
+            // All the values the constraints leave it, of fewer bits for the solver to work on
+            os << "(declare-fun " << var.first << "__Vub () (_ BitVec " << bits << "))\n";
+            os << "(define-fun " << var.first << " () (_ BitVec " << width << ") ((_ zero_extend "
+               << width - bits << ") " << var.first << "__Vub))\n";
+        } else {
+            os << "(declare-fun " << var.first << " () ";
+            var.second->emitType(os);
+            os << ")\n";
+        }
         // Pin each var to its current value
         if (pinCurrent) {
             assert(var.second->dimension() == 0);
@@ -1475,7 +1494,8 @@ void VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess)
     // drop one conflicting literal per round until compatible
     int npins = 0;
     for (const auto& var : m_vars) {
-        const int w = var.second->totalWidth();
+        // Not the bits an upper bound holds zero
+        const int w = boundedWidth(*var.second);
         for (int b = 0; b < w; ++b) {
             const bool target = (VL_RANDOM_RNG_I(rngr) & 1);
             os << "(declare-fun __Va" << npins << " () Bool)\n";
@@ -1585,7 +1605,8 @@ void VlRandomizer::reportUnsatSetup(VlSolverSession& sess,
     os << "(set-option :produce-unsat-cores true)\n";
     os << "(set-logic QF_ABV)\n";
     emitDefines(os);
-    emitDeclares(os, false);
+    // Whole, so the core names the bounds, which the narrower declarations would also hold
+    emitDeclares(os, false, true);
     emitAsserts(os, uniqueExprs, true);
     os << "(check-sat)\n";
     if (sess.readStatus() == VlSolverStatus::UNSAT) reportUnsatCore(sess);
@@ -1805,6 +1826,7 @@ void VlRandomizer::disable_soft(const std::string& varName) {
 
 void VlRandomizer::clearConstraints() {
     m_constraints.clear();
+    m_upperBits.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
