@@ -11307,6 +11307,11 @@ class AssertNfaVisitor final : public VNVisitor {
         if (node.lhsp) findAttemptKinds(*node.lhsp, implications, other);
         if (node.rhsp) findAttemptKinds(*node.rhsp, implications, other);
     }
+    // True if the tree has a node of the kind
+    static bool hasAttemptKind(const SvaAttemptNode& node, SvaAttemptNode::Kind kind) {
+        return node.kind == kind || (node.lhsp && hasAttemptKind(*node.lhsp, kind))
+               || (node.rhsp && hasAttemptKind(*node.rhsp, kind));
+    }
     // True if the tree has an 'and' or 'intersect' with an operand of variable length, whose
     // matches the NFA lowering pairs across attempts
     static bool hasVarLenAnd(const SvaAttemptNode& node) {
@@ -11405,17 +11410,21 @@ class AssertNfaVisitor final : public VNVisitor {
                                   && !bodyp->exists([](const AstCMethodHard* methodp) {
                                          return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
                                      });
+        // The pass action of an accept_on, which the merged automaton runs once on a tick where
+        // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1)
+        const bool acceptPasses = assertAssertp && assertAssertp->passsp()
+                                  && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT);
         const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (cover || !implications || (!other && implications < 2))
                                  && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
-        if (mergedTakes && !passAttempts) return nullptr;
+        if (mergedTakes && !passAttempts && !acceptPasses) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives
             // the attempts in flight one state, so where another property operator needs the
             // outcome of each attempt, it is unsupported; a pass action it takes as before
             // A pass action the merged automaton would run at each match, see processAssertion
-            if (mergedTakes && passAttempts) passOverLimitr = true;
+            if (mergedTakes && (passAttempts || acceptPasses)) passOverLimitr = true;
             if (limitp != treep.get() && !mergedTakes) {
                 const AstImplication* const implp = limitp->overLimitp;
                 std::string limit = "of more than "
@@ -11442,7 +11451,7 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (treep->latency > SvaAttemptNode::MAX_LATENCY) {
             V3Stats::addStatSum("Assertions, NFA per-attempt properties over width limit", 1);
-            if (mergedTakes && passAttempts) passOverLimitr = true;
+            if (mergedTakes && (passAttempts || acceptPasses)) passOverLimitr = true;
             return nullptr;
         }
         return treep;
