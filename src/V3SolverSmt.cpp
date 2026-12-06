@@ -4321,8 +4321,9 @@ static bool isSizeVarRef(const AstVarRef* refp) { return refp->varp()->isRandSiz
 // 'foreach' over the elements the array has before it (see gateOnCurrentSize), would miss the
 // conjunct when the array starts empty, and require it when the array ends empty (IEEE
 // 1800-2023 18.5.8.1: size constraints are solved first). Any other conjunct of the body that
-// reads a solved size and no element of the array is made '<index> < <size> -> <conjunct>', so
-// that the solve of the size requires it only for the elements the array keeps.
+// reads a solved size, or is of one bit and reads a loop variable, and reads no element of the
+// array, is made '<index> < <size> -> <conjunct>', so that the solve of the size requires it
+// only for the elements the array keeps.
 class ForeachSizeConjunctMover final {
     // TYPES
     struct Guard final {
@@ -4376,7 +4377,8 @@ class ForeachSizeConjunctMover final {
         } else if (ifp) {
             collectUnder(ifp->lhsp(), false, [&]() { collectTerm(ifp->rhsp()); });
         } else if (!once(termp)
-                   && termp->exists([](const AstVarRef* refp) { return isSizeVarRef(refp); })
+                   && ((readsLoopVar(termp) && termp->width() == 1)
+                       || termp->exists([](const AstVarRef* refp) { return isSizeVarRef(refp); }))
                    && !termp->exists(
                        [&](const AstVarRef* refp) { return refp->varp() == m_arrVarp; })) {
             if (m_movable && !m_localGuard && !readsLoopVar(termp)) {
@@ -4446,16 +4448,6 @@ class ForeachSizeConjunctMover final {
         keptp->user1(true);
         relinker.relink(newImpliesp(fl, keptp, termp));
     }
-    // A reference in the constraints to the size variable
-    static AstVarRef* findSizeRef(AstNode* itemsp, const AstVar* sizeVarp) {
-        AstVarRef* foundp = nullptr;
-        for (AstNode* nodep = itemsp; nodep; nodep = nodep->nextp()) {
-            nodep->foreach([&](AstVarRef* refp) {
-                if (refp->varp() == sizeVarp) foundp = refp;
-            });
-        }
-        return foundp;
-    }
     ForeachSizeConjunctMover(AstConstraintForeach* foreachp, const AstVar* arrVarp,
                              AstVar* idxVarp)
         : m_arrVarp{arrVarp}
@@ -4466,10 +4458,7 @@ class ForeachSizeConjunctMover final {
         }
         collectItems(foreachp->bodyp());
     }
-    void apply(AstNode* itemsp, AstConstraintForeach* foreachp, const AstVar* sizeVarp) {
-        AstVarRef* const sizeRefp
-            = m_moves.empty() && m_gates.empty() ? nullptr : findSizeRef(itemsp, sizeVarp);
-        if (!sizeRefp) return;
+    void apply(AstConstraintForeach* foreachp, AstVarRef* sizeRefp) {
         AstNode* lastp = foreachp;
         for (size_t i = 0; i < m_moves.size(); ++i) {
             AstConstraintExpr* const newp
@@ -4481,12 +4470,29 @@ class ForeachSizeConjunctMover final {
         for (size_t i = 0; i < m_moves.size(); ++i) remove(m_moves[i].termp);
     }
 
+    // Into foreachps the 'foreach'es of the constraint items from itemsp on, and into sizeRefps
+    // a copy of a reference to each size variable they read, as rewriting a 'foreach' may delete
+    // the reference copied from: in one walk of the items, each counted
+    static void scan(AstNode* itemsp, std::vector<AstConstraintForeach*>& foreachps,
+                     std::unordered_map<const AstVar*, AstVarRef*>& sizeRefps) {
+        V3Stats::addStatSum("Randomize, Constraint size reference scans", 1);
+        for (AstNode* nodep = itemsp; nodep; nodep = nodep->nextp()) {
+            nodep->foreach([&](AstNode* const subp) {
+                if (AstConstraintForeach* const foreachp = VN_CAST(subp, ConstraintForeach)) {
+                    foreachps.push_back(foreachp);
+                } else if (AstVarRef* const refp = VN_CAST(subp, VarRef)) {
+                    if (isSizeVarRef(refp)) sizeRefps[refp->varp()] = refp;
+                }
+            });
+        }
+        for (auto& entry : sizeRefps) entry.second = entry.second->cloneTree(false);
+    }
+
 public:
     static void apply(AstNode* itemsp) {
         std::vector<AstConstraintForeach*> foreachps;
-        for (AstNode* nodep = itemsp; nodep; nodep = nodep->nextp()) {
-            nodep->foreach([&](AstConstraintForeach* foreachp) { foreachps.push_back(foreachp); });
-        }
+        std::unordered_map<const AstVar*, AstVarRef*> sizeRefps;
+        scan(itemsp, foreachps, sizeRefps);
         // Innermost first, so that what an inner one moves out moves out of the outer one too
         for (size_t i = foreachps.size(); i > 0; --i) {
             AstConstraintForeach* const foreachp = foreachps[i - 1];
@@ -4495,9 +4501,12 @@ public:
                 = arrRefp ? VN_CAST(arrRefp->varp()->user4p(), Var) : nullptr;
             AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
             if (!sizeVarp || !idxVarp || foreachp->isSoft()) continue;
-            ForeachSizeConjunctMover{foreachp, arrRefp->varp(), idxVarp}.apply(itemsp, foreachp,
-                                                                               sizeVarp);
+            const auto it = sizeRefps.find(sizeVarp);
+            if (it == sizeRefps.end()) continue;
+            ForeachSizeConjunctMover{foreachp, arrRefp->varp(), idxVarp}.apply(foreachp,
+                                                                               it->second);
         }
+        for (auto& entry : sizeRefps) { VL_DO_DANGLING(entry.second->deleteTree(), entry.second); }
     }
 };
 
