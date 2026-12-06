@@ -3650,6 +3650,16 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         if (!lhsp) return rhsp;
         return SmtUtil::logicOp(new AstLogAnd{rhsp->fileline(), lhsp, rhsp}, lhsp, rhsp);
     }
+    // A condition holding where the enclosing soft constraint does: where its expression, of
+    // an integral type, is not zero
+    AstNodeExpr* newSoftCondp() const {
+        AstNodeExpr* const exprp = m_softExprp->cloneTree(false);
+        if (exprp->width() == 1) return exprp;
+        FileLine* const fl = exprp->fileline();
+        return SmtUtil::logicOp(
+            new AstNeq{fl, exprp, new AstConst{fl, AstConst::WidthedValue{}, exprp->width(), 0}},
+            exprp);
+    }
     // A condition holding where cond does
     static AstNodeExpr* newCondp(const Cond& cond) {
         AstNodeExpr* const condp = cond.condp->cloneTree(false);
@@ -3724,7 +3734,7 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
         }
         AstNodeExpr* guardp = nullptr;
         for (const Cond& cond : m_conds) guardp = newAndp(guardp, newCondp(cond));
-        if (m_softExprp) guardp = newAndp(guardp, m_softExprp->cloneTree(false));
+        if (m_softExprp) guardp = newAndp(guardp, newSoftCondp());
         if (m_deleterp && guardp) m_deleterp->pushDeletep(guardp);
         m_refs.push_back({arrVarp, guardp});
     }
@@ -20753,6 +20763,14 @@ public:
             termp->foreach([&](AstVarRef* const refp) {
                 if (refp->varp() == idxVarp) refp->varp(m_elemSizesIdxVars.at(sizesVarp));
             });
+            // An expression of an integral type holds where it is not zero
+            if (termp->width() != 1) {
+                FileLine* const fl = termp->fileline();
+                termp = SmtUtil::logicOp(
+                    new AstNeq{fl, termp,
+                               new AstConst{fl, AstConst::WidthedValue{}, termp->width(), 0}},
+                    termp);
+            }
             if (negate) termp = SmtUtil::logicOp(new AstLogNot{termp->fileline(), termp}, termp);
             site.guardp
                 = site.guardp
