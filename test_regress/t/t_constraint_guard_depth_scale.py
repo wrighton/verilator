@@ -16,7 +16,8 @@ test.top_filename = test.obj_dir + "/t_constraint_guard_depth_scale.v"
 
 # Constraints under n state guards: an if-else-if chain of n, and n nested implications. The
 # variables of the guard of each level were named under the guards around it, so the code grew
-# with the square of n, rather than linearly
+# with the square of n, rather than linearly. Also soft constraints, one in each of n nested ifs,
+# each of which was given a copy of all the guards around it.
 SIZE_SMALL = 50
 SIZE_LARGE = SIZE_SMALL * 4
 
@@ -33,6 +34,10 @@ def gen(filename, shape, n):
             fh.write("  constraint chain_c {\n    if (s == 0) x0 < 8'd10;\n")
             fh.write("".join(f"    else if (s == {i}) x{i} < 8'd10;\n" for i in range(1, n)))
             fh.write("  }\n")
+        elif shape == "soft":
+            fh.write("  constraint soft_c {\n")
+            fh.write("".join(f"    if (g{i}) {{\n      soft x{i} < 8'd10;\n" for i in range(n)))
+            fh.write("    " + "}" * n + "\n  }\n")
         else:
             fh.write("  constraint nest_c {")
             fh.write("".join(f"g{i} -> (" for i in range(n)))
@@ -62,7 +67,7 @@ def cpp_bytes(shape, n):
     return total
 
 
-for shape in ("chain", "nest"):
+for shape in ("chain", "nest", "soft"):
     small = cpp_bytes(shape, SIZE_SMALL)
     large = cpp_bytes(shape, SIZE_LARGE)
     # Four times the guards: about four times the code, against sixteen times when quadratic
