@@ -199,11 +199,6 @@ class DepthVisitor final : public VNVisitor {
         if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) return callp->fromp();
         return nullptr;
     }
-    // Whether a copy of the expression would not alias the location written through it
-    static bool isWrittenValue(const AstNodeExpr* nodep) {
-        return nodep->user4() && !VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType);
-    }
-
     void visitExpr(AstNodeExpr* nodep, AstNodeExpr* firstp = nullptr, AstNodeExpr* condp = nullptr,
                    AstNodeExpr* cond2p = nullptr) {
         // Reads through a class handle, which V3Cast null checks
@@ -243,14 +238,17 @@ class DepthVisitor final : public VNVisitor {
             && !VN_IS(nodep->backp(), NodeStmt)  // Not much point if we're about to use it
         ) {
             m_maxdepth = m_depth;
-            // A temporary holding a copy of a value written through would lose the write, so
-            // split below it instead, at the class handle or the value not written through that
-            // the location selects from. Selecting from a value emits no parentheses.
+            // A temporary holding a copy of a location written through would lose the write, so
+            // split below it instead, at the class handle or virtual interface a member is
+            // selected through, a copy of which refers to the same object, or at the value not
+            // written through that the location selects from. Selecting from a value emits no
+            // parentheses.
             AstNodeExpr* splitp = nodep;
-            while (splitp != m_unsplitp && isWrittenValue(splitp)) {
+            while (splitp != m_unsplitp && splitp->user4()) {
                 ++m_statSteps;
+                const bool memberSel = VN_IS(splitp, MemberRef);
                 splitp = selectFromp(splitp);
-                if (!splitp) break;
+                if (!splitp || memberSel) break;
             }
             if (!splitp || splitp == m_unsplitp || VN_IS(splitp, NodeVarRef)) {
                 m_unsplitp = nodep;
