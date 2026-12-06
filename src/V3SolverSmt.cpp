@@ -19796,6 +19796,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         merge.intop->direction(VDirection::REF);
         merge.pathp = new AstVar{fl, VVarType::MEMBER, "__Vpath", classp->findStringDType()};
         merge.pathp->direction(VDirection::INPUT);
+        merge.pathp->solverText(true);
         for (AstVar* const varp : {merge.intop, merge.pathp}) addTaskPort(merge.taskp, varp);
         classp->addMembersp(merge.taskp);
         m_memberMap.insert(classp, merge.taskp);
