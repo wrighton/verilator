@@ -2166,17 +2166,20 @@ private:
         bool hasLower = false;
         bool hasUpper = false;
     };
-    // Of a wide target, whether boundp, of its width, is at most the largest 64-bit value, or
-    // below it if !inclusive
-    static AstNodeExpr* newFitsp(AstNodeExpr* boundp, bool inclusive) {
+    // Of a wide target, whether bound boundp, of its width, keeps its values within the low 64
+    // bits: at most 2^64 if the bound is above it and exclusive, below 2^64 - 1 if below it and
+    // exclusive, else at most 2^64 - 1
+    static AstNodeExpr* newFitsp(AstNodeExpr* boundp, bool lower, bool inclusive) {
         FileLine* const fl = boundp->fileline();
         V3Number num{fl, boundp->width(), 0};
-        num.setQuad(std::numeric_limits<uint64_t>::max());
-        AstNodeExpr* const limitp = new AstConst{fl, num};
+        if (!lower && !inclusive && boundp->width() > VL_QUADSIZE) {
+            num.setBit(VL_QUADSIZE, 1);
+        } else {
+            const uint64_t max = std::numeric_limits<uint64_t>::max();
+            num.setQuad(lower && !inclusive ? max - 1 : max);
+        }
         AstNodeExpr* const fitsp
-            = inclusive
-                  ? static_cast<AstNodeExpr*>(new AstLte{fl, boundp->cloneTreePure(false), limitp})
-                  : new AstLt{fl, boundp->cloneTreePure(false), limitp};
+            = new AstLte{fl, boundp->cloneTreePure(false), new AstConst{fl, num}};
         fitsp->dtypeSetBit();
         return fitsp;
     }
@@ -2187,7 +2190,7 @@ private:
         FileLine* const fl = boundp->fileline();
         if (lower ? interval.hasLower : interval.hasUpper) return false;
         (lower ? interval.hasLower : interval.hasUpper) = true;
-        AstNodeExpr* const fitsp = newFitsp(boundp, inclusive || !lower);
+        AstNodeExpr* const fitsp = newFitsp(boundp, lower, inclusive);
         interval.fitsp = interval.fitsp ? new AstLogAnd{fl, interval.fitsp, fitsp} : fitsp;
         AstNodeExpr* edgep = newBoundKeyp(boundp);
         if (lower) {
@@ -21495,6 +21498,8 @@ public:
         VL_DO_DANGLING(drawsTaskp->deleteTree(), drawsTaskp);
         setupsp
             = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_VARS_BEGIN));
+        // Its items are solved, never described to the sampler
+        setupsp = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_FAST_DISABLE));
         AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
         setupsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(setupsp, setupBlockp);
         VInsertionSet<AstVar*> allSizeArrays;

@@ -2961,15 +2961,58 @@ bool VlRandomizerState::nativeCheck() const {
     return true;
 }
 
+bool VlRandomizerState::fastHolds(const FastConstraint& constraint, const VlRandomVar& var) {
+    const int width = var.width();
+    QData bits;
+    if (width <= VL_BYTESIZE) {
+        bits = *static_cast<const CData*>(var.datap(0));
+    } else if (width <= VL_SHORTSIZE) {
+        bits = *static_cast<const SData*>(var.datap(0));
+    } else if (width <= VL_IDATASIZE) {
+        bits = *static_cast<const IData*>(var.datap(0));
+    } else if (width <= VL_QUADSIZE) {
+        bits = *static_cast<const QData*>(var.datap(0));
+    } else {
+        // Described by its low 64 bits only, under a bound holding the others zero
+        const EData* const wordsp = static_cast<const EData*>(var.datap(0));
+        for (int word = VL_WQ_WORDS_E; word < VL_WORDS_I(width); ++word) {
+            if (wordsp[word]) return false;
+        }
+        bits = (static_cast<QData>(wordsp[1]) << VL_EDATASIZE) | wordsp[0];
+    }
+    QData key = (bits >> constraint.viewLsb) & VL_MASK_Q(constraint.viewWidth);
+    if (constraint.isSigned) key ^= QData{1} << (constraint.viewWidth - 1);
+    for (const FastRange& range : constraint.ranges) {
+        if (range.lo <= key && key <= range.hi) return true;
+    }
+    return false;
+}
+
 int VlRandomizerState::nextFast(VlRNG& rngr) {
     if (solverSamples() || m_fastDisabled || m_fastConstraints.empty() || m_vars.empty()
         || !m_randcVarNames.empty() || !m_uniqueArrays.empty() || !m_frozenPins.empty()
-        || !m_solveBefore.empty() || m_funcRoundLast || hasFrozenVar()) {
+        || !m_solveBefore.empty() || m_funcRoundLast) {
         return -1;
     }
     std::vector<FastDomain> domains;
     std::unordered_map<void*, size_t> indices;
     if (!fastDomains(domains, indices)) return -1;
+    // A variable of rand_mode off keeps its value, which every constraint naming it, each
+    // described, must hold; else the solver reports the constraints it fails
+    std::vector<bool> frozen(domains.size(), false);
+    if (hasFrozenVar()) {
+        for (const auto& var : m_vars) {
+            if (isFrozenVar(var.first, *var.second)) {
+                frozen[indices.at(var.second->datap(0))] = true;
+            }
+        }
+        for (const FastConstraint& constraint : m_fastConstraints) {
+            const size_t i = indices.at(constraint.datap);
+            if (frozen[i] && !constraint.isSoft && !fastHolds(constraint, *domains[i].varp)) {
+                return -1;
+            }
+        }
+    }
     for (const FastDomain& domain : domains) {
         if (domain.ranges.empty()) {
             // Default-on diagnostics retain the existing solver/source-core path.
@@ -2979,7 +3022,7 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
     // IEEE 1800-2023 18.5.13: keep each soft iff it is compatible with the
     // hard domain and the higher-priority softs already retained.
     for (auto it = m_fastConstraints.rbegin(); it != m_fastConstraints.rend(); ++it) {
-        if (!it->isSoft) continue;
+        if (!it->isSoft || frozen[indices[it->datap]]) continue;
         FastDomain& domain = domains[indices[it->datap]];
         FastRanges intersection = fastIntersect(domain.ranges, fastUnion(it->ranges));
         if (intersection.empty()) continue;
@@ -2989,10 +3032,11 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
             domain.distp = &*it;
         }
     }
-    const size_t freeDomains
-        = std::count_if(domains.begin(), domains.end(), [](const FastDomain& d) {
-              return d.ranges.size() != 1 || d.ranges[0].lo != d.ranges[0].hi;
-          });
+    size_t freeDomains = 0;
+    for (size_t i = 0; i < domains.size(); ++i) {
+        const FastRanges& ranges = domains[i].ranges;
+        if (!frozen[i] && (ranges.size() != 1 || ranges[0].lo != ranges[0].hi)) ++freeDomains;
+    }
     // Every original item is univariate and state-only. One free domain plus
     // independently proved singleton domains needs no coupled solver work.
     if (freeDomains > 1) return -1;
@@ -3000,15 +3044,31 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
     // falls back without advancing the caller's RNG or changing SV storage.
     VlRNG trialRng = rngr;
     std::vector<QData> values;
-    for (const FastDomain& domain : domains) {
+    for (size_t i = 0; i < domains.size(); ++i) {
+        // A variable of rand_mode off keeps its value, written nowhere
+        if (frozen[i]) {
+            values.push_back(0);
+            continue;
+        }
+        const FastDomain& domain = domains[i];
         QData value = domain.ranges[0].lo;
         const bool pinned = domain.ranges.size() == 1 && value == domain.ranges[0].hi;
-        if (!pinned && !fastSample(trialRng, domain.ranges, domain.distp, value)) return -1;
+        // The full low 64 bits of a wide variable, under a bound of 2^64: the one domain
+        // fastSample does not number (a 64-bit variable's falls back to the solver)
+        const bool full = domain.varp->width() > VL_QUADSIZE && !domain.distp
+                          && domain.ranges.size() == 1 && !value
+                          && domain.ranges[0].hi == std::numeric_limits<QData>::max();
+        if (full) {
+            value = VL_RANDOM_RNG_Q(trialRng);
+        } else if (!pinned && !fastSample(trialRng, domain.ranges, domain.distp, value)) {
+            return -1;
+        }
         if (domain.isSigned) value ^= QData{1} << (domain.viewWidth - 1);
         const QData viewMask = VL_MASK_Q(domain.viewWidth) << domain.viewLsb;
         values.push_back((value << domain.viewLsb) | (domain.pinBits & ~viewMask));
     }
     for (size_t i = 0; i < domains.size(); ++i) {
+        if (frozen[i]) continue;
         const VlRandomVar* const varp = domains[i].varp;
         if (varp->width() <= VL_BYTESIZE) {
             *static_cast<CData*>(varp->datap(0)) = values[i];
@@ -3070,8 +3130,9 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         }
         return false;
     }
-    // Check-only, resize, frozen and function-round calls retain their original
-    // protocols. nextFast separately verifies enum domains and excludes randc.
+    // Check-only, resize and function-round calls retain their original protocols;
+    // nextFast checks the values of frozen variables, verifies enum domains and
+    // excludes randc.
     // The original setup and callbacks have already run.
     if (!checkOnly && !sizeSolve && !m_sizeSolved) {
         const int fastResult = nextFast(rngr);
