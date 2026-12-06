@@ -162,6 +162,7 @@
 #include "V3VNUserAllocator.h"
 
 #include <optional>
+#include <queue>
 #include <tuple>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -4273,10 +4274,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::map<int, AstNodeExpr*> m_enps;  // Enable of each driver, by LSB
     };
     static AstSel* sharedSelp(const RefStrength* refStrengthp) {
-        // Constant part select a continuous driver assigns, with its enable, or nullptr
+        // Constant part select a continuous driver assigns, with its enable, or nullptr; a write
+        // other than by an assignment, as of a force or release, is not one
         AstSel* const selp = VN_CAST(refStrengthp->m_varrefp->backp(), Sel);
-        if (!selp || refStrengthp->m_delayp || !VN_IS(refStrengthp->m_varrefp, VarRef)
-            || selp != refStrengthp->m_assignp->lhsp() || !VN_IS(selp->lsbp(), Const)
+        const AstAssignW* const assignp = VN_CAST(refStrengthp->m_assignp, AssignW);
+        if (!selp || !assignp || refStrengthp->m_delayp || !VN_IS(refStrengthp->m_varrefp, VarRef)
+            || selp != assignp->lhsp() || !VN_IS(selp->lsbp(), Const)
             || VN_AS(selp->lsbp(), Const)->num().isFourState()
             || selp->lsbConstOutOfRange(selp->fromp()->width() - 1)) {
             return nullptr;
@@ -4284,16 +4287,39 @@ class TristateVisitor final : public TristateBaseVisitor {
         const AstShiftL* const depositp = VN_CAST(refStrengthp->m_varrefp->user1p(), ShiftL);
         return depositp && VN_IS(depositp->lhsp(), Extend) ? selp : nullptr;
     }
-    static size_t selDriverBin(std::vector<size_t>& nextBins, const AstSel* selp) {
-        // Index of a bin none of the select's bits are in yet: past the last bin using any of
-        // them. nextBins holds, per bit, one past the last bin using it, so the cost is linear
-        // in the selected bits.
-        const int lsb = VN_AS(selp->lsbp(), Const)->toSInt();
-        const auto beginIt = nextBins.begin() + lsb;
-        const auto endIt = beginIt + selp->widthConst();
-        const size_t bin = *std::max_element(beginIt, endIt);
-        std::fill(beginIt, endIt, bin + 1);
-        return bin;
+    static std::vector<size_t> selDriverBins(const std::vector<AstSel*>& selps) {
+        // Bin of each select (nullptr: none), so no two in a bin overlap: in the order of their
+        // LSBs, each goes to the lowest bin free from its LSB, so the bins are as many as the
+        // selects overlapping at one bit, whatever the order of the drivers
+        std::vector<size_t> order;
+        for (size_t i = 0; i < selps.size(); ++i) {
+            if (selps[i]) order.push_back(i);
+        }
+        const auto lsbOf = [&](size_t i) { return VN_AS(selps[i]->lsbp(), Const)->toSInt(); };
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return lsbOf(a) < lsbOf(b); });
+        using EndBin = std::pair<int, size_t>;  // One past the bits of a bin's last select, bin
+        std::priority_queue<EndBin, std::vector<EndBin>, std::greater<EndBin>> busy;
+        std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> freeBins;
+        std::vector<size_t> binsOf(selps.size());
+        size_t nBins = 0;
+        for (const size_t i : order) {
+            const int lsb = lsbOf(i);
+            while (!busy.empty() && busy.top().first <= lsb) {
+                freeBins.push(busy.top().second);
+                busy.pop();
+            }
+            size_t bin = nBins;
+            if (freeBins.empty()) {
+                ++nBins;
+            } else {
+                bin = freeBins.top();
+                freeBins.pop();
+            }
+            binsOf[i] = bin;
+            busy.emplace(lsb + selps[i]->widthConst(), bin);
+        }
+        return binsOf;
     }
     static AstNodeExpr* newConcat(FileLine* fl, const std::vector<AstNodeExpr*>& partps, size_t lo,
                                   size_t hi) {
@@ -4346,15 +4372,19 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        std::vector<AstSel*> selps;  // Select each driver shares a bin by, if any
+        for (const DriverGroup& driver : drivers) {
+            selps.push_back(driver.m_procedurep || ifacep ? nullptr
+                                                          : sharedSelp(driver.m_refsp[0]));
+        }
+        const std::vector<size_t> binsOf = selDriverBins(selps);
         std::vector<SelDriverBin> bins;
-        std::vector<size_t> nextBins;  // Per bit, one past the last bin with a driver of it
 
-        for (DriverGroup& driver : drivers) {
-            AstSel* const selp
-                = driver.m_procedurep || ifacep ? nullptr : sharedSelp(driver.m_refsp[0]);
-            if (selp && nextBins.empty()) nextBins.resize(varp->width());
-            const size_t binIndex = selp ? selDriverBin(nextBins, selp) : 0;
-            if (selp && binIndex == bins.size()) bins.emplace_back();
+        for (size_t driverIndex = 0; driverIndex < drivers.size(); ++driverIndex) {
+            DriverGroup& driver = drivers[driverIndex];
+            AstSel* const selp = selps[driverIndex];
+            const size_t binIndex = binsOf[driverIndex];
+            if (selp && binIndex >= bins.size()) bins.resize(binIndex + 1);
             SelDriverBin* const binp = selp ? &bins[binIndex] : nullptr;
             const bool newVars = !binp || !binp->m_lhsp;
             // Create the new LHS data and enable variables for this driver.
@@ -4430,11 +4460,17 @@ class TristateVisitor final : public TristateBaseVisitor {
                     refStrengthp->m_enVarrefp = nullptr;
                     refStrengthp->m_enRhsp = nullptr;
                 } else if (binp) {
-                    // The deposit of the select's enable into the whole variable
-                    const AstShiftL* const depositp = VN_AS(refp->user1p(), ShiftL);
-                    binp->m_enps.emplace(
-                        VN_AS(selp->lsbp(), Const)->toSInt(),
-                        VN_AS(depositp->lhsp(), Extend)->lhsp()->cloneTreePure(false));
+                    // The select's enable, out of its deposit into the whole variable, which
+                    // the bin's enable replaces
+                    AstShiftL* const depositp = VN_AS(refp->user1p(), ShiftL);
+                    refp->user1p(nullptr);
+                    AstNodeExpr* const selEnp
+                        = VN_AS(depositp->lhsp(), Extend)->lhsp()->unlinkFrBack();
+                    VL_DO_DANGLING(pushDeletep(depositp), depositp);
+                    const bool inserted
+                        = binp->m_enps.emplace(VN_AS(selp->lsbp(), Const)->toSInt(), selEnp)
+                              .second;
+                    UASSERT_OBJ(inserted, selp, "Overlapping selects in one bin");
                 } else {
                     AstAssignW* const enLhspAssignp = new AstAssignW{
                         refp->fileline(),
