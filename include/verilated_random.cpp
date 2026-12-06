@@ -8541,13 +8541,29 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     std::string bindings;
     std::unordered_map<std::string, std::string> bound;  // Each name the binding binds, to its
     std::unordered_map<std::string, std::string> renames;  // Its variable names to names here
+    // The storage of its scalars it solves, as one frozen through a handle of rand_mode off can
+    // alias one random through another (IEEE 1800-2023 18.8)
+    std::unordered_set<const void*> randomStorage;
+    for (const auto& pair : from.m_vars) {
+        if (!pair.second->isArray() && !from.isFrozenVar(pair.first, *pair.second)) {
+            randomStorage.insert(pair.second->datap(0));
+        }
+    }
     for (const auto& pair : from.m_vars) {
         const VlRandomVar& var = *pair.second;
+        const size_t before = nested.first.size();
         const std::string name = mergeVar(from, pair.first, path, nested.first);
+        const bool isNew = nested.first.size() != before;
         const auto domainIt = from.m_enumDomains.find(pair.first);
         if (domainIt != from.m_enumDomains.end()) m_enumDomains.emplace(name, domainIt->second);
-        if (from.isFrozenVar(pair.first, var) && m_disabledVars.insert(name).second) {
+        if (!from.isFrozenVar(pair.first, var)) {
+            // Random, though frozen as registered by an object merged before
+            if (!isNew && m_nestedFrozen.erase(name)) m_disabledVars.erase(name);
+        } else if (isNew && (var.isArray() || !randomStorage.count(var.datap(0)))
+                   && m_disabledVars.insert(name).second) {
+            // Frozen only where no other registration of its storage is random
             nested.second.push_back(name);
+            m_nestedFrozen.insert(name);
         }
         if (from.m_randcVarNames.count(pair.first)) m_randcVarNames.insert(name);
         renames.emplace(pair.first, name);
@@ -8791,7 +8807,9 @@ void VlRandomizerState::clear_nested(const std::string& path) {
         m_randcVarNames.erase(name);
         m_enumDomains.erase(name);
     }
-    for (const std::string& name : it->second.second) m_disabledVars.erase(name);
+    for (const std::string& name : it->second.second) {
+        if (m_nestedFrozen.erase(name)) m_disabledVars.erase(name);
+    }
     // Before the erase, as 'path' may be the key erased (see clearConstraints)
     const std::string pathCopy = path;
     m_nested.erase(it);
