@@ -60,18 +60,20 @@
 //       list; other waits evaluate their trigger on every trigger evaluation
 //     - a wait only on a clocking block event of a virtual interface, or on an event of a class
 //       object, never assigned another event, through a chain of up to 16 class and virtual
-//       interface handle variables whose every write is a blocking assignment ("tracked handles",
-//       see TimingHandleVisitor), with an 'iff' without effects if any, still evaluates its
-//       trigger, but only at the trigger evaluations after the event fires or a tracked handle is
-//       written: while the handles are set, it awaits the event's wait list instead of every
-//       trigger evaluation, and each write of a tracked handle notifies the dynamic trigger
-//       scheduler (an assignment of a variable as a whole with a pure value only if it changed
-//       it). No wait is listed this way if evaluating a trigger may start or end a process, fire
-//       an event, or call a DPI import not declared pure, or if the design has user C++ code ('$c'
-//       not declared pure, '`systemc_*') or DPI export tasks that may suspend at a timing control.
-//       In a model with a wait listed this way, or with a 'wait fork', which awaits trigger
-//       evaluation on the wait list of the fork-done event of its process, the waits awaiting
-//       trigger evaluation are ordered among the listed ones (evaluationKeyed).
+//       interface handle variables, or elements of dynamic, queue or fixed arrays of them
+//       selected by indices reading integral variables of tasks, functions or classes, whose
+//       every write is in a statement a notification can follow, as a blocking assignment
+//       ("tracked handles", see TimingHandleVisitor), with an 'iff' without effects if any, still
+//       evaluates its trigger, but only at the trigger evaluations after the event fires or a
+//       tracked handle is written: while the handles are set, it awaits the event's wait list
+//       instead of every trigger evaluation, and each write of a tracked handle notifies the
+//       dynamic trigger scheduler (an assignment of a variable as a whole with a pure value only
+//       if it changed it). No wait is listed this way if evaluating a trigger may start or end a
+//       process, fire an event, or call a DPI import not declared pure, or if the design has user
+//       C++ code ('$c' not declared pure, '`systemc_*') or DPI export tasks that may suspend at a
+//       timing control. In a model with a wait listed this way, or with a 'wait fork', which
+//       awaits trigger evaluation on the wait list of the fork-done event of its process, the
+//       waits awaiting trigger evaluation are ordered among the listed ones (evaluationKeyed).
 // - for each wait(cond) statement:
 //     - replace it with a loop like: while (!cond) @(<vars from cond>)
 // - for each fork:
@@ -612,7 +614,10 @@ class TimingHandleVisitor final : public VNVisitorConst {
     // (IEEE 1800-2023 9.4.2). A handle variable is a tracked handle if each of its writes is a
     // blocking assignment to the whole variable, after which the scheduler is notified (V3Task
     // already turned the output arguments of calls into such assignments), and it cannot be
-    // written from outside the model. The objects and interfaces themselves stay in place while
+    // written from outside the model. A fixed, dynamic or queue array of handles is tracked the
+    // same way, its elements also written by blocking assignments and the array by method call
+    // statements, and so is an integral variable of a task, function or class, which may select
+    // an element of one. The objects and interfaces themselves stay in place while
     // referenced, so the handles reach another event only after a tracked handle is written. An
     // event waited on this way must never be assigned another event, so it stays the event
     // waited on. User '$c' code not declared pure, and '`systemc_*' code, may write any variable,
@@ -655,13 +660,29 @@ class TimingHandleVisitor final : public VNVisitorConst {
                                 // the order of evaluation, else empty
 
     // METHODS
-    static bool isHandle(const AstVar* const varp) {
-        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-        const AstIfaceRefDType* const ifacep = VN_CAST(dtypep, IfaceRefDType);
-        return VN_IS(dtypep, ClassRefDType) || (ifacep && ifacep->isVirtual());
+    static bool isHandleDType(const AstNodeDType* const dtypep) {
+        const AstIfaceRefDType* const ifacep = VN_CAST(dtypep->skipRefp(), IfaceRefDType);
+        return VN_IS(dtypep->skipRefp(), ClassRefDType) || (ifacep && ifacep->isVirtual());
+    }
+    static bool isHandle(const AstVar* const varp) { return isHandleDType(varp->dtypep()); }
+    // Whether the variable is a fixed, dynamic or queue array of handles, whose elements may be
+    // waited through, selected by an index
+    static bool isHandleArray(const AstVar* const varp) {
+        return isHandleArrayDType(varp->dtypep());
+    }
+    // Whether the variable may select an element of a handle array waited through: an integral
+    // variable of a task, function or class, as variables of modules are not tracked
+    static bool isIndex(const AstVar* const varp) {
+        const AstBasicDType* const basicp = VN_CAST(varp->dtypep()->skipRefp(), BasicDType);
+        return basicp && basicp->isIntegralOrPacked()
+               && (varp->isFuncLocal() || varp->isClassMember());
+    }
+    // Whether all writes of the variable are noted, so it may be tracked
+    static bool isTrackable(const AstVar* const varp) {
+        return isHandle(varp) || isHandleArray(varp) || isIndex(varp);
     }
     void noteWrite(const AstNodeExpr* const refp, const AstVar* const varp) {
-        if (isHandle(varp)) {
+        if (isTrackable(varp)) {
             // The reason is kept as text, as the write may be deleted before it is used
             const auto pair = m_untracked.emplace(varp, "");
             if (pair.second) {
@@ -771,7 +792,7 @@ class TimingHandleVisitor final : public VNVisitorConst {
         foreachTrackedWrite(
             nodep, [](AstCFunc* const funcp) { return callSuspends(funcp); },
             [&](const AstNodeExpr* refp, const AstVar* varp) {
-                if (!isHandle(varp)) return;
+                if (!isTrackable(varp)) return;
                 if (m_writerp) m_writerp->m_handleps.push_back(varp);
                 if (m_trackedRefps.emplace(refp).second) refps.push_back(refp);
             });
@@ -899,6 +920,13 @@ public:
     ~TimingHandleVisitor() override = default;
 
     // METHODS
+    // Whether the type is a fixed, dynamic or queue array of class or virtual interface handles
+    static bool isHandleArrayDType(const AstNodeDType* const dtypep) {
+        const AstNodeDType* const skipp = dtypep->skipRefp();
+        return (VN_IS(skipp, UnpackArrayDType) || VN_IS(skipp, DynArrayDType)
+                || VN_IS(skipp, QueueDType))
+               && isHandleDType(skipp->subDTypep());
+    }
     static bool isEvent(const AstVar* const varp) {
         const AstBasicDType* const basicp = varp->dtypep()->skipRefp()->basicp();
         return basicp && basicp->isEvent();
@@ -912,29 +940,59 @@ public:
         }
         return nullptr;
     }
-    // Call 'f' with each reference, and its variable, that the statement writes as a whole in a
-    // way that may be tracked, after which a notification can follow it: a blocking assignment
-    // to it, a '$cast' to it whose result is assigned or ignored, or an argument written by
+    // The reference to a handle array whose element an expression writes, else nullptr
+    static const AstNodeExpr* elementWriteArrayp(const AstNodeExpr* const exprp) {
+        const AstNodeExpr* fromp = nullptr;
+        if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            fromp = selp->fromp();
+        } else if (const AstDynArraySel* const selp = VN_CAST(exprp, DynArraySel)) {
+            fromp = selp->fromp();
+        } else if (const AstQueueSel* const selp = VN_CAST(exprp, QueueSel)) {
+            fromp = selp->fromp();
+        }
+        if (!fromp) return nullptr;
+        const AstVar* const varp = wholeWriteVarp(fromp);
+        return varp && isHandleArray(varp) ? fromp : nullptr;
+    }
+    // Call 'f' with the reference, and its variable, if the expression writes a variable as a
+    // whole, or an element of a handle array
+    template <typename T_Func>
+    static void foreachWriteOf(const AstNodeExpr* const exprp, T_Func f) {
+        if (const AstVar* const varp = wholeWriteVarp(exprp)) {
+            f(exprp, varp);
+        } else if (const AstNodeExpr* const arrayp = elementWriteArrayp(exprp)) {
+            f(arrayp, wholeWriteVarp(arrayp));
+        }
+    }
+    // Call 'f' with each reference, and its variable, that the statement writes as a whole, or
+    // whose handle array element it writes, in a way that may be tracked, after which a
+    // notification can follow it: a blocking assignment to it, a '$cast' to it whose result is
+    // assigned or ignored, a method call statement on a handle array, or an argument written by
     // reference by a function call statement, if the function cannot suspend (see 'suspends')
     template <typename T_Suspends, typename T_Func>
     static void foreachTrackedWrite(AstNode* const stmtp, T_Suspends suspends, T_Func f) {
         if (const AstAssign* const assignp = VN_CAST(stmtp, Assign)) {
             if (assignp->timingControlp()) return;
-            if (const AstVar* const varp = wholeWriteVarp(assignp->lhsp()))
-                f(assignp->lhsp(), varp);
+            foreachWriteOf(assignp->lhsp(), f);
             if (const AstCastDynamic* const castp = VN_CAST(assignp->rhsp(), CastDynamic)) {
-                if (const AstVar* const varp = wholeWriteVarp(castp->top())) f(castp->top(), varp);
+                foreachWriteOf(castp->top(), f);
             }
         } else if (const AstStmtExpr* const stmtExprp = VN_CAST(stmtp, StmtExpr)) {
             if (const AstCastDynamic* const castp = VN_CAST(stmtExprp->exprp(), CastDynamic)) {
-                if (const AstVar* const varp = wholeWriteVarp(castp->top())) f(castp->top(), varp);
+                foreachWriteOf(castp->top(), f);
+                return;
+            }
+            // The method of a handle array, as 'new[]', 'push_back()' or 'delete()', writes it
+            if (const AstCMethodHard* const methodp = VN_CAST(stmtExprp->exprp(), CMethodHard)) {
+                const AstVar* const varp = wholeWriteVarp(methodp->fromp());
+                if (varp && isHandleArray(varp)) f(methodp->fromp(), varp);
                 return;
             }
             const AstNodeCCall* const callp = VN_CAST(stmtExprp->exprp(), NodeCCall);
             if (!callp || suspends(callp->funcp())) return;
             for (const AstNodeExpr* argp = callp->argsp(); argp;
                  argp = VN_AS(argp->nextp(), NodeExpr)) {
-                if (const AstVar* const varp = wholeWriteVarp(argp)) f(argp, varp);
+                foreachWriteOf(argp, f);
             }
         }
     }
@@ -942,7 +1000,7 @@ public:
     // other than an input, which a reference argument would alias, nor visible from outside the
     // model (a forceable handle is not supported).
     bool isTracked(const AstVar* const varp) const {
-        return isHandle(varp) && !m_untracked.count(varp) && (!varp->isIO() || varp->isInput())
+        return isTrackable(varp) && !m_untracked.count(varp) && (!varp->isIO() || varp->isInput())
                && !varp->isSigPublic();
     }
     // Why the variable is not a tracked handle, for debug
@@ -1435,6 +1493,102 @@ class TimingControlVisitor final : public VNVisitor {
         addEventDebugInfo(methodp, sentreep);
         return new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()};
     }
+    // Why reading 'linkp', the handle an event is selected from, may reach another event other
+    // than after a write of a tracked variable, or "" if it may not. Each link is a member
+    // selected from a handle, or an element of a handle array selected by an index reading only
+    // tracked variables, and the root is a variable, all tracked. If 'varsp', adds the variables
+    // read to it.
+    string handleChainReason(const AstNodeExpr* linkp, std::vector<const AstVar*>* varsp) const {
+        int links = 0;
+        while (true) {
+            const AstNodeExpr* fromp = nullptr;
+            if (const AstMemberRef* const memberp = VN_CAST(linkp, MemberRef)) {
+                // The null check of a chain clones each prefix of it (see createHandleEventWait),
+                // as when the trigger is evaluated, so only short chains are listed
+                if (++links >= MAX_HANDLE_LINKS) {
+                    return "a chain of more than " + std::to_string(MAX_HANDLE_LINKS) + " handles";
+                }
+                const string reason = trackedReason(memberp, memberp->varp(), varsp);
+                if (!reason.empty()) return reason;
+                fromp = memberp->fromp();
+            } else if (const AstNodeExpr* const arrayp = elementArrayp(linkp, varsp)) {
+                if (++links >= MAX_HANDLE_LINKS) {
+                    return "a chain of more than " + std::to_string(MAX_HANDLE_LINKS) + " handles";
+                }
+                if (arrayp == linkp) return "an element selected by an untracked index";
+                fromp = arrayp;
+            } else {
+                break;
+            }
+            linkp = fromp;
+        }
+        const AstVarRef* const rootp = VN_CAST(linkp, VarRef);
+        if (!rootp) return "not through variables";
+        return trackedReason(rootp, rootp->varp(), varsp);
+    }
+    // Why the variable is not tracked, or "" if it is, then adding it to 'varsp' if set
+    string trackedReason(const AstNodeExpr* const refp, const AstVar* const varp,
+                         std::vector<const AstVar*>* varsp) const {
+        if (!m_handlesp->isTracked(varp)) {
+            return refp->prettyNameQ() + " " + m_handlesp->untrackedReason(varp);
+        }
+        if (varsp) varsp->push_back(varp);
+        return "";
+    }
+    // If 'linkp' selects an element of a handle array, return the array, or 'linkp' if the index
+    // reads other than tracked variables through pure operators, else nullptr. A dynamic array
+    // or queue read out of range gives null, as a fixed array read by a constant index in range.
+    // A fixed array read by a variable index goes through V3Unknown's '?:', whose event the
+    // trigger reads from a copy (see SenExprBuilder::getPrev), so it is not listed.
+    const AstNodeExpr* elementArrayp(const AstNodeExpr* const linkp,
+                                     std::vector<const AstVar*>* varsp) const {
+        const AstNodeExpr* fromp = nullptr;
+        AstNodeExpr* indexp = nullptr;
+        if (const AstArraySel* const arrSelp = VN_CAST(linkp, ArraySel)) {
+            fromp = arrSelp->fromp();
+            indexp = arrSelp->bitp();
+        } else if (const AstDynArraySel* const dynSelp = VN_CAST(linkp, DynArraySel)) {
+            fromp = dynSelp->fromp();
+            indexp = dynSelp->bitp();
+        } else if (const AstQueueSel* const queueSelp = VN_CAST(linkp, QueueSel)) {
+            fromp = queueSelp->fromp();
+            indexp = queueSelp->bitp();
+        }
+        if (!fromp || !TimingHandleVisitor::isHandleArrayDType(fromp->dtypep())) {
+            return nullptr;
+        }
+        return readsOnlyTracked(indexp, varsp) ? fromp : linkp;
+    }
+    // Whether the expression only reads tracked variables through pure operators, through at
+    // most MAX_HANDLE_LINKS members and selects of elements (MemberRef and NodeSel, not a
+    // select of bits), then adding them to 'varsp' if set. Anything
+    // else, as '$time' or a method call, may change with no write of a tracked variable. The
+    // operators are checked to be pure once all else is, as isPure() of a select asks the whole
+    // chain of selects it is in, so the selects are bounded first.
+    bool readsOnlyTracked(AstNodeExpr* const exprp, std::vector<const AstVar*>* varsp) const {
+        std::vector<const AstVar*> readps;
+        int links = 0;
+        const bool untracked = exprp->exists([&](AstNode* const np) {
+            if ((VN_IS(np, MemberRef) || VN_IS(np, NodeSel)) && ++links > MAX_HANDLE_LINKS) {
+                return true;
+            }
+            const AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                varp = refp->varp();
+            } else if (const AstMemberRef* const memberp = VN_CAST(np, MemberRef)) {
+                varp = memberp->varp();
+            } else {
+                return !VN_IS(np, Const) && !VN_IS(np, NodeUniop) && !VN_IS(np, NodeBiop)
+                       && !VN_IS(np, NodeTriop);
+            }
+            if (!m_handlesp->isTracked(varp)) return true;
+            readps.push_back(varp);
+            return false;
+        });
+        if (untracked || !exprp->isPure()) return false;
+        if (varsp) varsp->insert(varsp->end(), readps.begin(), readps.end());
+        return true;
+    }
     // Why a wait on the sentree, which waits on a clocking block event if 'onClocking', and on a
     // class event if 'onClass', through handles, does not wait on the wait list of the event, or
     // "" if it does
@@ -1458,24 +1612,8 @@ class TimingControlVisitor final : public VNVisitor {
             return isClockingEvent(eventp) ? "the clocking block event is assigned another event"
                                            : "the class event is assigned another event";
         }
-        const AstNodeExpr* linkp = eventp->fromp();
-        int links = 0;
-        while (const AstMemberRef* const memberp = VN_CAST(linkp, MemberRef)) {
-            // The null check of a chain clones each prefix of it (see createHandleEventWait), as
-            // when the trigger is evaluated, so only short chains are listed
-            if (++links >= MAX_HANDLE_LINKS) {
-                return "a chain of more than " + std::to_string(MAX_HANDLE_LINKS) + " handles";
-            }
-            if (!m_handlesp->isTracked(memberp->varp())) {
-                return memberp->prettyNameQ() + " " + m_handlesp->untrackedReason(memberp->varp());
-            }
-            linkp = memberp->fromp();
-        }
-        const AstVarRef* const rootp = VN_CAST(linkp, VarRef);
-        if (!rootp) return "not through variables";
-        if (!m_handlesp->isTracked(rootp->varp())) {
-            return rootp->prettyNameQ() + " " + m_handlesp->untrackedReason(rootp->varp());
-        }
+        const string chainReason = handleChainReason(eventp->fromp(), nullptr);
+        if (!chainReason.empty()) return chainReason;
         // Its trigger is evaluated less often, which must not be observable: impure nodes, and
         // drawing a random number, which advances the random generator, are effects
         if (itemp->condp() && itemp->condp()->exists([](AstNode* const np) {
@@ -1578,12 +1716,10 @@ class TimingControlVisitor final : public VNVisitor {
         // The handles are set if each is not null, as when the trigger is evaluated
         AstNodeExpr* const setp = SenExprBuilder::newNullGuard(eventp);
         UASSERT_OBJ(setp, eventp, "No handle to check");
-        for (AstNodeExpr* linkp = eventp->fromp(); linkp;) {
-            AstMemberRef* const memberp = VN_CAST(linkp, MemberRef);
-            const AstVar* const varp = memberp ? memberp->varp() : VN_AS(linkp, VarRef)->varp();
-            m_waitedHandles.emplace(varp);
-            linkp = memberp ? memberp->fromp() : nullptr;
-        }
+        std::vector<const AstVar*> varps;
+        const string reason = handleChainReason(eventp->fromp(), &varps);
+        UASSERT_OBJ(reason.empty(), eventp, "Wait listed through untracked variables");
+        for (const AstVar* const varp : varps) m_waitedHandles.emplace(varp);
         AstCMethodHard* const methodp = new AstCMethodHard{
             flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
             VCMethod::SCHED_EVENT_EVALUATION, eventp->cloneTree(false)};
@@ -1591,15 +1727,19 @@ class TimingControlVisitor final : public VNVisitor {
         addProcessInfo(methodp);
         addEventDebugInfo(methodp, sentreep);
         // Then the handles reaching the event, outermost first, so a write of another handle
-        // does not make it evaluate its trigger (see VlDynamicTriggerScheduler::takeHandleWaiters)
+        // does not make it evaluate its trigger (see
+        // VlDynamicTriggerScheduler::takeHandleWaiters). Not through an element of an array, whose
+        // storage may move, so any handle write makes such a wait evaluate its trigger.
         std::vector<AstNodeExpr*> linkps;
         for (AstNodeExpr* linkp = eventp->fromp(); linkp;) {
             linkps.push_back(linkp);
             AstMemberRef* const memberp = VN_CAST(linkp, MemberRef);
             linkp = memberp ? memberp->fromp() : nullptr;
         }
-        for (auto it = linkps.rbegin(); it != linkps.rend(); ++it) {
-            methodp->addPinsp((*it)->cloneTreePure(false));
+        if (VN_IS(linkps.back(), VarRef)) {
+            for (auto it = linkps.rbegin(); it != linkps.rend(); ++it) {
+                methodp->addPinsp((*it)->cloneTreePure(false));
+            }
         }
         return new AstIf{flp, setp, new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()},
                          evalAwaitp};
@@ -1639,9 +1779,9 @@ class TimingControlVisitor final : public VNVisitor {
         if (assignp->rhsp()->exists([](AstNode* const np) { return !np->isPure(); })) {
             return nullptr;
         }
-        // Notified for this write, so a handle on a waited chain, never an aggregate of handles,
-        // as each such link is the class or interface the next member is selected from
         UASSERT_OBJ(m_waitedHandles.count(lhsp->varp()), lhsp, "Write of an unwaited handle");
+        // A handle array is not compared, so its whole writes always notify
+        if (TimingHandleVisitor::isHandleArrayDType(lhsp->dtypep())) return nullptr;
         // A virtual interface handle is a C++ pointer, which has no value before its first write
         // if not reset, so it cannot be read before
         if (!lhsp->varp()->needsCReset() && VN_IS(lhsp->dtypep()->skipRefp(), IfaceRefDType)) {
