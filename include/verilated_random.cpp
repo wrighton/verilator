@@ -3506,7 +3506,19 @@ void VlRandomizerState::emitKeySets(std::ostream& os) const {
     }
 }
 
-void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
+// Name of the bits an upper bound leaves the random scalar 'name' (see emitDeclares), within
+// the bars of a quoted symbol
+static std::string vl_boundedName(const std::string& name) {
+    if (!name.empty() && name.back() == '|') return name.substr(0, name.size() - 1) + "__Vub|";
+    return name + "__Vub";
+}
+
+void VlRandomizerState::upperBound(const void* datap, int bits) {
+    const auto pair = m_upperBits.emplace(datap, bits);
+    if (!pair.second && bits < pair.first->second) pair.first->second = bits;
+}
+
+void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent, bool whole) const {
     for (const std::string& name : m_freshVars) {
         os << "(declare-fun " << name << " () (_ BitVec 32))\n";
     }
@@ -3516,6 +3528,16 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
     }
     // One copy of the elements registered, which all the arrays read
     std::shared_ptr<const ArrayInfoMap> arrVarsp;
+    // Of the storage of each scalar narrowed, its variables: a bound holds only the one its
+    // constraint reads, so storage two variables alias stays whole
+    std::unordered_map<const void*, int> aliases;
+    if (!whole && !m_upperBits.empty()) {
+        for (const auto& var : m_vars) {
+            if (!var.second->dimension() && m_upperBits.count(var.second->datap(0))) {
+                ++aliases[var.second->datap(0)];
+            }
+        }
+    }
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
             if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -3531,9 +3553,25 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
                 m_scalarElems[name] = std::make_pair(var.second.get(), it->second);
             }
         } else {
-            os << "(declare-fun " << var.first << " () ";
-            var.second->emitType(os);
-            os << ")\n";
+            auto boundIt = whole || var.second->dimension()
+                               ? m_upperBits.end()
+                               : m_upperBits.find(var.second->datap(0));
+            if (boundIt != m_upperBits.end() && aliases.at(boundIt->first) > 1) {
+                boundIt = m_upperBits.end();
+            }
+            const int width = var.second->width();
+            if (boundIt != m_upperBits.end() && boundIt->second < width) {
+                // All the values the constraints leave it, of fewer bits for the solver to work on
+                const int bits = std::max(1, boundIt->second);
+                const std::string bitsName = vl_boundedName(var.first);
+                os << "(declare-fun " << bitsName << " () (_ BitVec " << bits << "))\n";
+                os << "(define-fun " << var.first << " () (_ BitVec " << width
+                   << ") ((_ zero_extend " << width - bits << ") " << bitsName << "))\n";
+            } else {
+                os << "(declare-fun " << var.first << " () ";
+                var.second->emitType(os);
+                os << ")\n";
+            }
         }
         // Pin each var, or each array element, to its current value; an array the constraints
         // name also with its rand_mode() off is then read as state (IEEE 1800-2023 18.8)
@@ -7465,7 +7503,8 @@ bool VlRandomizerState::reportUnsatSetup(VlSolverSession& sess,
         = constraintsUseConstArray(m_constraints) || tablesNeed(TABLE_CONST_ARRAY);
     emitSetLogic(os, constArrays ? "ALL" : "QF_ABV", constArrays);
     emitDefines(os);
-    emitDeclares(os, false);
+    // Whole, so the core names the bounds, which the narrower declarations would also hold
+    emitDeclares(os, false, true);
     emitAsserts(os, uniqueExprs, true);
     os << "(check-sat)\n";
     if (sess.readStatus() != VlSolverStatus::UNSAT) return false;
@@ -8481,6 +8520,8 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
             m_constraintsColumn.push_back(from.m_constraintsColumn[i]);
         }
     }
+    // The bounds its constraints put on its variables, of the same storage here
+    for (const auto& pair : from.m_upperBits) upperBound(pair.first, pair.second);
     // Its soft constraints after those here, and the picks of its dists after the picks here
     std::unordered_map<uint32_t, uint32_t> mergedIds;  // Numbers of its soft constraints here
     const auto mergeSofts =
@@ -8924,6 +8965,7 @@ void VlRandomizerState::clearConstraints() {
     m_fastDisabled = false;
     m_constraints.clear();
     m_freshVars.clear();
+    m_upperBits.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
