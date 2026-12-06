@@ -45,9 +45,12 @@ class DepthVisitor final : public VNVisitor {
     //  AstNodeExpr::user2()  -> bool. Deep expression to assign before the statement lowering
     //                           puts it in
     //  AstNodeExpr::user3()  -> bool. Expression holding one of the above, or one itself
+    //  AstNodeExpr::user4()  -> bool. Location written through: a written reference, or a select
+    //                           from such a location
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
+    const VNUser4InUse m_inuser4;
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
@@ -61,6 +64,11 @@ class DepthVisitor final : public VNVisitor {
     std::vector<AstNodeExpr*> m_condps;
     V3UniqueNames m_tempNames;  // For generating unique temporary variable names
     VDouble0 m_statLowered;  // Statistic tracking short-circuit expressions lowered
+    VDouble0 m_statTemps;  // Statistic tracking deep expressions assigned to temporaries
+    VDouble0 m_statSteps;  // Statistic tracking selects passed looking for where to split
+    // Top of the last written location under the current statement found not to split, which
+    // later searches from above stop at
+    AstNodeExpr* m_unsplitp = nullptr;
 
     // METHODS
 
@@ -76,10 +84,12 @@ class DepthVisitor final : public VNVisitor {
     }
     void createDeepTemp(AstNodeExpr* nodep, AstNode* stmtp, AstVar* guardVarp = nullptr) {
         UINFO(6, "  Deep  " << nodep);
+        ++m_statTemps;
         // UINFOTREE(9, nodep, "", "deep");
         AstVar* const varp = newTempp(nodep, m_tempNames.get(nodep));
         // Replace node tree with reference to var
         AstVarRef* const newp = new AstVarRef{nodep->fileline(), varp, VAccess::READ};
+        newp->user4(nodep->user4());
         nodep->replaceWith(newp);
         // Put assignment before the referencing statement
         AstAssign* const assp = new AstAssign{
@@ -179,6 +189,21 @@ class DepthVisitor final : public VNVisitor {
         iterateAndNextNull(cond2p);
         m_condps.pop_back();
     }
+    // The operand a select, or a method of the value it is called on, selects from, which is a
+    // location written through when the select is
+    static AstNodeExpr* selectFromp(AstNodeExpr* nodep) {
+        if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) return selp->fromp();
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) return selp->fromp();
+        if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) return selp->fromp();
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) return refp->fromp();
+        if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) return callp->fromp();
+        return nullptr;
+    }
+    // Whether a copy of the expression would not alias the location written through it
+    static bool isWrittenValue(const AstNodeExpr* nodep) {
+        return nodep->user4() && !VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType);
+    }
+
     void visitExpr(AstNodeExpr* nodep, AstNodeExpr* firstp = nullptr, AstNodeExpr* condp = nullptr,
                    AstNodeExpr* cond2p = nullptr) {
         // Reads through a class handle, which V3Cast null checks
@@ -201,6 +226,13 @@ class DepthVisitor final : public VNVisitor {
             mayFault |= m_mayFault;
             marked = m_marked;
         }
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            nodep->user4(refp->access().isWriteOrRW());
+        } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            nodep->user4(refp->access().isWriteOrRW());
+        } else if (const AstNodeExpr* const fromp = selectFromp(nodep)) {
+            nodep->user4(fromp->user4());
+        }
         if (nodep->user1() && m_condps.empty()) {
             m_maxdepth = m_depth;
             lowerShortCircuit(nodep, m_stmtp, nullptr);
@@ -211,17 +243,36 @@ class DepthVisitor final : public VNVisitor {
             && !VN_IS(nodep->backp(), NodeStmt)  // Not much point if we're about to use it
         ) {
             m_maxdepth = m_depth;
-            if (m_condps.empty() || (!mayFault && nodep->isPure())) {
-                createDeepTemp(nodep, m_stmtp);
-                return;
+            // A temporary holding a copy of a value written through would lose the write, so
+            // split below it instead, at the class handle or the value not written through that
+            // the location selects from. Selecting from a value emits no parentheses.
+            AstNodeExpr* splitp = nodep;
+            while (splitp != m_unsplitp && isWrittenValue(splitp)) {
+                ++m_statSteps;
+                splitp = selectFromp(splitp);
+                if (!splitp) break;
             }
-            // Evaluated before the statement, it would be unconditionally (IEEE 1800-2023
-            // 11.4.7, 11.4.11): mark the short-circuit expressions to lower instead, innermost
-            // first, as those outside one already marked are
-            nodep->user2(true);
-            marked = true;
-            size_t i = m_condps.size();
-            while (i && !m_condps[i - 1]->user1()) m_condps[--i]->user1(true);
+            if (!splitp || splitp == m_unsplitp || VN_IS(splitp, NodeVarRef)) {
+                m_unsplitp = nodep;
+            } else {
+                if (m_condps.empty() || (!mayFault && splitp->isPure())) {
+                    createDeepTemp(splitp, m_stmtp);
+                    if (splitp == nodep) return;
+                } else {
+                    // Evaluated before the statement, it would be unconditionally (IEEE
+                    // 1800-2023 11.4.7, 11.4.11): mark the short-circuit expressions to lower
+                    // instead, innermost first, as those outside one already marked are
+                    splitp->user2(true);
+                    // The locations it is under hold it
+                    for (AstNodeExpr* exprp = nodep; exprp != splitp; exprp = selectFromp(exprp)) {
+                        exprp->user3(true);
+                    }
+                    splitp->user3(true);
+                    marked = true;
+                    size_t i = m_condps.size();
+                    while (i && !m_condps[i - 1]->user1()) m_condps[--i]->user1(true);
+                }
+            }
         }
         nodep->user3(marked);
         m_marked |= marked;
@@ -241,10 +292,12 @@ class DepthVisitor final : public VNVisitor {
     }
     void visitStmt(AstNodeStmt* nodep) {
         VL_RESTORER(m_stmtp);
+        VL_RESTORER(m_unsplitp);
         VL_RESTORER(m_depth);
         VL_RESTORER(m_maxdepth);
         VL_RESTORER_CLEAR(m_condps);
         m_stmtp = nodep;
+        m_unsplitp = nullptr;
         m_depth = 0;
         m_maxdepth = 0;
         iterateChildren(nodep);
@@ -297,6 +350,8 @@ public:
     }
     ~DepthVisitor() override {
         V3Stats::addStat("Optimizations, Depth short-circuit expressions lowered", m_statLowered);
+        V3Stats::addStat("Optimizations, Depth temporaries", m_statTemps);
+        V3Stats::addStat("Optimizations, Depth split search steps", m_statSteps);
     }
 };
 
