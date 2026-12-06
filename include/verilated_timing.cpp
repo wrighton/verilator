@@ -364,32 +364,49 @@ bool VlDynamicTriggerScheduler::evaluate() {
 void VlDynamicTriggerScheduler::takeHandleWaiters() {
     // The killed waiters of every list were dropped just before, as killing a waiter makes its
     // list pending (see evaluate), so each waiter left has its slot. Lists with waiters to
-    // evaluate are live, as fired ones were drained just before. This takes all waiters to
-    // evaluate on any handle write: it evaluates them all, as without wait lists, plus a pass
-    // over their slots in the lists that have had waiters to evaluate since the last time, and
-    // the sort of the waiters taken. The waiters to resume stay in their slots.
+    // evaluate are live, as fired ones were drained just before. A handle write takes the
+    // waiters to evaluate whose handles may have changed: those given with their handles stay
+    // in their slots while the handles keep the values they had when they started waiting, so
+    // they still reach the same event, and their processes still wait, else they evaluate their
+    // triggers, after a pass over the slots of the lists that have had waiters to evaluate since
+    // the last time, and the sort of the waiters taken. The waiters to resume stay in their
+    // slots.
+    size_t keptLists = 0;
     for (VlEventWaitList* const listp : m_evaluatorLists) {
         VlEventWaitList& list = *listp;
-        list.m_evaluatorsListed = false;
         VlCoroutineVec& waiters = list.m_waiters;
         const size_t emptySlots = list.m_emptySlots;
+        size_t kept = 0;
         for (const size_t index : list.m_evaluatorSlots) {
             VlCoroutineHandle& coro = waiters[index];
             if (!coro.framep()) continue;
+            const VlSkippableWait* const waitp = coro.skipWaitp();
+            if (waitp && coro.waiting() && waitp->unchanged()) {
+                list.m_evaluatorSlots[kept++] = index;
+                continue;
+            }
             coro.waitListp(nullptr);
             m_listWoken.push_back(std::move(coro));
             ++list.m_emptySlots;
         }
-        releaseEvaluatorSlots(list);
+        if (kept) {
+            // Its slots of the waiters kept stay, in order, though compacting may move them
+            list.m_evaluatorSlots.resize(kept);
+            m_evaluatorLists[keptLists++] = listp;
+        } else {
+            list.m_evaluatorsListed = false;
+            releaseEvaluatorSlots(list);
+        }
         if (list.m_emptySlots == emptySlots) continue;
         if (list.m_emptySlots >= waiters.size() - list.m_emptySlots) compact(list);
         if (waiters.empty()) {
-            VL_DEBUG_IFDEF(assert(list.m_eventp););
+            // The event may have died, as a member of a class object reached through a handle
+            // written since (see VlEventWaitLink)
             detach(list);
             recycle(list);
         }
     }
-    m_evaluatorLists.clear();
+    m_evaluatorLists.resize(keptLists);
 }
 
 uint64_t VlDynamicTriggerScheduler::listWokenKey(const VlCoroutineHandle& coro) const {
@@ -510,7 +527,8 @@ VlEventWaitList& VlDynamicTriggerScheduler::waitListOf(VlEvent& event) {
 
 void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
                                           std::coroutine_handle<VlPromise> coro,
-                                          VlProcessRef process, VlFileLineDebug fileline) {
+                                          VlProcessRef process, VlFileLineDebug fileline,
+                                          VlSkippableWait* skipWaitp) VL_MT_UNSAFE_ONE {
     VlEventWaitList& list = waitListOf(event);
     if (keepp && !list.m_keepp) list.m_keepp = std::move(keepp);
     // A waiter that evaluates its trigger retires the fired state of the event by its own post
@@ -532,6 +550,7 @@ void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEven
         }
     }
     list.m_waiters.emplace_back(coro, std::move(process), fileline);
+    list.m_waiters[index].skipWaitp(skipWaitp);
     // A killed process runs on until it waits, which only leaves its destruction
     if (VlProcess* const processp = list.m_waiters[index].processp()) {
         processp->waitIndex(index);
