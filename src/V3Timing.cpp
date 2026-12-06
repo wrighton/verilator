@@ -585,7 +585,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstScope* m_scopep = nullptr;  // Current scope
     AstActive* m_activep = nullptr;  // Current active
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
-    AstCFunc* m_cfuncp = nullptr;  // CFunc we're under, also in a fork branch
+    const AstCFunc* m_cfuncp = nullptr;  // CFunc we're under, also in a fork branch
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_underProcedure = false;  // True if we are under an always or initial
