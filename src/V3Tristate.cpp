@@ -647,10 +647,12 @@ public:
 
 // Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
 // packed and of the same type, with no delay, drive strength, or public access, the net not
-// forceable or folded to a constant, else nullptr
+// forceable or folded to a constant, else nullptr. An input or inout port declared without a net
+// kind is a net of the default net type (IEEE 1800-2023 23.2.2.3).
 static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
     const auto plainNet = [](const AstVar* varp) {
-        return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE)
+        return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE
+                || (varp->varType() == VVarType::PORT && varp->isNetOrNetPort()))
                && !varp->delayp() && !varp->hasStrengthAssignment() && !varp->isSigPublic();
     };
     const AstVar* const portp = pinp->modVarp();
@@ -1553,7 +1555,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
                 addPullActuals(repp->srcp(), portp);
             }
         } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
-            if (refp->varp()->isNet()) m_pullActualps[portp].push_back(refp->varp());
+            if (refp->varp()->isNetOrNetPort()) m_pullActualps[portp].push_back(refp->varp());
         } else if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
             addPullActuals(selp->fromp(), portp);
         } else if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
@@ -1608,7 +1610,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
                 });
             }
         }
-        if (portp && portp->isInput() && portp->isNet() && !portp->isForceable()) {
+        if (portp && portp->isInput() && portp->isNetOrNetPort() && !portp->isForceable()) {
             const AstVar* const netp = forceNetp(nodep, m_modp);
             const auto pair = m_plainps.emplace(portp, true);
             pair.first->second &= netp != nullptr;
