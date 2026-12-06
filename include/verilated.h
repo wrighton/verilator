@@ -1390,7 +1390,9 @@ public:
     /// context that applies to each thread
     static void threadContextp(VerilatedContext* contextp) VL_MT_SAFE {
         t_s.t_contextp = contextp;
-        lastContextp(contextp);  // Safe as only read by DPI's single thread
+        // The atomic slot makes recording it race-free; a thread with no context of its own
+        // falls back to it, and must ensure the context it selects is initialized and alive
+        lastContextp(contextp);
     }
     /// Return the VerilatedContext for the current thread
     static VerilatedContext* threadContextp() VL_MT_SAFE_PRETEND {
@@ -1602,13 +1604,16 @@ private:
     static void endOfThreadMTaskGuts(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE;
 
     // Set the last VerilatedContext accessed
-    static void lastContextp(VerilatedContext* contextp) VL_MT_SAFE {
+    static void lastContextp(VerilatedContext* const contextp) VL_MT_SAFE {
         // Record last access, only for DPI and initial non-threaded contexts
         s_lastContextp.store(contextp, std::memory_order_relaxed);
     }
     // Return the last VerilatedContext accessed
     // Only for when no threaded context due to DPI and initial non-threaded contexts
     // Generally threadContextp() should be called instead
+    // The relaxed accesses make the slot race-free, not the context it points to: another
+    // thread may change the slot between the two loads below, and a context's constructor
+    // records the context before it is fully constructed.
     static VerilatedContext* lastContextp() VL_MT_SAFE_PRETEND {
         // Marked VL_MT_SAFE_PRETEND due to call tree, and use only when non-threaded
         if (VL_UNLIKELY(!s_lastContextp.load(std::memory_order_relaxed))) {
