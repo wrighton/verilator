@@ -14,7 +14,12 @@ test.scenarios('simulator')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
+test.compile(verilator_flags2=['--stats'])
+
+# The array EBase reads the elements of, solved again for EDer; not the one SBase reads the size
+# of only
+if test.vlt_all:
+    test.file_grep(test.stats, r'Randomize, Base class element reads solved again\s+(\d+)', 1)
 
 test.execute()
 

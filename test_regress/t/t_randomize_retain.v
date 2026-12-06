@@ -1990,6 +1990,21 @@ module t;
     end
 
     begin
+      // A member object reads the object's own variable
+      OwnHolder o;
+      int result;
+      o = new;
+      for (int i = 0; i < 8; ++i) begin
+        result = o.randomize();
+        `checkd(result, 1);
+        `checkd(o.reader.v, o.z);
+        result = o.reader.randomize(null);
+        `checkd(result, 1);
+      end
+      o.reader.up = null;
+    end
+
+    begin
       // randomize() with resizing an array, then a member object fails
       InlineSized s;
       int result;

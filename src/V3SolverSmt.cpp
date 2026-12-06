@@ -4262,9 +4262,14 @@ private:
     bool m_deferRandModeHoist = false;  // Wait for the complete struct member path
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
+    // Variables registered in new() of their class (user3() is also set by a member select
+    // registration, which does not register the variable for its own class)
+    std::set<const AstVar*>* const m_newWrittenVarsp;
     std::set<std::string> m_inlineWrittenVars;  // Per-instance tracking for inline constraints
-    std::set<std::string> m_setupWrittenVars;  // Select paths registered by this setup
+    std::set<std::string> m_setupWrittenVars;  // Paths registered by this constraint's setup
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
+    // Dynamic arrays and queues whose elements the constraints read, sized by them or not
+    VInsertionSet<AstVar*>* m_elemReadArraysp = nullptr;
     // Disjunction "(or ...)" that a random index selects one of the objects of a rand handle
     // array read by the comparison being formatted, which conjoins it (see
     // lowerRandIndexedObjectMember)
@@ -7297,12 +7302,8 @@ private:
         // a randc cycle or another read of it names it
         const std::string smtName = memberRefp ? buildMemberPath(memberRefp) : varRefp->name();
         if (!varp->isRandC()) {
-            // Not yet handled in constraints for getInitp(): the read below registers the array
-            const bool handled = varp->user3();
-            AstBegin* const initp
-                = getInitp(varp, memberRefp, getLeftmostVarModulep(memberRefp, varp));
-            varp->user3(handled);
-            addMarkStmt(VCMethod::RANDOMIZER_MARK_HELD_LOOKUP, varp, smtName, initp);
+            addMarkStmt(VCMethod::RANDOMIZER_MARK_HELD_LOOKUP, varp, smtName,
+                        getInitp(varp, memberRefp, getLeftmostVarModulep(memberRefp, varp)));
         }
         const bool listed = !m_constraintVarsp || m_constraintVarsp->count(smtName);
         AstNodeExpr* const onp = newRandModeOnp(nodep, randMode, memberRefp, varp);
@@ -7569,12 +7570,16 @@ private:
     // VISITORS
     void visit(AstNodeVarRef* nodep) override {
         AstVar* varp = nodep->varp();
+        bool isSizeRef = false;
+        if (AstCMethodHard* const methodp = VN_CAST(nodep->backp(), CMethodHard)) {
+            if (methodp->method() == VCMethod::DYN_SIZE) isSizeRef = true;
+        }
         if (varp->user4p()) {
-            bool isSizeRef = false;
-            if (AstCMethodHard* const methodp = VN_CAST(nodep->backp(), CMethodHard)) {
-                if (methodp->method() == VCMethod::DYN_SIZE) isSizeRef = true;
-            }
             if (!isSizeRef && m_sizeConstrainedArraysp) { m_sizeConstrainedArraysp->insert(varp); }
+        } else if (m_elemReadArraysp) {
+            // One whose size a constraint reads has a size variable, so is read for an element;
+            // only dynamic arrays and queues are resized (see addElemReadArrays)
+            m_elemReadArraysp->insert(varp);
         }
 
         // Check if this variable is marked as globally constrained
@@ -7668,8 +7673,6 @@ private:
         // (so same-type sub-objects c1.x, c2.x stay distinct), and a foreign static
         // is registered in each class using it; a plain class-level variable keys
         // on user3(). Inline 'with' dedups per function (own solver).
-        // A member or struct select is registered in the setup of each constraint naming it,
-        // as a derived class overriding one of them does not run its setup
         // The objects of a handle array are registered by each class's randomize().
         const bool perClass
             = isGlobalConstrained || memberRefp || foreignStatic || isClassRefArray;
@@ -7697,7 +7700,7 @@ private:
         const bool alreadyWritten = m_inlineInitBlockp ? m_inlineWrittenVars.count(smtName) > 0
                                     : inSetup          ? m_setupWrittenVars.count(smtName) > 0
                                     : perClass         ? m_writtenVars.count(smtName) > 0
-                                                       : varp->user3();
+                                                       : !m_newWrittenVarsp->insert(varp).second;
         const bool shouldWriteVar = runtimeIndexPath || !alreadyWritten;
         if (shouldWriteVar) {
             // Track this variable path as written
@@ -14141,7 +14144,8 @@ public:
                                    bool ownHolders = false, bool candidates = false,
                                    const std::unordered_set<const AstVar*>* constraintReadps
                                    = nullptr,
-                                   NullPathSetups* nullPathsp = nullptr)
+                                   NullPathSetups* nullPathsp = nullptr,
+                                   VInsertionSet<AstVar*>* elemReadArraysp = nullptr)
         : m_classp{classp}
         , m_ownHolders{ownHolders}
         , m_candidates{candidates}
@@ -14161,7 +14165,9 @@ public:
         , m_gatedMemberPathsp{memberSizes.gatedp}
         , m_elemSizesVarsp{memberSizes.elemSizesp}
         , m_writtenVars{writtenVars}
+        , m_newWrittenVarsp{newWrittenVarsp}
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
+        , m_elemReadArraysp{elemReadArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
         , m_uniqueIdsp{uniqueIdsp}
         , m_uniqueNames{uniqueNames}
@@ -15254,6 +15260,10 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::unordered_set<const AstClass*> m_randcClasses;
     std::unordered_set<const AstClass*> m_randcStaticClasses;  // Classes with a static randc
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    // Per class, the arrays its constraints read the elements of while not sized by any
+    // constraint lowered by then; a derived class resizing one solves it in two phases too
+    // (see addElemReadArrays)
+    std::map<AstClass*, VInsertionSet<AstVar*>> m_elemReadArrays;
     // Per constraint sizing arrays, the task checking their solved sizes
     std::map<const AstConstraint*, AstTask*> m_constraintCheckTasks;
     std::map<const AstVar*, AstVar*> m_memberSizeVars;  // Size variables of member arrays
@@ -18006,6 +18016,24 @@ class SolverSmtLowering final : public V3SolverLowering {
             classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
         }
     }
+    // Add to sizeArrayVars the arrays of resizedArrays that the constraints of classp, or of a
+    // class it extends, read the elements of while no constraint lowered sized them, as of a
+    // base class randomized itself before a derived class sizing them; counted
+    void addElemReadArrays(AstClass* classp, const VInsertionSet<AstVar*>& resizedArrays,
+                           VInsertionSet<AstVar*>& sizeArrayVars) const {
+        size_t added = 0;
+        for (; classp; classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
+            const auto it = m_elemReadArrays.find(classp);
+            if (it == m_elemReadArrays.end()) continue;
+            for (AstVar* const arrVarp : it->second) {
+                if (resizedArrays.exists(arrVarp) && !sizeArrayVars.exists(arrVarp)) {
+                    sizeArrayVars.insert(arrVarp);
+                    ++added;
+                }
+            }
+        }
+        if (added) V3Stats::addStatSum("Randomize, Base class element reads solved again", added);
+    }
 
     // Add the arrays that the class constraints resize to arrVars and memberArrays
     void addResizedArrays(AstClass* const classp, VInsertionSet<AstVar*>& arrVars,
@@ -20193,12 +20221,13 @@ public:
                         taskp,
                         &sizeArrays,
                         prepareArraysTaskp,
-                        nullptr,
-                        nullptr,
+                        &m_newWrittenVars,
+                        &stagedFields(classp),
                         ownHolders,
                         m_dispatch.isMerged(classp),
                         &m_constraintReadps,
-                        &m_nullPathSetups};
+                        &m_nullPathSetups,
+                        &m_elemReadArrays[classp]};
                     std::vector<ConstraintFuncCall>& calls = m_constraintFuncCalls[constrp];
                     const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
                     calls.insert(calls.end(), newCalls.begin(), newCalls.end());
@@ -20228,19 +20257,6 @@ public:
                 // Count nesting depth by GLOBAL_CONSTRAINT_SEPARATOR occurrences
                 AstTask* const setupAllTaskp
                     = SmtUtil::getCreateConstraintSetupFunc(nodep, m_memberMap);
-                // Unlowered ancestors have only their own registration blocks. A lowered
-                // ancestor's setup already includes the remaining chain, so copy it just once.
-                for (AstClass* parentClassp
-                     = nodep->extendsp() ? nodep->extendsp()->classp() : nullptr;
-                     parentClassp;
-                     parentClassp
-                     = parentClassp->extendsp() ? parentClassp->extendsp()->classp() : nullptr) {
-                    if (AstTask* const parentSetupTaskp = VN_CAST(
-                            m_memberMap.findMember(parentClassp, "__Vsetup_constraints"), Task)) {
-                        copyVariableRegistrations(parentSetupTaskp, setupAllTaskp);
-                    }
-                    if (m_classWrittenVars.count(parentClassp)) break;
-                }
                 addNestedMerges(nodep, setupAllTaskp, genp);
                 // The constraints, deepest clone first, each by the count of the separators in
                 // its name, found once; in member order at each depth
@@ -20309,6 +20325,7 @@ public:
             VInsertionSet<AstVar*> pinnedArrays = sizeArrayVars;
             MemberArrays memberArrays;
             addResizedArrays(nodep, pinnedArrays, memberArrays);
+            addElemReadArrays(nodep, pinnedArrays, sizeArrayVars);
             const RetainedStructSizes retained = newRetainedStructSizes(
                 nodep, pinnedArrays, {}, withGatedMemberArrays(nodep, memberArrays), {},
                 randomizep, genp);
