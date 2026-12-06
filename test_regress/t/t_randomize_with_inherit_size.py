@@ -16,10 +16,10 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=['--stats'])
 
-# The array EBase reads the elements of, solved again for EDer; not the one SBase reads the size
-# of only
+# The arrays EBase and UBase read the elements of, solved again for EDer and UDer; not the one
+# SBase reads the size of only
 if test.vlt_all:
-    test.file_grep(test.stats, r'Randomize, Base class element reads solved again\s+(\d+)', 1)
+    test.file_grep(test.stats, r'Randomize, Base class element reads solved again\s+(\d+)', 2)
 
 test.execute()
 
