@@ -1197,6 +1197,8 @@ class VlRandomizerState VL_NOT_FINAL {
     bool m_fastDisabled = false;  // At least one original item cannot be represented
     static bool fastPinned(const FastConstraint& constraint);
     static bool fastView(FastDomain& domain);
+    // Whether var, of rand_mode off, holds constraint by the value it keeps
+    static bool fastHolds(const FastConstraint& constraint, const VlRandomVar& var);
     bool fastDomains(std::vector<FastDomain>& domains, std::unordered_map<void*, size_t>& indices);
     // Return -1 for fallback, 0 for an empty domain, 1 for a sampled solution.
     int nextFast(VlRNG& rngr);
