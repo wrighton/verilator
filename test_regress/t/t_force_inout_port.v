@@ -89,6 +89,25 @@ module early_observer (
   initial #2 pattern = t.fw.p === 7'b0z1z0z1;
 endmodule
 
+// Inout ports declared without a net kind, which are nets (IEEE 1800-2023 23.2.2.3), as one
+// declared a wire is
+module kindless_inout (
+    inout [6:0] p
+);
+endmodule
+
+module kindless_inout_nonansi (
+    p
+);
+  inout [6:0] p;
+endmodule
+
+module wire_inout_nonansi (
+    p
+);
+  inout wire [6:0] p;
+endmodule
+
 module t;
   // Forced zero is driven, also with the raw driver off; each instance is independent
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
@@ -261,6 +280,41 @@ module t;
     #1;
     `checkh(const_net, 7'h11);
     `checkh(lone_net === 7'bz, 1'b1);
+  end
+
+  // Each forced through its port forces the wire it connects to
+  logic [6:0] kind_raw = 7'h12;
+  wire [6:0] kind_a, kind_n, kind_w;
+  assign kind_a = kind_raw;
+  assign kind_n = kind_raw;
+  assign kind_w = kind_raw;
+  kindless_inout ka (.p(kind_a));
+  kindless_inout_nonansi kn (.p(kind_n));
+  wire_inout_nonansi kw (.p(kind_w));
+  initial begin
+    #1;
+    force ka.p = 7'h6d;
+    force kn.p = 7'h6d;
+    force kw.p = 7'h6d;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    kind_raw = 7'h13;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    release ka.p;
+    release kn.p;
+    release kw.p;
+    #1;
+    `checkh(kind_a, 7'h13);
+    `checkh(ka.p, 7'h13);
+    `checkh(kind_n, 7'h13);
+    `checkh(kn.p, 7'h13);
+    `checkh(kind_w, 7'h13);
+    `checkh(kw.p, 7'h13);
   end
 
   // A forced port read through another module, and passed on after its release
