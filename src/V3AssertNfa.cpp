@@ -406,6 +406,24 @@ static AstNodeExpr* assertFailOnCond(AstVar* statep, FileLine* flp, VAssertType 
                                             statep);
 }
 
+// exprp, a copy of conditions the lowering of a property evaluates, without the sequence match
+// items of its conditions (IEEE 1800-2023 16.10), so that evaluating the copy does not run them
+// again. Takes ownership.
+static AstNodeExpr* withoutMatchItemsp(AstNodeExpr* exprp) {
+    if (!exprp) return nullptr;
+    std::vector<AstExprStmt*> itemps;
+    exprp->foreach([&](AstExprStmt* itemp) {
+        if (itemp->matchItems()) itemps.push_back(itemp);
+    });
+    // Inner ones first, as an outer one's statements are deleted with it
+    for (auto it = itemps.rbegin(); it != itemps.rend(); ++it) {
+        AstExprStmt* const itemp = *it;
+        itemp->replaceWith(itemp->resultp()->unlinkFrBack());
+        VL_DO_DANGLING(itemp->deleteTree(), itemp);
+    }
+    return exprp;
+}
+
 static AstIf* newPassOnIf(AstVar* statep, FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp,
                           VAssertType type, VAssertDirectiveType directiveType, bool vacuous) {
     AstNodeExpr* const condp
@@ -10701,6 +10719,9 @@ class AssertNfaVisitor final : public VNVisitor {
     void attachAttemptPassActions(AstAssert* const assertp, AstSenTree* const senTreep,
                                   AstNodeExpr* attemptPassCountp,
                                   AstNodeExpr* attemptNonvacuousPassCountp) {
+        // Copies of conditions of the property, see withoutMatchItemsp
+        attemptPassCountp = withoutMatchItemsp(attemptPassCountp);
+        attemptNonvacuousPassCountp = withoutMatchItemsp(attemptNonvacuousPassCountp);
         if (!assertp->passsp()) {
             VL_DO_DANGLING(attemptPassCountp->deleteTree(), attemptPassCountp);
             VL_DO_DANGLING(attemptNonvacuousPassCountp->deleteTree(), attemptNonvacuousPassCountp);
@@ -10784,6 +10805,8 @@ class AssertNfaVisitor final : public VNVisitor {
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* failCountp,
                          AstNodeExpr* passCountp, AstNodeExpr* antecedentEndp) {
+        matchp = withoutMatchItemsp(matchp);
+        failCountp = withoutMatchItemsp(failCountp);
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -10797,11 +10820,27 @@ class AssertNfaVisitor final : public VNVisitor {
         if (countsMatches(assertp)) {
             UASSERT_OBJ(matchCountp, assertp, "Cover sequence missing match count");
             VL_DO_DANGLING(outputExprp->deleteTree(), outputExprp);
-            propp->matchCountp(matchCountp);
-            outputExprp = new AstNeq{flp, matchCountp->cloneTreePure(false),
-                                     newTypedConstp(flp, matchCountp->dtypep(), 0)};
+            // A match item ending an operand of an 'and', 'intersect' or 'within' runs at the end
+            // of the operand, also where the sequence does not match (IEEE 1800-2023 16.11), so
+            // the test of the count, which is evaluated each tick, runs it, and the count that its
+            // pass statement and coverage replay on a match does not
+            const bool operandItems = propp->propp()->exists([](const AstNodeBiop* biopp) {
+                return (VN_IS(biopp, SAnd) || VN_IS(biopp, SIntersect) || VN_IS(biopp, SWithin))
+                       && biopp->exists(
+                           [](const AstExprStmt* itemp) { return itemp->matchItems(); });
+            });
+            AstNodeExpr* const testp = matchCountp->cloneTreePure(false);
+            if (operandItems) {
+                propp->matchCountp(withoutMatchItemsp(matchCountp));
+                outputExprp = new AstNeq{flp, testp, newTypedConstp(flp, testp->dtypep(), 0)};
+            } else {
+                propp->matchCountp(matchCountp);
+                outputExprp = new AstNeq{flp, withoutMatchItemsp(testp),
+                                         newTypedConstp(flp, matchCountp->dtypep(), 0)};
+            }
         } else if (matchCountp) {
-            propp->matchCountp(matchCountp);
+            // That of a cover property, whose test runs the match items
+            propp->matchCountp(withoutMatchItemsp(matchCountp));
         }
 
         // Its actions run in the Reactive region, from the decisions at the evaluation, which
