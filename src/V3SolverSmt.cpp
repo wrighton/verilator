@@ -1519,6 +1519,9 @@ class FastConstraintBuilder final {
     int m_viewLsb = 0;
     int m_viewWidth = 0;
     bool m_viewSigned = false;
+    // The target is wider than 64 bits, so described only by its low 64 bits, under an upper
+    // bound holding the others zero (see newStateRangep)
+    bool m_wideTarget = false;
     bool m_supported = true;
     // The target is a member through class handles, which may be null or shared, so it is not
     // sampled, but its ranges narrow the values spreading ties it to (see buildSpread)
@@ -1605,7 +1608,9 @@ class FastConstraintBuilder final {
             }
             const AstNodeDType* const dtp = varp->dtypep()->skipRefToEnump();
             if ((!VN_IS(dtp, BasicDType) && !VN_IS(dtp, EnumDType)) || !dtp->isIntegralOrPacked()
-                || varp->width() > 64 || varp->width() < 1 || varp->rand().isRandC()) {
+                || (varp->width() > VL_QUADSIZE
+                    && (!VN_IS(dtp, BasicDType) || varp->isSigned() || spreadOnly))
+                || varp->width() < 1 || varp->rand().isRandC()) {
                 m_supported = false;
                 return;
             }
@@ -1621,8 +1626,13 @@ class FastConstraintBuilder final {
         m_viewp = m_targetp;
         m_viewWidth = m_varp->width();
         m_viewSigned = m_varp->isSigned();
+        if (m_viewWidth > VL_QUADSIZE) {
+            m_wideTarget = true;
+            m_viewWidth = VL_QUADSIZE;
+        }
         exprp->foreach([&](AstSel* const selp) {
             if (!m_targetp->sameTree(selp->fromp())) return;
+            if (m_wideTarget) m_supported = false;
             const AstConst* const lsbp = VN_CAST(selp->lsbp(), Const);
             if (!lsbp || lsbp->num().isFourState() || selp->lsbConst() < 0
                 || selp->widthConst() < 1
@@ -2110,8 +2120,9 @@ private:
         return new AstExtend{fl, valuep, 64};
     }
     bool isStateBound(AstNodeExpr* exprp) const {
-        return exprp->width() <= 64 && exprp->dtypep()->skipRefp()->isIntegralOrPacked()
-               && stateExpression(exprp) && !checkedReceiver(exprp);
+        return (exprp->width() <= 64 || m_wideTarget)
+               && exprp->dtypep()->skipRefp()->isIntegralOrPacked() && stateExpression(exprp)
+               && !checkedReceiver(exprp);
     }
     AstNodeExpr* newLimitComparep(AstNodeExpr* boundp, uint64_t limit, bool less, bool inclusive,
                                   bool isSigned) const {
@@ -2150,9 +2161,56 @@ private:
         AstNodeExpr* lop;
         AstNodeExpr* hip;
         AstNodeExpr* validp;
+        // Of a wide target, whether the bounds are within its low 64 bits, else nullptr
+        AstNodeExpr* fitsp = nullptr;
         bool hasLower = false;
         bool hasUpper = false;
     };
+    // Of a wide target, whether boundp, of its width, is at most the largest 64-bit value, or
+    // below it if !inclusive
+    static AstNodeExpr* newFitsp(AstNodeExpr* boundp, bool inclusive) {
+        FileLine* const fl = boundp->fileline();
+        V3Number num{fl, boundp->width(), 0};
+        num.setQuad(std::numeric_limits<uint64_t>::max());
+        AstNodeExpr* const limitp = new AstConst{fl, num};
+        AstNodeExpr* const fitsp
+            = inclusive
+                  ? static_cast<AstNodeExpr*>(new AstLte{fl, boundp->cloneTreePure(false), limitp})
+                  : new AstLt{fl, boundp->cloneTreePure(false), limitp};
+        fitsp->dtypeSetBit();
+        return fitsp;
+    }
+    // Of a wide target, the bound boundp, of its width, unsigned, into interval: within the low
+    // 64 bits it is an edge of their values; past them, the target is solved (see
+    // newStateRangep)
+    bool wideInterval(AstNodeExpr* boundp, bool lower, bool inclusive, StateInterval& interval) {
+        FileLine* const fl = boundp->fileline();
+        if (lower ? interval.hasLower : interval.hasUpper) return false;
+        (lower ? interval.hasLower : interval.hasUpper) = true;
+        AstNodeExpr* const fitsp = newFitsp(boundp, inclusive || !lower);
+        interval.fitsp = interval.fitsp ? new AstLogAnd{fl, interval.fitsp, fitsp} : fitsp;
+        AstNodeExpr* edgep = newBoundKeyp(boundp);
+        if (lower) {
+            if (!inclusive) {
+                edgep = new AstAdd{fl, edgep, new AstConst{fl, AstConst::Unsized64{}, 1}};
+            }
+            VL_DO_DANGLING(interval.lop->deleteTree(), interval.lop);
+            interval.lop = edgep;
+        } else {
+            if (!inclusive) {
+                // Below zero holds nothing
+                V3Number zero{fl, boundp->width(), 0};
+                AstNodeExpr* const nonZerop
+                    = new AstNeq{fl, boundp->cloneTreePure(false), new AstConst{fl, zero}};
+                nonZerop->dtypeSetBit();
+                interval.validp = new AstLogAnd{fl, interval.validp, nonZerop};
+                edgep = new AstSub{fl, edgep, new AstConst{fl, AstConst::Unsized64{}, 1}};
+            }
+            VL_DO_DANGLING(interval.hip->deleteTree(), interval.hip);
+            interval.hip = edgep;
+        }
+        return true;
+    }
     // The lowered inside {[lo:hi]} is a conjunction of one lower and one upper
     // comparison. Clamp in the comparison's type before narrowing to SV storage.
     bool stateInterval(AstNodeExpr* exprp, StateInterval& interval, AstBegin* blockp) {
@@ -2173,8 +2231,9 @@ private:
             boundp = nodep->lhsp();
             reversed = true;
         }
-        if (VN_IS(boundp, Const)) {
-            boundp = constant(boundp);
+        if (const AstConst* const constp = VN_CAST(boundp, Const)) {
+            // Of a wide target, read whole by the descriptions
+            if (!m_wideTarget || constp->num().isFourState()) boundp = constant(boundp);
             if (!boundp) return false;
         } else if (isStateBound(boundp)) {
             // Captured parameters become state arguments. Keep the original
@@ -2194,6 +2253,7 @@ private:
         const bool inclusive
             = VN_IS(nodep, Gte) || VN_IS(nodep, Lte) || VN_IS(nodep, GteS) || VN_IS(nodep, LteS);
         FileLine* const fl = exprp->fileline();
+        if (m_wideTarget) return wideInterval(boundp, lower, inclusive, interval);
         const uint64_t min = signedCompare ? ~((uint64_t{1} << (m_viewWidth - 1)) - 1) : 0;
         const uint64_t max = signedCompare ? (uint64_t{1} << (m_viewWidth - 1)) - 1 : mask();
         if (lower) {
@@ -2228,7 +2288,8 @@ private:
         return true;
     }
     AstNodeStmt* newStateRangep(AstConstraintExpr* exprp) {
-        if (!exprp->exprp()->exists([&](const AstVarRef* refp) { return isStateLeaf(refp); })) {
+        if (!m_wideTarget
+            && !exprp->exprp()->exists([&](const AstVarRef* refp) { return isStateLeaf(refp); })) {
             return nullptr;
         }
         FileLine* const fl = exprp->fileline();
@@ -2236,10 +2297,13 @@ private:
         StateInterval interval{new AstConst{fl, AstConst::Unsized64{}, 0},
                                new AstConst{fl, AstConst::Unsized64{}, mask()},
                                new AstConst{fl, AstConst::BitTrue{}}};
-        if (!stateInterval(exprp->exprp(), interval, blockp)) {
+        // A wide target needs an upper bound to hold its high bits zero
+        if (!stateInterval(exprp->exprp(), interval, blockp)
+            || (m_wideTarget && !interval.hasUpper)) {
             VL_DO_DANGLING(interval.lop->deleteTree(), interval.lop);
             VL_DO_DANGLING(interval.hip->deleteTree(), interval.hip);
             VL_DO_DANGLING(interval.validp->deleteTree(), interval.validp);
+            if (interval.fitsp) VL_DO_DANGLING(interval.fitsp->deleteTree(), interval.fitsp);
             VL_DO_DANGLING(blockp->deleteTree(), blockp);
             return nullptr;
         }
@@ -2249,7 +2313,16 @@ private:
         rangep->addPinsp(interval.hip);
         rangep->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 1});
         rangep->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 1});
-        blockp->addStmtsp(new AstIf{fl, interval.validp, rangep->makeStmt()});
+        AstNodeStmt* const ifp = new AstIf{fl, interval.validp, rangep->makeStmt()};
+        if (interval.fitsp) {
+            // Past the low 64 bits, the target is solved
+            blockp->addStmtsp(
+                new AstIf{fl, interval.fitsp, ifp,
+                          newCallp(fl, VCMethod::RANDOMIZER_FAST_DISABLE)->makeStmt()});
+            V3Stats::addStatSum("Optimizations, Randomize wide structured domains", 1);
+        } else {
+            blockp->addStmtsp(ifp);
+        }
         return blockp;
     }
     AstNodeExpr* snapshotBound(AstBegin* blockp, AstNodeExpr* valuep, AstNodeDType* dtypep) {
@@ -3263,7 +3336,13 @@ private:
         Ranges ranges;
         AstNodeStmt* stmtp = nullptr;
         AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
-        if (m_supported && !exprp->isDisableSoft()) {
+        if (m_wideTarget) {
+            // Only a hard upper bound, which leaves the high bits zero, at most with a lower one
+            if (m_supported && !exprp->isDisableSoft() && !exprp->isSoft() && !distp) {
+                stmtp = newStateRangep(exprp);
+            }
+            if (!stmtp) m_supported = false;
+        } else if (m_supported && !exprp->isDisableSoft()) {
             stmtp = distp ? newStateDistp(exprp, distp) : newQueueDomainp(exprp);
             if (!stmtp && !distp && m_supported) stmtp = newStatePinp(exprp);
             if (!stmtp && !distp && m_supported) stmtp = newStateRangep(exprp);
