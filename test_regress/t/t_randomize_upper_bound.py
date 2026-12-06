@@ -16,7 +16,7 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=["--stats"])
 
-test.file_grep(test.stats, r'Optimizations, Randomize upper bounds\s+(\d+)', 18)
+test.file_grep(test.stats, r'Optimizations, Randomize upper bounds\s+(\d+)', 20)
 
 test.execute()
 
