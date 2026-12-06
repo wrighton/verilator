@@ -4596,6 +4596,17 @@ private:
     VDouble0 m_statElemGuardNames;  // Guards named once for all elements, see newTableTermp
     VDouble0 m_statStateMembersAtIndex;  // See editStateMemberAtIndex
     VDouble0 m_statKeySetReads;  // See newKeySetReadp
+    VDouble0 m_statUpperBounds;  // See newUpperBoundsp
+    VDouble0 m_statBoundGuardTerms;  // Guards copied to the calls newUpperBoundsp makes
+    // Guards around the item being lowered that no upper bound can be taken under: reading
+    // random variables, or of a foreach folded into an if (see newUpperBoundsp)
+    int m_unboundGuards = 0;
+    // Most class handles on the path of a member an upper bound or its guards read, see
+    // isBoundHandlePath
+    static constexpr int boundPathMaxHandles = 8;
+    // The upper bound calls of the items of the fold being lowered (see newUpperBoundsp),
+    // placed with the constraint replacing it
+    AstNodeStmt* m_foldBoundsp = nullptr;
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     // The index of the innermost constraint-foreach, if it has one alone
     const AstVar* m_foreachRowVarp = nullptr;
@@ -12503,7 +12514,7 @@ private:
         }
         UASSERT_OBJ(!foldOwner
                         || (m_constraintVars.empty() && m_foldElemNames.namesp.empty()
-                            && m_foldSizeGuardVars.empty()),
+                            && m_foldSizeGuardVars.empty() && !m_foldBoundsp),
                     nodep, "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
@@ -12532,13 +12543,40 @@ private:
         AstNodeExpr* const setupGuardp
             = isSetupGuard(nodep->condp()) ? nodep->condp()->cloneTreePure(false) : nullptr;
         if (setupGuardp) m_setupGuardps.push_back(setupGuardp);
+        // The guard of the upper bounds of each branch (see newUpperBoundsp)
+        AstNodeExpr* const boundGuardp = isBoundStateExpr(nodep->condp(), nullptr)
+                                             ? nodep->condp()->cloneTreePure(false)
+                                             : nullptr;
+        VL_RESTORER(m_unboundGuards);
+        if (!boundGuardp) ++m_unboundGuards;
+        // The bounds of each branch, taken where its guard holds
+        AstNodeStmt* boundsp = nullptr;
+        std::swap(boundsp, m_foldBoundsp);
         AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
+        if (AstNodeStmt* const thenBoundsp = m_foldBoundsp) {
+            m_foldBoundsp = nullptr;
+            UASSERT_OBJ(boundGuardp, nodep, "Bounds under a guard reading random variables");
+            boundsp = AstNode::addNextNull(
+                boundsp, newBoundGuardedp(boundGuardp->cloneTreePure(false), thenBoundsp));
+        }
+        AstNodeExpr* elseCondp = nullptr;
+        if (boundGuardp) {
+            elseCondp = new AstLogNot{fl, boundGuardp};
+            elseCondp->dtypeSetBit();
+        }
         if (setupGuardp) {
             AstNodeExpr* const notp = new AstLogNot{fl, setupGuardp};
             notp->dtypeSetBit();
             m_setupGuardps.back() = notp;
         }
         AstNodeExpr* const elsep = editSingle(fl, nodep->elsesp());
+        if (AstNodeStmt* const elseBoundsp = m_foldBoundsp) {
+            UASSERT_OBJ(elseCondp, nodep, "Bounds under a guard reading random variables");
+            boundsp = AstNode::addNextNull(boundsp, newBoundGuardedp(elseCondp, elseBoundsp));
+            elseCondp = nullptr;
+        }
+        m_foldBoundsp = boundsp;
+        if (elseCondp) VL_DO_DANGLING(elseCondp->deleteTree(), elseCondp);
         if (setupGuardp) {
             AstNodeExpr* const notp = m_setupGuardps.back();
             m_setupGuardps.pop_back();
@@ -12780,7 +12818,10 @@ private:
             // editSingle moves the items out to the fold, leaving the registrations
             AstBegin* const regsHolderp = SmtUtil::newItemsHolderp(fl, nullptr);
             m_foreachBodyp = regsHolderp;
+            // Its items bound nothing, as the fold's bounds are placed outside the loop
+            ++m_unboundGuards;
             AstNodeExpr* const itemp = editSingle(fl, nodep->bodyp());
+            --m_unboundGuards;
             if (!itemp) {  // All items were ignored with a warning
                 VL_DO_DANGLING(regsHolderp->deleteTree(), regsHolderp);
                 VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
@@ -13525,6 +13566,185 @@ private:
         membershipp->unlinkFrBack(&relinker);
         relinker.relink(finishValuePreparation(membershipp, blockp));
     }
+    // Whether handlep, of a member read, is a class handle reached from a variable through at
+    // most boundPathMaxHandles members and elements of unpacked arrays of handles, each index a
+    // bound state expression. Adds to handlesp, if given, the handles the indexes read members
+    // through.
+    static bool isBoundHandlePath(AstNodeExpr* handlep, std::vector<AstNodeExpr*>* handlesp) {
+        for (int handles = 1;; ++handles) {
+            // The checks of each handle on a longer path, as the read of the member itself,
+            // would read the path to it, so grow with the square of its length
+            if (handles > boundPathMaxHandles) return false;
+            // Not of an interface, as a virtual one: its members are read as they are
+            if (!VN_IS(handlep->dtypep()->skipRefp(), ClassRefDType)) return false;
+            AstNodeExpr* ownerp = handlep;  // The member, or the array of the element
+            if (AstArraySel* const selp = VN_CAST(handlep, ArraySel)) {
+                if (!isBoundStateExpr(selp->bitp(), handlesp)) return false;
+                ownerp = selp->fromp();
+            }
+            if (VN_IS(ownerp, VarRef)) return true;
+            AstMemberRef* const refp = VN_CAST(ownerp, MemberRef);
+            if (!refp) return false;
+            handlep = refp->fromp();
+        }
+    }
+    // Whether exprp, of a bound or a guard of one, reads no random variable and can be evaluated
+    // again where the constraint is set up: constants and variables, as non-random members
+    // through class handles too, under operators, but no call. Adds to handlesp, if given, the
+    // handles it reads members through, each after those its own path reads through.
+    static bool isBoundStateExpr(AstNodeExpr* exprp, std::vector<AstNodeExpr*>* handlesp) {
+        // Read again where the bound is taken, so of no effect, as a random draw would have
+        if (!exprp->isPure()) return false;
+        if (VN_IS(exprp, Const)) return true;
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) return !refp->user1();
+        // The handles on its path are marked as random-dependent when random. Randomizable,
+        // the member may be solved, as one an inline randomize() names (IEEE 1800-2023 18.11)
+        if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+            if (refp->user1() || refp->varp()->rand().isRandomizable()
+                || !isBoundHandlePath(refp->fromp(), handlesp)) {
+                return false;
+            }
+            if (handlesp) handlesp->push_back(refp->fromp());
+            return true;
+        }
+        if (VN_IS(exprp, NodeSel)) return false;
+        if (AstNodeUniop* const opp = VN_CAST(exprp, NodeUniop)) {
+            return isBoundStateExpr(opp->lhsp(), handlesp);
+        }
+        if (AstNodeBiop* const opp = VN_CAST(exprp, NodeBiop)) {
+            return isBoundStateExpr(opp->lhsp(), handlesp)
+                   && isBoundStateExpr(opp->rhsp(), handlesp);
+        }
+        if (AstNodeTriop* const opp = VN_CAST(exprp, NodeTriop)) {
+            return isBoundStateExpr(opp->lhsp(), handlesp)
+                   && isBoundStateExpr(opp->rhsp(), handlesp)
+                   && isBoundStateExpr(opp->thsp(), handlesp);
+        }
+        return false;
+    }
+    // Whether randp reads a random variable whole, by itself or as a member through class
+    // handles, which it adds to handlesr as isBoundStateExpr does
+    static bool isBoundTarget(AstNodeExpr* randp, std::vector<AstNodeExpr*>& handlesr) {
+        if (!randp->user1()) return false;
+        if (VN_IS(randp, VarRef)) return true;
+        AstMemberRef* const refp = VN_CAST(randp, MemberRef);
+        if (!refp || !refp->varp()->isRand() || !isBoundHandlePath(refp->fromp(), &handlesr)) {
+            return false;
+        }
+        handlesr.push_back(refp->fromp());
+        return true;
+    }
+    // Statements stmtsp taken where the guard condp, a fresh bound state expression, holds, the
+    // handles it reads members through not null
+    AstNodeStmt* newBoundGuardedp(AstNodeExpr* condp, AstNodeStmt* stmtsp) {
+        FileLine* const fl = condp->fileline();
+        std::vector<AstNodeExpr*> handleps;
+        const bool stateGuard = isBoundStateExpr(condp, &handleps);
+        UASSERT_OBJ(stateGuard, condp, "Guard of an upper bound reads random variables");
+        AstNodeExpr* testp = nullptr;
+        for (AstNodeExpr* const handlep : handleps) {
+            AstNodeExpr* const nonNullp = newActivep(handlep, false, true);
+            testp = testp ? new AstLogAnd{fl, testp, nonNullp} : nonNullp;
+        }
+        if (testp) {
+            testp = new AstLogAnd{fl, testp, condp};
+            testp->dtypeSetBit();
+        } else {
+            testp = condp;
+        }
+        ++m_statBoundGuardTerms;
+        return new AstIf{fl, testp, stmtsp};
+    }
+    // Of a hard constraint exprp, the calls telling the solve the upper bounds it puts on random
+    // scalars, nullptr if none: of each conjunct v < c or v <= c, unsigned, also as c > v or
+    // c >= v, of a random scalar v read whole by a value c reading no random variable, under
+    // implications of guards reading none either, a call of upper_bound() with the width c
+    // leaves v, taken where the guards hold, each guard once for all calls under it. The solve
+    // may then declare v that wide (see VlRandomizerState::upper_bound), the constraint still
+    // holding it below c.
+    AstNodeStmt* newUpperBoundsp(AstNodeExpr* exprp) {
+        if (AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
+            AstNodeStmt* const lhsp = newUpperBoundsp(andp->lhsp());
+            return AstNode::addNextNull(lhsp, newUpperBoundsp(andp->rhsp()));
+        }
+        if (AstLogIf* const ifp = VN_CAST(exprp, LogIf)) {
+            if (!isBoundStateExpr(ifp->lhsp(), nullptr)) return nullptr;
+            AstNodeStmt* const stmtsp = newUpperBoundsp(ifp->rhsp());
+            return stmtsp ? newBoundGuardedp(ifp->lhsp()->cloneTreePure(false), stmtsp) : nullptr;
+        }
+        AstNodeBiop* const cmpp = VN_CAST(exprp, NodeBiop);
+        if (!cmpp) return nullptr;
+        const bool below = VN_IS(cmpp, Lt) || VN_IS(cmpp, Lte);  // v < c, v <= c
+        const bool above = VN_IS(cmpp, Gt) || VN_IS(cmpp, Gte);  // c > v, c >= v
+        if (!below && !above) return nullptr;
+        AstNodeExpr* const randp = below ? cmpp->lhsp() : cmpp->rhsp();
+        AstNodeExpr* const boundp = below ? cmpp->rhsp() : cmpp->lhsp();
+        std::vector<AstNodeExpr*> handleps;  // Read through by the call, in order
+        if (!isBoundTarget(randp, handleps) || !isBoundStateExpr(boundp, &handleps)) {
+            return nullptr;
+        }
+        FileLine* const fl = cmpp->fileline();
+        AstNodeExpr* condp = nullptr;
+        AstNodeExpr* bitsp;
+        if (VN_IS(cmpp, Lt) || VN_IS(cmpp, Gt)) {
+            // v < c holds v below 2^$clog2(c); with c == 0 it does not hold
+            bitsp = new AstCLog2{fl, boundp->cloneTreePure(false)};
+            condp = new AstNeq{fl, boundp->cloneTreePure(false),
+                               new AstConst{fl, V3Number{fl, boundp->width(), 0}}};
+            condp->dtypeSetBit();
+        } else {
+            // v <= c holds v below 2^$clog2(c + 1), c + 1 not wrapping around
+            AstNodeExpr* const widep = new AstExtend{fl, boundp->cloneTreePure(false)};
+            widep->dtypeSetLogicSized(boundp->width() + 1, VSigning::UNSIGNED);
+            AstNodeExpr* const nextp
+                = new AstAdd{fl, widep, new AstConst{fl, V3Number{fl, boundp->width() + 1, 1}}};
+            nextp->dtypeFrom(widep);
+            bitsp = new AstCLog2{fl, nextp};
+        }
+        // The variable by its storage, which names it in any solve its object is merged into
+        AstNodeExpr* const targetp = randp->cloneTreePure(false);
+        if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
+        if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+            refp->access(VAccess::READWRITE);
+        }
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_UPPER_BOUND, targetp};
+        callp->addPinsp(bitsp);
+        callp->dtypeSetVoid();
+        AstNodeStmt* stmtp = callp->makeStmt();
+        if (condp) stmtp = new AstIf{fl, condp, stmtp};
+        // Only where the constraint reads the variable of the solve, not its value, as through a
+        // handle of rand_mode off, whose storage another handle may solve (see createVarExprp)
+        AstMemberRef* const memberRefp = VN_CAST(randp, MemberRef);
+        AstVar* const varp = memberRefp ? memberRefp->varp() : VN_AS(randp, VarRef)->varp();
+        if (!memberRefp && isForeignStatic(varp)) {  // Read as state, see visit(AstNodeVarRef)
+            VL_DO_DANGLING(stmtp->deleteTree(), stmtp);
+            return nullptr;
+        }
+        const RandomizeMode randMode = {.asUQuad = varp->user1()};
+        AstNodeExpr* activep = memberRefp ? newActivep(memberRefp->fromp(), true, false) : nullptr;
+        if (randMode.usesMode) {
+            AstNodeExpr* const onp = newRandModeOnp(randp, randMode, memberRefp, varp);
+            activep = activep ? new AstLogAnd{fl, onp, activep} : onp;
+        }
+        if (activep) {
+            activep->dtypeSetBit();
+            stmtp = new AstIf{fl, activep, stmtp};
+        }
+        // Only where the handles it reads through are not null
+        AstNodeExpr* nonNullsp = nullptr;
+        for (AstNodeExpr* const handlep : handleps) {
+            AstNodeExpr* const nonNullp = newActivep(handlep, false, true);
+            nonNullsp = nonNullsp ? new AstLogAnd{fl, nonNullsp, nonNullp} : nonNullp;
+        }
+        if (nonNullsp) {
+            nonNullsp->dtypeSetBit();
+            stmtp = new AstIf{fl, nonNullsp, stmtp};
+        }
+        ++m_statUpperBounds;
+        return stmtp;
+    }
     void visit(AstConstraintExpr* nodep) override {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph, lowered to a void RANDOMIZER_DISABLE_SOFT
@@ -13619,6 +13839,11 @@ private:
         }
         // Taken before the constraint is formatted, placed if it is kept
         AstNodeStmt* const sumHintp = newSpreadSump(nodep);
+        AstNodeStmt* boundsp = nullptr;
+        if (foldTaker) std::swap(boundsp, m_foldBoundsp);
+        if (!nodep->isSoft() && !m_unboundGuards) {
+            boundsp = AstNode::addNextNull(boundsp, newUpperBoundsp(nodep->exprp()));
+        }
         VL_RESTORER_CLEAR(m_positiveInsides);
         markPositiveInsides(nodep->exprp());
         VL_RESTORER(m_sizeGatep);
@@ -13651,6 +13876,7 @@ private:
                 m_disableCarriers.erase(carrierIt);
             }
             if (sumHintp) VL_DO_DANGLING(pushDeletep(sumHintp), sumHintp);
+            if (boundsp) VL_DO_DANGLING(boundsp->deleteTree(), boundsp);
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
         }
@@ -13675,6 +13901,20 @@ private:
             iterate(gatedp);
         }
         vars.insert(sizeGuardVars.begin(), sizeGuardVars.end());
+        // A constraint failing randomize(), gated, or added later bounds nothing in this solve;
+        // those of an item of a fold are placed with the constraint replacing it
+        const bool boundsKept
+            = !m_sizeGatep
+              && (m_wantSingle
+                  || (!m_unsupRuntimeFlp && m_funcArgNames.empty()
+                      && m_disableCarriers.find(nodep) == m_disableCarriers.end()));
+        if (boundsp && !boundsKept) {
+            VL_DO_DANGLING(boundsp->deleteTree(), boundsp);
+        } else if (boundsp && m_wantSingle) {
+            m_foldBoundsp = AstNode::addNextNull(m_foldBoundsp, boundsp);
+        } else if (boundsp) {
+            nodep->addHereThisAsNext(boundsp);
+        }
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -14519,6 +14759,9 @@ public:
         flushUnsupRuntime();
     }
     ~ConstraintExprVisitor() override {
+        V3Stats::addStatSum("Optimizations, Randomize upper bounds", m_statUpperBounds);
+        V3Stats::addStatSum("Optimizations, Randomize upper bound guard terms",
+                            m_statBoundGuardTerms);
         V3Stats::addStatSum("Randomize, Null read name nodes cloned", m_statNameCloneNodes);
         V3Stats::addStatSum("Randomize, Unique constraint term appends", m_statUniqueTerms);
         V3Stats::addStatSum("Randomize, Unique array domains", m_statUniqueDomains);
