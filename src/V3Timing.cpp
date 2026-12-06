@@ -2276,10 +2276,10 @@ class TimingControlVisitor final : public VNVisitor {
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             AstMemberRef* const handleEventRefp = handleEventp(sentreep);
             // A trigger only reading variables may skip its evaluation while they keep the values
-            // they had when it was last evaluated, but a 'wait fork' or an edge emulated from X
-            // at the first evaluation also depends on other state
+            // they had when it was last evaluated, but a 'wait fork' also depends on other state.
+            // An edge from X is emulated only for static triggers (--x-initial-edge), and the
+            // first evaluation of a wait is never skipped anyway.
             const bool mayBeSkippable = !handleEventRefp && !hasDestructivePostUpdates
-                                        && !v3Global.opt.xInitialEdge()
                                         && !m_forkWaitSenTreeps.count(sentreep);
             const TimingSkippableTriggerVisitor skippable{sentreep};
             const std::vector<AstNodeExpr*> linkps
