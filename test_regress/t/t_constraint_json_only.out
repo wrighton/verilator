@@ -837,7 +837,7 @@
             {"type":"VARREF","name":"constraint","addr":"(QQ)","loc":"d,45:5,45:11","dtypep":"(AD)","access":"RW","varp":"(ZC)","classOrPackagep":"(N)"}
           ]}
         ]},
-        {"type":"BEGIN","name":"__VrandBlock__3","addr":"(RQ)","loc":"d,42:5,42:12","implied":true,
+        {"type":"BEGIN","name":"__VrandBlock__0","addr":"(RQ)","loc":"d,42:5,42:12","implied":true,
          "stmtsp": [
           {"type":"FOREACH","addr":"(SQ)","loc":"d,42:5,42:12",
            "headerp": [
@@ -938,7 +938,7 @@
            "pinsp": [
             {"type":"EXPRSTMT","addr":"(GS)","loc":"d,45:5,45:11","dtypep":"(HB)",
              "stmtsp": [
-              {"type":"BEGIN","name":"__VrandBlock__4","addr":"(HS)","loc":"d,45:5,45:11","implied":true,
+              {"type":"BEGIN","name":"__VrandBlock__1","addr":"(HS)","loc":"d,45:5,45:11","implied":true,
                "declsp": [
                 {"type":"VAR","name":"__Vtext","addr":"(IS)","loc":"d,45:5,45:11","dtypep":"(HB)","origName":"__Vtext","verilogName":"__Vtext","direction":"NONE","declDirection":"NONE","lifetime":"VAUTOM","varType":"BLOCKTEMP","dtypeName":"string"},
                 {"type":"VAR","name":"__Vterms","addr":"(JS)","loc":"d,45:5,45:11","dtypep":"(KB)","origName":"__Vterms","verilogName":"__Vterms","direction":"NONE","declDirection":"NONE","lifetime":"VAUTOM","varType":"BLOCKTEMP","dtypeName":"int"}
@@ -1241,7 +1241,7 @@
            "pinsp": [
             {"type":"EXPRSTMT","addr":"(NX)","loc":"d,57:5,57:7","dtypep":"(HB)",
              "stmtsp": [
-              {"type":"BEGIN","name":"__VrandBlock__5","addr":"(OX)","loc":"d,57:5,57:7","implied":true,
+              {"type":"BEGIN","addr":"(OX)","loc":"d,57:5,57:7","implied":true,"unnamed":true,
                "declsp": [
                 {"type":"VAR","name":"__Vguard__6","addr":"(PX)","loc":"d,57:9,57:22","dtypep":"(R)","origName":"__Vguard__6","verilogName":"__Vguard__6","direction":"NONE","declDirection":"NONE","isFuncLocal":true,"lifetime":"NONE","varType":"BLOCKTEMP","dtypeName":"bit"},
                 {"type":"VAR","name":"__Vguard__7","addr":"(QX)","loc":"d,57:9,57:22","dtypep":"(R)","origName":"__Vguard__7","verilogName":"__Vguard__7","direction":"NONE","declDirection":"NONE","isFuncLocal":true,"lifetime":"NONE","varType":"BLOCKTEMP","dtypeName":"bit"},
