@@ -6897,12 +6897,15 @@ private:
             m_unsupRuntimeGuardp = newSetupGuardsp();
         }
     }
-    // Whether guard condp of an implication reads only members of objects, which are read when
-    // the constraint item is set up
-    static bool isSetupGuard(AstNodeExpr* const condp) {
+    // Whether guard condp of an implication reads only members of objects, or the guards of
+    // hoisted soft items computed from them (see newHoistGuardp), which are read when the
+    // constraint item is set up
+    bool isSetupGuard(AstNodeExpr* const condp) const {
         return !condp->user1() && condp->isPure()
-               && !condp->exists(
-                   [](const AstNodeVarRef* const refp) { return !refp->varp()->isClassMember(); });
+               && !condp->exists([this](const AstNodeVarRef* const refp) {
+                      return !refp->varp()->isClassMember()
+                             && !m_hoistGuardVars.count(refp->varp());
+                  });
     }
     // The conjunction of m_setupGuardps, or nullptr if none
     AstNodeExpr* newSetupGuardsp() const {
@@ -12458,6 +12461,9 @@ private:
     // selected from the front (see selectFromFront), as its index is known only after the setup
     // of the constraints
     void lastObjectMember(AstMemberRef* nodep) { unsupportedObjectRandIndex(nodep); }
+    // The variables of the guards of hoisted soft items, see newHoistGuardp; looked up only,
+    // never iterated, and each stays in the tree as long as this visitor lives
+    std::unordered_set<const AstVar*> m_hoistGuardVars;
     // Move soft items of a constraint 'if' out to guarded soft constraints after 'lastp'
     void hoistGuardedSofts(AstNode*& lastp, AstConstraintIf* ifp, AstNodeExpr* outerCondp) {
         // The 'if' folds into one hard expression, so each soft item needs its own
@@ -12468,11 +12474,49 @@ private:
             })) {
             return;
         }
-        hoistGuardedSoftItems(lastp, ifp->thensp(),
-                              newGuardAnd(outerCondp, ifp->condp()->cloneTreePure(false)));
+        hoistGuardedSoftItems(
+            lastp, ifp->thensp(),
+            newHoistGuardp(lastp, outerCondp, ifp->condp()->cloneTreePure(false)));
         if (ifp->elsesp()) {
-            hoistGuardedSoftItems(lastp, ifp->elsesp(), newGuardAnd(outerCondp, newNotCond(ifp)));
+            hoistGuardedSoftItems(lastp, ifp->elsesp(),
+                                  newHoistGuardp(lastp, outerCondp, newNotCond(ifp)));
         }
+    }
+    // Whether guard condp only reads variables of the object, never failing as a read through
+    // a handle or a select may (IEEE 1800-2023 18.5.12)
+    bool isPlainSetupGuard(AstNodeExpr* const condp) const {
+        return isSetupGuard(condp) && !condp->exists([](const AstNodeExpr* exprp) {
+            return VN_IS(exprp, MemberRef) || VN_IS(exprp, NodeSel) || VN_IS(exprp, Sel)
+                   || VN_IS(exprp, CMethodHard) || VN_IS(exprp, NodeFTaskRef);
+        });
+    }
+    // The guard 'outerCondp && condp' of the items hoisted from a branch, taking ownership of
+    // condp. Where both are plain reads of state, it is computed once into a variable, set
+    // after 'lastp', so each item and the branches nested in this one read only that variable
+    // rather than a copy of every guard around them.
+    AstNodeExpr* newHoistGuardp(AstNode*& lastp, AstNodeExpr* outerCondp, AstNodeExpr* condp) {
+        AstNodeVarRef* const outerRefp = VN_CAST(outerCondp, NodeVarRef);
+        if ((outerCondp && !(outerRefp && m_hoistGuardVars.count(outerRefp->varp())))
+            || !isPlainSetupGuard(condp)) {
+            return newGuardAnd(outerCondp, condp);
+        }
+        FileLine* const fl = condp->fileline();
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VsoftGuard"),
+                                        condp->findBitDType()};
+        varp->funcLocal(true);
+        varp->noSubst(true);
+        m_hoistGuardVars.emplace(varp);
+        AstNodeExpr* valuep = condp;
+        if (outerRefp) {
+            valuep = new AstLogAnd{fl, outerRefp->cloneTree(false), condp};
+            valuep->dtypeSetBit();
+        }
+        AstBegin* const blockp = new AstBegin{fl, "", nullptr, true};
+        blockp->addDeclsp(varp);
+        blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, valuep});
+        lastp->addNextHere(blockp);
+        lastp = blockp;
+        return new AstVarRef{fl, varp, VAccess::READ};
     }
     // Move soft items of a constraint 'if' branch out to guarded soft constraints
     void hoistGuardedSoftItems(AstNode*& lastp, AstNodeConstraintItem* itemsp,
