@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -256,6 +257,9 @@ class VlSolverSession;
 class VlRandomizer VL_NOT_FINAL {
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
+    // Of each random scalar a hard constraint holds below a bound, by its storage, the fewest
+    // bits the bounds leave it, see upper_bound()
+    std::unordered_map<const void*, int> m_upperBits;
     // Solver variables the hard constraints name, flattened in m_constraints order; the
     // string literals of the generated code, so stored without copying
     std::vector<const char*> m_constraintVarNames;
@@ -317,7 +321,18 @@ class VlRandomizer VL_NOT_FINAL {
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string> buildUniqueExprs() const;
     void emitDefines(std::ostream& os) const;
-    void emitDeclares(std::ostream& os, bool pinCurrent) const;
+    // Of upper_bound(), of the variable at datap
+    void upperBound(const void* datap, int bits);
+    // Of the storage the upper bounds hold, that of more than one variable, which a bound read
+    // through one of them does not hold (see upper_bound)
+    std::unordered_set<const void*> aliasedBounds() const;
+    // The bits of scalar var the solve works on: as many as its upper bounds leave it (see
+    // upper_bound), at most its width, all unless its storage is in aliasedBounds()' result,
+    // aliased
+    int boundedWidth(const VlRandomVar& var, const std::unordered_set<const void*>& aliased) const;
+    // Declares the variables, each, unless whole, as wide as an upper bound leaves it (see
+    // upper_bound)
+    void emitDeclares(std::ostream& os, bool pinCurrent, bool whole = false) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
     bool nextFlat(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
 
@@ -959,6 +974,13 @@ public:
         std::string constraint = "(__Vbv (= "s + name + " (_ bv" + std::to_string(value) + " "
                                  + std::to_string(width) + ")))";
         hard(std::move(constraint), {name});
+    }
+    // A hard constraint of this solve holds random scalar 'var' below 2^bits, so it is declared
+    // with as many bits, zero-extended to its width (see emitDeclares): the solver then works
+    // on that many, which is all the values it can take
+    template <typename T>
+    void upper_bound(T& var, int bits) {
+        upperBound(&var, bits);
     }
     void disable_soft(const std::string& varName);
     void clearConstraints();
