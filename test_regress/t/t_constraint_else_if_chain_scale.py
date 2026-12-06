@@ -14,7 +14,8 @@ test.top_filename = test.obj_dir + "/t_constraint_else_if_chain_scale.v"
 
 # Constraints whose setup nests statements and expressions n deep: an if-else-if chain of n state
 # conditions, and a conjunction of n references to the size of an array under conditions.
-# Constant folding visits each node a fixed number of times, so its operations grow linearly
+# Constant folding visits each node a fixed number of times, and emitting the C++ searches no
+# statement in an expression for an await outside a coroutine, so their operations grow linearly
 # with n
 SIZE_SMALL = 25
 SIZE_LARGE = SIZE_SMALL * 4
@@ -64,5 +65,6 @@ for gen in (gen_chain, gen_sizes):
     small = verilation(gen, SIZE_SMALL)
     large = verilation(gen, SIZE_LARGE)
     test.op_count_ok(small, large, RATIO_MIN, RATIO_MAX, r'const')
+    test.op_count_ok(small, large, RATIO_MIN, RATIO_MAX, r'emit')
 
 test.passes()
