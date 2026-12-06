@@ -649,13 +649,11 @@ public:
 // retain their primary-INOUT ABI.
 static constexpr int DESIGN_TOP_LEVEL = 2;
 
-// A net, or an input port declared without a port kind, which is a net of the default net type
+// A net, or a port declared without a port kind that is a net of the default net type
 // (IEEE 1800-2023 23.2.2.3), taken as a wire unless `default_nettype is none
 static bool forceIsNet(const AstVar* varp) {
     return varp->isNetOrNetPort()
-           && (varp->isNet()
-               || (varp->declDirection() == VDirection::INPUT
-                   && !varp->fileline()->warnIsOff(V3ErrorCode::I_DEF_NETTYPE_WIRE)));
+           && (varp->isNet() || !varp->fileline()->warnIsOff(V3ErrorCode::I_DEF_NETTYPE_WIRE));
 }
 
 // Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
