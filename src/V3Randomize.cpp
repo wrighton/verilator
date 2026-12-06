@@ -2489,19 +2489,20 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // The constraints of classp, declared or inherited, before any is cloned into the class
     // or one of its bases, as for a rand member of a derived class or of its own class. A
     // constraint of a derived class replaces the one of the same name of a base class (IEEE
-    // 1800-2023 18.5.2).
+    // 1800-2023 18.5.2), and keeps its own place in declaration order, the priority of soft
+    // constraints (IEEE 1800-2023 18.5.13.1).
     static std::vector<AstConstraint*> constraints(AstClass* classp) {
-        std::vector<AstConstraint*> constrps;
-        std::unordered_map<std::string, size_t> nameIndex;  // Index in constrps of each name
+        std::vector<AstConstraint*> allps;
+        std::unordered_map<std::string, AstConstraint*> effective;  // Most-derived of each name
         // Base classes are visited first
         classp->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
-            const auto pair = nameIndex.emplace(constrp->name(), constrps.size());
-            if (pair.second) {
-                constrps.push_back(constrp);
-            } else {
-                constrps[pair.first->second] = constrp;
-            }
+            allps.push_back(constrp);
+            effective[constrp->name()] = constrp;
         });
+        std::vector<AstConstraint*> constrps;
+        for (AstConstraint* const constrp : allps) {
+            if (effective.at(constrp->name()) == constrp) constrps.push_back(constrp);
+        }
         return constrps;
     }
     // Clone constraints from nested rand class members.
