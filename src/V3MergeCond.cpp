@@ -164,7 +164,7 @@ struct StmtProperties final {
     bool m_sideEffect = false;  // Statement may have side effect, without access to model state
     bool m_implPubRd = false;  // Statement may implicitly read public state (without VarRef)
     bool m_implPubWr = false;  // Statement may implicitly write public state (without VarRef)
-    bool m_explPubRef = false;  // Statement explicitly references public state via VarRef
+    bool m_explPubRef = false;  // Statement explicitly references public state
     AstNodeStmt* m_prevWithSameCondp = nullptr;  // Previous node in same list, with same condition
     void gatherVars(const StmtVarRefs& refs) const {
         if (m_varsGathered) return;
@@ -294,18 +294,13 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
         }
     }
 
-    void analyzeVarRef(const AstVarRef* nodep) {
-        AstVar* const varp = nodep->varp();
-        analyzeAccess(varp, nodep->access());
-        if (varp->isSigPublic() || varp->isWrittenByDpi() || varp->isReadByDpi()) {
-            m_propsp->m_explPubRef = true;
-        }
-    }
-
-    // Gather read and written variables
+    // Gather an access to a variable, directly or through a class handle or virtual interface
     void analyzeAccess(const AstVar* varp, VAccess access) {
         if (access.isWriteOrRW()) m_refs.m_writes[varp].push_back(m_refs.m_refs.size());
         m_refs.m_refs.emplace_back(varp, access);
+        if (varp->isSigPublic() || varp->isWrittenByDpi() || varp->isReadByDpi()) {
+            m_propsp->m_explPubRef = true;
+        }
     }
 
     void checkProperties(AstNode* nodep) {
@@ -360,11 +355,12 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
         // Analyze node
         if (AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt)) {
             analyzeStmt(stmtp, /*tryCondMatch:*/ !singletonListStart);
-        } else if (AstVarRef* const vrefp = VN_CAST(nodep, VarRef)) {
-            analyzeVarRef(vrefp);
-        } else if (AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
-            // Through a class handle or virtual interface, may be a variable also referenced
+        } else if (const AstVarRef* const vrefp = VN_CAST(nodep, VarRef)) {
+            analyzeAccess(vrefp->varp(), vrefp->access());
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
             analyzeAccess(memberRefp->varp(), memberRefp->access());
+            // A DPI export may access the variable through another handle, which is not marked
+            m_propsp->m_explPubRef = true;
             analyzeNode(nodep);
         } else {
             analyzeNode(nodep);
@@ -891,9 +887,19 @@ class MergeCondVisitor final : public VNVisitor {
         // Set up head of new list if node is first in list
         if (!m_mgFirstp) {
             UASSERT_OBJ(condp, nodep, "Cannot start new list without condition");
-            // Mark variable references in the condition, record if a public variable is involved
-            condp->foreach([&](const AstVarRef* nodep) {
-                AstVar* const varp = nodep->varp();
+            // Mark variables the condition reads, directly or through a class handle or virtual
+            // interface, and record if a public variable is involved
+            condp->foreach([&](const AstNodeExpr* exprp) {
+                AstVar* varp = nullptr;
+                if (const AstVarRef* const vrefp = VN_CAST(exprp, VarRef)) {
+                    varp = vrefp->varp();
+                } else if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+                    varp = memberRefp->varp();
+                    // A DPI export may write it through another handle, which is not marked
+                    m_mgCondPubWritable = true;
+                } else {
+                    return;
+                }
                 if (!varp->user1SetOnce()) m_mgCondVarps.push_back(varp);
                 if (varp->isSigPublic() || varp->isWrittenByDpi()) m_mgCondPubWritable = true;
             });
