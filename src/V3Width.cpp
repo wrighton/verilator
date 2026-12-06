@@ -1025,6 +1025,12 @@ class WidthVisitor final : public VNVisitor {
         }
         return resultp;
     }
+    // Whether 'nodep' is an event read as a variable, a member or a select
+    static bool isEventRef(const AstNodeExpr* nodep) {
+        return nodep->isEvent()
+               && (VN_IS(nodep, NodeVarRef) || VN_IS(nodep, MemberRef) || VN_IS(nodep, NodeSel)
+                   || VN_IS(nodep, StructSel));
+    }
     void visit(AstCond* nodep) override {
         // op = cond ? expr1 : expr2
         // See IEEE-2012 11.4.11 and Table 11-21.
@@ -1109,6 +1115,11 @@ class WidthVisitor final : public VNVisitor {
                                                   << " is castable to the other one");
                     }
                 }
+            } else if (isEventRef(nodep->thenp()) && isEventRef(nodep->elsep())
+                       && !VN_IS(nodep->backp(), Cond)) {
+                // Events, which are two-state, so not a 'logic' if the condition is four-state.
+                // Not directly an operand of another conditional, nor of conditionals.
+                nodep->dtypep(elseDTypep);
             } else if (thenDTypep->isDouble() || elseDTypep->isDouble()) {
                 nodep->dtypeSetDouble();
             } else if (thenDTypep->isString() || elseDTypep->isString()) {
