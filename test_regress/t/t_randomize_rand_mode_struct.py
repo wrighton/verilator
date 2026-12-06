@@ -18,4 +18,8 @@ test.compile()
 
 test.execute()
 
+# Each solve checked against the base it keeps, as the structs of the handle that is off are
+# not written, holds them too
+test.execute(all_run_flags=['+verilator+solver+persist+check'])
+
 test.passes()
