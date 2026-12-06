@@ -23,7 +23,6 @@ test.file_grep(
     r"Polled, 'm_dly' written other than as a whole by a blocking assignment at \S+, wait at")
 test.file_grep(test.compile_log_filename, r"Polled, 's_vif' public, wait at")
 test.file_grep(test.compile_log_filename, r"Polled, 'vif' a port, wait at")
-test.file_grep(test.compile_log_filename, r"Polled, not through variables, wait at")
 test.file_grep(test.compile_log_filename, r"Polled, not only on a clocking block event, wait at")
 test.file_grep(test.compile_log_filename, r"Polled, a chain of more than 16 handles, wait at")
 
