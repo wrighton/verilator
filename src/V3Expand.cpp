@@ -1090,9 +1090,13 @@ class ExpandVisitor final : public VNVisitor {
                 // Replicate always unsigned
                 newp->dtypeChgWidthSigned(VL_EDATASIZE, VL_EDATASIZE, VSigning::UNSIGNED);
             } else {
-                newp = newAstWordSelClone(lhsp, w);
+                // Only the copies with bits in this word
+                const uint32_t firstRep = w * VL_EDATASIZE / lhswidth;
+                const uint32_t endRep = std::min<uint32_t>(
+                    times, ((w + 1) * VL_EDATASIZE + lhswidth - 1) / lhswidth);
                 FileLine* const rfl = rhsp->fileline();
-                for (unsigned repnum = 1; repnum < times; repnum++) {
+                newp = newWordGrabShift(rfl, w, lhsp, lhswidth * firstRep);
+                for (uint32_t repnum = firstRep + 1; repnum < endRep; ++repnum) {
                     newp = new AstOr{fl, newWordGrabShift(rfl, w, lhsp, lhswidth * repnum), newp};
                 }
             }
