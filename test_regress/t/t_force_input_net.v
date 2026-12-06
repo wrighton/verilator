@@ -134,6 +134,31 @@ module pull_forwarder (
   sibling_puller s (.p(p));
 endmodule
 
+module kindless_pulled_force_helper (
+    p,
+    take
+);
+  input [6:0] p;
+  input bit take;
+  always @(posedge take) force p = 7'h00;
+endmodule
+
+module kindless_sibling_puller (
+    p
+);
+  inout [6:0] p;
+  for (genvar bitno = 0; bitno < 7; ++bitno) begin
+    pullup (p[bitno]);
+  end
+endmodule
+
+module kindless_pull_forwarder (
+    p
+);
+  inout [6:0] p;
+  kindless_sibling_puller s (.p(p));
+endmodule
+
 module bit_puller (
     inout wire p
 );
@@ -157,6 +182,59 @@ module expression_rhs_helper (
     #1 force p = {7{q}};
     #2 release p;
   end
+endmodule
+
+// Input ports declared without a net kind, which are nets (IEEE 1800-2023 23.2.2.3), as one
+// declared a wire is
+module kindless_input (
+    input [6:0] p
+);
+endmodule
+
+module kindless_input_nonansi (
+    p
+);
+  input [6:0] p;
+endmodule
+
+module wire_input_nonansi (
+    p
+);
+  input wire [6:0] p;
+endmodule
+
+module kindless_input_forcer (
+    p
+);
+  input [6:0] p;
+  initial begin
+    #1 force p = 7'h2a;
+    #1.5 release p;
+  end
+endmodule
+
+// Input ports declared as variables, which an input port of an instance does not join
+module var_input_forcer (
+    input [6:0] p
+);
+  initial begin
+    #1 force p = 7'h2a;
+    #1.5 release p;
+  end
+endmodule
+
+module var_input_nonansi (
+    p
+);
+  input [6:0] p;
+  logic [6:0] p;
+  var_input_forcer c_forcer (.p(p));
+endmodule
+
+module var_input (
+    input var logic [6:0] p
+);
+  var_input_forcer c_forcer (.p(p));
 endmodule
 
 module force_top_child (
@@ -216,8 +294,71 @@ module force_rel_mid #(
   force_rel_var #(.EXP(EXP)) c (.p(p));
 endmodule
 
+// An input port declared without a port kind is a net of the default net type, here a wire,
+// so a force of such a port reaches the connected net
+module force_kind_child (
+    input [6:0] p
+);
+  logic [6:0] val = 7'h4b;
+  initial begin
+    #1;
+    force p = val;
+    #2;
+    release p;
+  end
+endmodule
+
+// A pull on a sibling port reaches the net through a port declared without a port kind, so a
+// force does not collapse with that net
+module force_pull_leaf (
+    input wire [6:0] p
+);
+  pullup (p[0]);
+endmodule
+
+module force_pull_child (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = 7'h24;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_pull_mid (
+    input [6:0] p
+);
+  force_pull_leaf l (.p(p));
+  force_pull_child c (.p(p));
+endmodule
+
+// verilog_format: off
+`default_nettype none
+// verilog_format: on
+// With no default net type, a variable port is not a net, while a wire port is. That a port
+// declared without a port kind is not a net either is Verilator behavior; IEEE 1800-2023
+// 22.8 and 23.2.2.3 leave it unspecified.
+module force_none_child (
+    input [6:0] p,
+    input wire [6:0] q,
+    input var logic [6:0] r
+);
+  initial begin
+    #1;
+    force p = 7'h1d;
+    force q = 7'h2e;
+    force r = 7'h3f;
+  end
+endmodule
+// verilog_format: off
+`default_nettype wire
+// verilog_format: on
+
 module t (
-    input wire [6:0] tw
+    input wire [6:0] tw,
+    input [6:0] ti
 );
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
   logic en0 = 1, en1 = 1, take0 = 0, take1 = 0, drop0 = 0, drop1 = 0;
@@ -390,6 +531,23 @@ module t (
     `checkh(ph.p, 7'h15);
   end
 
+  // The same through a port declared without a net kind
+  bit kind_pull_take = 0;
+  wire [6:0] kind_pulled;
+  kindless_pulled_force_helper kph (
+      .p(kind_pulled),
+      .take(kind_pull_take)
+  );
+  kindless_pull_forwarder kpf (.p(kind_pulled));
+  initial begin
+    #1;
+    `checkh(kind_pulled, 7'h7f);
+    kind_pull_take = 1;
+    #1;
+    `checkh(kph.p, 7'h00);
+    `checkh(kind_pulled, 7'h7f);
+  end
+
   // A pull through a selected sibling connection keeps the input net separate.
   bit selected_en = 0;
   logic [6:0] selected_raw = 7'h15;
@@ -447,6 +605,69 @@ module t (
     `checkh(xd.h.p, 7'h54);
   end
 
+  // Each forced through its port is one net with the wire it connects to
+  logic [6:0] kind_raw = 7'h12;
+  wire [6:0] kind_a, kind_n, kind_w, kind_s;
+  assign kind_a = kind_raw;
+  assign kind_n = kind_raw;
+  assign kind_w = kind_raw;
+  assign kind_s = kind_raw;
+  kindless_input ka (.p(kind_a));
+  kindless_input_nonansi kn (.p(kind_n));
+  wire_input_nonansi kw (.p(kind_w));
+  kindless_input_forcer ks (.p(kind_s));
+  // Each variable keeps its value when the input port it drives is forced
+  wire [6:0] var_n, var_a;
+  assign var_n = kind_raw;
+  assign var_a = kind_raw;
+  var_input_nonansi vn (.p(var_n));
+  var_input va (.p(var_a));
+  initial begin
+    #1.75;
+    `checkh(vn.p, 7'h12);
+    `checkh(vn.c_forcer.p, 7'h2a);
+    `checkh(va.p, 7'h12);
+    `checkh(va.c_forcer.p, 7'h2a);
+    #1.25;
+    `checkh(vn.p, 7'h13);
+    `checkh(vn.c_forcer.p, 7'h13);
+    `checkh(va.p, 7'h13);
+    `checkh(va.c_forcer.p, 7'h13);
+  end
+  initial begin
+    #1;
+    force ka.p = 7'h6d;
+    force kn.p = 7'h6d;
+    force kw.p = 7'h6d;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    `checkh(kind_s, 7'h2a);
+    `checkh(ks.p, 7'h2a);
+    kind_raw = 7'h13;
+    #1;
+    `checkh(kind_a, 7'h6d);
+    `checkh(kind_n, 7'h6d);
+    `checkh(kind_w, 7'h6d);
+    `checkh(kind_s, 7'h13);
+    release ka.p;
+    release kn.p;
+    release kw.p;
+    #1;
+    `checkh(kind_a, 7'h13);
+    `checkh(ka.p, 7'h13);
+    `checkh(kind_n, 7'h13);
+    `checkh(kn.p, 7'h13);
+    `checkh(kind_w, 7'h13);
+    `checkh(kw.p, 7'h13);
+    kind_raw = 7'h14;
+    #1;
+    `checkh(kind_a, 7'h14);
+    `checkh(kind_n, 7'h14);
+    `checkh(kind_s, 7'h14);
+  end
+
   // A force does not reach an input port of the design top, driven from outside the design
   force_top_child ftw (.p(tw));
   initial begin
@@ -478,6 +699,45 @@ module t (
     `checkh(fr_chain, 7'h25);
     `checkh(frm.c.p, 7'h25);
     `checkh(fr_undriven, 7'bz);
+  end
+
+  // Forced through ports declared without a port kind
+  logic [6:0] fk_raw = 7'h0a;
+  wire [6:0] fk_direct, fk_pull, fk_none_p, fk_none_q, fk_none_r;
+  assign fk_direct = fk_raw;
+  assign fk_pull = 7'h03;
+  assign fk_none_p = fk_raw;
+  assign fk_none_q = fk_raw;
+  assign fk_none_r = fk_raw;
+  force_kind_child fkc (.p(fk_direct));
+  force_pull_mid fkp (.p(fk_pull));
+  force_top_child fkt (.p(ti));
+  force_none_child fkn (
+      .p(fk_none_p),
+      .q(fk_none_q),
+      .r(fk_none_r)
+  );
+  initial begin
+    #0.5;
+    `checkh(fk_direct, 7'h0a);
+    #1;
+    `checkh(fk_direct, 7'h4b);
+    `checkh(fk_pull, 7'h03);
+    `checkh(fkp.c.p, 7'h24);
+    `checkh(fkt.p, 7'h24);
+    `checkh(ti === 7'h24, 1'b0);
+    `checkh(fk_none_q, 7'h2e);
+    `checkh(fk_none_r, 7'h0a);
+    `checkh(fkn.r, 7'h3f);
+    `checkh(fk_none_p, 7'h0a);
+    `checkh(fkn.p, 7'h1d);
+    fk_raw = 7'h3b;
+    #2;
+    `checkh(fk_direct, 7'h3b);
+    `checkh(fkc.p, 7'h3b);
+    `checkh(fk_pull, 7'h03);
+    `checkh(fkp.c.p, 7'h03);
+    `checkh(fkt.p === ti, 1'b1);
   end
 
   initial begin
