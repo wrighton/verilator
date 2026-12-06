@@ -1004,6 +1004,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // The solver variables and constraints of the objects of rand class handles (see
     // merge_nested), by the handle's path: names added, and names disabled
     std::map<std::string, std::pair<std::vector<std::string>, std::vector<std::string>>> m_nested;
+    // Of those names disabled, the ones not since solved by another merged object's registration
+    std::unordered_set<std::string> m_nestedFrozen;
     bool m_nestedBusy = false;  // Merging the objects of rand class handles (see nested_busy)
     // First key of the unique arrays of merged randomizers (see merge_nested)
     static constexpr uint32_t s_mergedUniqueKey = 1U << 31;
