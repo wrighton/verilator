@@ -3624,6 +3624,7 @@ class RandomizeVisitor final : public VNVisitor {
     // Part of randomize() called on the objects of an array of handles not in a cycle
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
+    bool m_inRandStruct = false;  // Randomizing the members of a rand unpacked struct
     // Rand class handles the second pass of a pre-randomize phase passes, see populatePhaseTask
     VDouble0 m_statPreSecondPass;
     // Classes, the statements of their randomize() run if it succeeded, and its local holding
@@ -4552,6 +4553,15 @@ class RandomizeVisitor final : public VNVisitor {
             m_ftaskp->prependDeclsp(varsp);
         }
     }
+    // The variable exprp writes, as of the member of a struct it selects
+    static AstVar* writtenVarp(AstNodeExpr* const exprp) {
+        AstVar* varp = nullptr;
+        exprp->exists([&](const AstVarRef* varrefp) {
+            if (varrefp->access().isWriteOrRW()) varp = varrefp->varp();
+            return varp != nullptr;
+        });
+        return varp;
+    }
     AstNodeStmt* wrapIfRandMode(AstClass* classp, AstVar* const varp, AstNodeStmt* stmtp) {
         const RandomizeMode rmode = {.asUQuad = varp->user1()};
         AstVar* const modeVarp = varp->lifetime().isStatic() ? getStaticRandModeVar(classp)
@@ -5109,6 +5119,8 @@ class RandomizeVisitor final : public VNVisitor {
         const AstPackArrayDType* const packArrayDtp = VN_CAST(memberDtp, PackArrayDType);
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
             if (structDtp->packed() && m_handlesOnly) return nullptr;
+            VL_RESTORER(m_inRandStruct);
+            m_inRandStruct = !structDtp->packed();
             AstNodeStmt* stmtsp = nullptr;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
                 AstNodeStmt* randp = nullptr;
@@ -5178,15 +5190,22 @@ class RandomizeVisitor final : public VNVisitor {
                     fl, condp,
                     new AstNot{fl, new AstMemberRef{fl, exprp->cloneTree(false), flagVarp}}};
             }
-            if (!takesMemberCall(memberFuncp)) return new AstIf{fl, condp, assignp};
-            AstNodeStmt* const markp = newMemberCallp(fl);
-            // The phases of an element of an array of handles reach it, unlike those of the
-            // object of a handle in a struct
-            if (m_nullPhase == NullPhase::NONE && m_elemPart != ElemPart::NOCB
-                && !VN_IS(exprp, StructSel) && isRandTarget(classRefDtp->classp())) {
-                m_solverp->noteWalkCall(classRefDtp->classp(), markp);
+            AstNodeStmt* thenp = assignp;
+            if (takesMemberCall(memberFuncp)) {
+                AstNodeStmt* const markp = newMemberCallp(fl);
+                // The phases of an element of an array of handles reach it, unlike those of the
+                // object of a handle in a struct
+                if (m_nullPhase == NullPhase::NONE && m_elemPart != ElemPart::NOCB
+                    && !m_inRandStruct && isRandTarget(classRefDtp->classp())) {
+                    m_solverp->noteWalkCall(classRefDtp->classp(), markp);
+                }
+                thenp = AstNode::addNext(markp, thenp);
             }
-            return new AstIf{fl, condp, AstNode::addNext(markp, assignp)};
+            AstIf* const ifp = new AstIf{fl, condp, thenp};
+            // The object of a handle in a rand struct is randomized only while the struct's
+            // rand_mode() is on, as its other members are (IEEE 1800-2023 18.8)
+            if (!m_inRandStruct) return ifp;
+            return wrapIfRandMode(VN_AS(m_modp, Class), writtenVarp(exprp), ifp);
         } else if (memberDtp->isNonPackedArray()) {
             if (randcVarp) {
                 return newRandcArrayStmtsp(fl, memberDtp, exprp, randcVarp, outputVarp, nullptr);
@@ -5252,11 +5271,7 @@ class RandomizeVisitor final : public VNVisitor {
             }
             AstAssign* assignp
                 = new AstAssign{fl, new AstSel{fl, exprp, lsb, fieldDtp->width()}, valp};
-            AstVar* varp = nullptr;
-            exprp->exists([&](const AstVarRef* varrefp) {
-                if (varrefp->access().isWriteOrRW()) varp = varrefp->varp();
-                return varp != nullptr;
-            });
+            AstVar* const varp = writtenVarp(exprp);
             if (!randStmtsp) return wrapIfRandMode(VN_AS(m_modp, Class), varp, assignp);
             AstBegin* const beginp
                 = new AstBegin{fl, "", AstNode::addNext(randStmtsp, assignp), false};
