@@ -14,6 +14,7 @@ class Both;
   rand int qq[2][$];
   constraint size_c {
     qq[1].size() == 1;
+    soft qq[0].size() != 0;
   }
 endclass
 
@@ -90,6 +91,7 @@ module t;
     randomize_result = b.randomize() with {qq[1].size() == 1;};
     `checkd(randomize_result, 1);
     `checkd(b.qq[1].size(), 1);
+    `checkd(b.qq[0].size() != 0, 1'b1);
     randomize_result = w.randomize() with {qq[1].size() == 2;};
     `checkd(randomize_result, 1);
     `checkd(w.qq[1].size(), 2);
