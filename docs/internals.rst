@@ -787,31 +787,33 @@ message lets the waiting ``peek()`` calls proceed in turn (IEEE 1800-2023
 for, which then waits again, still first. A shallow copy of a mailbox has
 its own waiting queues, while a handle refers to the same ones.
 
-A mailbox waits on its wait queues only if no condition of a ``wait``, and
-no expression of an event control, outside the std package, may have side
-effects, and no variable of the std package, such as the messages
-``m_queue`` and the bound ``m_bound`` of a mailbox, which are
-``protected``, is referenced outside it, as its methods would then not tell
-what changes. The choice is for the whole design, and the ``Timing, mailbox
-waits polled`` statistic counts the waits it makes poll. ``V3Timing``
-decides this before ``V3Task`` turns calls into calls of C++ functions, by
-``isPure()`` of each node of a condition, as the one of a method call does
-not look at its receiver, nor the one of an associative array select at its
-index, except for a select of a member, whose ``isPure()`` asks the whole
-chain of selects each time. A call of a virtual method counts too, as
-``isPure()`` does not look at the methods overriding it, and so does
-``disable fork`` in a subroutine a condition may call, as killing a process
-may resume its parent, which each such subroutine is scanned for once, so
-this is linear in the size of the design, apart from ``isPure()`` of a
-chain of member selects in a subroutine, which asks the rest of the chain
-at each select. A ``pure`` DPI import, and ``$cpure``, are trusted to have
-no side effect (IEEE 1800-2023 35.5.2). What matters is that a condition
-does not change a mailbox, nor kill a process, which may resume another
-one, while the triggers are evaluated, after which the waiters of a wait
-queue would resume otherwise; other side effects, such as firing an event,
-do neither, as its waiters resume after a later trigger evaluation. The std
-package's own waits, of ``process`` and ``semaphore``, change no mailbox. A
-user condition calling a method of ``process``, which uses ``$c``, counts.
+A mailbox or a semaphore waits on its wait queues only if no condition of a
+``wait``, and no expression of an event control, outside the std package,
+may change a mailbox or a semaphore, nor kill a process, which may resume
+another one, while the triggers are evaluated, after which the waiters of a
+wait queue would resume otherwise. It also polls if a variable of the std
+package, such as the messages ``m_queue`` and the bound ``m_bound`` of a
+mailbox, which are ``protected``, is referenced outside it, as its methods
+would then not tell what changes. The choice is for the whole design, and
+the ``Timing, std waits polled`` statistic counts the waits it makes poll.
+``V3Timing`` decides this before ``V3Task`` turns calls into calls of C++
+functions. It scans each condition, and each subroutine it may call, for a
+write of a member of a class of the std package, as the methods of a
+mailbox or a semaphore change them, C++ code that is not pure, such as the
+methods of ``process`` that kill, which a ``disable`` of a block calls, a
+DPI import that is not ``pure`` (IEEE 1800-2023 35.5.2), ``disable fork``,
+a construction of an object with ``new``, which may run the initializers of
+its properties and of those of the classes it extends, and C++ code of
+``systemc_*`` sections of those classes, such as a constructor, or the
+constructors of members a ``systemc_interface`` section declares, or a
+shallow copy, which may run C++ copy constructors of such members. A call
+of a virtual method is taken to call every method of its name outside the
+std package, which conservatively includes methods of unrelated classes and
+static methods. Each reachable subroutine is scanned at most once, so the
+expected work is linear in the size of the elaborated design. Other side
+effects, such as writing a variable or firing an event, change no mailbox,
+as the waiters of an event resume after a later trigger evaluation. The std
+package's own waits, of ``process`` and ``semaphore``, change no mailbox.
 Else ``V3Timing`` makes every mailbox wait as before, with the same code as
 before, as a ``wait`` whose condition its waiters test at each trigger
 evaluation. The waiters of a woken wait queue resume as when they tested
