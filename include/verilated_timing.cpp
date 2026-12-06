@@ -62,9 +62,12 @@ thread_local VlDelayScheduler* VlCoroutineHandle::t_reactivep = nullptr;
 void VlCoroutineHandle::destroy() {
     // Usually these coroutines should get resumed; we only need to clean up if we destroy a
     // model with some coroutines suspended
-    if (m_process && m_process->state() != VlProcess::KILLED && !m_coro.promise().m_forever) {
-        m_process->state(VlProcess::FINISHED);
+    VlProcess* const procp = liveProcessp();
+    if (procp && procp->state() != VlProcess::KILLED && !m_coro.promise().m_forever) {
+        procp->state(VlProcess::FINISHED);
     }
+    // Destroying the frame may release the process
+    m_processp = nullptr;
     // Destroying may run code that sets the current process, e.g. a DPI import resumed to
     // unwind, so make the current one current again afterwards. Not owned, see
     // VlProcess::currentp().
@@ -89,15 +92,18 @@ void VlCoroutineHandle::resume() {
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
         VlDelayScheduler* const prevReactivep = t_reactivep;
         t_reactivep = m_reactivep;
-        if (m_process && m_process->isKilled()) {
+        VlProcess* const procp = liveProcessp();
+        if (procp && procp->isKilled()) {
             destroy();
         } else {
             // This may run within another process, e.g. one killing a process that is being
             // joined, so make that process current again afterwards. Not owned, see
             // VlProcess::currentp().
             VlProcess* const callerProcessp = VlProcess::currentp();
-            if (m_process) m_process->state(VlProcess::RUNNING);
-            VlProcess::currentp(m_process.get());
+            if (procp) procp->state(VlProcess::RUNNING);
+            VlProcess::currentp(procp);
+            // Running the coroutine to its end may release the process
+            m_processp = nullptr;
             m_coro();
             VlProcess::currentp(callerProcessp);
         }
@@ -119,7 +125,7 @@ void VlCoroutineHandle::resumeOrDefer() {
 void VlCoroutineHandle::dropKilled(std::vector<VlCoroutineHandle>& handles) {
     size_t kept = 0;
     for (VlCoroutineHandle& handle : handles) {
-        if (handle.m_process && handle.m_process->state() == VlProcess::KILLED) {
+        if (handle.killed()) {
             handle.resume();  // Destroys the coroutine
         } else {
             handles[kept++] = std::move(handle);
