@@ -48,6 +48,19 @@ class Kept;
   constraint r_c {r < 8'd10;}
 endclass
 
+// Of rand_mode off, variables of 8, 16 and 32 bits, whose values hold their constraints, beside
+// one sampled
+class KeptNarrow;
+  rand bit [7:0] b8;
+  rand bit [15:0] b16;
+  rand bit [31:0] b32;
+  rand bit [7:0] r;
+  constraint b8_c {b8 < 8'd100;}
+  constraint b16_c {b16 < 16'd1000;}
+  constraint b32_c {b32 < 32'd100000;}
+  constraint r_c {r < 8'd10;}
+endclass
+
 class Reg;
   rand Field f[4];
   function new();
@@ -84,6 +97,7 @@ module t;
     Narrow n;
     Cfg c;
     Kept k;
+    KeptNarrow kn;
     int randomize_result;
     bit top;
     // Test: a bound of 2^64, the values of a field of 65 bits, seed for seed
@@ -110,6 +124,22 @@ module t;
       `checkd(randomize_result, 1);
       `checkh(k.q, 64'h0123_4567_89ab_cdef);
       `checkd(k.r < 8'd10, 1);
+    end
+    // Test: variables of rand_mode off of 8, 16 and 32 bits, kept, beside one sampled
+    kn = new;
+    kn.b8 = 8'd7;
+    kn.b16 = 16'd300;
+    kn.b32 = 32'd70000;
+    kn.b8.rand_mode(0);
+    kn.b16.rand_mode(0);
+    kn.b32.rand_mode(0);
+    repeat (5) begin
+      randomize_result = kn.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(kn.b8, 8'd7);
+      `checkd(kn.b16, 16'd300);
+      `checkd(kn.b32, 32'd70000);
+      `checkd(kn.r < 8'd10, 1);
     end
     // Test: rand_mode off, within the bound, the value kept
     f = new(8);
