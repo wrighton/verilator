@@ -621,6 +621,8 @@ bool VlRandomizerState::array_size_ok(IData size, const char* name, const char* 
     // Unsigned, as a solved size of 2**31 or more is not a small negative one
     const IData maxSize = static_cast<IData>(Verilated::threadContextp()->randArrayMax());
     if (VL_LIKELY(size <= maxSize)) return true;
+    // Once per randomize(), which fails at the first
+    if (failed()) return false;
     const std::string msg = "randomize() returns 0: the constraints give '" + std::string{name}
                             + "' " + std::to_string(size) + " elements, over the "
                             + std::to_string(maxSize)
