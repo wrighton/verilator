@@ -54,6 +54,14 @@ module t;
   int idx;
   int nchanged;
 
+  import "DPI-C" context function void dpi_set_s();
+  export "DPI-C" function set_s;
+  function static void set_s();
+    virtual ifc writer;
+    writer = i;
+    writer.s = 1;
+  endfunction
+
   initial begin
     i.s = 0;
     vi = i;
@@ -84,6 +92,58 @@ module t;
     objs[idx].m = 3;
     if (objs[1].m != 6) ++nchanged;
     `checkd(nchanged, 2);
+    // Conditionals of one condition, the first writing what the condition reads
+    begin
+      int n;
+      vi = i;
+      i.s = 0;
+      n = 0;
+      if (vi.s == 0) i.s = 1;
+      if (vi.s == 0) ++n;
+      `checkd(n, 0);
+      i.s = 0;
+      n = 0;
+      if (i.s == 0) vi.s = 1;
+      if (i.s == 0) ++n;
+      `checkd(n, 0);
+    end
+    begin
+      Cls hobjs[2];
+      Cls hh;
+      int n;
+      foreach (hobjs[k]) hobjs[k] = new;
+      hh = hobjs[idx];
+      hobjs[1].m = 0;
+      n = 0;
+      if (hobjs[1].m == 0) hh.m = 1;
+      if (hobjs[1].m == 0) ++n;
+      `checkd(n, 0);
+      hh.m = 0;
+      n = 0;
+      if (hh.m == 0) hobjs[idx].m = 1;
+      if (hh.m == 0) ++n;
+      `checkd(n, 0);
+    end
+    // A read through a handle after an import whose export writes the variable through
+    // another handle sees the write, both as a plain conditional and as one to merge with
+    begin
+      int nbefore;
+      int nafter;
+      vi = i;
+      i.s = 0;
+      nbefore = 0;
+      nafter = 0;
+      if (vi.s == 0) ++nbefore;
+      dpi_set_s();
+      if (vi.s == 0) ++nafter;
+      `checkd(nbefore, 1);
+      `checkd(nafter, 0);
+      i.s = 0;
+      nafter = 0;
+      if (vi.s == 0) dpi_set_s();
+      if (vi.s == 0) ++nafter;
+      `checkd(nafter, 0);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

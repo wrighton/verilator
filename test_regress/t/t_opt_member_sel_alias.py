@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=['--binary'])
+test.compile(v_flags2=["t/" + test.name + ".cpp"], verilator_flags2=['--binary'])
 
 test.execute()
 
