@@ -248,6 +248,24 @@ class Sized;
   rand byte unsigned q[];
 endclass
 
+// A variable of 64 bits whose bound leaves it all its values, which are not numbered, solved
+class Full64;
+  rand bit [63:0] q;
+  bit [63:0] lim;
+  constraint c {q <= lim;}
+endclass
+
+// A bound of a variable two handles to one object reach holds the one variable
+class AliasBound;
+  rand Leaf a, b;
+  rand bit [7:0] y;
+  constraint c {
+    a.x < 8'd4;
+    b.x != 8'd2;
+    y == a.x;
+  }
+endclass
+
 // Nor is a size the solve sets a bound
 class SizeHolder;
   rand Sized h;
@@ -444,6 +462,34 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(ix.fx[ix.k].value < 2, 1);
       `checkd(ix.fq[0].value < 16 && ix.fq[1].value < 16, 1);
+    end
+  end
+
+  // Test: all 64-bit values, solved; one object through two handles
+  initial begin
+    Full64 full;
+    AliasBound ab;
+    Leaf leaf;
+    int randomize_result;
+    bit high;
+    full = new;
+    full.lim = '1;
+    repeat (20) begin
+      randomize_result = full.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(full.q <= full.lim, 1);
+      high |= full.q[63];
+    end
+    `checkd(high, 1);
+    ab = new;
+    leaf = new;
+    ab.a = leaf;
+    ab.b = leaf;
+    repeat (10) begin
+      randomize_result = ab.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(leaf.x < 8'd4 && leaf.x != 8'd2, 1);
+      `checkd(ab.y, leaf.x);
     end
   end
 
