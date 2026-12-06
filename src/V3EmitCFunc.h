@@ -1044,6 +1044,7 @@ public:
         emitCCallArgs(nodep, "", m_cfuncp->needsVlProcess());
     }
     void visit(AstCAwait* nodep) override {
+        UASSERT_OBJ(m_cfuncp && m_cfuncp->isCoroutine(), nodep, "AstCAwait must be in coroutine");
         if (nodep->resultp()) {
             iterateConst(nodep->resultp());
             puts(" = ");
@@ -1637,10 +1638,11 @@ public:
     }
     void visit(AstExprStmt* nodep) override {
         VL_RESTORER(m_createdScopeHash);
-        const bool containsAwait = nodep->exists([](AstCAwait*) -> bool { return true; });
+        // Searched only in a coroutine, as only one awaits (see visit(AstCAwait)): searching each
+        // of statements nested in others would take time growing with the square of the depth
+        const bool containsAwait = m_cfuncp && m_cfuncp->isCoroutine()
+                                   && nodep->exists([](AstCAwait*) -> bool { return true; });
         if (containsAwait) {
-            UASSERT_OBJ(m_cfuncp && m_cfuncp->isCoroutine(), nodep,
-                        "AstExprStmt with CAwait must be in coroutine");
             putnbs(nodep, "(co_await ([&]() -> VlCoroutine {\n");
             iterateAndNextConstNull(nodep->stmtsp());
             puts("co_return;\n");
