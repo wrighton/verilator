@@ -2587,10 +2587,12 @@ void AstForkItem::dump(std::ostream& str) const {
     Super::dump(str);
     if (needsVlProcess()) str << " [NPRC]";
     if (disableWrapper()) str << " [DISABLEWRAP]";
+    if (nbaUpdate()) str << " [NBAUPDATE]";
 }
 void AstForkItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, needsVlProcess);
     dumpJsonBoolFuncIf(str, disableWrapper);
+    dumpJsonBoolFuncIf(str, nbaUpdate);
     dumpJsonGen(str);
 }
 void AstFunc::initFvarp(AstVar* varp) {

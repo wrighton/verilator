@@ -342,6 +342,10 @@ class AstForkItem final : public AstNode {
     // @astgen op2 := stmtsp : List[AstNodeStmt]
     bool m_needsVlProcess = false;  // Uses VlProcess
     bool m_disableWrapper = false;  // Lets 'disable' kill a block, same process
+    // The pending update of a nonblocking assignment with an intra-assignment timing control,
+    // which is not a subprocess (see V3Timing)
+    bool m_nbaUpdate = false;
+
 public:
     AstForkItem(FileLine* fl, AstNodeStmt* stmtsp)
         : ASTGEN_SUPER_ForkItem(fl) {
@@ -353,12 +357,15 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstForkItem* const asamep = VN_DBG_AS(samep, ForkItem);
         return needsVlProcess() == asamep->needsVlProcess()
-               && disableWrapper() == asamep->disableWrapper();
+               && disableWrapper() == asamep->disableWrapper()
+               && nbaUpdate() == asamep->nbaUpdate();
     }
     void setNeedsVlProcess() { m_needsVlProcess = true; }
     bool needsVlProcess() const { return m_needsVlProcess; }
     void setDisableWrapper() { m_disableWrapper = true; }
     bool disableWrapper() const { return m_disableWrapper; }
+    void setNbaUpdate() { m_nbaUpdate = true; }
+    bool nbaUpdate() const { return m_nbaUpdate; }
 };
 
 // === AstNodeStmt ===
@@ -1270,6 +1277,9 @@ class AstNbaEnqueue final : public AstNodeStmt {
     // @astgen op1 := queuep : AstVarRef  // The VlNbaGenericQueue
     // @astgen op2 := poolp : AstVarRef  // The VlClosurePool
     // @astgen op3 := argsp : List[AstNodeExpr]  // The values of the members, in order
+    // @astgen op4 := delayp : Optional[AstCMethodHard]  // Delaying the enqueue, if any: a
+    //                                                   // 'delayedNba' call of the delay
+    //                                                   // scheduler, its pins the delay
     // @astgen ptr := m_funcp : AstCFunc  // The function called with the closure on commit
 public:
     AstNbaEnqueue(FileLine* fl, AstVarRef* queuep, AstVarRef* poolp, AstCFunc* funcp)
