@@ -32,6 +32,8 @@ def gen(filename, n):
         fh.write("class Drv;\n  virtual bus_if vif;\n")
         fh.write("  task run();\n    vif.d <= 8'h5a;\n  endtask\nendclass\n")
         fh.write(f"module t;\n  logic clk[{n}];\n  logic [7:0] r[{n}];\n  logic [7:0] y[{n}];\n")
+        # Written, as edges of a variable never written cannot occur
+        fh.write("  initial foreach (clk[i]) clk[i] = 0;\n")
         for i in range(n):
             fh.write(f"  bus_if b{i} ();\n")
         for i in range(n):
