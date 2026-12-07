@@ -3251,6 +3251,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     // are, and dropped if the constraints do not allow them, so that no check is added when
     // they hold
     m_keptLayerPins.clear();
+    m_keptLayerVars.clear();
     const size_t pinStart = m_constraints.size();
     const auto dropLayerPins = [this, pinStart]() {
         m_constraints.resize(pinStart);
@@ -3259,6 +3260,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     };
     const bool softPins = !m_softConstraints.empty() || !m_distPicks.empty();
     for (const auto& entry : layerValues) {
+        m_keptLayerVars.insert(entry.first);
         std::string pin = "(ite (= " + entry.first + " " + entry.second + ") #b1 #b0)";
         if (softPins) {
             m_keptLayerPins.push_back(std::move(pin));
@@ -3330,6 +3332,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             if (!result && pinned && !drawn && m_unsat) {
                 dropLayerPins();
                 pinned = false;
+                m_keptLayerVars.clear();
                 m_unsat = false;
                 if (!round && !keep) static_cast<VlRNG&>(rngr) = startRng;
                 sess.os() << "; size layer pins failed\n";
@@ -3369,6 +3372,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     m_uniqueLazy = false;
     m_quietUnsat = quietUnsat;
     m_keptLayerPins.clear();
+    m_keptLayerVars.clear();
     if (pinned) dropLayerPins();
     if (!result && !kept.empty()) setValues(kept);
     // Only a final solve writes every variable: a size solve or an earlier function-call round
@@ -9669,9 +9673,16 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         return true;
     };
 
+    bool built = false;  // A phase was checked, so a later one's values of others may not hold
     while (true) {
         const bool isFinalPhase = (phase == layers.size() - 1);
         const std::vector<std::string>& phaseVars = isFinalPhase ? finalVars : layers[phase];
+        // A layer of values a solve of sizes chose, which every phase keeps as soft constraints,
+        // is not solved again: its values are those unless the constraints rule them out
+        if (!isFinalPhase && layerKept(phaseVars)) {
+            ++phase;
+            continue;
+        }
         // The solver sampler seeds each phase, so it always rebuilds
         const bool scalars = !solverSamples() && !layerHasArray(phaseVars);
         const bool sampled = scalars && !rebuild && sampleWorthwhile(phaseVars);
@@ -9728,9 +9739,9 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         if (!reused) {
             const VlSolverStatus status = checkFree(rngr, sess, free);
             if (status != VlSolverStatus::SAT) {
-                // Of the first phase, which no value of another pins, the constraints are
-                // unsatisfied, as nextFlat finds them
-                if (status == VlSolverStatus::UNSAT && !phase && (!excluded || restarted)) {
+                // Of the first phase checked, which no value of another phase pins, the
+                // constraints are unsatisfied, as nextFlat finds them
+                if (status == VlSolverStatus::UNSAT && !built && (!excluded || restarted)) {
                     m_unsat = true;
                 }
                 if (status != VlSolverStatus::UNSAT || !excluded || restarted) return false;
@@ -9745,6 +9756,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 continue;
             }
         }
+        built = true;
 
         std::map<std::string, std::string> layerValues;
         if (keepBase && sampled) {
@@ -9804,6 +9816,14 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
     }
     // Record solved randc values for future exclusion
     recordRandcValues();
+    return true;
+}
+
+bool VlRandomizerState::layerKept(const std::vector<std::string>& layerVars) {
+    if (m_keptLayerVars.empty()) return false;
+    for (const std::string& name : layerVars) {
+        if (!m_keptLayerVars.count(solveBeforeVarp(name)->name())) return false;
+    }
     return true;
 }
 
