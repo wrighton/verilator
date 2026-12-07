@@ -53,6 +53,17 @@ class SDer extends SBase;
   constraint c_len { q.size() == 2; }
 endclass
 
+// A base class making the elements of an array distinct and randomized itself, so lowered
+// before the derived class sizing the array, whose elements are distinct too
+class UBase;
+  rand bit q[$];
+  constraint c_u { unique {q}; }
+endclass
+
+class UDer extends UBase;
+  constraint c_len { q.size() == 2; }
+endclass
+
 class PBase #(int N = 2);
   rand bit [3:0] q[$];
   constraint c_q { q.size() == N; }
@@ -77,6 +88,8 @@ module t;
     automatic EDer ed = new;
     automatic SBase sb = new;
     automatic SDer sd = new;
+    automatic UBase ub = new;
+    automatic UDer ud = new;
     automatic int randomize_result;
     repeat (10) begin
       randomize_result = lf.randomize() with { x == 3; };
@@ -123,6 +136,13 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(sd.q.size(), 2);
       `checkd(sd.x < 2, 1'b1);
+      randomize_result = ub.randomize();
+      `checkd(randomize_result, 1);
+      ud.q.delete();
+      randomize_result = ud.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ud.q.size(), 2);
+      `checkd(ud.q[0] != ud.q[1], 1'b1);
     end
     $write("*-* All Finished *-*\n");
     $finish;
