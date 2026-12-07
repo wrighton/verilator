@@ -4092,6 +4092,21 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     if (solverBits() > ug2MaxBits) return false;
 
     const size_t currentHash = hashConstraints(uniqueExprs);
+    // Of the constraints of the randomizer this one is a copy of, as of the same seed, its
+    // samples are drawn, swapped in for the draw, so another call draws the next (see
+    // shareSamples)
+    Unigen2State* const sharedp = m_ug2Sharedp && m_ug2Sharedp->paramHash == currentHash
+                                          && m_ug2Sharedp->rngReseeds == m_ug2.rngReseeds
+                                      ? m_ug2Sharedp
+                                      : nullptr;
+    struct SharedSwap final {
+        Unigen2State& m_own;  // This randomizer's state, holding the shared one meanwhile
+        Unigen2State* const m_sharedp;  // The shared state swapped in, nullptr if none
+        ~SharedSwap() {
+            if (m_sharedp) std::swap(m_own, *m_sharedp);
+        }
+    } const sharedSwap{m_ug2, sharedp};
+    if (sharedp) std::swap(m_ug2, *sharedp);
     // Params and batch are computed for specific constraint set, so drop them
     // once it changes.
     if (m_ug2.paramHash != currentHash) {

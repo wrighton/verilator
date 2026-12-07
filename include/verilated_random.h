@@ -1495,6 +1495,9 @@ class VlRandomizerState VL_NOT_FINAL {
         int lastSuccessI = -1;  // Hash-bit count that worked last time, -1 if none
     };
     Unigen2State m_ug2;
+    // Of the randomizer of the object this one, of a 'randomize() with', is a copy of, whose
+    // samples it draws from while of the same constraints, see shareSamples
+    Unigen2State* m_ug2Sharedp = nullptr;
 
     // Bits [lsb, lsb + width) of element elem of a variable, steered by solveDiversity
     struct PinTerm final {
@@ -1799,6 +1802,13 @@ public:
     ~VlRandomizerState() = default;
 
     // METHODS
+    // Draw the samples of sourcep, a randomizer this one is a copy of for a call, while of the
+    // same constraints: those drawn are drawn from sourcep's, as by sourcep, so not again by
+    // its next call or copy (see unigen2)
+    void shareSamples(VlRandomizerState* sourcep) {
+        m_ug2Sharedp = sourcep ? &sourcep->m_ug2 : nullptr;
+    }
+
     // Ordinal naming a string key of an associative array to the solver: its characters, however
     // many, are no fixed-width index, so keys are numbered as first met, never sharing a number
     QData stringKeyOrdinal(const std::string& key) { return m_stringKeys.ordinal(key); }
@@ -3015,7 +3025,11 @@ class VlRandomizer VL_NOT_FINAL {
 #endif
     static std::unique_ptr<VlRandomizerState> stateCopy(const VlRandomizer& other) {
         if (!other.m_statep) return nullptr;
-        return std::unique_ptr<VlRandomizerState>{new VlRandomizerState{*other.m_statep}};
+        std::unique_ptr<VlRandomizerState> statep{new VlRandomizerState{*other.m_statep}};
+        // Sharing no other randomizer's samples unless operator= says so, as the copy may
+        // outlive the randomizer the original shared
+        statep->shareSamples(nullptr);
+        return statep;
     }
     template <typename T>
     static void makeWrite(VlRandomizerState& state, const Pending& pending) {
@@ -3066,7 +3080,10 @@ public:
         // copy of the randomizer it was a copy of, so of the same constraints
         const std::unique_ptr<VlRandomizerState> oldp = std::move(m_statep);
         m_statep = stateCopy(other);
-        if (m_statep) m_statep->takeSoftHold(oldp.get(), &other);
+        if (m_statep) {
+            m_statep->takeSoftHold(oldp.get(), &other);
+            m_statep->shareSamples(other.m_statep.get());
+        }
         m_pending = other.m_pending;
         return *this;
     }
