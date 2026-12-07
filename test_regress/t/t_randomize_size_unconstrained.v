@@ -159,6 +159,13 @@ class InlineDisabled;
   rand int q[$:4];
 endclass
 
+// Sized only by a soft constraint on the size, which a 'disable soft' of the size in a
+// 'randomize() with' removes
+class SizeWithDisabled;
+  rand int q[$];
+  constraint size_c {soft q.size() == 1;}
+endclass
+
 class Base;
   rand bit [6:0] q[$];
   constraint c_over {q.size() == 4;}
@@ -275,6 +282,7 @@ module t;
       automatic WithDisabledSoft with_disabled = new;
       automatic ArrayDisabled array_disabled = new;
       automatic InlineDisabled inline_disabled = new;
+      automatic SizeWithDisabled size_with_disabled = new;
       repeat (20) begin
         disabled.q = '{1, 2, 3};
         randomize_result = disabled.randomize();
@@ -295,6 +303,10 @@ module t;
         };
         `checkd(randomize_result, 1);
         `checkd(inline_disabled.q.size(), 3);
+        size_with_disabled.q = '{1, 2, 3};
+        randomize_result = size_with_disabled.randomize() with {disable soft q.size();};
+        `checkd(randomize_result, 1);
+        `checkd(size_with_disabled.q.size(), 3);
       end
     end
 
