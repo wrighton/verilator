@@ -31,6 +31,11 @@ public:
     static void chooseMailboxWaits(AstNetlist* nodep) VL_MT_DISABLED;
     // Whether evaluating the model may reach a use of the delay scheduler
     static bool delaysReachable(AstNetlist* nodep) VL_MT_DISABLED;
+    // Whether the intra-assignment timing control of 'nodep', in an 'always' sensitive to edges
+    // only, leaves that process static: a constant delay, the assignment not from an inlined task,
+    // and its process not split, which would run the parts in the order of their scheduling
+    // regions, rather than as written, around what the assignment evaluates when it executes
+    static bool delayedNbaKeepsStatic(const AstAssignDly* nodep) VL_MT_DISABLED;
     // Scale a delay in the given time unit to time precision ticks, rounding real delays; #1step
     // is one tick. With 'ticksPerUnitp', an integral delay is left for the caller to scale by it.
     static AstNodeExpr* delayToTicks(AstNodeExpr* valuep, VTimescale timeunit,

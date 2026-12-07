@@ -182,6 +182,8 @@ class SplitVisitor final : public VNVisitor {
     bool m_inDly = false;  // Inside AstAssignDly Lhs
     const AstIf* m_currIfp = nullptr;  // The AstIf whose condition is currently visited
     bool m_clocked = false;  // Under a clocked AstActive
+    // Nonblocking assignments in the block with an intra-assignment timing control
+    std::vector<AstAssignDly*> m_delayedNbaps;
     VDouble0 m_statSplits;  // Statistic tracking
     VDouble0 m_statDeclined;  // Statistic tracking
 
@@ -395,6 +397,8 @@ class SplitVisitor final : public VNVisitor {
         if (nodep->userComb() && readsWrittenBeforeWrite(nodep)) return;
 
         UASSERT_OBJ(!m_graphp, nodep, "AstAlways should not nest");
+        // Not nested, as asserted above, so nothing to restore
+        m_delayedNbaps.clear();
         VL_RESTORER(m_graphp);
         VL_RESTORER(m_impureVtxp);
         VL_RESTORER(m_noSplitWhy);
@@ -455,6 +459,10 @@ class SplitVisitor final : public VNVisitor {
         // Every color has a statement in it. Reuse the original block for the
         // first color, and add a new block after it for each of the rest.
         nodep->addStmtsp(lists.begin()->second);
+        // Their processes split, their timing controls keep them suspendable (V3Timing), as
+        // otherwise the parts would run in the order of their scheduling regions, rather than as
+        // written, around what the assignments evaluate when they execute
+        for (AstAssignDly* const dlyp : m_delayedNbaps) dlyp->keepsSuspendable(true);
         AstNode* lastp = nodep;
         FileLine* const flp = nodep->fileline();
         const VAlwaysKwd kwd = nodep->keyword();
@@ -493,6 +501,7 @@ class SplitVisitor final : public VNVisitor {
 
     void visit(AstAssignDly* nodep) override {
         if (!m_graphp || m_noSplitWhy) return;
+        if (nodep->timingControlp()) m_delayedNbaps.push_back(nodep);
         // An intra-assignment timing control does not block, but it reads variables when the NBA
         // executes, like the value
         if (AstNode* const controlp = nodep->timingControlp()) iterateChildren(controlp);
