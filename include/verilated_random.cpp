@@ -8849,9 +8849,12 @@ void VlRandomizerState::nullReadCheck(const std::string& constraint, const char*
             if (end != constraint.size() && constraint[end] != ' ' && constraint[end] != ')') {
                 continue;
             }
-            fail_pending("randomize() constraint reads '" + nameRead.second
-                             + "', a member of a null handle, so randomize() returns 0 (IEEE "
-                               "1800-2023 18.5.12); warned once",
+            // A read not named, as through an index or a call, is reported without a name
+            const std::string read = nameRead.second.empty()
+                                         ? "a member of a null handle"
+                                         : "'" + nameRead.second + "', a member of a null handle";
+            fail_pending("randomize() constraint reads " + read
+                             + ", so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once",
                          filename, linenum);
             return;
         }
