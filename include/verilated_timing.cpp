@@ -123,7 +123,11 @@ void VlCoroutineHandle::dropKilled(std::vector<VlCoroutineHandle>& handles) {
 
 #ifdef VL_DEBUG
 void VlCoroutineHandle::dump() const {
-    VL_PRINTF("Process waiting at %s:%d\n", m_fileline.filename(), m_fileline.lineno());
+    if (m_nbaUpdate) {
+        VL_PRINTF("Pending update of a nonblocking assignment\n");
+    } else {
+        VL_PRINTF("Process waiting at %s:%d\n", m_fileline.filename(), m_fileline.lineno());
+    }
 }
 #endif
 
@@ -135,10 +139,14 @@ void VlDelayScheduler::resume() {
     VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming delayed processes\n"););
 #endif
     if (VL_UNLIKELY(m_context.gotFinish())) {
+        for (const auto& pair : m_queue) releaseNbaUpdate(pair.second);
+        for (const VlCoroutineHandle& handle : m_zeroDelayed) releaseNbaUpdate(handle);
         m_queue.clear();
         m_zeroDelayed.clear();
         m_zeroDelayesSwap.clear();
         m_forkStarts.clear();
+        m_nbaUpdates.clear();
+        m_freeNbaUpdates.clear();
         return;
     }
     bool resumed = false;
@@ -146,7 +154,7 @@ void VlDelayScheduler::resume() {
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
-        handle.resume();
+        resume(handle);
         resumed = true;
     }
 
@@ -177,12 +185,13 @@ void VlDelayScheduler::resumeForkStarts() {
 
 void VlDelayScheduler::resumeZeroDelay() {
     if (VL_UNLIKELY(m_context.gotFinish())) {
+        for (const VlCoroutineHandle& handle : m_zeroDelayed) releaseNbaUpdate(handle);
         m_zeroDelayed.clear();
         m_zeroDelayesSwap.clear();
         return;
     }
     m_zeroDelayesSwap.swap(m_zeroDelayed);
-    for (VlCoroutineHandle& handle : m_zeroDelayesSwap) handle.resume();
+    for (VlCoroutineHandle& handle : m_zeroDelayesSwap) resume(handle);
     m_zeroDelayesSwap.clear();
 }
 
