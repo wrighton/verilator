@@ -7,6 +7,8 @@
 # SPDX-FileCopyrightText: 2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import re
+
 import vltest_bootstrap
 
 test.scenarios('vlt')
@@ -17,7 +19,8 @@ if not test.have_solver:
 test.compile()
 
 
-# tamper: the answer the tamper solver changes, (its index, how), if any
+# tamper: the answer the tamper solver changes, (its index, how), if any; expect: the count of
+# regexp in the solver log, or the (least, most) of a count that depends on the values drawn
 def run(name, expect, flags=None, tamper=None, regexp=r'\(set-logic '):
     solver_log = test.obj_dir + '/solver_' + name + '.log'
     env = ''
@@ -27,7 +30,14 @@ def run(name, expect, flags=None, tamper=None, regexp=r'\(set-logic '):
     test.execute(logfile=test.obj_dir + '/sim_' + name + '.log',
                  all_run_flags=['+verilator+solver+file+' + solver_log] + (flags or []),
                  run_env=env)
-    test.file_grep_count(solver_log, regexp, expect)
+    if isinstance(expect, int):
+        test.file_grep_count(solver_log, regexp, expect)
+        return
+    with open(solver_log, 'r', encoding='utf8') as fh:
+        count = len(re.findall(regexp, fh.read()))
+    if not expect[0] <= count <= expect[1]:
+        test.error(
+            f"{solver_log}: {count} matches of {regexp}, expected {expect[0]} to {expect[1]}")
 
 
 # Each of the 50 calls of three phases sets the logic once, after the session's opening check
@@ -59,5 +69,14 @@ run('narrow_129_scoped', 129, flags=['+narrow=129'], regexp=r'\(push 1\)\n *\(ch
 # len trials almost never fit. Halving the counts every 256 trials makes only 20 of the
 # latter pay 32 len trials; without it, all 100 would
 run('decay', 300 * 2 + 100 + 20 * 32, flags=['+decay'], regexp=TRIAL)
+
+# With the bound a range of len, every len trial is of the range: a trial for k and one for len
+# in each call, and another of len for each that takes k's value, 1 in 10 to 16, about 10 in all,
+# so at most 32 more (over 6 standard deviations); none of its phases is solved in a scope
+run('ranged', (2 * 129, 2 * 129 + 32), flags=['+ranged=129'], regexp=TRIAL)
+run('ranged_scoped', 0, flags=['+ranged=129'], regexp=r'\(push 1\)\n *\(check-sat\)')
+
+# With ia equal to ib, both ranged, every ia trial is of both ranges, so fits: one per call
+run('intersect', 50, flags=['+intersect=50'], regexp=r'\(push 1\)\n *\(assert \(= ia #b')
 
 test.passes()

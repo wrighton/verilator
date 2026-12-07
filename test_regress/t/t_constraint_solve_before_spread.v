@@ -98,6 +98,59 @@ class SizeAfterDist;
   }
 endclass
 
+// A variable ordered before one an array's size equals: the size takes the range of what it
+// equals, so each value of that variable is about as often taken
+class SizeEquals;
+  rand bit mode;
+  rand int unsigned len;
+  rand int q[];
+  constraint c_q {
+    q.size() == len;
+    len inside {[1 : 8]};
+  }
+  constraint c_mode {
+    mode == 0 -> len == 1;
+    solve mode before len;
+  }
+endclass
+
+// A variable equal to one of the other signedness, both ranged, the signed range crossing zero:
+// each value of both ranges is taken
+class SignedEquals;
+  rand bit signed [7:0] xs;
+  rand bit [7:0] yu;
+  rand bit [7:0] z;
+  constraint c_r {
+    xs inside {[-3 : 3]};
+    yu inside {[0 : 2], [250 : 255]};
+  }
+  constraint c_a {yu == xs;}
+  constraint c_o {
+    solve yu before z;
+    z != yu;
+  }
+endclass
+
+// An order of a select out of range, which the solve drops, leaves the values as without it
+class DroppedPlain;
+  rand bit [3:0] a;
+  rand bit [3:0] b;
+  rand bit [3:0] y;
+  rand bit [3:0] w;
+  constraint c_r {
+    a == b;
+    a inside {[2 : 9]};
+    b inside {[5 : 12]};
+    soft y == 7;
+  }
+endclass
+
+class DroppedOrder extends DroppedPlain;
+  rand bit [2:0] x;
+  int idx = 7;
+  constraint c_o {solve x[idx] before w;}
+endclass
+
 module t;
   // Of the values of mode and len, and those of len with mode 1
   task automatic check_size_after(bit with_call);
@@ -179,6 +232,50 @@ module t;
       end
       // 100 and 300 expected
       `check_range(dist_modes[0], 60, 140);
+    end
+    begin
+      automatic SizeEquals e = new;
+      automatic int equal_lens[9] = '{0, 0, 0, 0, 0, 0, 0, 0, 0};
+      e.srandom(1);
+      repeat (1600) begin
+        ok = e.randomize();
+        `checkd(ok, 1);
+        `checkd(e.q.size(), e.len);
+        if (e.mode) equal_lens[e.len]++;
+      end
+      // 100 each expected, standard deviation about 10
+      for (int i = 1; i <= 8; ++i) `check_range(equal_lens[i], 60, 145);
+    end
+    begin
+      automatic SignedEquals g = new;
+      automatic int high = 0;
+      g.srandom(1);
+      repeat (600) begin
+        ok = g.randomize();
+        `checkd(ok, 1);
+        `checkd(g.yu, $unsigned(g.xs));
+        high += int'(g.yu >= 8'd250);
+      end
+      // 300 expected, of 253, 254 and 255
+      `check_range(high, 230, 370);
+    end
+    begin
+      automatic DroppedOrder dropped = new;
+      automatic DroppedOrder unordered = new;
+      unordered.c_o.constraint_mode(0);
+      dropped.srandom(1);
+      unordered.srandom(1);
+      repeat (200) begin
+        ok = dropped.randomize();
+        `checkd(ok, 1);
+        ok = unordered.randomize();
+        `checkd(ok, 1);
+        `checkd(dropped.a, unordered.a);
+        `checkd(dropped.b, unordered.b);
+        `checkd(dropped.y, unordered.y);
+        `checkd(dropped.w, unordered.w);
+        `checkd(dropped.x, unordered.x);
+      end
     end
     $write("*-* All Finished *-*\n");
     $finish;
