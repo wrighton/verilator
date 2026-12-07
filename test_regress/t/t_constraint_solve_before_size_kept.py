@@ -22,12 +22,13 @@ if test.vlt_all:
 else:
     test.execute()
 
-# The solver log is read, as no result in Verilog tells which solve chose mode: its phase asks
-# its value twice, so 2 per call of 20, in the solve of the sizes only
+# The solver log is read, as no result in Verilog tells which solve chose ordered: its phase
+# tries a value and asserts the one taken for the next layer, so 2 per call of 20, in the solve
+# of the sizes only
 if test.vlt_all:
     with open(solver_log, "r", encoding="utf8") as fh:
-        asked = fh.read().count("(get-value (mode")
-    if asked != 40:
-        test.error(f"Phase of mode asked {asked} values, expected 40")
+        pinned = fh.read().count("(assert (= ordered #b")
+    if pinned != 40:
+        test.error(f"Phase of ordered pinned {pinned} values, expected 40")
 
 test.passes()

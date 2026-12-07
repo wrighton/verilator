@@ -1177,8 +1177,11 @@ class VlRandomizerState VL_NOT_FINAL {
     // Of each of m_spreadGuards, whether the values its scalar is tied to, in tied, select it
     std::vector<bool> activeGuards(const std::unordered_map<const void*, QData>& tied) const;
     static QData fastTargetValue(VlRNG& rngr, const FastTarget& target);
+    static FastRanges fastRecoded(const FastTarget& target, bool isSigned);
     std::vector<FastConstraint> m_fastConstraints;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
+    std::vector<std::pair<const void*, const void*>> m_spreadAliases;  // See spread_alias
+    bool m_aliasesOn = false;  // Solving the layers of an order, which m_spreadAliases narrow
     std::vector<FastConstraint> m_spreadGuards;  // See spread_guard
     std::vector<FastConstraint> m_rowGuards;  // See spread_row_guard
     std::vector<std::string> m_rowGuardNames;  // Of the selector array of each of m_rowGuards
@@ -1834,6 +1837,12 @@ public:
         m_fastConstraints.back().viewLsb = viewLsb;
         m_fastConstraints.back().viewWidth = viewWidth;
         m_fastLast = FastLast::FAST;
+    }
+    /// Of a hard constraint that scalars first and second of one width are equal: one takes the
+    /// ranges of the other when spreading ties it, or a trial draws it (see fastTargets)
+    template <typename T_First, typename T_Second>
+    void spread_alias(T_First& first, T_Second& second) {
+        m_spreadAliases.emplace_back(&first, &second);
     }
     /// Start one univariate constraint, as fast_begin, of a member through class handles, or
     /// of each element of an array, var, which is not sampled, but whose ranges narrow the
@@ -3372,6 +3381,7 @@ public:
     VL_RANDOMIZER_FORWARD(set_nested_busy)
     VL_RANDOMIZER_FORWARD(set_var_disabled)
     VL_RANDOMIZER_FORWARD(solveBefore)
+    VL_RANDOMIZER_FORWARD(spread_alias)
     VL_RANDOMIZER_FORWARD(spread_begin)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
