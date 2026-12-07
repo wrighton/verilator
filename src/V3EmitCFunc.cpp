@@ -706,7 +706,11 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
         // The type's own constructor deals with it.
         return "";
     } else if (basicp && (basicp->isEvent())) {
-        return "VlAssignableEvent{};\n";
+        // A reset on each entry of the scope of an automatic event makes it a new event, not
+        // triggered (IEEE 1800-2023 6.21), which a constructed one already is
+        if (constructing || !m_renewEvents) return "VlAssignableEvent{};\n";
+        return varNameProtected + suffix
+               + (varp->eventsUnshared() ? ".renewUnshared();\n" : ".renew();\n");
     } else if (basicp && m_xAssignDefault && dtypep->mimicsFourstate() && !valuep
                && v3Global.opt.xAssign() != "unique") {
         // The X default of an associative array's 4-state elements, or members of them: all
