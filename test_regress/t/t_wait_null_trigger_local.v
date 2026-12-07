@@ -412,6 +412,107 @@ module t;
     #1 gz.x = 2;
   end
 
+  // Handles of an array the condition checks itself before reading through them, some never
+  // set, do not keep it from waking
+  Cls garr[3];
+  int arr_in = 0;
+  bit arr_woke = 0;
+  int arr_changes = 0;
+
+  function automatic int arr_sum();
+    int s = 0;
+    foreach (garr[i]) s += (garr[i] != null) ? garr[i].x : 0;
+    return s + arr_in;
+  endfunction
+
+  initial begin
+    wait (arr_sum() == 2);
+    arr_woke = 1;
+  end
+  initial forever @(arr_sum())++arr_changes;
+  initial begin
+    #1 garr[1] = new;
+    garr[1].x = 1;
+    #1 arr_in = 1;
+    #1 arr_in = 3;
+  end
+
+  // An operand deciding whether a later one runs, reading a local the condition sets, is
+  // read where the condition reads it
+  Cls gso = new;
+  Cls gto = new;
+  bit set_or_woke = 0;
+  int set_and_changes = 0;
+
+  function automatic int set_or();
+    Cls lp;
+    lp = gso;
+    return (lp.x == 1 || gto.x == 2) ? 1 : 0;
+  endfunction
+
+  function automatic int set_and();
+    Cls lp;
+    lp = gso;
+    return (lp.x == 1 && gto.x == 0) ? 1 : 0;
+  endfunction
+
+  initial begin
+    wait (set_or() == 1);
+    set_or_woke = 1;
+  end
+  initial forever @(set_and())++set_and_changes;
+  initial begin
+    #1 gso.x = 1;
+    #1 gso.x = 2;
+  end
+
+  // Nor the call in an operand deciding whether a later one reading through the handle runs
+  Cls gq;
+  int and_calls = 0;
+  int or_calls = 0;
+  int cond_calls = 0;
+  bit and_woke = 0;
+  bit or_woke = 0;
+  bit cond_woke = 0;
+  int and_at1 = -1;
+  int or_at1 = -1;
+  int cond_at1 = -1;
+
+  function automatic bit and_first();
+    ++and_calls;
+    return 1'b1;
+  endfunction
+
+  function automatic bit or_first();
+    ++or_calls;
+    return 1'b0;
+  endfunction
+
+  function automatic int cond_first();
+    ++cond_calls;
+    return 1;
+  endfunction
+
+  initial begin
+    wait (and_first() && gq.x == 3);
+    and_woke = 1;
+  end
+  initial begin
+    wait (or_first() || gq.x == 3);
+    or_woke = 1;
+  end
+  initial begin
+    wait ((cond_first() > 0) ? gq.x == 3 : 1'b0);
+    cond_woke = 1;
+  end
+  initial begin
+    #1 and_at1 = and_calls;
+    or_at1 = or_calls;
+    cond_at1 = cond_calls;
+    #1 gq = new;
+    #1 gq.x = 3;
+  end
+
   initial begin
     #1 gp = new;
     gr = new;
@@ -447,6 +548,16 @@ module t;
     `checkd(wbr_woke, 1'b1);
     `checkd(static_woke, 1'b1);
     `checkd(lazy_woke, 1'b1);
+    `checkd(arr_woke, 1'b1);
+    `checkd(set_or_woke, 1'b1);
+    `checkd(set_and_changes, 2);
+    `checkd(and_at1, 0);
+    `checkd(or_at1, 0);
+    `checkd(cond_at1, 0);
+    `checkd(and_woke, 1'b1);
+    `checkd(or_woke, 1'b1);
+    `checkd(cond_woke, 1'b1);
+    `checkd(arr_changes, 3);
     $write("*-* All Finished *-*\n");
     $finish;
   end

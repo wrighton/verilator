@@ -11,7 +11,11 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--binary"])
+test.compile(verilator_flags2=["--binary", "--stats"])
+
+# Operands the null checks evaluate again, each at most once
+if test.vlt_all:
+    test.file_grep(test.stats, r'Scheduling, null check operand copies\s+(\d+)', 74)
 
 test.execute()
 
