@@ -8176,7 +8176,9 @@ class WidthVisitor final : public VNVisitor {
                 formatAttr = VFormatAttr::DOUBLE;
             } else if (dtypep->isString()) {
                 formatAttr = VFormatAttr::STRING;
-            } else if (isFormatNonNumericArg(dtypep)) {
+            } else if (isFormatNonNumericArg(dtypep) || dtypep->isEvent()) {
+                // Printed as a string: non-numeric values, and events, whose C++ objects can't be
+                // passed as variadic arguments
                 if (AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
                     if (classRefp->classp()) {
                         classRefp->classp()->markPrintedFrom();
@@ -10375,7 +10377,8 @@ class WidthVisitor final : public VNVisitor {
                 case 'g':
                     if (subargp) {
                         checkFormatNumericArg(subargp, ch);
-                        if (!subargp->isDouble()) {
+                        // An event is printed as a string, see visit(AstSFormatF)
+                        if (!subargp->isDouble() && !subargp->isEvent()) {
                             iterateCheckReal(nodep, "Display argument", subargp, BOTH);
                         }
                         argp = nextp;

@@ -29,6 +29,22 @@ module t (
 
   initial c = new;
 
+`ifdef VERILATOR
+  // An event prints as its triggered state, also of a type defined as an event
+  typedef event event_t;
+  event_t typed_ev;
+  initial begin
+    event ev;
+    $display("%p", ev);
+    `checks($sformatf("%p", ev), "triggered=false");
+    `checks($sformatf("%p", typed_ev), "triggered=false");
+    ->ev;
+    `checks($sformatf("%p", ev), "triggered=true");
+    `checks($sformatf("%e %f %g", ev, ev, typed_ev),
+            "triggered=true triggered=true triggered=false");
+  end
+`endif
+
   always @(posedge clk) begin
     string expected0;
     string expected1;
