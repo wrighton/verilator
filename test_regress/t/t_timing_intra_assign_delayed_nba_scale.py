@@ -12,8 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/" + test.name + ".v"
 
-# A shift register of many instances of a flop delaying its update, as 'q <= #1 d': each update
-# waits without a coroutine of its own, and the register shifts by a stage a cycle
+# A shift register of many instances of a flop delaying its update, as 'q <= #1 d': each flop is
+# static logic, so only the clock is a suspendable process, each update waits without a coroutine
+# of its own, and the register shifts by a stage a cycle
 N = 500
 
 with open(test.top_filename, "w", encoding="utf8") as fh:
@@ -41,5 +42,6 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 test.execute()
 
 test.file_grep(test.stats, r'Timing, NBA updates delayed without a coroutine\s+(\d+)', N)
+test.file_grep(test.stats, r'Timing, suspendable processes\s+(\d+)', 1)
 
 test.passes()
