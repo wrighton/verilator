@@ -4746,6 +4746,31 @@ private:
     // Lowering a condition in a value, the antecedent of an implication in an expression or the
     // selector of a '?:', which is no guard condition
     bool m_valueCondition = false;
+    bool m_inNullReadPath = false;  // Sampling a path a member is read through, for its name
+    // The source names of the paths read as a condition of a '?:' of a value or a value reading
+    // only chains of class handle members is sampled (see readsHandleChainsOnly), made as text
+    // while each path is sampled, the paths one after the other. Where more than one read may
+    // find its handle null, the read that does records where in the text its name is, so that
+    // the name is made once the read is sampled (see makeNamedStateSample and newNullReadNamep).
+    struct NullReadNames final {
+        struct Path final {
+            uint32_t start;  // Of its name in text
+            std::string name;  // Its name so far
+        };
+        struct Site final {
+            AstNodeStmt* nullp;  // The statements where the read finds its handle null
+            uint32_t start;  // Of the name of the read in text
+            uint32_t end;  // Of it, inclusive
+        };
+        AstBegin* blockp = nullptr;  // The block sampling the read, which declares the variables
+        std::string text;  // The names of the paths, one after the other
+        std::vector<Path> paths;  // By number less one
+        std::vector<Site> sites;  // The reads named, which may find their handles null
+        size_t checks = 0;  // Of class handles, named or not
+        AstVar* startVarp = nullptr;  // Of the start in text of the name recorded, if not 0
+        AstVar* endVarp = nullptr;  // Of its end, -1 if none is recorded; nullptr if not recorded
+    };
+    NullReadNames* m_nullReadNamesp = nullptr;  // Of the read sampled, or nullptr if not named
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
     bool m_inSum = false;  // Within a sum whether to narrow was decided for, see editNarrowSum
@@ -5339,6 +5364,85 @@ private:
         return true;
     }
 
+    // Whether every member nodep reads through a class handle is at the end of a chain of
+    // member selects of class handles from a variable, without an index or a call, and nodep
+    // calls no method through a class handle; only such a read is named where it finds its
+    // handle null (see NullReadNames)
+    static bool readsHandleChainsOnly(const AstNode* const nodep) {
+        if (const AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
+            if (callp->fromp()->isClassHandleValue()) return false;
+        }
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            // A chain has nothing else to read
+            const AstNodeExpr* fromp = refp->fromp();
+            while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+                fromp = fromRefp->fromp();
+            }
+            return VN_IS(fromp, VarRef);
+        }
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (!readsHandleChainsOnly(itemp)) return false;
+            }
+        }
+        return true;
+    }
+    // Whether nodep calls a method through a class handle or has a 'with', whose class handles
+    // newReadHandlesNonNullp does not check
+    static bool readsUncheckedHandles(const AstNode* const nodep) {
+        if (VN_IS(nodep, With)) return true;
+        if (const AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
+            if (callp->fromp()->isClassHandleValue()) return true;
+        }
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (readsUncheckedHandles(itemp)) return true;
+            }
+        }
+        return false;
+    }
+    // Statements setting nameVarp to the name of the first of the reads of nodep, each of a
+    // member of a class handle variable, finding its handle null, in the order they are
+    // evaluated, as the statements sampling it name it (see makeNamedStateSample); nullptr if
+    // nodep reads another member through a class handle
+    AstNodeStmt* newNullReadChoicep(const AstNodeExpr* nodep, AstVar* nameVarp) {
+        std::vector<const AstMemberRef*> readps;
+        if (!collectHandleVarReads(nodep, readps) || readps.empty()) return nullptr;
+        FileLine* const fl = nodep->fileline();
+        // The last one set is of the first read
+        AstNodeStmt* stmtsp = nullptr;
+        for (auto it = readps.rbegin(); it != readps.rend(); ++it) {
+            const AstMemberRef* const refp = *it;
+            stmtsp = AstNode::addNext(
+                stmtsp, new AstIf{fl,
+                                  new AstEq{fl, refp->fromp()->cloneTreePure(false),
+                                            new AstConst{fl, AstConst::Null{}}},
+                                  new AstAssign{fl, newGuardRefp(nameVarp, VAccess::WRITE),
+                                                new AstConst{fl, AstConst::String{},
+                                                             pathStepText(refp->fromp())
+                                                                 + pathStepText(refp)}}});
+        }
+        return stmtsp;
+    }
+    // Collect in readpsr the reads of nodep through class handles, in the order they are
+    // evaluated; whether each is of a member of a class handle variable
+    static bool collectHandleVarReads(const AstNode* const nodep,
+                                      std::vector<const AstMemberRef*>& readpsr) {
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (!VN_IS(refp->fromp(), VarRef)) return false;
+            readpsr.push_back(refp);
+            return true;
+        }
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (!collectHandleVarReads(itemp, readpsr)) return false;
+            }
+        }
+        return true;
+    }
     // Whether 'nodep' reads a member through a class handle below a ?:, &&, || or ->, which
     // other operands may keep from being read (see collectMemberReads)
     static bool readsMemberShortCircuited(const AstNode* const nodep, const bool below = false) {
@@ -5370,9 +5474,36 @@ private:
         AstNodeExpr* const handlesp = nodep->dtypep()->skipRefp()->isIntegralOrPacked()
                                           ? newReadHandlesNonNullp(nodep, pathp)
                                           : nullptr;
+        // Where it reads only members of class handle variables, named by the first read of a
+        // null one. Else sampled once, where it reads only chains of class handle members, for
+        // its value and the name of a read finding its handle null, and where it reads class
+        // handles the checks of handlesp do not. Else a null read through an index is not
+        // named, which would read the index again.
+        AstVar* nameVarp = nullptr;
+        AstNodeStmt* namingp = nullptr;
+        if (handlesp && m_valuePreparationp && !m_inGuardCondition && !m_inRandIndexElems) {
+            const bool chains = readsHandleChainsOnly(nodep);
+            const bool unchecked = readsUncheckedHandles(nodep);
+            if (chains && !unchecked) {
+                nameVarp = newGuardVarp(nodep->fileline(), m_valuePreparationp,
+                                        nodep->findStringDType());
+                namingp = newNullReadChoicep(nodep, nameVarp);
+                if (!namingp) VL_DO_DANGLING(pushDeletep(nameVarp->unlinkFrBack()), nameVarp);
+            }
+            if (!namingp && (chains || unchecked)) {
+                if (AstNodeExpr* const textp = newSampledReadTextp(nodep)) {
+                    VL_DO_DANGLING(handlesp->deleteTree(), handlesp);
+                    handle.relink(textp);
+                    return true;
+                }
+            }
+            if (!chains) pathp = nullptr;
+        }
         const int width = nodep->width();
         AstNodeExpr* const nullTextp
-            = handlesp ? newNullReadTextp(handlesp->cloneTreePure(false), pathp, width) : nullptr;
+            = handlesp ? newNullReadTextp(handlesp->cloneTreePure(false), pathp, width,
+                                          namingp ? nameVarp : nullptr, namingp)
+                       : nullptr;
         AstSFormatF* const valuep = getConstFormat(nodep);
         handle.relink(valuep);
         if (handlesp) editStateInRange(valuep, handlesp, width, nullTextp);
@@ -9357,6 +9488,7 @@ private:
         bool unresolved = false;  // Receiver value depends on an unsolved index/call
         bool sampled = false;  // Statements were emitted using the error status
         bool checked = false;  // A nullable receiver was checked
+        uint32_t namePath = 0;  // Its path, of those m_inNullReadPath names (see NullReadNames)
     };
     static AstNodeExpr* newNoGuardErrorp(AstVar* const errorVarp) {
         return new AstLogNot{errorVarp->fileline(), newGuardRefp(errorVarp)};
@@ -9392,6 +9524,27 @@ private:
                       new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), exprp}});
         withp->addExprp(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
         return read;
+    }
+    // Number of the path whose name the step of nodep, the variable a chain of class handle
+    // members starts at or a member of the path numbered fromPath, ends (see NullReadNames), 0
+    // where nodep extends no named path
+    uint32_t addNullReadPathStep(AstNodeExpr* nodep, uint32_t fromPath) {
+        NullReadNames& names = *m_nullReadNamesp;
+        if (VN_IS(nodep, NodeSel)) return 0;
+        const std::string step = pathStepText(nodep);
+        if (!fromPath) {
+            if (!VN_IS(nodep, VarRef)) return 0;
+            names.paths.push_back({static_cast<uint32_t>(names.text.size()), step});
+            names.text += step;
+            return static_cast<uint32_t>(names.paths.size());
+        }
+        NullReadNames::Path& path = names.paths[fromPath - 1];
+        // The steps of a chain are sampled one after another, so its name ends the text
+        UASSERT_OBJ(path.start + path.name.size() == names.text.size(), nodep,
+                    "Path not at the end of the text");
+        path.name += step;
+        names.text += step;
+        return fromPath;
     }
     // Move receivers out of one cloned leaf in postorder. Every prefix is sampled once;
     // neither prefix scans nor cloning a prefix at every member selection are necessary.
@@ -9522,11 +9675,20 @@ private:
         }
         bool fromUnresolved = false;
         GuardRead result;
+        // Naming reads, the path this one extends, and its number (see addNullReadPathStep)
+        AstNodeExpr* const nodeExprp = VN_CAST(nodep, NodeExpr);
+        AstNodeExpr* const pathFromNodep
+            = m_nullReadNamesp && nodeExprp ? pathFromp(nodeExprp) : nullptr;
+        uint32_t fromPath = 0;
         for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (AstNode *childp = opp, *nextp; childp; childp = nextp) {
                 nextp = childp->nextp();
+                VL_RESTORER(m_inNullReadPath);
+                m_inNullReadPath
+                    = childp == pathFromNodep && (VN_IS(nodep, MemberRef) || m_inNullReadPath);
                 const GuardRead child = editGuardReceivers(childp, blockp, errorVarp,
                                                            boundIterators, nativeCallbacks);
+                if (childp == pathFromNodep) fromPath = child.namePath;
                 if (childp == fromp) fromUnresolved = child.unresolved;
                 result.unresolved |= child.unresolved;
                 result.sampled |= child.sampled;
@@ -9560,19 +9722,39 @@ private:
         } else if (AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
             fromp = callp->fromp();
         }
+        // A member read is named also where no other read extends its path
+        const uint32_t path = m_inNullReadPath || (fromPath && VN_IS(nodep, MemberRef))
+                                  ? addNullReadPathStep(nodeExprp, fromPath)
+                                  : 0;
+        if (m_inNullReadPath) result.namePath = path;
         if (fromp && fromp->isClassHandleValue() && !fromUnresolved) {
-            AstVar* const receiverVarp = newGuardVarp(fl, blockp, fromp->dtypep());
-            fromp->replaceWith(newGuardRefp(receiverVarp));
-            AstNodeStmt* const samplep
-                = new AstAssign{fl, newGuardRefp(receiverVarp, VAccess::WRITE), fromp};
-            samplep->addNext(new AstIf{
-                fl, new AstEq{fl, newGuardRefp(receiverVarp), new AstConst{fl, AstConst::Null{}}},
-                new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
-                              new AstConst{fl, AstConst::BitTrue{}}}});
-            blockp->addStmtsp(new AstIf{fl, newNoGuardErrorp(errorVarp), samplep});
+            addReceiverSample(fromp, path, blockp, errorVarp);
             result.sampled = result.checked = true;
         }
         return result;
+    }
+    // Add to blockp statements sampling fromp, the class handle a member read or call is made
+    // through, setting errorVarp where it is null, with the name of the read, that of the path
+    // numbered path, if not 0 (see NullReadNames)
+    void addReceiverSample(AstNodeExpr* fromp, uint32_t path, AstBegin* blockp,
+                           AstVar* errorVarp) {
+        FileLine* const fl = fromp->fileline();
+        AstVar* const receiverVarp = newGuardVarp(fl, blockp, fromp->dtypep());
+        fromp->replaceWith(newGuardRefp(receiverVarp));
+        AstNodeStmt* const samplep
+            = new AstAssign{fl, newGuardRefp(receiverVarp, VAccess::WRITE), fromp};
+        AstNodeStmt* const nullp = new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                                 new AstConst{fl, AstConst::BitTrue{}}};
+        if (m_nullReadNamesp) ++m_nullReadNamesp->checks;
+        if (path) {
+            const NullReadNames::Path& named = m_nullReadNamesp->paths[path - 1];
+            m_nullReadNamesp->sites.push_back(
+                {nullp, named.start, static_cast<uint32_t>(named.start + named.name.size() - 1)});
+        }
+        samplep->addNext(new AstIf{
+            fl, new AstEq{fl, newGuardRefp(receiverVarp), new AstConst{fl, AstConst::Null{}}},
+            nullp});
+        blockp->addStmtsp(new AstIf{fl, newNoGuardErrorp(errorVarp), samplep});
     }
     static AstNodeExpr* newGuardJoinp(FileLine* const fl, AstNodeExpr* const lhsp,
                                       AstNodeExpr* const rhsp, const bool both) {
@@ -9859,6 +10041,7 @@ private:
         FileLine* const fl = exprp->fileline();
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VguardNative"), nullptr, true};
+        if (m_nullReadNamesp && !m_nullReadNamesp->blockp) m_nullReadNamesp->blockp = blockp;
         AstVar* const errorVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
         blockp->addStmtsp(new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
                                         new AstConst{fl, AstConst::BitFalse{}}});
@@ -9873,6 +10056,70 @@ private:
             return {};
         }
         return {blockp, errorVarp, valuep, read.checked};
+    }
+    // Make the statements sampling exprp (see makeStateSample), as a condition in a value, with
+    // names the name of the read finding a class handle null if exprp reads only chains of class
+    // handle members (see readsHandleChainsOnly and newNullReadNamep)
+    StateSample makeNamedStateSample(AstNodeExpr* exprp, NullReadNames& names) {
+        StateSample sample;
+        {
+            const bool named = readsHandleChainsOnly(exprp);
+            VL_RESTORER(m_valueCondition);
+            VL_RESTORER(m_nullReadNamesp);
+            m_valueCondition = true;
+            m_nullReadNamesp = named ? &names : nullptr;
+            sample = makeStateSample(exprp);
+        }
+        if (!sample.blockp || !isNullReadNameRecorded(names)) return sample;
+        // The read finding its handle null records its name
+        FileLine* const fl = exprp->fileline();
+        AstBegin* const blockp = sample.blockp;
+        names.endVarp = newGuardVarp(fl, blockp, blockp->findUInt32DType());
+        blockp->stmtsp()->addHereThisAsNext(
+            new AstAssign{fl, newGuardRefp(names.endVarp, VAccess::WRITE),
+                          new AstConst{fl, static_cast<uint32_t>(-1)}});
+        for (const NullReadNames::Site& site : names.sites) {
+            if (site.start && !names.startVarp) {
+                names.startVarp = newGuardVarp(fl, blockp, blockp->findUInt32DType());
+            }
+        }
+        for (const NullReadNames::Site& site : names.sites) {
+            if (names.startVarp) {
+                site.nullp->addNext(new AstAssign{fl,
+                                                  newGuardRefp(names.startVarp, VAccess::WRITE),
+                                                  new AstConst{fl, site.start}});
+            }
+            site.nullp->addNext(new AstAssign{fl, newGuardRefp(names.endVarp, VAccess::WRITE),
+                                              new AstConst{fl, site.end}});
+        }
+        return sample;
+    }
+    // Whether the read finding a class handle null records its name; else no read is named, or
+    // only one read may find its handle null, the one named (see NullReadNames)
+    static bool isNullReadNameRecorded(const NullReadNames& names) {
+        return !names.sites.empty() && (names.sites.size() > 1 || names.checks > 1);
+    }
+    // Whether the read finding a class handle null is named, as by newNullReadNamep, wherever
+    // one does
+    static bool isNullReadAlwaysNamed(const NullReadNames& names) {
+        return names.sites.size() == 1 && names.checks == 1;
+    }
+    // The name of the read the statements sampling a read with names find a class handle null
+    // by, empty if not named (see makeNamedStateSample)
+    static AstNodeExpr* newNullReadNamep(FileLine* fl, const NullReadNames& names) {
+        if (names.endVarp) {
+            return new AstSubstrN{fl, new AstConst{fl, AstConst::String{}, names.text},
+                                  names.startVarp
+                                      ? static_cast<AstNodeExpr*>(newGuardRefp(names.startVarp))
+                                      : new AstConst{fl, 0U},
+                                  newGuardRefp(names.endVarp)};
+        }
+        if (isNullReadAlwaysNamed(names)) {
+            const NullReadNames::Site& site = names.sites.front();
+            return new AstConst{fl, AstConst::String{},
+                                names.text.substr(site.start, site.end - site.start + 1)};
+        }
+        return new AstConst{fl, AstConst::String{}, ""};
     }
     void visit(AstLogIf* nodep) override {
         // A guard read when the item is set up guards what its consequent records for
@@ -10017,12 +10264,8 @@ private:
         m_valuePreparationp->addDeclsp(valuep);
         // A read through a null handle in the selector is an evaluation error, unlike one at an
         // invalid index, which reads the default (IEEE 1800-2023 11.4.11, 18.5.12).
-        StateSample sample;
-        {
-            VL_RESTORER(m_valueCondition);
-            m_valueCondition = true;
-            sample = makeStateSample(nodep->condp());
-        }
+        NullReadNames names;
+        const StateSample sample = makeNamedStateSample(nodep->condp(), names);
         AstNodeStmt* const selectp
             = new AstAssign{fl, new AstVarRef{fl, selectorp, VAccess::WRITE},
                             sample.blockp ? sample.valuep : nodep->condp()->unlinkFrBack()};
@@ -10031,11 +10274,27 @@ private:
         AstNodeStmt* const pickp
             = new AstIf{fl, new AstVarRef{fl, selectorp, VAccess::READ}, thenp, elsep};
         if (sample.blockp) {
+            // Named by the read finding its handle null, its text recording the read, which fails
+            // randomize() (see newNullReadp); else, as through a call, an ERROR of the item.
+            AstNodeStmt* errorp = nullptr;
+            AstNodeStmt* const namedp
+                = new AstAssign{fl, new AstVarRef{fl, valuep, VAccess::WRITE},
+                                newNullReadp(newNullReadNamep(fl, names))};
+            if (isNullReadAlwaysNamed(names)) {
+                errorp = namedp;
+            } else if (names.endVarp) {
+                errorp = new AstIf{fl,
+                                   new AstNeq{fl, newGuardRefp(names.endVarp),
+                                              new AstConst{fl, static_cast<uint32_t>(-1)}},
+                                   namedp, newGuardErrorSetp(sample.blockp)};
+            } else {
+                VL_DO_DANGLING(pushDeletep(namedp), namedp);
+                errorp = newGuardErrorSetp(sample.blockp);
+            }
             // The error is checked again after the selector is evaluated, as a 'with' of a
             // reduction in it may find a handle null itself.
             sample.blockp->addStmtsp(new AstIf{fl, newNoGuardErrorp(sample.errorVarp), selectp});
-            sample.blockp->addStmtsp(new AstIf{fl, newGuardRefp(sample.errorVarp),
-                                               newGuardErrorSetp(sample.blockp), pickp});
+            sample.blockp->addStmtsp(new AstIf{fl, newGuardRefp(sample.errorVarp), errorp, pickp});
             m_valuePreparationp->addStmtsp(sample.blockp);
         } else {
             m_valuePreparationp->addStmtsp(selectp);
@@ -11330,16 +11589,54 @@ private:
         sizep->dtypeSetInt();
         return sizep;
     }
-    // Call recording, for the runtime, a read of 'pathp' through a null class handle: a
-    // constraint whose text has the name it returns is an evaluation error that fails
-    // randomize() (IEEE 1800-2023 18.5.12, see VlRandomizer::null_read)
-    AstCMethodHard* newNullReadp(AstNodeExpr* pathp) {
-        FileLine* const fl = pathp->fileline();
+    // Source name of the read of 'pathp'
+    static AstSFormatF* newPathNamep(AstNodeExpr* pathp) {
         std::string fmt;
         AstNodeExpr* argsp = nullptr;
         addPathName(pathp, fmt, argsp);
-        AstSFormatF* const namep = new AstSFormatF{fl, fmt, false, argsp};
+        AstSFormatF* const namep = new AstSFormatF{pathp->fileline(), fmt, false, argsp};
         namep->dtypeSetString();
+        return namep;
+    }
+    // Text of value read nodep, reading members through class handles, sampled once as the
+    // state operands of guards are (see makeStateSample), which fails randomize() where a handle
+    // is null if a constraint has the text (IEEE 1800-2023 18.5.12), naming the read finding it
+    // null if nodep reads only chains of class handle members (see makeNamedStateSample);
+    // nullptr if nothing is sampled
+    AstNodeExpr* newSampledReadTextp(AstNodeExpr* nodep) {
+        FileLine* const fl = nodep->fileline();
+        NullReadNames names;
+        const StateSample sample = makeNamedStateSample(nodep, names);
+        if (!sample.blockp) return nullptr;
+        AstBegin* const blockp = sample.blockp;
+        AstVar* const textVarp = newGuardVarp(fl, blockp, nodep->findStringDType());
+        // Named by the read finding its handle null, if any, else not named
+        AstNodeStmt* const errorp = new AstAssign{fl, newGuardRefp(textVarp, VAccess::WRITE),
+                                                  newNullReadp(newNullReadNamep(fl, names))};
+        // The error is checked after the value is evaluated, as a 'with' of a reduction in it
+        // may find a handle null itself.
+        AstVar* const valueVarp = newGuardVarp(fl, blockp, sample.valuep->dtypep());
+        blockp->addStmtsp(
+            new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                          new AstConst{fl, AstConst::DTyped{}, sample.valuep->dtypep()}});
+        blockp->addStmtsp(
+            new AstIf{fl, newNoGuardErrorp(sample.errorVarp),
+                      new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), sample.valuep}});
+        blockp->addStmtsp(new AstIf{fl, newGuardRefp(sample.errorVarp), errorp,
+                                    new AstAssign{fl, newGuardRefp(textVarp, VAccess::WRITE),
+                                                  getConstFormat(newGuardRefp(valueVarp))}});
+        // The current visitor may still own nodep; the statements read only its fresh clone.
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        AstSFormatF* const textp = new AstSFormatF{
+            fl, "%s", false, new AstExprStmt{fl, blockp, newGuardRefp(textVarp)}};
+        textp->dtypeSetString();
+        return textp;
+    }
+    // Call recording, for the runtime, a read named 'namep', not named where it is empty, through
+    // a null class handle: a constraint whose text has the name it returns is an evaluation
+    // error that fails randomize() (IEEE 1800-2023 18.5.12, see VlRandomizer::null_read)
+    AstCMethodHard* newNullReadp(AstNodeExpr* namep) {
+        FileLine* const fl = namep->fileline();
         AstCMethodHard* const readp = new AstCMethodHard{
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
             VCMethod::RANDOMIZER_NULL_READ, namep};
@@ -11350,21 +11647,28 @@ private:
     }
     // Text of a 'width' bit read of 'pathp' when the class handles on its path, 'handlesp', are
     // null: zero, but an evaluation error if a constraint has the read, not kept out by a guard
-    // (see newNullReadp and newNullCheckedReadp)
-    AstNodeExpr* newNullReadTextp(AstNodeExpr* handlesp, AstNodeExpr* pathp, int width) {
+    // (see newNullReadp and newNullCheckedReadp), named by nameVarp, set by namingp, if not
+    // nullptr, else not named where pathp is nullptr
+    AstNodeExpr* newNullReadTextp(AstNodeExpr* handlesp, AstNodeExpr* pathp, int width,
+                                  AstVar* nameVarp = nullptr, AstNodeStmt* namingp = nullptr) {
         FileLine* const fl = handlesp->fileline();
         AstNodeExpr* const zerop
             = getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0});
         if (!m_valuePreparationp || m_inGuardCondition || m_inRandIndexElems) {
             VL_DO_DANGLING(handlesp->deleteTree(), handlesp);
+            UASSERT_OBJ(!namingp, zerop, "Read named outside a value");
             return zerop;
         }
-        AstCMethodHard* const readp = newNullReadp(pathp);
+        AstNodeExpr* const namep = nameVarp ? newGuardRefp(nameVarp)
+                                   : pathp  ? static_cast<AstNodeExpr*>(newPathNamep(pathp))
+                                            : new AstConst{fl, AstConst::String{}, ""};
+        AstCMethodHard* const readp = newNullReadp(namep);
         AstNodeExpr* const tokenp = VN_AS(readp->pinsp()->nextp(), NodeExpr)->cloneTree(false);
         // Only the text of a constraint having the read has its name, so the read of a
         // nonexistent element, which is not in it (see m_conditionp), is not an error
-        m_valuePreparationp->addStmtsp(
-            new AstIf{fl, new AstLogNot{fl, handlesp->cloneTreePure(false)}, readp->makeStmt()});
+        m_valuePreparationp->addStmtsp(new AstIf{fl,
+                                                 new AstLogNot{fl, handlesp->cloneTreePure(false)},
+                                                 AstNode::addNext(namingp, readp->makeStmt())});
         AstCond* const condp = new AstCond{fl, handlesp, zerop, tokenp};
         condp->dtypeSetString();
         return condp;
@@ -11374,7 +11678,7 @@ private:
     AstNodeStmt* newNullReadFailp(FileLine* fl, AstNodeExpr* pathp) {
         AstCMethodHard* const callp = new AstCMethodHard{
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
-            VCMethod::RANDOMIZER_HARD, newNullReadp(pathp)};
+            VCMethod::RANDOMIZER_HARD, newNullReadp(newPathNamep(pathp))};
         callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "{}"});
         callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + fl->filename() + "\""});
         callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->lineno())});
@@ -11850,28 +12154,36 @@ private:
         }
         return true;
     }
+    // The path whose source name that of path objp extends (see addPathName), or nullptr
+    static AstNodeExpr* pathFromp(AstNodeExpr* objp) {
+        if (AstMemberRef* const refp = VN_CAST(objp, MemberRef)) return refp->fromp();
+        if (AstNodeSel* const selp = VN_CAST(objp, NodeSel)) return selp->fromp();
+        return nullptr;
+    }
+    // The name of the variable or member path objp selects: under --protect-ids protected as
+    // its C++ name is, as RandomizeProtectNames does not find every name in text, as an escaped
+    // identifier, a solver reserved word or a name VIdProtect passes through, as 'TOP'
+    static std::string pathStepName(const AstNode* objp) {
+        if (!v3Global.opt.protectIds()) return objp->prettyName();
+        const std::string protectedName = VIdProtect::protect(objp->name());
+        if (protectedName != objp->name()) return protectedName;
+        return VIdProtect::protect("__Vpassthru_" + objp->name());
+    }
+    // The source name of path objp past that of pathFromp(objp), but of an integral index
+    static std::string pathStepText(const AstNodeExpr* objp) {
+        if (VN_IS(objp, MemberRef)) return "." + pathStepName(objp);
+        if (!VN_IS(objp, NodeSel)) return pathStepName(objp);
+        return "[]";
+    }
     // Append to fmtr and argspr the source name of the object objp selects, for a message
     static void addPathName(AstNodeExpr* objp, std::string& fmtr, AstNodeExpr*& argspr) {
-        AstNodeExpr* fromp = nullptr;
-        AstNodeExpr* idxp = nullptr;
-        if (AstMemberRef* const selp = VN_CAST(objp, MemberRef)) {
-            addPathName(selp->fromp(), fmtr, argspr);
-            fmtr += "." + selp->prettyName();
-            return;
-        } else if (AstNodeSel* const nodeSelp = VN_CAST(objp, NodeSel)) {
-            fromp = nodeSelp->fromp();
-            idxp = nodeSelp->bitp();
-        }
-        if (!fromp) {
-            fmtr += objp->prettyName();
-            return;
-        }
-        addPathName(fromp, fmtr, argspr);
-        if (idxp && idxp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+        if (AstNodeExpr* const fromp = pathFromp(objp)) addPathName(fromp, fmtr, argspr);
+        const AstNodeSel* const selp = VN_CAST(objp, NodeSel);
+        if (selp && selp->bitp()->dtypep()->skipRefp()->isIntegralOrPacked()) {
             fmtr += "[%0d]";
-            argspr = AstNode::addNext(argspr, idxp->cloneTreePure(false));
+            argspr = AstNode::addNext(argspr, selp->bitp()->cloneTreePure(false));
         } else {
-            fmtr += "[]";
+            fmtr += VString::quotePercent(pathStepText(objp));
         }
     }
     // Whether newNullCheckedReadp checks the handles of a read of member nodep. An object handle
@@ -13034,8 +13346,9 @@ private:
             VL_DO_DANGLING(regsHolderp->deleteTree(), regsHolderp);
             AstNodeStmt* loopp = new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp};
             if (AstNodeExpr* const handlesp = newHandlesNonNullp(arrayp)) {
-                loopp = new AstIf{fl, handlesp, loopp,
-                                  newTermAppendp(fl, textVarp, countVarp, newNullReadp(arrayp))};
+                loopp = new AstIf{
+                    fl, handlesp, loopp,
+                    newTermAppendp(fl, textVarp, countVarp, newNullReadp(newPathNamep(arrayp)))};
             }
             nodep->replaceWith(
                 newTextBuildp(fl, textVarp, "", loopp,
