@@ -138,11 +138,7 @@ void VlCoroutineHandle::dropKilled(std::vector<VlCoroutineHandle>& handles) {
 
 #ifdef VL_DEBUG
 void VlCoroutineHandle::dump() const {
-    if (m_nbaUpdate) {
-        VL_PRINTF("Pending update of a nonblocking assignment\n");
-    } else {
-        VL_PRINTF("Process waiting at %s:%d\n", m_fileline.filename(), m_fileline.lineno());
-    }
+    VL_PRINTF("Process waiting at %s:%d\n", m_fileline.filename(), m_fileline.lineno());
 }
 #endif
 
@@ -154,22 +150,27 @@ void VlDelayScheduler::resume() {
     VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming delayed processes\n"););
 #endif
     if (VL_UNLIKELY(m_context.gotFinish())) {
-        for (const auto& pair : m_queue) releaseNbaUpdate(pair.second);
-        for (const VlCoroutineHandle& handle : m_zeroDelayed) releaseNbaUpdate(handle);
         m_queue.clear();
         m_zeroDelayed.clear();
         m_zeroDelayesSwap.clear();
         m_forkStarts.clear();
-        m_nbaUpdates.clear();
-        m_freeNbaUpdates.clear();
+        dropNbaUpdates();
         return;
     }
     bool resumed = false;
 
+    // The updates of nonblocking assignments due now were scheduled by assignments executed
+    // before now, so are enqueued before those of the coroutines resuming now, in the order they
+    // were scheduled (IEEE 1800-2023 4.6, 10.4.2). None is scheduled for now while resuming,
+    // as one with a zero delay is enqueued at once (see delayedNba).
+    if (!m_nbaQueue.empty() && (m_nbaQueue.cbegin()->first == m_context.time())) {
+        enqueueDueNbaUpdates();
+        resumed = true;
+    }
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
-        resume(handle);
+        handle.resumeOrDefer();
         resumed = true;
     }
 
@@ -178,6 +179,29 @@ void VlDelayScheduler::resume() {
                     "%Error: Encountered process that should've been resumed at an "
                     "earlier simulation time. Missed a time slot?\n");
     }
+}
+
+void VlDelayScheduler::enqueueDueNbaUpdates() {
+    while (!m_nbaQueue.empty() && (m_nbaQueue.cbegin()->first == m_context.time())) {
+        const NbaUpdate update = m_nbaQueue.cbegin()->second;
+        m_nbaQueue.erase(m_nbaQueue.cbegin());
+        update.m_funcp(update, NbaAction::PERFORM);
+    }
+}
+
+void VlDelayScheduler::dropNbaUpdates() {
+    for (const auto& pair : m_nbaQueue) pair.second.m_funcp(pair.second, NbaAction::RELEASE);
+    m_nbaQueue.clear();
+}
+
+void VlDelayScheduler::coroutineNba(const NbaUpdate& update, NbaAction action) {
+    VlCoroutineHandle* const handlep = static_cast<VlCoroutineHandle*>(update.m_closurep);
+    if (action == NbaAction::PERFORM) handlep->resume();
+    delete handlep;  // Destroys the coroutine if not resumed
+}
+
+VlDelayScheduler::~VlDelayScheduler() {
+    for (const auto& pair : m_nbaQueue) pair.second.m_funcp(pair.second, NbaAction::FREE);
 }
 
 void VlDelayScheduler::resumeForkStarts() {
@@ -200,13 +224,12 @@ void VlDelayScheduler::resumeForkStarts() {
 
 void VlDelayScheduler::resumeZeroDelay() {
     if (VL_UNLIKELY(m_context.gotFinish())) {
-        for (const VlCoroutineHandle& handle : m_zeroDelayed) releaseNbaUpdate(handle);
         m_zeroDelayed.clear();
         m_zeroDelayesSwap.clear();
         return;
     }
     m_zeroDelayesSwap.swap(m_zeroDelayed);
-    for (VlCoroutineHandle& handle : m_zeroDelayesSwap) resume(handle);
+    for (VlCoroutineHandle& handle : m_zeroDelayesSwap) handle.resume();
     m_zeroDelayesSwap.clear();
 }
 
@@ -231,6 +254,10 @@ bool VlDelayScheduler::resumeReactive() {
 }
 
 uint64_t VlDelayScheduler::nextTimeSlot() const {
+    if (!m_nbaQueue.empty()
+        && (m_queue.empty() || m_nbaQueue.cbegin()->first < m_queue.cbegin()->first)) {
+        return m_nbaQueue.cbegin()->first;
+    }
     if (!m_queue.empty()) return m_queue.cbegin()->first;
     if (m_zeroDelayed.empty())
         VL_FATAL_MT(__FILE__, __LINE__, "", "There is no next time slot scheduled");
@@ -239,7 +266,7 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty()
+    if (m_queue.empty() && m_zeroDelayed.empty() && m_nbaQueue.empty() && m_reactive.empty()
         && m_reInactive.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
@@ -261,6 +288,11 @@ void VlDelayScheduler::dump() const {
         for (const auto& susp : m_queue) {
             VL_DBG_MSGF("             Awaiting time %" PRIu64 ": ", susp.first);
             susp.second.dump();
+        }
+        for (const auto& update : m_nbaQueue) {
+            VL_DBG_MSGF("             Awaiting time %" PRIu64
+                        ": Pending update of a nonblocking assignment\n",
+                        update.first);
         }
     }
 }

@@ -47,5 +47,9 @@ module t;
     `checks(s, "");
     `checkd(c.v, 0);
     `checkd(forked, 0);
+`ifdef VERILATOR
+    // Their closures released
+    `checkd($c32("VlClosurePoolsForTest::live()"), 0);
+`endif
   end
 endmodule

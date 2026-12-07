@@ -3553,6 +3553,7 @@ bool V3Timing::delaysReachable(AstNetlist* nodep) {
                 if (refp && refp->varp() == schedVarp
                     && (methodp->method() == VCMethod::SCHED_DELAY
                         || methodp->method() == VCMethod::SCHED_DELAYED_NBA
+                        || methodp->method() == VCMethod::SCHED_DELAY_NBA
                         || methodp->method() == VCMethod::SCHED_FORK_START)) {
                     found = true;
                 }
