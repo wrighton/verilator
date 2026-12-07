@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 int evt_recv_cnt;
@@ -45,6 +46,27 @@ module t;
       `checkd(queue_events[0][1] == queue_events[1][1], 0);
     endtask
 
+    // New elements appended while a reference to an element is live are distinct too
+    event pinned_queue[$][2];
+
+    task append_while_referenced(ref event pinned, input event source);
+      pinned_queue[pinned_queue.size()][0] = source;
+      pinned_queue[pinned_queue.size()][0] = source;
+      ->pinned;
+    endtask
+
+    task check_queue_referenced();
+      event source;
+      pinned_queue[0][0] = source;
+      append_while_referenced(pinned_queue[0][0], source);
+      `checkd(pinned_queue.size(), 3);
+      `checkd(source.triggered, 1);
+      `checkd(pinned_queue[1][1] == pinned_queue[2][1], 0);
+      ->pinned_queue[1][1];
+      `checkd(pinned_queue[1][1].triggered, 1);
+      `checkd(pinned_queue[2][1].triggered, 0);
+    endtask
+
     task check_associative_array();
       event events[int][2];
       events[0][0] = evt1;
@@ -55,6 +77,17 @@ module t;
       events[0][0] = evt1;
       `checkd(events[0][1] == evt1, 1);
     endtask
+
+`ifdef VERILATOR
+    // An assignable event prints as an event
+    task check_display();
+      event e;
+      `checks($sformatf("%p", e), "event");
+      ->e;
+      `checks($sformatf("%p", e), "event");
+      `checks($sformatf("%f", e), "event");
+    endtask
+`endif
 
     task automatic send_evt();
       fork
@@ -90,7 +123,11 @@ module t;
     foo1 = new;
     foo1.check_dynamic_array();
     foo1.check_queue();
+    foo1.check_queue_referenced();
     foo1.check_associative_array();
+`ifdef VERILATOR
+    foo1.check_display();
+`endif
 
     evt_recv_cnt = 0;
     new_evt_recv_cnt = 0;

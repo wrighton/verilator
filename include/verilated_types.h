@@ -760,7 +760,6 @@ public:
         if (VL_UNLIKELY(m_waitp)) m_waitp->m_eventp = nullptr;
     }
 
-    friend std::string VL_TO_STRING(const VlEvent& e);
     friend class VlAssignableEvent;
     // METHODS
     void fire() override {
@@ -798,22 +797,8 @@ template <typename T_Element, std::size_t N_Depth>
 struct VlIsEvent<VlUnpacked<T_Element, N_Depth>> final
     : std::integral_constant<bool, VlIsEvent<T_Element>::value> {};
 
-inline std::string VL_TO_STRING(const VlEventBase& e);
-
-inline std::string VL_TO_STRING(const VlEvent& e) {
-    return "triggered="s + (e.isTriggered() ? "true" : "false");
-}
-
-inline std::string VL_TO_STRING(const VlAssignableEvent& e) {
-    return "&{ " + VL_TO_STRING(*e) + " }";
-}
-
-inline std::string VL_TO_STRING(const VlEventBase& e) {
-    if (const VlAssignableEvent& assignable = dynamic_cast<const VlAssignableEvent&>(e)) {
-        return VL_TO_STRING(assignable);
-    }
-    return "triggered="s + (e.isTriggered() ? "true" : "false");
-}
+// An event has no value to show, so it prints as 'event'
+inline std::string VL_TO_STRING(const VlEventBase&) { return "event"s; }
 
 // RNG for shuffle()
 class VlURNG final {
