@@ -21,6 +21,26 @@ module t;
   localparam int STEPS = 200000;
   localparam int SERVED = 100000;
 
+`ifdef T_SIDE
+  // A wait condition calling a virtual method, which changes no mailbox, so the mailboxes still
+  // wait on their wait queues
+  class Base;
+    virtual function bit ready();
+      return 0;
+    endfunction
+  endclass
+  class Never extends Base;
+    int calls = 0;
+    function bit ready();
+      ++calls;
+      return 0;
+    endfunction
+  endclass
+  Never never = new;
+  Base base = never;
+  initial wait (base.ready());
+`endif
+
   mailbox #(int) crowd = new;
   mailbox #(int) served = new;
   int ncrowd = 0;

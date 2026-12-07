@@ -83,15 +83,16 @@
 //
 // MailboxWaitVisitor, which runs earlier, before calls of functions become calls of C++
 // functions, chooses how std::mailbox waits: on the wait queues of the mailbox, unless the
-// condition of a wait or the expression of an event control, outside the std package, may have
-// side effects, or the design references a variable of the std package, such as a member of a
-// mailbox. Such a condition could change a mailbox while the triggers are evaluated, or kill a
-// process, which may resume another one, and a member changed directly does not wake the
-// waiters, which would then resume otherwise than if they tested their conditions, so they
-// then do (see verilated_std.sv and VlWaitQueue). Each subroutine that a condition may call is
-// scanned once, so the choice is linear in the size of the design, apart from isPure() of a
-// chain of member selects in a subroutine, which is quadratic in the length of the chain (see
-// MailboxWaitVisitor::scanCondition).
+// condition of a wait or the expression of an event control, outside the std package, may
+// change a mailbox or a semaphore, or kill a process, which may resume another one, or the
+// design references a variable of the std package, such as a member of a mailbox. Such a
+// condition could change a mailbox while the triggers are evaluated, and a member changed
+// directly does not wake the waiters, which would then resume otherwise than if they tested
+// their conditions, so they then do (see verilated_std.sv and VlWaitQueue). The conditions,
+// and the subroutines they may call, are scanned for what may do that (see
+// MailboxWaitVisitor::mayChange), such as a construction or a copy of an object, a call of a
+// virtual method reaching every method of its name. Each subroutine is scanned at most once,
+// so the expected work of the choice is linear in the size of the design.
 //
 // See the internals documentation docs/internals.rst for more details.
 //
@@ -2877,61 +2878,101 @@ public:
 
 class MailboxWaitVisitor final : public VNVisitorConst {
     // NODE STATE
-    //  AstNodeFTask::user1()  -> bool. Queued to be scanned (see hiddenEffect)
+    //  AstNodeFTask::user1()  -> bool. Queued to be scanned (see queueCall)
     //  AstVar::user1()        -> bool. Declared in the std package
     const VNUser1InUse m_user1InUse;
 
     // STATE
     AstPackage* const m_stdp = v3Global.rootp()->stdPackagep();  // The std package
     bool m_inStd = false;  // Under the std package
-    // If a condition or event expression may have side effects, or the design uses a variable
-    // of the std package, such as a member of a mailbox, which its methods would not tell
-    bool m_impure = false;
+    // If evaluating a condition or event expression may change a mailbox or a semaphore, or kill
+    // a process, or the design uses a variable of the std package, such as a member of a
+    // mailbox, which its methods would not tell (see mayChange)
+    bool m_mayChange = false;
+    const AstNode* m_mayChangep = nullptr;  // The first node found that may, for debug
     std::vector<AstNodeFTask*> m_taskps;  // Subroutines that conditions may call, to scan
+    // Methods outside the std package by name, any of which a call of a virtual method of that
+    // name may run
+    std::unordered_map<std::string, std::vector<AstNodeFTask*>> m_methodps;
+    std::vector<std::string> m_virtualNames;  // Names of virtual methods called, to queue
+    std::unordered_set<std::string> m_virtualNamesQueued;  // Those in 'm_virtualNames' so far
     // The ifs in the std package choosing to poll, in order
     std::vector<AstIf*> m_choiceps;
     size_t m_statTasks = 0;  // Subroutines scanned
 
     // METHODS
-    // Notes if evaluating a condition 'nodep' may have side effects. isPure() of each node tells,
-    // and of the subroutines called, as the one of a method call does not look at its receiver,
-    // nor the one of an associative array select at its index, apart from what hiddenEffect()
-    // looks for, which the subroutines are scanned for, once each. A select of a member, which
-    // has no effect of its own, is not asked, as its isPure() asks the whole chain of selects
-    // each time, so the scan is linear in the size of the design, apart from isPure() of a
-    // subroutine that a condition calls, which asks each select of a chain in its body. That is
-    // quadratic in the length of a chain written in the source, as for V3Const and the other
-    // passes asking isPure(), which cache it per subroutine, so this computes it once more, and
-    // a chain of 6400 selects takes 2 s to verilate with or without the choice.
-    void scanCondition(AstNode* const nodep) {
-        if (m_impure) return;
-        m_impure = nodep->exists([this](AstNode* np) {
-            if (VN_IS(np, MemberRef) || VN_IS(np, StructSel)) return false;
-            return !np->isPure() || hiddenEffect(np);
-        });
+    // If evaluating 'nodep' may change a mailbox or a semaphore, or kill a process, which may
+    // resume another one, noting it if so (see mayChangeNode)
+    bool mayChange(AstNode* const nodep) {
+        if (!mayChangeNode(nodep)) return false;
+        m_mayChangep = nodep;
+        return true;
     }
-    // If 'nodep' may have a side effect that isPure() does not tell: a call of a virtual method
-    // may run a method overriding it, and 'disable fork' kills processes, which may resume
-    // their parents. Queues a subroutine it calls to scan for these.
-    bool hiddenEffect(AstNode* const nodep) {
-        if (VN_IS(nodep, DisableFork)) return true;
+    // If 'nodep' may: a write of a member of a class of the std package, such as the messages of
+    // a mailbox, C++ code that is not pure, such as the methods of std::process that kill, which
+    // a 'disable' of a block calls, a DPI import that is not pure, 'disable fork', or a
+    // construction of an object, which may run the initializers of its properties and C++ code of
+    // its classes, or a shallow copy, which may run C++ copy constructors of its members. Queues
+    // a subroutine it calls to scan.
+    bool mayChangeNode(AstNode* const nodep) {
+        if (VN_IS(nodep, DisableFork) || VN_IS(nodep, CStmtUser)) return true;
+        if (VN_IS(nodep, New) || VN_IS(nodep, NewCopy)) return true;
+        if (VN_IS(nodep, CExpr) || VN_IS(nodep, CExprUser)) return !nodep->isPure();
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            const AstVar* const varp = refp->varp();
+            return varp->user1() && varp->isClassMember() && refp->access().isWriteOrRW();
+        }
         if (const AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef)) {
-            AstNodeFTask* const taskp = refp->taskp();
-            // A call that is not linked is not pure, nor is a subroutine calling one
-            UASSERT_OBJ(taskp, refp, "Unlinked call scanned");
-            if (taskp->isVirtual()) return true;
-            if (!taskp->user1()) {
-                taskp->user1(true);
-                m_taskps.push_back(taskp);
-            }
+            UASSERT_OBJ(refp->taskp(), refp, "Unlinked call scanned");
+            // A pure DPI import has no side effect (IEEE 1800-2023 35.5.2)
+            if (refp->taskp()->dpiImport() && !refp->taskp()->dpiPure()) return true;
+            queueCall(refp->taskp());
         }
         return false;
+    }
+    // Queue a subroutine to scan, and for a virtual method the methods of its name outside the std
+    // package, which include every method that may override it
+    void queueCall(AstNodeFTask* const taskp) {
+        if (taskp->user1()) return;
+        taskp->user1(true);
+        m_taskps.push_back(taskp);
+        if (taskp->isVirtual() && m_virtualNamesQueued.emplace(taskp->name()).second) {
+            m_virtualNames.push_back(taskp->name());
+        }
+    }
+    // Notes if evaluating a condition 'nodep' may change a mailbox (see mayChange)
+    void scanCondition(AstNode* const nodep) {
+        if (m_mayChange) return;
+        m_mayChange = nodep->exists([this](AstNode* np) { return mayChange(np); });
+    }
+    // Scan the subroutines that the conditions may call, each once, until one may change a
+    // mailbox. The methods a virtual method call may run are known once the whole design is
+    // visited.
+    void scanCalled() {
+        while (!m_mayChange) {
+            // Queuing a method may note another name, along with queuing the method
+            std::vector<std::string> names;
+            names.swap(m_virtualNames);
+            for (const std::string& name : names) {
+                for (AstNodeFTask* const taskp : m_methodps[name]) queueCall(taskp);
+            }
+            if (m_taskps.empty()) return;
+            AstNodeFTask* const taskp = m_taskps.back();
+            m_taskps.pop_back();
+            ++m_statTasks;
+            m_mayChange = taskp->exists([this](AstNode* np) { return mayChange(np); });
+        }
     }
 
     // VISITORS
     void visit(AstPackage* nodep) override {
         VL_RESTORER(m_inStd);
         m_inStd = m_inStd || nodep == m_stdp;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        // Methods of the std package override none
+        if (nodep->classMethod() && !m_inStd) m_methodps[nodep->name()].push_back(nodep);
         iterateChildrenConst(nodep);
     }
     void visit(AstIf* nodep) override {
@@ -2942,11 +2983,17 @@ class MailboxWaitVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
     void visit(AstNodeVarRef* nodep) override {
-        if (!m_inStd && nodep->varp()->user1()) m_impure = true;
+        if (!m_inStd && nodep->varp()->user1() && !m_mayChange) {
+            m_mayChange = true;
+            m_mayChangep = nodep;
+        }
         iterateChildrenConst(nodep);
     }
     void visit(AstMemberRef* nodep) override {
-        if (!m_inStd && nodep->varp()->user1()) m_impure = true;
+        if (!m_inStd && nodep->varp()->user1() && !m_mayChange) {
+            m_mayChange = true;
+            m_mayChangep = nodep;
+        }
         iterateChildrenConst(nodep);
     }
     void visit(AstWait* nodep) override {
@@ -2965,22 +3012,19 @@ class MailboxWaitVisitor final : public VNVisitorConst {
 public:
     // CONSTRUCTORS
     explicit MailboxWaitVisitor(AstNetlist* nodep) {
-        // Earlier passes may have cached the purity of nodes they changed since
-        VIsCached::clearCacheTree();
         if (m_stdp) m_stdp->foreach([](AstVar* varp) { varp->user1(true); });
         iterateConst(nodep);
-        while (!m_impure && !m_taskps.empty()) {
-            AstNodeFTask* const taskp = m_taskps.back();
-            m_taskps.pop_back();
-            ++m_statTasks;
-            m_impure = taskp->exists([this](AstNode* np) { return hiddenEffect(np); });
+        scanCalled();
+        if (m_mayChangep) {
+            UINFO(4, "Mailbox waits polled for " << m_mayChangep->prettyTypeNameQ() << " at "
+                                                 << m_mayChangep->fileline());
         }
         V3Stats::addStat("Timing, mailbox wait subroutines scanned", m_statTasks);
     }
     ~MailboxWaitVisitor() = default;
 
     // ACCESSORS
-    bool impure() const { return m_impure; }
+    bool polled() const { return m_mayChange; }
     const std::vector<AstIf*>& choiceps() const { return m_choiceps; }
 };
 
@@ -3392,17 +3436,14 @@ void V3Timing::chooseMailboxWaits(AstNetlist* nodep) {
         const MailboxWaitVisitor visitor{nodep};
         VNDeleter deleter;
         for (AstIf* const ifp : visitor.choiceps()) {
-            AstNode* const keptp = visitor.impure() ? ifp->thensp() : ifp->elsesp();
+            AstNode* const keptp = visitor.polled() ? ifp->thensp() : ifp->elsesp();
             UASSERT_OBJ(keptp, ifp, "Mailbox wait without both forms");
             ifp->replaceWith(keptp->unlinkFrBackWithNext());
             VL_DO_DANGLING(deleter.pushDeletep(ifp), ifp);
         }
         V3Stats::addStat("Timing, std waits polled",
-                         visitor.impure() ? visitor.choiceps().size() : 0);
+                         visitor.polled() ? visitor.choiceps().size() : 0);
     }
-    // The scan cached purities, which within a cycle of calls may be provisional (see
-    // AstNodeFTaskRef::isPure), and the pass may make no edit to clear them
-    VIsCached::clearCacheTree();
     V3Global::dumpCheckGlobalTree("mailboxwait", 0, dumpTreeEitherLevel() >= 6);
 }
 
