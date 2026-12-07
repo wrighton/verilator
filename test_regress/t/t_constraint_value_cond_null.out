@@ -40,4 +40,13 @@ randomize=0
 %Warning: t/t_constraint_value_cond_null.v:203: randomize() constraint reads 'b.h', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 %Warning: t/t_constraint_value_cond_null.v:204: randomize() constraint reads 'b.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 %Warning: t/t_constraint_value_cond_null.v:205: randomize() constraint reads 'b.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:219: randomize() constraint reads 'o.s', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:220: randomize() constraint reads 'o.s', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:221: randomize() constraint reads 'o.s.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:222: randomize() constraint reads 'o.s.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:223: Unsatisfied constraint: 'constraint c_elem {x == ((s[1].h.v > 3) ? y : 7'd4);}'
+%Warning: t/t_constraint_value_cond_null.v:235: randomize() constraint reads 'bvand.ite.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:236: randomize() constraint reads 'bvand.ite.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:237: randomize() constraint reads 'vlSelf.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:238: randomize() constraint reads 'vlSelf.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 *-* All Finished *-*
