@@ -11285,6 +11285,12 @@ class WidthVisitor final : public VNVisitor {
         }
 
         if (nodep->hasDType() && nodep->dtypep()->isEvent()) {
+            // An event is not reset (AstVar::needsCReset), but one of a type not known when
+            // V3LinkParse made the reset was given one
+            if (VN_IS(nodep->rhsp(), CReset)) {
+                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                return;
+            }
             checkEventAssignment(nodep);
             v3Global.setAssignsEvents();
         }
