@@ -205,6 +205,39 @@ class InWith;
   constraint c_select_h {x == ((a.sum() with (int'(b.h.v) * item) > 0) ? y : 7'd5);}
 endclass
 
+typedef struct {Item h;} holder_t;
+class Holder;
+  holder_t s;
+endclass
+
+// Reads of chains through structs are named by their paths, unlike reads through an index
+class InStruct;
+  Holder o;
+  holder_t s[2];
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_value_o {x == o.s.h.v;}
+  constraint c_select_o {x == ((o.s.h.v > 3) ? y : 7'd2);}
+  constraint c_value_h {x == o.s.h.v;}
+  constraint c_select_h {x == ((o.s.h.v > 3) ? y : 7'd3);}
+  constraint c_elem {x == ((s[1].h.v > 3) ? y : 7'd4);}
+endclass
+
+typedef struct {Item ite;} reserved_t;
+
+// Names of struct members are protected as others are, also of solver reserved words and of
+// names VIdProtect passes through
+class Words;
+  reserved_t bvand;
+  holder_t vlSelf;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_res_value {x == bvand.ite.v;}
+  constraint c_res_select {x == ((bvand.ite.v > 3) ? y : 7'd2);}
+  constraint c_pass_value {x == vlSelf.h.v;}
+  constraint c_pass_select {x == ((vlSelf.h.v > 3) ? y : 7'd3);}
+endclass
+
 module t;
   initial begin
     automatic int res;
@@ -487,6 +520,53 @@ module t;
       `checkd(res, 1);
       `checkd(w.n, 8'd6);
       `checkd(w.x, w.y);
+    end
+    // Test: the warnings name 'o.s', 'o.s', 'o.s.h.v' and 'o.s.h.v', then an unsatisfied
+    // constraint through an index
+    begin
+      automatic InStruct is = new;
+      is.constraint_mode(0);
+      is.c_value_o.constraint_mode(1);
+      res = is.randomize();
+      `checkd(res, 0);
+      is.c_value_o.constraint_mode(0);
+      is.c_select_o.constraint_mode(1);
+      res = is.randomize();
+      `checkd(res, 0);
+      is.o = new;
+      is.c_select_o.constraint_mode(0);
+      is.c_value_h.constraint_mode(1);
+      res = is.randomize();
+      `checkd(res, 0);
+      is.c_value_h.constraint_mode(0);
+      is.c_select_h.constraint_mode(1);
+      res = is.randomize();
+      `checkd(res, 0);
+      is.c_select_h.constraint_mode(0);
+      is.c_elem.constraint_mode(1);
+      is.s[0].h = new;
+      res = is.randomize();
+      `checkd(res, 0);
+    end
+    // Test: the warnings name 'bvand.ite.v', 'bvand.ite.v', 'vlSelf.h.v' and 'vlSelf.h.v'
+    begin
+      automatic Words w = new;
+      w.constraint_mode(0);
+      w.c_res_value.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_res_value.constraint_mode(0);
+      w.c_res_select.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_res_select.constraint_mode(0);
+      w.c_pass_value.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_pass_value.constraint_mode(0);
+      w.c_pass_select.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
     end
     // Test: an error neither of a selector turned off nor of one out of range
     begin
