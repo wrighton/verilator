@@ -2546,6 +2546,7 @@ class TimingControlVisitor final : public VNVisitor {
             AstForkItem* const itemp = new AstForkItem{nodep->fileline(), controlp};
             forkp->addForksp(itemp);
             addFlags(itemp, T_NBA_UPDATE);
+            itemp->setNbaUpdate();
             controlp = forkp;
         }
         UASSERT_OBJ(nodep, controlp, "Assignment should have timing control");
@@ -3547,6 +3548,7 @@ bool V3Timing::delaysReachable(AstNetlist* nodep) {
                 const AstVarRef* const refp = VN_CAST(methodp->fromp(), VarRef);
                 if (refp && refp->varp() == schedVarp
                     && (methodp->method() == VCMethod::SCHED_DELAY
+                        || methodp->method() == VCMethod::SCHED_DELAYED_NBA
                         || methodp->method() == VCMethod::SCHED_FORK_START)) {
                     found = true;
                 }
