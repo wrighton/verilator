@@ -62,6 +62,25 @@ module t;
             disable label0;
         end
     endfunction
+    class EventPair;
+        event a;
+        event b;
+        task merge();
+            a = b;
+        endtask
+        function new();
+        endfunction
+    endclass
+    task local_event();
+        event e;
+        e = /*CRESET*/;
+        if (e.isTriggered()) begin
+            $write("");
+        end
+    endtask
+    initial begin
+        local_event();
+    end
     function logic [2:0]  capture_enum(input bit value);
         begin : label1
             capture_enum = /*CRESET*/;
@@ -466,7 +485,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1ca, SUB_B, 2'h1);
+                               32'sh1d7, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1852,7 +1871,7 @@ module t;
     } uarr[0:1];
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
-    QData __VstreamWarned_275__0;
+    QData __VstreamWarned_288__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
     time __Vpropvar_hb95cf39f__0;
