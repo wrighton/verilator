@@ -29,6 +29,8 @@
 
 #include "V3SenExprBuilder.h"
 
+#include "V3Stats.h"
+
 //######################################################################
 // SenExprBuilder implementation
 
@@ -135,6 +137,217 @@ class SenReadsAnyVisitor final : public VNVisitorConst {
 public:
     static bool apply(const AstNode* nodep, const std::unordered_set<const AstVar*>& varps) {
         return !varps.empty() && SenReadsAnyVisitor{const_cast<AstNode*>(nodep), varps}.m_found;
+    }
+};
+
+//######################################################################
+// Whether evaluating an expression again, before the expression itself, would not be a plain
+// rereading of it: it evaluates an operand conditionally ('&&', '||' or '?:'), or has a side
+// effect, as a queue's 'pop_front()', or a value that may differ between evaluations, as
+// '$urandom'
+
+class SenNotClonableVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found such a node
+
+    // VISITORS
+    void visit(AstLogAnd*) override { m_found = true; }
+    void visit(AstLogOr*) override { m_found = true; }
+    void visit(AstCond*) override { m_found = true; }
+    void visit(AstNode* nodep) override {
+        if (!nodep->isPure() || !nodep->isPredictOptimizable()) m_found = true;
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+    explicit SenNotClonableVisitor(AstNode* nodep) { iterateConst(nodep); }
+
+public:
+    static bool apply(const AstNode* nodep) {
+        return SenNotClonableVisitor{const_cast<AstNode*>(nodep)}.m_found;
+    }
+};
+
+//######################################################################
+// The depth of an expression
+
+class SenExprDepthVisitor final : public VNVisitorConst {
+    // STATE
+    int m_depth = 0;  // Depth of the current node
+    int m_maxDepth = 0;  // Maximum depth found
+
+    // VISITORS
+    void visit(AstNode* nodep) override {
+        VL_RESTORER(m_depth);
+        ++m_depth;
+        m_maxDepth = std::max(m_maxDepth, m_depth);
+        iterateChildrenConst(nodep);
+    }
+
+    explicit SenExprDepthVisitor(AstNode* nodep) { iterateConst(nodep); }
+
+public:
+    static int apply(const AstNode* nodep) {
+        return SenExprDepthVisitor{const_cast<AstNode*>(nodep)}.m_maxDepth;
+    }
+};
+
+//######################################################################
+// Builds the condition under which evaluating an expression reads through no null class or
+// virtual interface reference. Checks come innermost first, so that the short-circuit
+// evaluation of their conjunction also guards the outer references themselves.
+
+class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
+    // STATE
+    AstNodeExpr* m_guardp = nullptr;  // Conjunction of the checks so far, nullptr if none
+    // Variables a statement within the expression writes, e.g. the result of a lowered call.
+    // A guard is evaluated before the expression, so it cannot read them.
+    std::unordered_set<const AstVar*> m_stmtWrittenps;
+    // Check every reference wherever it is read, as if every operand were evaluated
+    const bool m_unconditional;
+    size_t m_copies = 0;  // Operands copied into the checks
+
+    // METHODS
+    AstNodeExpr* checksp() const { return m_guardp; }
+    // Whether the checks may evaluate 'nodep' again, before the expression: rereading it gives
+    // its value, as it reads nothing a statement of the expression writes, and evaluates no
+    // operand conditionally, whose own checks would clone it once more at each level of nesting
+    bool isClonable(const AstNodeExpr* const nodep) const {
+        return !SenNotClonableVisitor::apply(nodep)
+               && !SenReadsAnyVisitor::apply(nodep, m_stmtWrittenps);
+    }
+    // Add a check to the conjunction
+    void addCheck(AstNodeExpr* const condp) {
+        if (!condp) return;
+        m_guardp = m_guardp ? new AstLogAnd{condp->fileline(), m_guardp, condp} : condp;
+    }
+    // Returns the checks of a subexpression, or nullptr if there are none
+    AstNodeExpr* newSubGuard(AstNode* const nodep) {
+        VL_RESTORER(m_guardp);
+        m_guardp = nullptr;
+        iterateConst(nodep);
+        return checksp();
+    }
+    // Check the reference read through, unless a statement of the expression writes it
+    void addRefCheck(AstNodeExpr* const fromp) {
+        if (!isNullableRef(fromp) || SenReadsAnyVisitor::apply(fromp, m_stmtWrittenps)) return;
+        FileLine* const flp = fromp->fileline();
+        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+    }
+    // The operands of a chain of the operator of 'rootp', as 'a && b && c', left to right
+    static std::vector<AstNodeExpr*> chainOperands(AstNodeBiop* const rootp) {
+        std::vector<AstNodeExpr*> operandps;
+        std::vector<AstNodeExpr*> pendingps{rootp};
+        while (!pendingps.empty()) {
+            AstNodeExpr* const nodep = pendingps.back();
+            pendingps.pop_back();
+            if (nodep->type() == rootp->type()) {
+                const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+                pendingps.push_back(biopp->rhsp());
+                pendingps.push_back(biopp->lhsp());
+            } else {
+                operandps.push_back(nodep);
+            }
+        }
+        return operandps;
+    }
+    // An operand of a chain of '&&' is evaluated only if those before it are true, and of
+    // '||' only if they are false, and the branches of '?:' only if selected
+    // (IEEE 1800-2023 11.4.7, 11.4.11), so their checks apply only then. A check on an
+    // operand not evaluated would suppress the events of the others. The checks of the chain
+    // 'a1 && ... && an' are 'G(a1) && (!a1 || G(a2) && (!a2 || ... G(an)))', cloning each
+    // operand at most once.
+    void visitChain(AstNodeBiop* const nodep) {
+        const bool isAnd = VN_IS(nodep, LogAnd);
+        const std::vector<AstNodeExpr*> operandps = chainOperands(nodep);
+        // The checks evaluate the operands deciding whether a later one is evaluated again
+        if (m_unconditional
+            || !std::all_of(
+                operandps.begin(), operandps.end() - 1,
+                [this](const AstNodeExpr* const operandp) { return isClonable(operandp); })) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        // The first operand is evaluated wherever the chain is
+        iterateConst(operandps[0]);
+        // The checks of each later operand
+        std::vector<AstNodeExpr*> guardps(operandps.size(), nullptr);
+        for (size_t i = 1; i < operandps.size(); ++i) guardps[i] = newSubGuard(operandps[i]);
+        FileLine* const flp = nodep->fileline();
+        // Whether the operand ends the evaluation of the chain
+        const auto newEndsp = [&](AstNodeExpr* const operandp) -> AstNodeExpr* {
+            ++m_copies;
+            AstNodeExpr* const clonep = operandp->cloneTree(false);
+            return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, clonep}) : clonep;
+        };
+        // From the last operand back, the checks of the operands after one, if they are
+        // evaluated
+        AstNodeExpr* restp = nullptr;
+        for (size_t i = operandps.size() - 1; i > 0; --i) {
+            AstNodeExpr* guardp = guardps[i];
+            if (restp) {
+                AstNodeExpr* const laterp = new AstLogOr{flp, newEndsp(operandps[i]), restp};
+                guardp = guardp ? new AstLogAnd{flp, guardp, laterp} : laterp;
+            }
+            restp = guardp;
+        }
+        if (restp) addCheck(new AstLogOr{flp, newEndsp(operandps[0]), restp});
+    }
+
+    // VISITORS
+    void visit(AstLogAnd* nodep) override { visitChain(nodep); }
+    void visit(AstLogOr* nodep) override { visitChain(nodep); }
+    void visit(AstCond* nodep) override {
+        // As for a chain, the checks of the branches evaluate the condition again
+        if (m_unconditional || !isClonable(nodep->condp())) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        addCheck(newSubGuard(nodep->condp()));
+        AstNodeExpr* const thenGuardp = newSubGuard(nodep->thenp());
+        AstNodeExpr* const elseGuardp = newSubGuard(nodep->elsep());
+        if (!thenGuardp && !elseGuardp) return;
+        FileLine* const flp = nodep->fileline();
+        ++m_copies;
+        AstNodeExpr* const condp
+            = new AstCond{flp, nodep->condp()->cloneTree(false),
+                          thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
+                          elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
+        condp->dtypeSetBit();
+        addCheck(condp);
+    }
+    void visit(AstMemberRef* nodep) override {
+        iterateChildrenConst(nodep);
+        addRefCheck(nodep->fromp());
+    }
+    void visit(AstCMethodCall* nodep) override {
+        iterateChildrenConst(nodep);
+        addRefCheck(nodep->fromp());
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    // CONSTRUCTORS
+    NullGuardVisitor(AstNodeExpr* exprp, bool unconditional)
+        : m_stmtWrittenps{SenStmtWritesVisitor::apply(exprp)}
+        , m_unconditional{unconditional} {
+        iterateConst(exprp);
+    }
+
+public:
+    // Returns the checks of 'exprp', or nullptr if there are none
+    static AstNodeExpr* newGuard(AstNodeExpr* exprp, bool unconditional) {
+        const NullGuardVisitor visitor{exprp, unconditional};
+        AstNodeExpr* guardp = visitor.m_guardp;
+        // A check of an operand depending on the earlier operands nests in theirs. Past V3Depth's
+        // limit (compLimitParens() parentheses, two levels each), V3Depth would move part of it
+        // into a temporary computed whether or not those hold, so then check every reference
+        // unconditionally.
+        if (!unconditional && guardp
+            && SenExprDepthVisitor::apply(guardp) > v3Global.opt.compLimitParens() / 2) {
+            VL_DO_DANGLING(guardp->deleteTree(), guardp);
+            return NullGuardVisitor{exprp, true}.m_guardp;
+        }
+        V3Stats::addStatSum("Scheduling, null check operand copies", visitor.m_copies);
+        return guardp;
     }
 };
 
@@ -281,35 +494,6 @@ public:
     }
 };
 
-std::vector<const AstNodeExpr*> SenExprBuilder::nullableBases(const AstNodeExpr* exprp) {
-    std::vector<const AstNodeExpr*> bases;
-    exprp->foreach([&](const AstNode* nodep) {
-        const AstNodeExpr* fromp = nullptr;
-        if (const AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
-            fromp = memberRefp->fromp();
-        } else if (const AstCMethodCall* const cMethodCallp = VN_CAST(nodep, CMethodCall)) {
-            fromp = cMethodCallp->fromp();
-        }
-        if (fromp && isNullableRef(fromp)) bases.push_back(fromp);
-    });
-    return bases;
-}
-
-AstNodeExpr* SenExprBuilder::makeNullGuard(FileLine* flp,
-                                           const std::vector<const AstNodeExpr*>& bases) {
-    AstNodeExpr* guardp = nullptr;
-    // Walk backwards so an outer base is checked before the nested base that
-    // dereferences it.
-    for (auto it = bases.rbegin(); it != bases.rend(); ++it) {
-        AstNodeExpr* const nullp = new AstConst{flp, AstConst::Null{}};
-        // const_cast safe: cloneTree doesn't modify the source
-        AstNodeExpr* const checkp
-            = new AstNeq{flp, const_cast<AstNodeExpr*>(*it)->cloneTree(false), nullp};
-        guardp = guardp ? new AstLogAnd{flp, guardp, checkp} : checkp;
-    }
-    return guardp;
-}
-
 AstVarScope* SenExprBuilder::createTemp(AstNodeExpr* exprp) {
     // For readability, use the scoped signal name if the trigger is a simple AstVarRef
     string name;
@@ -345,14 +529,9 @@ AstVarScope* SenExprBuilder::getCreateNullHit(AstNodeExpr* exprp) {
 AstNodeStmt* SenExprBuilder::newNullSafeCapturep(AstNodeExpr* exprp, AstVarScope* nullHitp,
                                                  AstVarScope* valuep) {
     FileLine* const flp = exprp->fileline();
-    const std::unordered_set<const AstVar*> writtenps = SenStmtWritesVisitor::apply(exprp);
     // The references no statement changes are checked before the expression, so a capture
     // reading through them while null runs no statement, as the flag skips them
-    std::vector<const AstNodeExpr*> bases;
-    for (const AstNodeExpr* const basep : nullableBases(exprp)) {
-        if (!SenReadsAnyVisitor::apply(basep, writtenps)) bases.push_back(basep);
-    }
-    AstNodeExpr* const guardp = makeNullGuard(flp, bases);
+    AstNodeExpr* const guardp = NullGuardVisitor::newGuard(exprp, false);
     AstNodeStmt* const stmtsp
         = new AstAssign{flp, new AstVarRef{flp, nullHitp, VAccess::WRITE},
                         guardp ? static_cast<AstNodeExpr*>(new AstLogNot{flp, guardp})
@@ -374,20 +553,20 @@ void SenExprBuilder::addNullSafeCapture(std::vector<AstNodeStmt*>& stmtps, AstNo
                                              new AstVarRef{flp, valuep, VAccess::READ}}});
 }
 
-AstNodeStmt* SenExprBuilder::wrapStmtWithNullChecks(FileLine* flp, AstNodeStmt* stmtp,
-                                                    const std::vector<const AstNodeExpr*>& bases) {
-    AstNodeExpr* const guardp = makeNullGuard(flp, bases);
-    return guardp ? new AstIf{flp, guardp, stmtp} : stmtp;
+AstNodeStmt* SenExprBuilder::wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
+                                                   AstNodeExpr* exprp, bool unconditional) {
+    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp, unconditional);
+    return checkp ? new AstIf{flp, checkp, stmtp} : stmtp;
 }
 
-AstNodeExpr* SenExprBuilder::wrapExprWithNullChecks(FileLine* flp, AstNodeExpr* exprp,
-                                                    const std::vector<const AstNodeExpr*>& bases) {
-    AstNodeExpr* const guardp = makeNullGuard(flp, bases);
-    if (!guardp) return exprp;
+AstNodeExpr* SenExprBuilder::wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
+                                                   AstNodeExpr* exprp, bool unconditional) {
+    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp, unconditional);
+    if (!checkp) return triggerp;
     AstNodeExpr* const falsep = new AstConst{flp, AstConst::BitFalse{}};
     // Don't use AstNullCheck here: it reports a null pointer error, while a
     // trigger with a null base must not fire.
-    AstNodeExpr* const condp = new AstCond{flp, guardp, exprp, falsep};
+    AstNodeExpr* const condp = new AstCond{flp, checkp, triggerp, falsep};
     condp->dtypeSetBit();
     return condp;
 }
@@ -402,19 +581,16 @@ AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
     if (result.second) result.first->second = createTemp(exprp);
     AstVarScope* const currp = result.first->second;
 
-    // Collect null guards for member accesses through nullable references
-    const std::vector<const AstNodeExpr*> bases = nullableBases(exprp);
-
     // Add pre update if it does not exist yet in this round
     if (m_hasPreUpdate.emplace(*currp).second) {
         if (hasStmts(exprp)) {
             addNullSafeCapture(m_results.m_preUpdates, exprp, getCreateNullHit(exprp), currp);
         } else {
-            m_results.m_preUpdates.push_back(wrapStmtWithNullChecks(
-                flp,
-                new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE},
-                              exprp->cloneTree(false)},
-                bases));
+            m_results.m_preUpdates.push_back(
+                wrapStmtWithNullCheck(flp,
+                                      new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE},
+                                                    exprp->cloneTree(false)},
+                                      exprp));
         }
     }
     return new AstVarRef{flp, currp, VAccess::READ};
@@ -423,9 +599,6 @@ AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
 AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     FileLine* const flp = exprp->fileline();
     const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
-
-    // Collect null guards for member accesses through nullable references
-    const std::vector<const AstNodeExpr*> bases = nullableBases(exprp);
 
     AstNode* scopeExprp = exprp;
     if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) scopeExprp = refp->varScopep();
@@ -440,7 +613,7 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
         } else {
             AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
                                                    exprp->cloneTree(false)};
-            m_results.m_inits.push_back(wrapStmtWithNullChecks(flp, initp, bases));
+            m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, exprp));
         }
     }
 
@@ -464,11 +637,10 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
             AstCMethodHard* const cmhp
                 = new AstCMethodHard{flp, wrPrev(), VCMethod::UNPACKED_ASSIGN, rdCurr()};
             cmhp->dtypeSetVoid();
-            m_results.m_postUpdates.push_back(
-                wrapStmtWithNullChecks(flp, cmhp->makeStmt(), bases));
+            m_results.m_postUpdates.push_back(wrapStmtWithNullCheck(flp, cmhp->makeStmt(), exprp));
         } else {
             m_results.m_postUpdates.push_back(
-                wrapStmtWithNullChecks(flp, new AstAssign{flp, wrPrev(), rdCurr()}, bases));
+                wrapStmtWithNullCheck(flp, new AstAssign{flp, wrPrev(), rdCurr()}, exprp));
         }
     }
 
@@ -478,10 +650,6 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
 std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senItemp) {
     FileLine* const flp = senItemp->fileline();
     AstNodeExpr* const senp = senItemp->sensp();
-
-    // Collect null guards for member accesses through class or dynamic-scope handles
-    // that may be null (for example, before the creating process has started).
-    const std::vector<const AstNodeExpr*> bases = nullableBases(senp);
 
     const auto currp = [this, senp]() { return getCurr(senp); };
     const auto prevp
@@ -502,19 +670,19 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             AstCMethodHard* const resultp
                 = new AstCMethodHard{flp, prevp(), VCMethod::UNPACKED_NEQ, currp()};
             resultp->dtypeSetBit();
-            return {wrapExprWithNullChecks(flp, resultp, bases), fireAtInit};
+            return {wrapExprWithNullCheck(flp, resultp, senp), fireAtInit};
         }
-        return {wrapExprWithNullChecks(flp, new AstNeq{flp, currp(), prevp()}, bases), fireAtInit};
+        return {wrapExprWithNullCheck(flp, new AstNeq{flp, currp(), prevp()}, senp), fireAtInit};
     }
     case VEdgeType::ET_BOTHEDGE:  //
-        return {wrapExprWithNullChecks(flp, lsb(new AstXor{flp, currp(), prevp()}), bases), false};
+        return {wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), senp), false};
     case VEdgeType::ET_POSEDGE:  //
-        return {wrapExprWithNullChecks(
-                    flp, lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}), bases),
+        return {wrapExprWithNullCheck(flp, lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}),
+                                      senp),
                 false};
     case VEdgeType::ET_NEGEDGE:  //
-        return {wrapExprWithNullChecks(
-                    flp, lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}), bases),
+        return {wrapExprWithNullCheck(flp, lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}),
+                                      senp),
                 false};
     case VEdgeType::ET_EVENT: {
         UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
@@ -532,14 +700,18 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         AstCMethodHard* const clearp
             = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
         clearp->dtypeSetVoid();
-        AstNodeStmt* const clearStmtp = wrapStmtWithNullChecks(flp, clearp->makeStmt(), bases);
+        // The fired state of an event a selecting expression reads is cleared on a copy of
+        // it, so as when every operand is evaluated, all its references are checked
+        AstNodeStmt* const clearStmtp
+            = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp, /* unconditional: */ true);
         m_results.m_postUpdates.push_back(clearStmtp);
         m_results.m_destructivePostUpdates.push_back(clearStmtp);
 
         // Get 'fired' state
         AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
-        AstNodeExpr* const firedp = wrapExprWithNullChecks(flp, callp, bases);
+        AstNodeExpr* const firedp
+            = wrapExprWithNullCheck(flp, callp, senp, /* unconditional: */ true);
         // Do not trigger user named-event processes after $finish.
         AstNodeExpr* const notFinishp
             = new AstCExpr{flp,
@@ -580,7 +752,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenTree* senTreep) 
 
 AstNodeExpr* SenExprBuilder::guardExpr(AstNodeExpr* exprp) {
     FileLine* const flp = exprp->fileline();
-    if (!hasStmts(exprp)) return wrapExprWithNullChecks(flp, exprp, nullableBases(exprp));
+    if (!hasStmts(exprp)) return wrapExprWithNullCheck(flp, exprp, exprp);
     AstVarScope* const nullHitp = createTemp(m_prevNames.get("__VnullHit"), exprp->findBitDType());
     AstVarScope* const valuep = createTemp(exprp);
     AstNodeStmt* const stmtsp = newNullSafeCapturep(exprp, nullHitp, valuep);

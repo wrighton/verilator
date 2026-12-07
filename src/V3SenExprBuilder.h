@@ -41,6 +41,7 @@ public:
     };
 
 private:
+    class NullGuardVisitor;
     class NullSafeVisitor;
 
     // STATE
@@ -65,19 +66,15 @@ private:
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
     // Whether an expression contains statements, as an inlined call
     static bool hasStmts(const AstNode* exprp) VL_MT_DISABLED;
-    // Bases of member accesses and method calls through nullable references, in traversal
-    // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
-    static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) VL_MT_DISABLED;
-    static AstNodeExpr* makeNullGuard(FileLine* flp,
-                                      const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
-    // Wrap a statement with null checks: if (base1 != null && base2 != null) stmt
-    AstNodeStmt*
-    wrapStmtWithNullChecks(FileLine* flp, AstNodeStmt* stmtp,
-                           const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
-    // Wrap a trigger expression with null checks: (base1 != null && base2 != null) ? expr : 0
-    AstNodeExpr*
-    wrapExprWithNullChecks(FileLine* flp, AstNodeExpr* exprp,
-                           const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
+    // Guard a statement evaluating 'exprp' with a null check: if (guard) stmt. If
+    // 'unconditional', check each reference as if every operand were evaluated.
+    static AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
+                                              AstNodeExpr* exprp,
+                                              bool unconditional = false) VL_MT_DISABLED;
+    // Guard a trigger expression evaluating 'exprp' with a null check: guard ? trigger : 0
+    static AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
+                                              AstNodeExpr* exprp,
+                                              bool unconditional = false) VL_MT_DISABLED;
 
     // Statements assigning 'exprp', which has statements, to 'valuep', setting 'nullHitp' if it
     // reads through a null reference, see NullSafeVisitor. Consumes 'exprp'.
