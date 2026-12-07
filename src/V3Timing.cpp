@@ -242,11 +242,13 @@ class TimingSuspendableVisitor final : public VNVisitor {
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
+    bool m_edgesOnly = false;  // Under an AstActive sensitive to edges only
     uint8_t m_underFork = F_NONE;  // F_NONE or flags of a fork we are under
     bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
     // Calls in a 'with' clause, not awaited, see visit(AstWith)
     std::vector<AstNodeCCall*> m_withCallps;
     size_t m_statEdgeVisits = 0;  // Dependency edges visited propagating flags
+    size_t m_statSenTrees = 0;  // Sensitivities classified, once per AstActive
     V3Graph m_suspGraph;  // Dependency graph where a node is a dependency of another if it being
                           // suspendable makes the other node suspendable
     V3Graph m_procGraph;  // Dependency graph where a node is a dependency of another if it being
@@ -328,6 +330,12 @@ class TimingSuspendableVisitor final : public VNVisitor {
         UASSERT_OBJ(!m_classp, nodep, "Class under class");
         VL_RESTORER(m_classp);
         m_classp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstActive* nodep) override {
+        VL_RESTORER(m_edgesOnly);
+        m_edgesOnly = nodep->sentreep() && nodep->sentreep()->hasOnlyEdges();
+        ++m_statSenTrees;
         iterateChildren(nodep);
     }
     void visit(AstNodeProcedure* nodep) override {
@@ -507,6 +515,18 @@ class TimingSuspendableVisitor final : public VNVisitor {
         if (nodep->timingControlp()) v3Global.setUsesTiming();
         // Containing process will not suspend, don't mark it
     }
+    void visit(AstAssignDly* nodep) override {
+        if (!VN_IS(m_procp, Always) || !m_edgesOnly || !V3Timing::delayedNbaKeepsStatic(nodep)) {
+            visit(static_cast<AstNode*>(nodep));
+            return;
+        }
+        UINFO(9, "suspendable-visit " << nodep);
+        v3Global.setUsesTiming();
+        // The process does not suspend at the delay: TimingControlVisitor puts it and the update
+        // in a fork branch that the process does not wait for (IEEE 1800-2023 9.4.5)
+        iterate(nodep->rhsp());
+        iterate(nodep->lhsp());
+    }
     void visit(AstCFuncHard* nodep) override {
         if (!VN_IS(m_procp, CFunc)) return;
         AstCFunc* const cfuncp = VN_AS(m_procp, CFunc);
@@ -604,6 +624,7 @@ public:
         V3Stats::addStat("Timing, dependency edges",
                          edgeCount(m_suspGraph) + edgeCount(m_procGraph));
         V3Stats::addStat("Timing, dependency edges visited", m_statEdgeVisits);
+        V3Stats::addStat("Timing, sensitivities classified", m_statSenTrees);
     }
 };
 
@@ -3475,6 +3496,15 @@ void V3Timing::timingAll(AstNetlist* nodep) {
         TimingReactiveVisitor{nodep};
     }
     V3Global::dumpCheckGlobalTree("timing", 0, dumpTreeEitherLevel() >= 3);
+}
+
+//######################################################################
+// Delayed nonblocking assignments leaving their processes static
+
+bool V3Timing::delayedNbaKeepsStatic(const AstAssignDly* nodep) {
+    const AstDelay* const delayp = VN_CAST(nodep->timingControlp(), Delay);
+    return delayp && !delayp->isCycleDelay() && !delayp->rhsp() && VN_IS(delayp->lhsp(), Const)
+           && !nodep->keepsSuspendable();
 }
 
 //######################################################################
