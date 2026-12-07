@@ -1079,8 +1079,19 @@ public:
             puts(";\n");
             memberp = VN_AS(memberp->nextp(), MemberDType);
         }
-        iterateConst(nodep->queuep());
-        puts(".enqueue(&__Vclosure);\n");
+        if (const AstCMethodHard* const delayp = nodep->delayp()) {
+            iterateConst(delayp->fromp());
+            puts(".delayedNba(");
+            putCommaIterateNext(delayp->pinsp());
+            puts(", ");
+            iterateConst(nodep->queuep());
+            puts(", ");
+            iterateConst(nodep->poolp());
+            puts(", __Vclosure);\n");
+        } else {
+            iterateConst(nodep->queuep());
+            puts(".enqueue(&__Vclosure);\n");
+        }
         puts("}\n");
     }
     void visit(AstCNew* nodep) override {
