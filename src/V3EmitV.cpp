@@ -943,6 +943,10 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts(");\n");
     }
 
+    void visit(AstNewCopy* nodep) override {
+        putfs(nodep, "new ");
+        iterateConst(nodep->rhsp());
+    }
     void visit(AstCMethodHard* nodep) override {
         iterateConst(nodep->fromp());
         puts("." + nodep->name() + "(");
