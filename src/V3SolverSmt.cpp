@@ -3617,6 +3617,12 @@ struct ConstraintSizeDisable final {
     const AstVar* varp;
 };
 
+// A soft constraint, as for ConstraintSizeRef: the place of its item, and the variables it reads
+struct ConstraintSizeSoft final {
+    int item;
+    std::shared_ptr<const std::vector<const AstVar*>> varsp;
+};
+
 class ConstraintSizeGuardVisitor final : public VNVisitor {
     // NODE STATE
     // AstVarRef::user3p() -> AstVar*. Array whose '.size()' this size variable replaced
@@ -3641,6 +3647,8 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
     // guard any further reference there would repeat
     std::unordered_set<const AstVar*> m_seenArrs;
     std::vector<ConstraintSizeDisable> m_disables;  // Found 'disable soft's, in order
+    // Found soft constraints, which a 'disable soft' may remove
+    std::unordered_map<const AstConstraintExpr*, ConstraintSizeSoft> m_softs;
     // Of each array referenced in the enclosing soft constraint, its one reference, guarded by
     // the soft constraint once and by the disjunction of the conditions of its references
     struct SoftRef final {
@@ -3782,6 +3790,7 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
             });
             V3Stats::addStatSum("Randomize, Soft constraint variables collected", varps.size());
             m_softVarsp = std::make_shared<const std::vector<const AstVar*>>(std::move(varps));
+            m_softs.emplace(nodep, ConstraintSizeSoft{item, m_softVarsp});
             iterateChildren(nodep);
             finishSoftRefs();
             return;
@@ -3850,14 +3859,16 @@ class ConstraintSizeGuardVisitor final : public VNVisitor {
 public:
     // Of the constraint items from nodep on, the size references, in order, their guards
     // deleted by deleterp if any, else owned by the caller; and the 'disable soft's under no
-    // condition, in order
+    // condition, in order; and the soft constraints
     struct Found final {
         std::vector<ConstraintSizeRef> refs;
         std::vector<ConstraintSizeDisable> disables;
+        std::unordered_map<const AstConstraintExpr*, ConstraintSizeSoft> softs;
     };
     static Found apply(AstNode* nodep, VNDeleter* deleterp) {
         ConstraintSizeGuardVisitor visitor{nodep, deleterp};
-        return {std::move(visitor.m_refs), std::move(visitor.m_disables)};
+        return {std::move(visitor.m_refs), std::move(visitor.m_disables),
+                std::move(visitor.m_softs)};
     }
     // The variables of the 'disable soft's under no condition among the items from nodep on
     static std::vector<const AstVar*> disabledVars(const AstNode* nodep) {
@@ -21594,6 +21605,17 @@ public:
                     return new AstGteS{fl, sizep, new AstConst{fl, 0}};
                 }));
         }
+        AstDynArraySel* const elemp = replaceElemSizep(withp, nodep, sizesVarp);
+        // After the replacement, so a soft constraint it is under reads the size in the solve
+        m_elemSizeSites[constrp].push_back(
+            newElemSizeSite(foreachp, withp != nullptr, elemp, sizesVarp));
+        ++m_statElemSizes;
+    }
+    // Replace nodep, a read of the size of an element of an array of arrays, with the element
+    // of element sizes variable sizesVarp at its index, or that of reduction withp if any
+    AstDynArraySel* replaceElemSizep(const AstWith* const withp, AstCMethodHard* nodep,
+                                     AstVar* const sizesVarp) {
+        FileLine* const fl = nodep->fileline();
         AstVarRef* const sizesRefp = newMemberVarRefp(fl, sizesVarp, VAccess::READ);
         sizesRefp->user1(true);
         AstNodeExpr* idxp = withp ? withp->indexArgRefp()->cloneTreePure(false)
@@ -21606,10 +21628,7 @@ public:
         elemp->user1(true);
         nodep->replaceWith(elemp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        // After the replacement, so a soft constraint it is under reads the size in the solve
-        m_elemSizeSites[constrp].push_back(
-            newElemSizeSite(foreachp, withp != nullptr, elemp, sizesVarp));
-        ++m_statElemSizes;
+        return elemp;
     }
     // Whether nodep, a read of the size of the array at path, is within the index of an element
     // select of another array in constraint constrp, as arr[q.size()]; not q[q.size() - 1],
@@ -22569,8 +22588,9 @@ public:
 
         randomizeFuncp->addDeclsp(localGenp);
 
-        // The sizes of the elements of arrays of arrays, which the class constraints solve
-        const VInsertionSet<AstVar*> elemSizesVars
+        // The sizes of the elements of arrays of arrays, which the class constraints solve, and
+        // then also those the with-block reads
+        VInsertionSet<AstVar*> elemSizesVars
             = classGenp ? classElemSizesVars(classp) : VInsertionSet<AstVar*>{};
         for (AstVar* const sizesVarp : elemSizesVars) {
             randomizeFuncp->addStmtsp(newElemSizesSyncp(nodep->fileline(), sizesVarp));
@@ -22662,7 +22682,17 @@ public:
         }
         VInsertionSet<AstVar*> inlineSizedArrays;  // Arrays of classp this with-block resizes
         MemberArrays memberArrays;  // Arrays of member objects this call resizes
+        // Element sizes variables of the reads of sizes of elements in the with-block alone
+        VInsertionSet<AstVar*> inlineElemSizesVars;
         {
+            // A read of the size of an element in the with-block, lowered, to make its site of
+            struct ElemSizeRead final {
+                const AstConstraintForeach* foreachp;  // Foreach selecting the element, if any
+                bool each;  // Of every element, as a reduction reads them
+                const AstNode* nodep;  // The read
+                AstVar* sizesVarp;  // Variable of the sizes of the elements of the array
+            };
+            std::vector<ElemSizeRead> elemSizeReads;
             std::vector<AstCMethodHard*> sizeMethodps;
             capturedTreep->foreachAndNext([&](AstCMethodHard* methodp) {
                 // Not of an associative array, whose size is not random (IEEE 1800-2023 18.4)
@@ -22675,6 +22705,30 @@ public:
             addClassSizeRefs(classp, sizeRefs,
                              ConstraintSizeGuardVisitor::disabledVars(capturedTreep));
             for (AstCMethodHard* const methodp : sizeMethodps) {
+                // Of an element of an array of arrays, an element of its sizes in the solve, as
+                // in the class constraints (see lowerElemSize)
+                const AstConstraintForeach* foreachp = nullptr;
+                const AstWith* withp = nullptr;
+                AstMemberRef* elemMselp = nullptr;
+                if (AstVar* const elemArrVarp
+                    = elemSizeArrayp(methodp, foreachp, withp, elemMselp)) {
+                    FileLine* const fl = methodp->fileline();
+                    AstVar* const sizesVarp
+                        = getCreateElemSizesVar(elemArrVarp, elemMselp, methodp->findIntDType());
+                    if (!elemSizesVars.exists(sizesVarp)
+                        && inlineElemSizesVars.insert(sizesVarp)) {
+                        // The sizes are not negative
+                        capturedTreep->addNext(newElemSizesItemp(
+                            fl, sizesVarp, [&](AstNodeExpr* const sizep, AstVar*) {
+                                return new AstGteS{fl, sizep, new AstConst{fl, 0}};
+                            }));
+                    }
+                    elemSizeReads.push_back({foreachp, withp != nullptr,
+                                             replaceElemSizep(withp, methodp, sizesVarp),
+                                             sizesVarp});
+                    ++m_statElemSizes;
+                    continue;
+                }
                 // Extract array variable from fromp (VarRef or MemberRef after capture)
                 AstVar* arrVarp = nullptr;
                 AstNodeExpr* const rootExprp = methodp->fromp();
@@ -22767,19 +22821,46 @@ public:
             for (const ConstraintSizeDisable& disable : found.disables) {
                 lastDisables[disable.varp] = disable.item;
             }
+            // Whether a 'disable soft' after soft constraint item 'item' reading softVarsp
+            // removes it
+            const auto removed = [&](int item, const std::vector<const AstVar*>* softVarsp) {
+                return softVarsp
+                       && std::any_of(softVarsp->begin(), softVarsp->end(),
+                                      [&](const AstVar* varp) {
+                                          const auto it = lastDisables.find(varp);
+                                          return it != lastDisables.end() && it->second > item;
+                                      });
+            };
             for (const ConstraintSizeRef& ref : inlineRefs) {
-                // Removed by a 'disable soft' after it
-                const bool removed = ref.softVarsp
-                                     && std::any_of(ref.softVarsp->begin(), ref.softVarsp->end(),
-                                                    [&](const AstVar* varp) {
-                                                        const auto it = lastDisables.find(varp);
-                                                        return it != lastDisables.end()
-                                                               && it->second > ref.softItem;
-                                                    });
                 addSizeRef(ref.arrVarp,
-                           removed ? newKeptTermp(ref.guardp, new AstConst{nodep->fileline(),
-                                                                           AstConst::BitTrue{}})
-                                   : ref.guardp,
+                           removed(ref.softItem, ref.softVarsp.get())
+                               ? newKeptTermp(ref.guardp,
+                                              new AstConst{nodep->fileline(), AstConst::BitTrue{}})
+                               : ref.guardp,
+                           sizeRefs);
+            }
+            // Of the reads of sizes of elements, once every read is lowered, so a soft
+            // constraint reads the sizes in the solve
+            for (const ElemSizeRead& read : elemSizeReads) {
+                ElemSizeSite site
+                    = newElemSizeSite(read.foreachp, read.each, read.nodep, read.sizesVarp);
+                if (site.always) {
+                    if (site.guardp) VL_DO_DANGLING(site.guardp->deleteTree(), site.guardp);
+                    addSizeRef(site.sizesVarp, nullptr, sizeRefs);
+                    continue;
+                }
+                // In a soft constraint a 'disable soft' after it removes, in force nowhere
+                const AstNode* itemp = read.nodep;
+                while (itemp && !VN_IS(itemp, ConstraintExpr)) itemp = itemp->aboveLoopp();
+                const auto softIt = found.softs.find(VN_CAST(itemp, ConstraintExpr));
+                const bool softRemoved
+                    = softIt != found.softs.end()
+                      && removed(softIt->second.item, softIt->second.varsp.get());
+                addSizeRef(site.sizesVarp,
+                           softRemoved
+                               ? newKeptTermp(site.guardp,
+                                              new AstConst{nodep->fileline(), AstConst::BitTrue{}})
+                               : site.guardp,
                            sizeRefs);
             }
             ForeachSizeConjunctMover::apply(capturedTreep);
@@ -22792,6 +22873,13 @@ public:
                 fastCopyp
                     = AstNode::addNext(fastCopyp, newFastDisablep(nodep->fileline(), localGenp));
             }
+        }
+
+        // The sizes of the elements the with-block alone reads, as the setup reads them, then
+        // solved, and the elements resized to them, as those of the class constraints
+        for (AstVar* const sizesVarp : inlineElemSizesVars) {
+            setupBlockp->addHereThisAsNext(newElemSizesSyncp(nodep->fileline(), sizesVarp));
+            elemSizesVars.insert(sizesVarp);
         }
 
         // Keep an independent copy of the lowered with-block constraints to rebuild
