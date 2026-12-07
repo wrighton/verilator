@@ -4639,6 +4639,77 @@ struct SolverUniqueIds final {
     }
 };
 
+//######################################################################
+// Find the random variables a guard leaf reads, unless it reads a random value that is not a
+// scalar variable with a rand_mode() (IEEE 1800-2023 18.8), or a rand member through a handle
+
+class GuardModeReadsVisitor final : public VNVisitorConst {
+public:
+    struct Read final {
+        AstMemberRef* memberRefp;  // Its member select, if of a member of an object
+        AstVar* varp;  // The variable read
+    };
+
+private:
+    // NODE STATE (of ConstraintExprVisitor, read only)
+    //  AstNodeExpr::user1()  -> bool. Depends on a random variable
+    //  AstVar::user1()       -> RandomizeMode. Its rand_mode() index
+    std::vector<Read> m_reads;  // The variables read
+    bool m_other = false;  // Reads another random value
+
+    void addRead(AstMemberRef* const memberRefp, AstVar* const varp) {
+        const RandomizeMode randMode = {.asUQuad = varp->user1()};
+        if (!varp->rand().isRandomizable() || !randMode.usesMode
+            || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            m_other = true;
+            return;
+        }
+        m_reads.push_back(Read{memberRefp, varp});
+    }
+
+    // VISITORS
+    void visit(AstMemberRef* nodep) override {
+        if (nodep->user1()) {
+            addRead(nodep, nodep->varp());
+        } else if (nodep->varp()->rand().isRandomizable()) {
+            // Through a handle that may hold an object being solved
+            m_other = true;
+        }
+    }
+    void visit(AstVarRef* nodep) override {
+        if (nodep->user1()) addRead(nullptr, nodep->varp());
+    }
+    void visit(AstNodeBiop* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstNodeUniop* nodep) override { iterateChildrenConst(nodep); }
+    // As an element of an array, which may have a rand_mode() of its own
+    void visit(AstNodeSel* nodep) override {
+        if (nodep->user1()) {
+            m_other = true;
+        } else {
+            iterateChildrenConst(nodep);
+        }
+    }
+    void visit(AstNodeExpr* nodep) override {
+        if (nodep->user1()) {
+            m_other = true;
+        } else {
+            iterateChildrenConst(nodep);
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    explicit GuardModeReadsVisitor(AstNodeExpr* exprp) { iterateConst(exprp); }
+
+public:
+    // The variables exprp reads, or none if it reads another random value
+    static std::vector<Read> reads(AstNodeExpr* exprp) {
+        GuardModeReadsVisitor visitor{exprp};
+        if (visitor.m_other) return {};
+        return std::move(visitor.m_reads);
+    }
+    ~GuardModeReadsVisitor() override = default;
+};
+
 class ConstraintExprVisitor final : public VNVisitor {
 public:
     // The array of arrays an element sizes variable is of
@@ -4781,6 +4852,7 @@ private:
     VDouble0 m_statKeySetReads;  // See newKeySetReadp
     VDouble0 m_statUpperBounds;  // See newUpperBoundsp
     VDouble0 m_statBoundGuardTerms;  // Guards copied to the calls newUpperBoundsp makes
+    VDouble0 m_statModeGuardLeaves;  // See newModesOffp
     // Guards around the item being lowered that no upper bound can be taken under: reading
     // random variables, or of a foreach folded into an if (see newUpperBoundsp)
     int m_unboundGuards = 0;
@@ -9936,7 +10008,11 @@ private:
             VL_DO_DANGLING(initp->unlinkFrBack()->deleteTree(), initp);
             VL_DO_DANGLING(errorVarp->unlinkFrBack()->deleteTree(), errorVarp);
         }
-        if (exprp->user1()) {
+        // A leaf reading random variables is a state predicate while their rand_mode() is off
+        // (IEEE 1800-2023 18.8), sampled then as one
+        AstNodeExpr* const offp
+            = exprp->user1() && !read.unresolved ? newModesOffp(exprp) : nullptr;
+        if (exprp->user1() && !offp) {
             VL_DO_DANGLING(valuep->deleteTree(), valuep);
             const GuardResult result{nullptr, nullptr, errorp};
             recordGuardFlags(exprp, result, flags);
@@ -9949,13 +10025,13 @@ private:
         blockp->addStmtsp(new AstAssign{fl, newGuardRefp(falseVarp, VAccess::WRITE),
                                         new AstConst{fl, AstConst::BitFalse{}}});
         AstNodeExpr* sampledValuep = valuep;
+        AstNodeStmt* evalp = nullptr;
         if (errorp) {
             // Native reductions may set ERROR during evaluation. Neither truth proof may be
             // assigned until the complete leaf has been evaluated and its status rechecked.
             AstVar* const valueVarp = newGuardVarp(fl, blockp, valuep->dtypep());
-            blockp->addStmtsp(
-                new AstIf{fl, newNoGuardErrorp(errorVarp),
-                          new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), valuep}});
+            evalp = new AstIf{fl, newNoGuardErrorp(errorVarp),
+                              new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), valuep}};
             sampledValuep = newGuardRefp(valueVarp);
         }
         AstNodeStmt* samplep = new AstAssign{fl, newGuardRefp(trueVarp, VAccess::WRITE),
@@ -9963,10 +10039,26 @@ private:
         samplep->addNext(new AstAssign{fl, newGuardRefp(falseVarp, VAccess::WRITE),
                                        new AstLogNot{fl, newGuardRefp(trueVarp)}});
         if (errorp) samplep = new AstIf{fl, newNoGuardErrorp(errorVarp), samplep};
+        samplep = AstNode::addNextNull(evalp, samplep);
+        // Of random variables, evaluated only while their rand_mode() is off
+        if (offp) samplep = new AstIf{fl, offp, samplep};
         blockp->addStmtsp(samplep);
         const GuardResult result{newGuardRefp(trueVarp), newGuardRefp(falseVarp), errorp};
         recordGuardFlags(exprp, result, flags);
         return result;
+    }
+    // Read of whether the rand_mode() of each random variable leaf exprp reads is off, or
+    // nullptr if it reads another random value (see GuardModeReadsVisitor)
+    AstNodeExpr* newModesOffp(AstNodeExpr* const exprp) {
+        AstNodeExpr* offp = nullptr;
+        for (const GuardModeReadsVisitor::Read& read : GuardModeReadsVisitor::reads(exprp)) {
+            const RandomizeMode randMode = {.asUQuad = read.varp->user1()};
+            AstNodeExpr* const notp = new AstLogNot{
+                exprp->fileline(), newRandModeOnp(exprp, randMode, read.memberRefp, read.varp)};
+            offp = offp ? new AstLogAnd{exprp->fileline(), offp, notp} : notp;
+        }
+        if (offp) ++m_statModeGuardLeaves;
+        return offp;
     }
     AstNodeStmt* newGuardErrorSetp(AstNode* const nodep) {
         UASSERT_OBJ(m_guardItemp, nodep, "Guard formatting outside a constraint item");
@@ -15440,6 +15532,8 @@ public:
                             m_statStateMembersAtIndex);
         V3Stats::addStatSum("Randomize, Associative array reads by a random key through its keys",
                             m_statKeySetReads);
+        V3Stats::addStatSum("Randomize, Constraint guard leaves of variables with rand_mode",
+                            m_statModeGuardLeaves);
     }
     // Constraint items calling functions with random arguments
     const std::vector<ConstraintFuncCall>& funcCalls() const { return m_funcCalls; }
