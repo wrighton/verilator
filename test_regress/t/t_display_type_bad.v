@@ -15,4 +15,9 @@ module t;
     $write("*-* All Finished *-*\n");
     $finish;
   end
+
+  event ev;
+  initial begin
+    $display("%d %x %f %t", ev, ev, ev, ev);
+  end
 endmodule

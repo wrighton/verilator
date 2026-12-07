@@ -73,4 +73,19 @@
                                     : ... Suggest use '%s'
    14 |     $display("%D %X %F %T", vec, vec, vec, vec);
       |                                            ^~~
+%Error: t/t_display_type_bad.v:21:33: $display-like format of '%x' illegal with non-numeric argument
+                                    : ... note: In instance 't'
+                                    : ... Suggest use '%s'
+   21 |     $display("%d %x %f %t", ev, ev, ev, ev);
+      |                                 ^~
+%Error: t/t_display_type_bad.v:21:37: $display-like format of '%f' illegal with non-numeric argument
+                                    : ... note: In instance 't'
+                                    : ... Suggest use '%s'
+   21 |     $display("%d %x %f %t", ev, ev, ev, ev);
+      |                                     ^~
+%Error: t/t_display_type_bad.v:21:41: $display-like format of '%t' illegal with non-numeric argument
+                                    : ... note: In instance 't'
+                                    : ... Suggest use '%s'
+   21 |     $display("%d %x %f %t", ev, ev, ev, ev);
+      |                                         ^~
 %Error: Exiting due to

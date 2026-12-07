@@ -8128,7 +8128,8 @@ class WidthVisitor final : public VNVisitor {
                || VN_IS(dtypep, UnpackArrayDType)  //
                || VN_IS(dtypep, QueueDType)  //
                || (VN_IS(dtypep, NodeUOrStructDType)
-                   && !VN_AS(dtypep, NodeUOrStructDType)->packed());
+                   && !VN_AS(dtypep, NodeUOrStructDType)->packed())
+               || dtypep->isEvent();
     }
 
     void checkFormatNumericArg(AstNode* argp, char ch) {
