@@ -221,6 +221,58 @@ AstVar* RandomizeUtil::randHandleVarp(const AstNodeExpr* handlep) {
     return varp && varp->rand().isRandomizable() ? varp : nullptr;
 }
 
+bool RandomizeUtil::holdsClassHandles(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (VN_IS(dtypep, ClassRefDType)) return true;
+    if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
+             itemp = VN_AS(itemp->nextp(), MemberDType))
+            if (holdsClassHandles(itemp->subDTypep())) return true;
+        return false;
+    }
+    return dtypep->isNonPackedArray() && holdsClassHandles(dtypep->subDTypep());
+}
+
+bool RandomizeUtil::isRandPath(const AstNodeExpr* exprp) {
+    while (true) {
+        if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            if (!selp->memberp()->rand().isRandomizable()) return false;
+            exprp = selp->fromp();
+        } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+            if (!refp->varp()->rand().isRandomizable()) return false;
+            exprp = refp->fromp();
+        } else if (const AstNodeSel* const nodeSelp = VN_CAST(exprp, NodeSel)) {
+            exprp = nodeSelp->fromp();
+        } else if (const AstNodeVarRef* const varRefp = VN_CAST(exprp, NodeVarRef)) {
+            return varRefp->varp()->rand().isRandomizable();
+        } else {
+            return true;  // The object randomized, as an inline constraint selects it
+        }
+    }
+}
+
+const AstStructSel* RandomizeUtil::solvedStructHandlep(const AstNodeExpr* exprp,
+                                                       const RandDispatch& dispatch) {
+    while (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) exprp = refp->fromp();
+    const AstStructSel* const handlep = VN_CAST(exprp, StructSel);
+    if (!handlep) return nullptr;
+    const AstClassRefDType* const refDtp = VN_CAST(handlep->dtypep()->skipRefp(), ClassRefDType);
+    if (!refDtp) return nullptr;
+    const AstNodeExpr* rootp = handlep->fromp();
+    while (const AstStructSel* const selp = VN_CAST(rootp, StructSel)) rootp = selp->fromp();
+    // The root must be a member of the object randomized, also as an inline constraint
+    // selects it.
+    const AstMemberRef* const rootRefp = VN_CAST(rootp, MemberRef);
+    if ((!VN_IS(rootp, VarRef) && !(rootRefp && VN_IS(rootRefp->fromp(), LambdaArgRef)))
+        || !isRandPath(handlep)) {
+        return nullptr;
+    }
+    const bool holds = refDtp->classp()->existsMember([](const AstClass*, const AstVar* varp) {
+        return varp->rand().isRandomizable() && holdsClassHandles(varp->dtypep());
+    });
+    return holds || dispatch.hasDispatchingDescendant(refDtp->classp()) ? nullptr : handlep;
+}
+
 std::vector<RandomizeUtil::HolderPath>
 RandomizeUtil::holderPaths(AstClass* classp, const AstClass* readClassp, bool requireGlobal,
                            size_t& candidatesr, bool ownHandles) {
@@ -504,13 +556,14 @@ RandDispatch::RandDispatch(AstNetlist* netlistp) {
     std::vector<const AstClass*> classps;
     netlistp->foreach([&](const AstClass* classp) {
         classps.push_back(classp);
-        if (declaresDispatch(classp)) addDispatchBases(classp, candidateps);
+        if (declaresDispatch(classp)) addDispatchBases(classp, m_hasDispatchingDescendantps);
         if (classp->extendsp()) m_derivedps[classp->extendsp()->classp()].push_back(classp);
     });
     // So does a class whose objects reach objects of it through rand class handles, as the
     // objects a solve reaches are not bounded by the classes (IEEE 1800-2023 18.5.12)
     for (const AstClass* const classp : classps) handleClasses(classp, m_handleClassps);
     findSelfReaching(classps, m_handleClassps);
+    candidateps = m_hasDispatchingDescendantps;
     for (const AstClass* const classp : classps) {
         if (m_selfReachingps.count(classp)) candidateps.insert(classp);
     }
@@ -958,7 +1011,7 @@ class RandomSaves final {
             AstVar* const copyp = addCopy(declClassp, varp, savep);
             addElements(declClassp, copyp, arrDTypep->elementsConst(), elemDTypep->classp(), savep,
                         restorep, discardp);
-        } else if (!holdsClassHandles(dtypep) || isClearable(dtypep)) {
+        } else if (!RandomizeUtil::holdsClassHandles(dtypep) || isClearable(dtypep)) {
             AstVar* const copyp = addValueCopy(declClassp, varp, savep, restorep);
             // Of a dynamic array, queue or associative array of handles, the objects it holds
             // are kept too, as are those of a fixed-size array: the ones of the copy, which the
@@ -979,7 +1032,7 @@ class RandomSaves final {
             }
             // A copy holding class handles is emptied when no longer needed, or it would keep
             // their objects alive, and through a cycle of handles back to the object, the object
-            if (holdsClassHandles(dtypep)) {
+            if (RandomizeUtil::holdsClassHandles(dtypep)) {
                 for (AstTask* const taskp : {restorep, discardp})
                     taskp->addStmtsp(newClearp(declClassp, copyp, dtypep));
             }
@@ -1017,7 +1070,7 @@ class RandomSaves final {
             path.push_back(memberp);
             std::string name = "__Vsaved_" + varp->name();
             for (const AstMemberDType* const pathp : path) name += "__" + pathp->name();
-            if (!holdsClassHandles(subp)) {
+            if (!RandomizeUtil::holdsClassHandles(subp)) {
                 AstVar* const copyp
                     = getCreateCopyVarp(declClassp, name, memberp->subDTypep(), fl);
                 savep->addStmtsp(
@@ -1039,18 +1092,6 @@ class RandomSaves final {
             }
             path.pop_back();
         }
-    }
-    // Whether a value of dtypep holds class handles
-    static bool holdsClassHandles(const AstNodeDType* dtypep) {
-        dtypep = dtypep->skipRefp();
-        if (VN_IS(dtypep, ClassRefDType)) return true;
-        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
-            for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
-                 itemp = VN_AS(itemp->nextp(), MemberDType))
-                if (holdsClassHandles(itemp->subDTypep())) return true;
-            return false;
-        }
-        return dtypep->isNonPackedArray() && holdsClassHandles(dtypep->subDTypep());
     }
     // Whether a value of dtypep is emptied by a method
     static bool isClearable(const AstNodeDType* dtypep) {

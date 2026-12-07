@@ -1,0 +1,6 @@
+%Warning: t/t_randomize_struct_handle_read.v:29: randomize() returns 0: Unsupported: Constraint reading a member through a class handle in a rand unpacked struct in an array, or of a class holding rand class handles
+%Warning: t/t_randomize_struct_handle_read.v:34: randomize() returns 0: Unsupported: Constraint reading a member through a class handle in a rand unpacked struct in an array, or of a class holding rand class handles
+%Warning: t/t_randomize_struct_handle_read.v:51: randomize() returns 0: Unsupported: Constraint reading a member through a class handle in a rand unpacked struct in an array, or of a class holding rand class handles
+%Warning: t/t_randomize_struct_handle_read.v:70: randomize() returns 0: Unsupported: Constraint reading a member through a class handle in a rand unpacked struct, of a class with a derived class declaring constraints or rand class handles
+%Warning: t/t_randomize_struct_handle_read.v:94: randomize() returns 0: Unsupported: Constraint reading a member through a class handle in a rand unpacked struct, of a class with a derived class declaring constraints or rand class handles
+*-* All Finished *-*
