@@ -1753,7 +1753,10 @@ class VlRandomizerState VL_NOT_FINAL {
     const VlRandomVar* solveBeforeVarp(const std::string& name);
     // Resolve a solve-before operand to its bits, false if it names none
     bool solveBeforeBits(const SolveBeforeRef& ref, SolveBeforeBits& bitsr);
-    const char* phasedLogic() const;
+    // Logic of a solve of the variables of layers, phase by phase, QF_BV where it may be
+    const char* phasedLogic(const std::vector<std::vector<std::string>>& layers);
+    // Key of the constraints for the choice of logic of a phased solve (see solvePhases)
+    size_t phasedProbeKey() const;
     bool nextPhased(VlRNG& rngr, VlSolverSession& sess,
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
