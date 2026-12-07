@@ -181,6 +181,14 @@ class StaticD extends StaticB;
   constraint c_d {h.x < 7'd100;}
 endclass
 
+// The copy of the randomizer of an object a 'randomize() with' makes draws the values the
+// object's randomizer draws next, not again those it drew
+class Dropped;
+  rand bit [3:0] v;
+  constraint c_soft {soft v == 4'd3;}
+  constraint c_off {disable soft v;}
+endclass
+
 class Empty;
 endclass
 
@@ -414,6 +422,17 @@ module t;
     if (td2.randomize() != 1) `stop;
     `checkd(StaticB::h.x, 3);
     if (td2.h.x >= 100) `stop;
+
+    begin
+      automatic Dropped dropped = new;
+      automatic bit [15:0] seen = 0;
+      repeat (40) if (dropped.randomize() != 1) `stop;
+      repeat (16) begin
+        if (dropped.randomize() with {disable soft v;} != 1) `stop;
+        seen[dropped.v] = 1'b1;
+      end
+      if ($countones(seen) < 8) `stop;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
