@@ -102,6 +102,107 @@ class NHolder;
   endfunction
 endclass
 
+// A guard whose random variables have their rand_mode() off is a state guard (IEEE 1800-2023
+// 18.8), keeping a read through a null handle out where false (18.5.12)
+class GObj;
+  rand bit [6:0] x;
+endclass
+class Guarded;
+  rand GObj o;
+  rand GObj g;
+  rand bit en;
+  rand bit other;
+  rand bit [3:0] a;
+  rand bit [3:0] b;
+  rand bit [6:0] y;
+  constraint c_g {
+    if (en) y == o.x;
+    else y == 7'd5;
+    (en && other) -> y == o.x;
+    (a + b == 4'd7) -> y == o.x;
+    g.x[0] -> y == o.x;
+  }
+endclass
+
+// A guard of a member of an object takes the rand_mode() of the member in that object, not that
+// of a variable of the object holding it
+class ModeSlot;
+  rand bit first;
+  rand GObj g;
+  rand bit [6:0] y;
+  bit flip[2];
+  constraint c_m {
+    if (g.x[0] ^ flip[1]) y == 7'd1;
+    else y == 7'd0;
+  }
+endclass
+
+// A guard calling a function calls it as often while its variables are random as while their
+// rand_mode() is off
+class Getter;
+  int calls;
+  function bit get_bit(int i);
+    ++calls;
+    return i[0];
+  endfunction
+endclass
+class CallGuard;
+  rand bit en;
+  rand bit [6:0] y;
+  Getter gt;
+  constraint c_c {
+    if (en == gt.get_bit(1)) y == 7'd3;
+    else y == 7'd4;
+  }
+endclass
+
+// A guard of a variable whose rand_mode() is off and of an element of a rand array read through
+// another handle to an object being solved takes the element's solved value
+class ArrLeaf;
+  rand bit arr[2];
+endclass
+class SelAlias;
+  rand ArrLeaf h;
+  ArrLeaf mirror;
+  rand bit held;
+  rand bit y;
+  constraint c_s {
+    h.arr[1] == 1'b1;
+    if (held ^ mirror.arr[1]) y == 1'b1;
+    else y == 1'b0;
+  }
+endclass
+
+// A guard of a variable whose rand_mode() is off and of an element of a state array is a state
+// guard, keeping a read through a null handle out where false
+class SelState;
+  rand bit held;
+  rand GObj missing;
+  rand bit [6:0] y;
+  bit flip[2];
+  constraint c_t {
+    if (held ^ flip[1]) y == missing.x;
+    else y == 7'd0;
+  }
+endclass
+
+// A guard of a variable whose rand_mode() is off and of a rand member read through another
+// handle to an object being solved takes the member's solved value
+class Leaf;
+  rand bit x;
+endclass
+class AliasGuard;
+  rand Leaf h;
+  Leaf mirror;
+  rand bit held;
+  rand bit y;
+  constraint c_a {
+    h.x == 1'b1;
+    if (held ^ mirror.x) y == 1'b1;
+    else y == 1'b0;
+  }
+endclass
+
 module t;
   initial begin
     automatic Obj other = new;
@@ -216,6 +317,102 @@ module t;
       ok = nh.randomize();
       `checkd(ok, 1);
       `checkd(nh.y, 6'd27);
+    end
+
+    begin
+      automatic Guarded gd = new;
+      gd.g = new;
+      gd.en = 1'b0;
+      gd.a = 4'd1;
+      gd.b = 4'd2;
+      gd.g.x = 7'd6;
+      gd.en.rand_mode(0);
+      gd.a.rand_mode(0);
+      gd.b.rand_mode(0);
+      gd.g.x.rand_mode(0);
+      repeat (5) begin
+        ok = gd.randomize();
+        `checkd(ok, 1);
+        `checkd(gd.y, 7'd5);
+      end
+      // The read is evaluated through a true state guard
+      gd.b = 4'd6;
+      ok = gd.randomize();
+      `checkd(ok, 0);
+      gd.b = 4'd2;
+      gd.g.x = 7'd7;
+      ok = gd.randomize();
+      `checkd(ok, 0);
+      gd.g.x = 7'd6;
+      gd.en = 1'b1;
+      ok = gd.randomize();
+      `checkd(ok, 0);
+      // A random guard may hold
+      gd.en = 1'b0;
+      gd.en.rand_mode(1);
+      ok = gd.randomize();
+      `checkd(ok, 0);
+    end
+    begin
+      automatic AliasGuard ag = new;
+      ag.h = new;
+      ag.mirror = ag.h;
+      ag.held = 1'b0;
+      ag.held.rand_mode(0);
+      repeat (5) begin
+        ag.h.x = 1'b0;
+        ok = ag.randomize();
+        `checkd(ok, 1);
+        `checkd(ag.h.x, 1'b1);
+        `checkd(ag.y, 1'b1);
+      end
+    end
+    begin
+      automatic SelAlias sa = new;
+      automatic SelState st = new;
+      sa.h = new;
+      sa.mirror = sa.h;
+      sa.held = 1'b0;
+      sa.held.rand_mode(0);
+      repeat (5) begin
+        sa.h.arr[1] = 1'b0;
+        ok = sa.randomize();
+        `checkd(ok, 1);
+        `checkd(sa.h.arr[1], 1'b1);
+        `checkd(sa.y, 1'b1);
+      end
+      st.flip[1] = 1'b1;
+      st.held = 1'b1;
+      st.held.rand_mode(0);
+      ok = st.randomize();
+      `checkd(ok, 1);
+      `checkd(st.y, 7'd0);
+    end
+    begin
+      automatic ModeSlot ms = new;
+      ms.g = new;
+      ms.flip[1] = 1'b1;
+      ms.first.rand_mode(0);
+      repeat (10) begin
+        ok = ms.randomize();
+        `checkd(ok, 1);
+        `checkd(ms.y, 7'(ms.g.x[0] ^ ms.flip[1]));
+      end
+    end
+    begin
+      automatic CallGuard cg = new;
+      int active_calls;
+      cg.gt = new;
+      ok = cg.randomize();
+      `checkd(ok, 1);
+      active_calls = cg.gt.calls;
+      cg.gt.calls = 0;
+      cg.en = 1'b0;
+      cg.en.rand_mode(0);
+      ok = cg.randomize();
+      `checkd(ok, 1);
+      `checkd(cg.y, 7'd4);
+      `checkd(active_calls, cg.gt.calls);
     end
 
     $write("*-* All Finished *-*\n");
