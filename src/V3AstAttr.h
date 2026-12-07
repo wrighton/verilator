@@ -1208,7 +1208,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_SET_NESTED_BUSY,         "set_nested_busy",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
-    macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r")
+    macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_SPREAD_ALIAS,            "spread_alias",           false,  CLEAN,  false,      "mm")
 // clang-format on
 
 class VCMethod final {
