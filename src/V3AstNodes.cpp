@@ -815,6 +815,14 @@ void AstAssertCtlTarget::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, depth);
     dumpJsonGen(str);
 }
+void AstAssignDly::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (keepsSuspendable()) str << " [KEEPSUSP]";
+}
+void AstAssignDly::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, keepsSuspendable);
+    dumpJsonGen(str);
+}
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_declInit) str << " [DECLINIT]";
@@ -5080,6 +5088,13 @@ bool AstSenTree::hasInitial() const {
         if (senp->isInitial()) return true;
     }
     return false;
+}
+bool AstSenTree::hasOnlyEdges() const {
+    UASSERT_OBJ(sensesp(), this, "SENTREE without any SENITEMs under it");
+    for (const AstSenItem* const senp : sensespList()) {
+        if (!senp->edgeType().anEdge()) return false;
+    }
+    return true;
 }
 bool AstSenTree::hasStatic() const {
     UASSERT_OBJ(sensesp(), this, "SENTREE without any SENITEMs under it");
