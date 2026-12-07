@@ -1692,17 +1692,30 @@ public:
     }
 };
 class AstAssignDly final : public AstNodeAssign {
+    // Its intra-assignment timing control keeps its process suspendable: it is from an inlined
+    // task (V3Task), or its process was split (V3Split)
+    bool m_keepsSuspendable = false;
+
 public:
     AstAssignDly(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                  AstNode* timingControlp = nullptr)
         : ASTGEN_SUPER_AssignDly(fl, lhsp, rhsp, timingControlp) {}
     ASTGEN_MEMBERS_AstAssignDly;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        return keepsSuspendable() == VN_DBG_AS(samep, AssignDly)->keepsSuspendable();
+    }
     AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) override {
         AstNode* const controlp = timingControlp() ? timingControlp()->cloneTree(false) : nullptr;
-        return new AstAssignDly{fileline(), lhsp, rhsp, controlp};
+        AstAssignDly* const newp = new AstAssignDly{fileline(), lhsp, rhsp, controlp};
+        newp->keepsSuspendable(keepsSuspendable());
+        return newp;
     }
     bool isGateOptimizable() const override { return false; }
     string verilogKwd() const override { return "<="; }
+    bool keepsSuspendable() const { return m_keepsSuspendable; }
+    void keepsSuspendable(bool flag) { m_keepsSuspendable = flag; }
 };
 class AstAssignForce final : public AstNodeAssign {
     // Procedural 'force' statement
