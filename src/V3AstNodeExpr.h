@@ -1014,6 +1014,7 @@ private:
 class AstCReset final : public AstNodeExpr {
     // Reset variable at startup
     const bool m_constructing;  // Previously cleared by constructor
+    bool m_renewsEvents = false;  // Makes the events of an automatic variable new events
 public:
     AstCReset(FileLine* fl, AstVar* varp, bool constructing)
         : ASTGEN_SUPER_CReset(fl)
@@ -1033,9 +1034,13 @@ public:
         return nullptr;
     }
     bool sameNode(const AstNode* samep) const override {
-        return constructing() == VN_DBG_AS(samep, CReset)->constructing();
+        const AstCReset* const resetp = VN_DBG_AS(samep, CReset);
+        return constructing() == resetp->constructing()
+               && renewsEvents() == resetp->renewsEvents();
     }
     bool constructing() const { return m_constructing; }
+    bool renewsEvents() const { return m_renewsEvents; }
+    void renewsEvents(bool flag) { m_renewsEvents = flag; }
 };
 class AstCast final : public AstNodeExpr {
     // Cast to appropriate data type

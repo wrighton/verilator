@@ -735,8 +735,11 @@ class LinkParseVisitor final : public VNVisitor {
         // temporaries under an always aren't expected to be blocking
         if (m_procedurep && VN_IS(m_procedurep, Always))
             nodep->fileline()->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
-        // Compute initial value
-        if (nodep->valuep() || nodep->needsCReset()) {
+        // Compute initial value. An automatic event is reset too, to be a new event on each
+        // entry of its scope (IEEE 1800-2023 6.21).
+        const bool automaticEvent = nodep->lifetime().isAutomatic() && !nodep->isIO()
+                                    && nodep->basicp() && nodep->basicp()->isEvent();
+        if (nodep->valuep() || nodep->needsCReset() || automaticEvent) {
             FileLine* const fl = nodep->valuep() ? nodep->valuep()->fileline() : nodep->fileline();
             auto createValuep = [&]() -> AstNodeExpr* {
                 if (nodep->valuep()) {

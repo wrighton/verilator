@@ -1196,6 +1196,12 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
         VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
     }
 
+    // Whether 'rhsp' is the reset of an event that does not make it a new event
+    static bool isEventKeptReset(const AstNodeExpr* rhsp) {
+        const AstCReset* const resetp = VN_CAST(rhsp, CReset);
+        return resetp && resetp->isEvent() && !resetp->renewsEvents();
+    }
+
     // Expand the assignment to the LHS from the RHS, into assignments of the type of 'origp',
     // inserted before it. Each side is either a Place, a component of a split one if not
     // split itself, or an expression, the other being nullptr.
@@ -1221,8 +1227,9 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
             expandSN(origp, lPlacep, rhsp);
         } else if (rPlacep) {
             expandNS(origp, lhsp, rPlacep);
-        } else if (VN_IS(rhsp, CReset) && rhsp->isEvent()) {
-            // An event component is not reset, as an event variable is not (AstVar::needsCReset)
+        } else if (isEventKeptReset(rhsp)) {
+            // An event component is not reset, as an event variable is not (AstVar::needsCReset),
+            // unless the reset makes it a new event
             VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
             VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
         } else {

@@ -1393,9 +1393,11 @@ int AstCMethodHard::instrCount() const {
 void AstCReset::dump(std::ostream& str) const {
     Super::dump(str);
     if (constructing()) str << " [CONS]";
+    if (renewsEvents()) str << " [RENEW]";
 }
 void AstCReset::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, constructing);
+    dumpJsonBoolFuncIf(str, renewsEvents);
     dumpJsonGen(str);
 }
 void AstCStmt::dump(std::ostream& str) const {
@@ -5945,6 +5947,7 @@ void AstVar::dump(std::ostream& str) const {
     if (isUsedLoopIdx()) str << " [LOOPIDX]";
     if (rand().isRandomizable()) str << " [" << rand().ascii() << "]";
     if (noCReset()) str << " [!CRST]";
+    if (eventsUnshared()) str << " [EVUNSH]";
     if (noReset()) str << " [!RST]";
     if (processQueue()) str << " [PROCQ]";
     if (sampled()) str << " [SAMPLED]";
@@ -6007,6 +6010,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isLatched);
     dumpJsonBoolFuncIf(str, isUsedLoopIdx);
     dumpJsonBoolFuncIf(str, noCReset);
+    dumpJsonBoolFuncIf(str, eventsUnshared);
     dumpJsonBoolFuncIf(str, noReset);
     dumpJsonBoolFuncIf(str, processQueue);
     dumpJsonBoolFuncIf(str, sampled);
