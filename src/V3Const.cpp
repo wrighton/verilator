@@ -1432,6 +1432,9 @@ class ConstVisitor final : public VNVisitor {
     // Cond made by the last ifSameAssign transform. Its operands are simplified and its values
     // gate trees, which later edits keep. Deletes are deferred, so no other node gets its address.
     const AstCond* m_ifSameAssignCondp = nullptr;
+    // SFormat made by replaceAssignSFormatF of operands it visited, so not visited again when the
+    // iterator visits it next
+    const AstSFormat* m_assignSFormatp = nullptr;
     // Last And/Or converted from a LogAnd/LogOr, which is converted only if pure, or Not of an
     // operand known pure, still pure while there was no edit since
     const AstNode* m_pureBitwisep = nullptr;
@@ -3335,7 +3338,9 @@ class ConstVisitor final : public VNVisitor {
         if (!fmtp) return false;
         lhsp->unlinkFrBack();
         fmtp->unlinkFrBack();
-        nodep->replaceWith(new AstSFormat{nodep->fileline(), fmtp, lhsp});
+        AstSFormat* const newp = new AstSFormat{nodep->fileline(), fmtp, lhsp};
+        if (nodep->willVisitReplacement()) m_assignSFormatp = newp;  // See visit(AstSFormat)
+        nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return true;
     }
@@ -5709,6 +5714,21 @@ class ConstVisitor final : public VNVisitor {
         // simplify assertion methodologies which call functions with display's.
         // This eliminates a pile of wide temps, and makes the C a whole lot more readable.
         if (m_doNConst) flattenNestedFormats(nodep);
+        // A statement expression of statements and a string variable, formatted as is, as nested
+        // ones set up constraints, is replaced by it before it is visited where the iterator then
+        // visits it, as the new node, so that it is visited once. Other arguments are folded
+        // first, a constant one formatted to a string constant.
+        if (nodep->willVisitReplacement() && !nodep->hidden()) {
+            AstNodeExpr* const exprp = formattedStringp(nodep);
+            const AstExprStmt* const stmtExprp = VN_CAST(exprp, ExprStmt);
+            if (stmtExprp && AstNode::afterCommentp(stmtExprp->stmtsp())
+                && VN_IS(stmtExprp->resultp(), VarRef)) {
+                UINFO(9, "  Display(%s, expr) -> expr " << nodep);
+                nodep->replaceWith(exprp->unlinkFrBack());
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+        }
         iterateChildren(nodep);
         if (nodep->exprFormat()) {
             // Upconvert to text-based format?
@@ -5799,7 +5819,9 @@ class ConstVisitor final : public VNVisitor {
         }
     }
     void visit(AstSFormat* nodep) override {
-        iterateChildren(nodep);
+        // Its operands were visited before replaceAssignSFormatF made it
+        if (nodep != m_assignSFormatp) iterateChildren(nodep);
+        m_assignSFormatp = nullptr;
         if (!m_doNConst) return;
         if (m_doNConst) {
             // If it's a constant string written to a string variable, inline it as an assignment

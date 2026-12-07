@@ -628,6 +628,9 @@ public:
     AstNode* firstAbovep() const {  // Returns nullptr when second or later in list
         return ((backp() && backp()->nextp() != this) ? backp() : nullptr);
     }
+    // Whether an iterator (iterateAndNext) is at the node, so visits next the node replacing it,
+    // if any
+    bool willVisitReplacement() const { return m_iterpp != nullptr; }
     uint8_t brokenState() const VL_MT_SAFE { return m_brokenState; }
     void brokenState(uint8_t value) { m_brokenState = value; }
 
