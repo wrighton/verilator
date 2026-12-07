@@ -303,14 +303,18 @@ static AstNodeExpr* newHandlesActivep(VMemberMap& memberMap, AstNodeExpr* objp, 
     // randomized. objp is a chain of member and element selects from a member of 'this'.
     AstNodeExpr* condp = nullptr;
     while (objp) {
-        AstNodeExpr* elemArrayp = nullptr;  // Array of the element objp selects
+        // Array of the element objp selects, or struct of the member it selects
+        AstNodeExpr* elemArrayp = nullptr;
         if (AstNodeSel* const nodeSelp = VN_CAST(objp, NodeSel)) {
             elemArrayp = nodeSelp->fromp();
         } else if (AstCMethodHard* const callp = VN_CAST(objp, CMethodHard)) {
             elemArrayp = callp->fromp();  // E.g. the array an array method returns from
+        } else if (AstStructSel* const selp = VN_CAST(objp, StructSel)) {
+            elemArrayp = selp->fromp();
         }
         if (elemArrayp) {
-            // An element handle is checked like a member handle, after its owners
+            // An element or struct member handle is checked like a member handle, after its
+            // owners
             if (nonNull && VN_IS(objp->dtypep()->skipRefp(), ClassRefDType)) {
                 FileLine* const fl = objp->fileline();
                 AstNodeExpr* const levelp
@@ -476,9 +480,13 @@ static AstNodeExpr* selIndexp(AstNode* selp) {
     return VN_AS(selp, CMethodHard)->pinsp();
 }
 
-// SMT name of a variable reference or of a member select chain rooted at one
+// SMT name of a variable reference or of a member select chain rooted at one, also through a
+// class handle in an unpacked struct (e.g. "s.o.v")
 static std::string buildMemberPath(const AstNodeExpr* const exprp) {
     if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) return refp->name();
+    if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+        return buildMemberPath(selp->fromp()) + "." + selp->name();
+    }
     const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef);
     UASSERT_OBJ(memberRefp, exprp, "Unexpected node type in MemberRef chain");
     return buildMemberPath(memberRefp->fromp()) + "." + memberRefp->name();
@@ -4665,6 +4673,9 @@ private:
     const ElemSizesVars* const m_elemSizesVarsp;
     bool m_structSel = false;  // Marks when inside structSel
                                // (used to format "%s.%s" for struct arrays and nested structs)
+    // The member select of the object of a class handle in a rand unpacked struct whose path's
+    // variable is visited, as 's.o.v' of 's', see visit(AstMemberRef)
+    AstMemberRef* m_structHandleMemberp = nullptr;
     bool m_deferRandModeHoist = false;  // Wait for the complete struct member path
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
@@ -4700,6 +4711,7 @@ private:
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
     VDouble0 m_statCandidateReads;  // Reads as candidates, see editCandidateRead()
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
+    const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     // Array 'inside's of the current constraint it is monotone in (see markPositiveInsides)
     std::unordered_set<const AstCMethodHard*> m_positiveInsides;
     // Loop indices of the reductions being lowered, only looked up
@@ -5153,6 +5165,12 @@ private:
     static bool isSelOrMethod(const AstNode* nodep) {
         return VN_IS(nodep, StructSel) || VN_IS(nodep, DynArraySel) || VN_IS(nodep, QueueSel)
                || VN_IS(nodep, CMethodHard);
+    }
+    // Whether exprp, a chain of member selects, selects a class handle in an unpacked struct
+    static bool isThroughStructHandle(const AstNodeExpr* exprp) {
+        while (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) exprp = refp->fromp();
+        const AstStructSel* const selp = VN_CAST(exprp, StructSel);
+        return selp && VN_IS(selp->dtypep()->skipRefp(), ClassRefDType);
     }
 
     static std::string extractSolveBeforeBaseName(const AstNodeExpr* exprp) {
@@ -7245,8 +7263,14 @@ private:
         if (memberRefp) {
             // For memberRefp, find the leftmost varref to get the class
             AstNode* leftMostNodep = memberRefp->fromp();
-            while (AstMemberRef* const nestedMemberRefp = VN_CAST(leftMostNodep, MemberRef)) {
-                leftMostNodep = nestedMemberRefp->fromp();
+            while (true) {
+                if (AstMemberRef* const nestedMemberRefp = VN_CAST(leftMostNodep, MemberRef)) {
+                    leftMostNodep = nestedMemberRefp->fromp();
+                } else if (AstStructSel* const structSelp = VN_CAST(leftMostNodep, StructSel)) {
+                    leftMostNodep = structSelp->fromp();
+                } else {
+                    break;
+                }
             }
             if (AstNodeVarRef* const rootVarRefp = VN_CAST(leftMostNodep, NodeVarRef)) {
                 return VN_AS(rootVarRefp->varp()->user2p(), NodeModule);
@@ -8155,8 +8179,11 @@ private:
             if (!isSizeRef && m_sizeConstrainedArraysp) { m_sizeConstrainedArraysp->insert(varp); }
         }
 
+        // A member of the object of a class handle in a rand unpacked struct, solved with the
+        // object holding the struct, is reached as through a globally constrained handle
+        AstMemberRef* const structTopp = m_structHandleMemberp;
         // Check if this variable is marked as globally constrained
-        const bool isGlobalConstrained = nodep->varp()->globalConstrained();
+        const bool isGlobalConstrained = nodep->varp()->globalConstrained() || structTopp;
 
         AstMemberRef* memberRefp = nullptr;
         bool structSelOrCMeth = false;
@@ -8176,6 +8203,9 @@ private:
                 topMemberRefp = topMemberRefp->backp();
             }
             memberRefp = VN_AS(topMemberRefp, MemberRef)->cloneTree(false);
+            smtName = buildMemberPath(memberRefp);
+        } else if (structTopp) {
+            memberRefp = structTopp->cloneTree(false);
             smtName = buildMemberPath(memberRefp);
         } else if (isSelOrMethod(nodep->backp())) {
             // Build complete path for topmost StructSel, element select or CMethodHard
@@ -12497,6 +12527,52 @@ private:
             nodep->replaceWith(nodep->fromp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
+        } else if (nodep->user1()
+                   && RandomizeUtil::solvedStructHandlep(nodep->fromp(), m_dispatch)) {
+            // A member of the object of a class handle in a rand unpacked struct, which the
+            // visit of the variable of its path registers, named by the path (see
+            // m_structHandleMemberp)
+            AstNodeExpr* const nonNullp
+                = checksNullRead(nodep) ? newActivep(nodep->fromp(), false, true) : nullptr;
+            AstMemberRef* const namep = nonNullp ? nodep->cloneTree(false) : nullptr;
+            // The struct member select of the path's variable
+            AstStructSel* rootSelp = VN_AS(nodep->fromp(), StructSel);
+            while (AstStructSel* const selp = VN_CAST(rootSelp->fromp(), StructSel)) {
+                rootSelp = selp;
+            }
+            {
+                VL_RESTORER(m_structHandleMemberp);
+                m_structHandleMemberp = nodep;
+                iterateAndNextNull(rootSelp->fromp());
+            }
+            nodep->replaceWith(
+                newNullCheckedReadp(namep, nonNullp, rootSelp->fromp()->unlinkFrBack()));
+            if (namep) VL_DO_DANGLING(namep->deleteTree(), namep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        } else if (nodep->user1() && isThroughStructHandle(nodep->fromp())
+                   && !RandomizeUtil::isRandPath(nodep->fromp())) {
+            // Of an object that is not randomized, a state read (IEEE 1800-2023 18.4)
+            nodep->user1(false);
+            editFormat(nodep);
+            return;
+        } else if (nodep->user1() && isThroughStructHandle(nodep->fromp())) {
+            AstNodeExpr* handlep = nodep->fromp();
+            while (AstMemberRef* const refp = VN_CAST(handlep, MemberRef)) handlep = refp->fromp();
+            const AstClass* const handleClassp
+                = VN_AS(handlep->dtypep()->skipRefp(), ClassRefDType)->classp();
+            unsupportedAtRuntime(nodep, m_dispatch.hasDispatchingDescendant(handleClassp)
+                                            ? "Unsupported: Constraint reading a member through a"
+                                              " class handle in a rand unpacked struct, of a"
+                                              " class with a derived class declaring constraints"
+                                              " or rand class handles"
+                                            : "Unsupported: Constraint reading a member through a"
+                                              " class handle in a rand unpacked struct in an"
+                                              " array, or of a class holding rand class handles");
+            nodep->replaceWith(getConstFormat(new AstConst{
+                nodep->fileline(), AstConst::WidthedValue{}, std::max(nodep->width(), 1), 0}));
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
         } else if (nodep->user1()) {
             iterateChildren(nodep);
             nodep->replaceWith(nodep->fromp()->unlinkFrBack());
@@ -15232,7 +15308,7 @@ public:
                                    const MemberSizeBindings& memberSizes, AstNode* nodep,
                                    AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
                                    std::set<std::string>& writtenVars, SolverUniqueIds* uniqueIdsp,
-                                   V3UniqueNames& uniqueNames,
+                                   V3UniqueNames& uniqueNames, const RandDispatch& dispatch,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
                                    AstNodeFTask* prepareConstrainedArraysp = nullptr,
@@ -15266,6 +15342,7 @@ public:
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
         , m_uniqueIdsp{uniqueIdsp}
         , m_uniqueNames{uniqueNames}
+        , m_dispatch{dispatch}
         , m_stagedFieldsp{stagedFieldsp} {
         for (AstNode* itemp = nodep; itemp; itemp = itemp->nextp()) {
             itemp->foreach([&](const AstConstraintUnique* uniquep) {
@@ -16711,9 +16788,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         // which are skipped for those elements.
         const auto it = m_cloneObjps.find(constrp);
         if (it == m_cloneObjps.end()) return;
+        // Cloned for an object
+        if (VN_IS(it->second.objp->dtypep()->skipRefp(), ClassRefDType)) return;
         AstMemberRef* const selp = VN_CAST(it->second.objp, MemberRef);
         AstVar* const arrVarp = selp ? selp->varp() : VN_AS(it->second.objp, VarRef)->varp();
-        if (VN_IS(arrVarp->dtypep()->skipRefp(), ClassRefDType)) return;  // Cloned for an object
         AstNodeExpr* const objp = selp ? selp->fromp() : nullptr;
         AstNode* loopp = VN_AS(holderp->declsp(), Begin)->stmtsp();
         // Under a check of the handles to the array, see visit(AstConstraintForeach)
@@ -17498,6 +17576,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                               m_writtenVars,
                               &m_uniqueIds,
                               m_uniqueNames,
+                              m_dispatch,
                               randomizep,
                               nullptr,
                               nullptr,
@@ -21424,6 +21503,7 @@ public:
                         m_writtenVars,
                         &m_uniqueIds,
                         m_uniqueNames,
+                        m_dispatch,
                         taskp,
                         &sizeArrays,
                         prepareArraysTaskp,
@@ -21966,6 +22046,7 @@ public:
             m_writtenVars,
             &m_uniqueIds,
             m_uniqueNames,
+            m_dispatch,
             nullptr,
             &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
@@ -22395,6 +22476,7 @@ public:
             m_writtenVars,
             &m_uniqueIds,
             m_uniqueNames,
+            m_dispatch,
             nullptr,
             &allSizeArrays,
             nullptr,
@@ -22703,6 +22785,7 @@ public:
                                   m_writtenVars,
                                   &m_uniqueIds,
                                   m_uniqueNames,
+                                  m_dispatch,
                                   nullptr,
                                   nullptr,
                                   nullptr,
@@ -22936,6 +23019,7 @@ public:
                                                 m_writtenVars,
                                                 &m_uniqueIds,
                                                 m_uniqueNames,
+                                                m_dispatch,
                                                 nullptr,
                                                 &elemArgs,
                                                 nullptr,
@@ -23050,6 +23134,7 @@ public:
                               m_writtenVars,
                               &m_uniqueIds,
                               m_uniqueNames,
+                              m_dispatch,
                               nullptr,
                               nullptr,
                               nullptr,
