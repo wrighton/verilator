@@ -179,6 +179,10 @@ module t;
         (ra["k"]) = 32'sh1;
         rd.renew(32'sh1);
     endtask
+    task shallow_copy(input Cls src, output Cls copyp);
+        copyp = /*CRESET*/;
+        copyp = new src;
+    endtask
     function int implicit_ports(input logic signed [3:0]  sa);
         begin : label2
             implicit_ports = /*CRESET*/;
@@ -395,7 +399,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1a2, SUB_B, 2'h1);
+                               32'sh1a5, SUB_B, 2'h1);
                         $stop;
                     end
                 end
