@@ -29,6 +29,7 @@
 
 #include "V3Const.h"
 #include "V3SenTree.h"
+#include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -36,8 +37,51 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Active class functions
 
 class ActiveTopVisitor final : public VNVisitor {
+    // NODE STATE
+    //  AstVarScope::user1()    -> bool. Written by some logic
+    const VNUser1InUse m_user1InUse;
+
     // STATE
     SenTreeFinder m_finder;  // Find global sentree's / add them under the AstTopScope
+    std::unordered_set<const AstVarScope*> m_neverWrittenps;  // Sensed, never written
+
+    // METHODS
+    // Whether senItemp is sensitive to a variable nothing ever writes, so can never occur, as a
+    // timing check notifier the ignored specify block writes
+    static bool neverChanges(const AstSenItem* senItemp) {
+        const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef);
+        if (!refp) return false;
+        // A qualifier with side effects, as a random draw, is evaluated with each evaluation of
+        // the triggers
+        if (AstNodeExpr* const condp = senItemp->condp()) {
+            if (!condp->isPure() || condp->exists([](const AstRand*) { return true; })) {
+                return false;
+            }
+        }
+        const AstVarScope* const vscp = refp->varScopep();
+        const AstVar* const varp = vscp->varp();
+        // Written by the logic, or with an initial value
+        if (vscp->user1() || varp->valuep()) return false;
+        // Writable from outside the logic: by the caller, VPI, DPI or force, or through a
+        // virtual interface
+        if (varp->isPrimaryIO() || varp->isSigPublic() || varp->isSigUserRWPublic()
+            || varp->isForceable() || varp->isWrittenByDpi()
+            || VN_IS(vscp->scopep()->modp(), Iface)) {
+            return false;
+        }
+        // An event is triggered without a write
+        return varp->dtypep()->skipRefp()->isIntegralOrPacked();
+    }
+
+    // Keep of senItemp, sensitive to a variable that never changes, the edge --x-initial-edge
+    // makes at time 0: a change of a constant, which occurs at time 0 only
+    static void keepInitialEdgeOnly(AstSenItem* senItemp) {
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* const sensp = senItemp->sensp()->unlinkFrBack();
+        VL_DO_DANGLING(sensp->deleteTree(), sensp);
+        senItemp->sensp(new AstConst{flp, AstConst::BitFalse{}});
+        senItemp->edgeType(VEdgeType::ET_CHANGED);
+    }
 
     // VISITORS
     void visit(AstNodeModule* nodep) override {
@@ -53,11 +97,22 @@ class ActiveTopVisitor final : public VNVisitor {
         AstSenTree* sentreep = nodep->sentreep();
         UASSERT_OBJ(sentreep, nodep, "nullptr");
 
-        // Remove posedge/negedge on constants that can never occur
+        // Remove posedge/negedge on constants, and edges of variables never written, that can
+        // never occur
         for (AstSenItem* const senItemp : sentreep->sensespList()) {
+            const VEdgeType edgeType = senItemp->edgeType();
+            if ((edgeType.anEdge() || edgeType == VEdgeType::ET_CHANGED)
+                && neverChanges(senItemp)) {
+                m_neverWrittenps.emplace(VN_AS(senItemp->sensp(), VarRef)->varScopep());
+                if (v3Global.opt.xInitialEdge()) {
+                    keepInitialEdgeOnly(senItemp);
+                } else {
+                    VL_DO_DANGLING(pushDeletep(senItemp->unlinkFrBack()), senItemp);
+                }
+                continue;
+            }
             const AstConst* const constp = VN_CAST(senItemp->sensp(), Const);
             if (!constp) continue;
-            const VEdgeType edgeType = senItemp->edgeType();
             if ((edgeType == VEdgeType::ET_POSEDGE && constp->num().bitIs0(0))
                 || (edgeType == VEdgeType::ET_NEGEDGE && constp->num().bitIs1(0))) {
                 VL_DO_DANGLING(pushDeletep(senItemp->unlinkFrBack()), senItemp);
@@ -118,8 +173,15 @@ class ActiveTopVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ActiveTopVisitor(AstNetlist* nodep) { iterate(nodep); }
-    ~ActiveTopVisitor() override = default;
+    explicit ActiveTopVisitor(AstNetlist* nodep) {
+        nodep->foreach([](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) refp->varScopep()->user1(true);
+        });
+        iterate(nodep);
+    }
+    ~ActiveTopVisitor() override {
+        V3Stats::addStat("Scheduling, sensed variables never written", m_neverWrittenps.size());
+    }
 };
 
 //######################################################################
