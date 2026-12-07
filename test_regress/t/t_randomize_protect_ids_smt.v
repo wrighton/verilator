@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // Under --protect-ids, variables named as solver reserved words, theory symbols, sorts or
-// literal heads are named in the solver's strings only as protected
+// literal heads are named in the solver's strings only as protected, and associative arrays so
+// named are read by a random key
 
 class Item;
   rand bit [7:0] select;
@@ -36,15 +37,39 @@ class Item;
   }
 endclass
 
+class Keyed;
+  rand int select[int];
+  rand int store[int];
+  rand int k;
+  function new();
+    select[1] = 0;
+    select[2] = 0;
+    store[1] = 0;
+    store[2] = 0;
+  endfunction
+  constraint c {
+    k inside {1, 2};
+    select[k] == 42;
+    store[k] == select[k] + 1;
+    foreach (select[i]) select[i] inside {[0 : 50]};
+    foreach (store[i]) store[i] inside {[0 : 50]};
+  }
+endclass
+
 module t;
   initial begin
     automatic Item it = new;
+    automatic Keyed keyed = new;
     int randomize_result;
     randomize_result = it.randomize();
     `checkd(randomize_result, 1)
     `checkd(it.bv5, 27)
     `checkd(it.distinct[0] != it.distinct[1] && it.distinct[0] != it.distinct[2]
             && it.distinct[1] != it.distinct[2], 1'b1)
+    randomize_result = keyed.randomize();
+    `checkd(randomize_result, 1)
+    `checkd(keyed.select[keyed.k], 42)
+    `checkd(keyed.store[keyed.k], 43)
     $write("*-* All Finished *-*\n");
     $finish;
   end
