@@ -4634,6 +4634,13 @@ void VerilatedContext::trace(VerilatedTraceBaseC* tfp, int levels, int options) 
 }
 
 //======================================================================
+// VlClosurePoolsForTest:: Members
+
+#ifdef VL_DEBUG
+std::atomic<size_t> VlClosurePoolsForTest::s_live{0};
+#endif
+
+//======================================================================
 // VerilatedSyms:: Methods
 
 std::atomic<uint64_t> VerilatedSyms::s_nextGeneration{1};
