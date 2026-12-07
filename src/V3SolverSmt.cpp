@@ -20927,6 +20927,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         boundLoopp->addStmtsp(new AstAssign{fl, capRefp(VAccess::WRITE),
                                             new AstConst{fl, AstConst::WidthedValue{}, 32, 0}});
         AstLoop* const capLoopp = new AstLoop{fl};
+        // A bound keeps the soft constraints the solve before it kept: one it drops instead
+        // leaves the constraints unsatisfied, so the bound is raised (IEEE 1800-2023 18.5.13)
+        capLoopp->addStmtsp(newGenTextCallp(genp, ".hold_softs(",
+                                            new AstNeq{fl, capRefp(VAccess::READ), noCapp()}));
         capLoopp->addStmtsp(stmts.restoreBoundsp);
         capLoopp->addStmtsp(boundSetupsp);
         capLoopp->addStmtsp(newExclHardp());
@@ -20947,7 +20951,9 @@ class SolverSmtLowering final : public V3SolverLowering {
                 new AstLogAnd{fl, new AstLogNot{fl, new AstVarRef{fl, finalOkVarp, VAccess::READ}},
                               newGenTextExprp(genp, ".unsat()")},
                 new AstNeq{fl, capRefp(VAccess::READ), noCapp()}}});
-        // 0, 1, 2, 4, ..., then none once over the limit
+        // 0, 1, 2, 4, ..., the limit, then none
+        const auto doubledp
+            = [&]() { return new AstShiftL{fl, capRefp(VAccess::READ), new AstConst{fl, 1}, 32}; };
         capLoopp->addStmtsp(new AstAssign{
             fl, capRefp(VAccess::WRITE),
             new AstCond{
@@ -20957,9 +20963,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                 new AstConst{fl, AstConst::WidthedValue{}, 32, 1},
                 new AstCond{fl, new AstGte{fl, capRefp(VAccess::READ), newRandArrayMaxp(fl)},
                             noCapp(),
-                            new AstShiftL{fl, capRefp(VAccess::READ), new AstConst{fl, 1}, 32}}}});
+                            new AstCond{fl, new AstGt{fl, doubledp(), newRandArrayMaxp(fl)},
+                                        newRandArrayMaxp(fl), doubledp()}}}});
         boundLoopp->addStmtsp(capLoopp);
         boundLoopp->addStmtsp(newGenTextCallp(genp, ".quiet_unsat(false)"));
+        boundLoopp->addStmtsp(newGenTextCallp(genp, ".hold_softs(false)"));
         boundLoopp->addStmtsp(new AstLoopTest{fl, boundLoopp, okp()});
         funcp->addStmtsp(
             new AstAssign{fl, new AstVarRef{fl, boundsVarp, VAccess::WRITE}, new AstConst{fl, 0}});
