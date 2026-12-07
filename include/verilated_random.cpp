@@ -95,6 +95,9 @@ static constexpr int modelByArraysEach = 4;
 // Terms of a solve-before layer, before the last, past which it is not spread (see
 // solvePhaseValues)
 static constexpr int diversityLayerTerms = 8;
+// Bits past which a product by a literal solves many times slower bit-blasted, with QF_BV,
+// than with QF_ABV (see smtBitBlastCostly)
+static constexpr size_t bitBlastWidthMax = 64;
 // Softs past which their relaxation tries to drop at once those that conflict with the
 // constraints and the softs kept (see dropConflicting), rather than each alone in checks
 // deep in the scopes kept; the checks it tries that in, two, as each of many softs is of
@@ -115,6 +118,13 @@ static constexpr size_t softModelFitShare = 8;
 // times as much, so there it is effectively no limit.
 static constexpr uint64_t diversityCheckLimit = 5000000;
 static constexpr uint64_t diversityCheckLimitSquare = 10;
+// Resource limit of the check deciding whether a phased solve takes QF_BV (see solvePhases):
+// past every check of the randomize tests, which a solve the SMT core finds hard reaches in a
+// few seconds
+static constexpr uint64_t phasedProbeLimit = 4 * diversityCheckLimit;
+// Constraints, hard and soft, from which a phased solve QF_BV may take is probed: fewer solve
+// at once with either logic, so keep QF_ABV unprobed
+static constexpr size_t phasedProbeMin = 1000;
 // The largest limit z3 takes, an unsigned 32-bit option value. From about 20000 terms on,
 // the limit is this one, effectively none, as before there were limits.
 static constexpr uint64_t diversityCheckLimitMax = 0xffffffffULL;
@@ -646,6 +656,28 @@ public:
     }
 };
 static VlWarnedAt s_warnedAt;
+
+// Of each phased solve probed (see phasedProbeKey), whether it takes QF_BV, decided once for all
+// the objects of its constraints, as randomizers of every thread can probe
+class VlPhasedLogics final {
+    VerilatedMutex m_mutex;
+    std::unordered_map<size_t, bool> m_bvs VL_GUARDED_BY(m_mutex);
+
+public:
+    // Whether the key was probed, with its choice in bvr
+    bool find(size_t key, bool& bvr) VL_MT_SAFE_EXCLUDES(m_mutex) {
+        const VerilatedLockGuard lock{m_mutex};
+        const auto it = m_bvs.find(key);
+        if (it == m_bvs.end()) return false;
+        bvr = it->second;
+        return true;
+    }
+    void add(size_t key, bool bv) VL_MT_SAFE_EXCLUDES(m_mutex) {
+        const VerilatedLockGuard lock{m_mutex};
+        m_bvs.emplace(key, bv);
+    }
+};
+static VlPhasedLogics s_phasedLogics;
 
 void VlRandomizerState::warn_ignored(const std::string& msg, const char* filename,
                                      uint32_t linenum) {
@@ -9565,6 +9597,81 @@ static bool smtHasNonlinear(const std::string& term) {
     return false;
 }
 
+// Whether a term has an operation bit-blasting solves many times slower than z3's SMT core:
+// a product wider than bitBlastWidthMax bits, the width of its literal operand, or of no
+// literal operand; a quotient or remainder other than an unsigned one by a power of two, which
+// is a shift; or a shift by an amount that is not a literal. Either logic is sound, so a term
+// this misreads only costs speed.
+static bool smtBitBlastCostly(const std::string& term) {
+    // The width of the literal at i, 0 if none is there
+    const auto literalWidth = [&term](size_t i) -> size_t {
+        if (i >= term.size()) return 0;
+        if (term.compare(i, 2, "#x") == 0 || term.compare(i, 2, "#b") == 0) {
+            size_t j = i + 2;
+            while (j < term.size() && std::isxdigit(static_cast<unsigned char>(term[j]))) ++j;
+            return (j - i - 2) * (term[i + 1] == 'x' ? 4 : 1);
+        }
+        if (term.compare(i, 5, "(_ bv") != 0) return 0;
+        // Past the value, to the width
+        const size_t space = term.find(' ', i + 5);
+        if (space == std::string::npos) return 0;
+        size_t width = 0;
+        for (size_t j = space + 1;
+             j < term.size() && std::isdigit(static_cast<unsigned char>(term[j])); ++j) {
+            width = width * 10 + (term[j] - '0');
+        }
+        return width;
+    };
+    // Past the first operand at i, an atom or a parenthesized term, to the second
+    const auto secondAt = [&term](size_t i) {
+        for (int depth = 0; i < term.size() && (depth || term[i] != ' '); ++i) {
+            if (term[i] == '(') ++depth;
+            if (term[i] == ')') --depth;
+        }
+        return i + 1;
+    };
+    // Whether the literal at i has one bit set
+    const auto powerOfTwo = [&term](size_t i) {
+        int ones = 0;
+        const bool hex = term[i + 1] == 'x';
+        for (size_t j = i + 2;
+             j < term.size() && std::isxdigit(static_cast<unsigned char>(term[j])); ++j) {
+            const int digit = std::isdigit(static_cast<unsigned char>(term[j]))
+                                  ? term[j] - '0'
+                                  : std::tolower(static_cast<unsigned char>(term[j])) - 'a' + 10;
+            for (int bits = hex ? digit : digit != 0; bits; bits &= bits - 1) ++ones;
+        }
+        return ones == 1;
+    };
+    {
+        const std::string op{"(bvmul "};
+        for (size_t pos = term.find(op); pos != std::string::npos; pos = term.find(op, pos + 1)) {
+            const size_t i = pos + op.size();
+            size_t width = literalWidth(i);
+            if (!width) width = literalWidth(secondAt(i));
+            if (!width || width > bitBlastWidthMax) return true;
+        }
+    }
+    for (const char* const opp : {"(bvudiv ", "(bvurem ", "(bvsdiv ", "(bvsrem ", "(bvsmod "}) {
+        const std::string op{opp};
+        const bool isUnsigned = op[3] == 'u';
+        for (size_t pos = term.find(op); pos != std::string::npos; pos = term.find(op, pos + 1)) {
+            const size_t j = secondAt(pos + op.size());
+            if (!isUnsigned || term.compare(j, 1, "#") != 0 || !literalWidth(j)
+                || !powerOfTwo(j)) {
+                return true;
+            }
+        }
+    }
+    for (const char* const opp : {"(bvshl ", "(bvlshr ", "(bvashr "}) {
+        const std::string op{opp};
+        for (size_t pos = term.find(op); pos != std::string::npos; pos = term.find(op, pos + 1)) {
+            if (!literalWidth(secondAt(pos + op.size()))) return true;
+        }
+    }
+    return false;
+}
+
 bool VlRandomizerState::tablesNeed(uint8_t needs) const {
     for (const uint8_t tableNeeds : m_tableNeeds) {
         if (tableNeeds & needs) return true;
@@ -9577,8 +9684,8 @@ const char* VlRandomizerState::solverLogic() const {
     // Without arrays, QF_BV lets z3 answer the incremental checks of the sampling with
     // its bit-blasting SAT solver, which is several times faster than the SMT core it
     // uses for QF_ABV, but many times slower once a product or quotient of variables has
-    // to be inverted. Phased solves keep phasedLogic(): their XOR rounds solve slower
-    // with QF_BV.
+    // to be inverted. Phased solves take it only where z3's SMT core finds them hard
+    // (phasedLogic, solvePhases).
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0 && !var.second->scalar()) return "QF_ABV";
     }
@@ -9594,13 +9701,38 @@ const char* VlRandomizerState::solverLogic() const {
     return "QF_BV";
 }
 
-const char* VlRandomizerState::phasedLogic() const {
+size_t VlRandomizerState::phasedProbeKey() const {
+    // Of the constraints by their places, not their values, which may change from call to call
+    size_t key = 0;
+    const auto mix = [&key](size_t h) { key ^= h + 0x9e3779b9 + (key << 6) + (key >> 2); };
+    for (const std::string& line : m_constraints_line) mix(std::hash<std::string>{}(line));
+    for (const auto& var : m_vars) mix(std::hash<std::string>{}(var.first));
+    mix(m_softConstraints.size());
+    return key;
+}
+
+const char* VlRandomizerState::phasedLogic(const std::vector<std::vector<std::string>>& layers) {
     if (usesConstArrays()) return "ALL";
     for (const auto& var : m_vars) {
         if (var.second->dimension() == 0) continue;
         if (!var.second->hasMatchingElements(m_arr_vars, var.second->name())) return "ALL";
     }
-    return "QF_ABV";
+    if (std::strcmp(solverLogic(), "QF_BV") != 0) return "QF_ABV";
+    // QF_BV may be taken, as without layers, but not with an operation bit-blasting solves
+    // slowly, nor with a layer before the last of so many terms that a random parity spreads
+    // it (solvePhaseValues), as those XOR rounds solve slower with QF_BV. Whether it is
+    // taken, solvePhases decides.
+    for (const auto* const constraintsp : {&m_constraints, &m_softConstraints, &m_distPicks}) {
+        for (const std::string& constraint : *constraintsp) {
+            if (smtBitBlastCostly(constraint)) return "QF_ABV";
+        }
+    }
+    for (size_t i = 0; i + 1 < layers.size(); ++i) {
+        size_t terms = 0;
+        for (const std::string& name : layers[i]) terms += solveBeforeVarp(name)->elementCount();
+        if (terms > static_cast<size_t>(diversityLayerTerms)) return "QF_ABV";
+    }
+    return "QF_BV";
 }
 
 bool VlRandomizerState::nextPhased(VlRNG& rngr, VlSolverSession& sess,
@@ -9625,7 +9757,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
     std::iostream& os = sess.os();
     m_randcSuppressed.clear();
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
-    const char* const logicp = phasedLogic();
+    const char* logicp = phasedLogic(layers);
     // The final phase also solves the variables outside every solve...before pair
     std::vector<std::string> finalVars = layers.back();
     if (!solverSamples()) {
@@ -9657,6 +9789,37 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         }
         emitAsserts(os, bounded.empty() ? uniqueExprs : bounded, false);
     };
+    // A solve QF_BV can take, takes it only if z3's SMT core, which solves phases faster in
+    // general, finds its first check hard: past phasedProbeLimit, a bound of work, not time.
+    // The check is made once for all the objects of these constraints, if they are many;
+    // another solver keeps QF_ABV.
+    if (!std::strcmp(logicp, "QF_BV")) {
+        logicp = "QF_ABV";
+        if (sess.m_isZ3 && !persists(sess)
+            && m_constraints.size() + m_softConstraints.size() >= phasedProbeMin) {
+            const size_t key = phasedProbeKey();
+            bool bv = false;
+            if (!s_phasedLogics.find(key, bv)) {
+                sess.leaveBase();
+                os << "; phased logic probe\n";
+                emitPhase();
+                sess.push();
+                const VlSolverStatus status = [&]() VL_REQUIRES(sess.m_mutex) {
+                    const VlSolverLimit limited{sess, phasedProbeLimit};
+                    os << "(check-sat)\n";
+                    return sess.readStatus();
+                }();
+                if (status == VlSolverStatus::FAIL) return false;
+                bv = status == VlSolverStatus::UNKNOWN;
+                s_phasedLogics.add(key, bv);
+                sess.restart();
+            }
+            if (bv) {
+                os << "; phased logic QF_BV\n";
+                logicp = "QF_BV";
+            }
+        }
+    }
     bool restarted = false;  // This phase restarted the exhausted randc cycles
     // The final phase writes the model, spread with the earlier layers' variables fixed
     size_t phase = 0;
