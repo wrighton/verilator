@@ -16,13 +16,13 @@ module t;
   localparam int STEPS = 2000;
 
 `ifdef T_POLLED
-  // A wait condition with a side effect, so the waits of the std package test their conditions
-  int calls = 0;
-  function automatic int bump();
-    ++calls;
-    return 0;
+  // A wait condition that may change a semaphore, so the waits of the std package test their
+  // conditions
+  semaphore poked = new(0);
+  function automatic int poke();
+    return poked.try_get(1);
   endfunction
-  initial wait (bump() > 0);
+  initial wait (poke() > 0);
 `endif
 
   semaphore s = new(0);
