@@ -70,4 +70,24 @@ module t;
   initial wait (q.sum() with (item) == 5) if (q.sum() with (item) != 5) $stop;
 
   initial #12 $stop;  // timeout
+
+  // verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+  class Box;
+    int v;
+  endclass
+  Box box = new;
+  bit copy_woke = 0;
+  // A condition calling a function that makes a shallow copy
+  function automatic bit copy_is_2();
+    Box copyp;
+    copyp = new box;
+    return copyp != null && box.v == 2;
+  endfunction
+  initial #3 box.v = 2;
+  initial wait (copy_is_2()) copy_woke = 1;
+  final `checkd(copy_woke, 1'b1);
 endmodule
