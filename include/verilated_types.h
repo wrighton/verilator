@@ -372,6 +372,8 @@ class VlProcess final {
 
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
+    // Parent left to release by the destructor releasing parents, if one runs (see ~VlProcess)
+    static thread_local VlProcessRef* t_releasingp;
 
 public:
     // std::process object of this process, not owned. Cleared by its destructor.
@@ -400,8 +402,33 @@ public:
     ~VlProcess() {
         if (m_parentp) m_parentp->detach(this);
         if (t_currentp == this) currentp(m_parentp.get());
+        // Releasing the last reference to the parent destroys it, which releases its own parent, and
+        // so on up a chain of nested forks, so the outermost destructor releasing a last reference
+        // releases them in turn
+        if (!m_parentp || m_parentp.use_count() > 1) return;
+        if (t_releasingp) {
+            if (!*t_releasingp) *t_releasingp = std::move(m_parentp);
+            return;
+        }
+        VlProcessRef releasing = std::move(m_parentp);
+        t_releasingp = &releasing;
+        while (releasing) {
+            // reset() empties 'releasing' before dropping the parent, so the parent's destructor,
+            // if this destroys it, refills 'releasing'
+            releasing.reset();
+        }
+        t_releasingp = nullptr;
     }
 
+private:
+    // Kills this process if 'kill', and its descendants that have not completed, recursing
+    // while 'depth' is shallow
+    void disableNested(bool kill, int depth);
+    // Kills this process if 'kill', and its descendants that have not completed, without
+    // recursing
+    void disableTree(bool kill);
+
+public:
     void attach(VlProcess* childp) {
         // A killed process runs on until it suspends, so it may fork after leaving its parent.
         if (m_children.empty() && completed() && m_parentp) m_parentp->attach(this);
@@ -427,20 +454,8 @@ public:
     void state(int s);
     // IEEE 1800-2023 9.7: killing a completed process still terminates its live
     // descendants, but leaves the process state unchanged
-    void disable() {
-        if (completed()) {
-            disableFork();
-            return;
-        }
-        state(KILLED);
-        disableFork();
-        m_forkSyncOnKillp = nullptr;
-    }
-    void disableFork() {
-        // childp->disable() may resume coroutines and mutate m_children
-        const std::set<VlProcess*> children = m_children;
-        for (VlProcess* childp : children) childp->disable();
-    }
+    void disable() { disableNested(!completed(), 0); }
+    void disableFork() { disableNested(false, 0); }
     void forkSyncOnKill(std::shared_ptr<VlForkSyncState> forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
