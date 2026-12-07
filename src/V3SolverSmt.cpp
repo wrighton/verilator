@@ -5365,9 +5365,9 @@ private:
     }
 
     // Whether every member nodep reads through a class handle is at the end of a chain of
-    // member selects of class handles from a variable, without an index or a call, and nodep
-    // calls no method through a class handle; only such a read is named where it finds its
-    // handle null (see NullReadNames)
+    // member selects of class handles and structs from a variable, without an index or a call,
+    // and nodep calls no method through a class handle; only such a read is named where it
+    // finds its handle null (see NullReadNames)
     static bool readsHandleChainsOnly(const AstNode* const nodep) {
         if (const AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
             if (callp->fromp()->isClassHandleValue()) return false;
@@ -5375,8 +5375,14 @@ private:
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             // A chain has nothing else to read
             const AstNodeExpr* fromp = refp->fromp();
-            while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
-                fromp = fromRefp->fromp();
+            while (true) {
+                if (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+                    fromp = fromRefp->fromp();
+                } else if (const AstStructSel* const fromSelp = VN_CAST(fromp, StructSel)) {
+                    fromp = fromSelp->fromp();
+                } else {
+                    break;
+                }
             }
             return VN_IS(fromp, VarRef);
         }
@@ -12158,6 +12164,7 @@ private:
     static AstNodeExpr* pathFromp(AstNodeExpr* objp) {
         if (AstMemberRef* const refp = VN_CAST(objp, MemberRef)) return refp->fromp();
         if (AstNodeSel* const selp = VN_CAST(objp, NodeSel)) return selp->fromp();
+        if (AstStructSel* const selp = VN_CAST(objp, StructSel)) return selp->fromp();
         return nullptr;
     }
     // The name of the variable or member path objp selects: under --protect-ids protected as
@@ -12171,7 +12178,7 @@ private:
     }
     // The source name of path objp past that of pathFromp(objp), but of an integral index
     static std::string pathStepText(const AstNodeExpr* objp) {
-        if (VN_IS(objp, MemberRef)) return "." + pathStepName(objp);
+        if (VN_IS(objp, MemberRef) || VN_IS(objp, StructSel)) return "." + pathStepName(objp);
         if (!VN_IS(objp, NodeSel)) return pathStepName(objp);
         return "[]";
     }
