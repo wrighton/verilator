@@ -52,6 +52,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -317,6 +318,45 @@ static bool nbaUsesLocal(const AstNodeExpr* const nodep, const bool delayed) {
 }
 
 //######################################################################
+// Fork async procedures visitor: finds in one pass each task, function and block with a fork not
+// joining all its processes, or an NBA, under it, as searching each one would take time growing
+// with the square of the depth of blocks nested in each other
+
+class ForkAsyncProcsVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstNode*> m_procps;  // Those found
+    bool m_async = false;  // Under the current task, function or block
+
+    void visitProc(AstNode* nodep) {
+        const bool outerAsync = m_async;
+        m_async = false;
+        iterateChildrenConst(nodep);
+        if (m_async) m_procps.emplace(nodep);
+        m_async = m_async || outerAsync;
+    }
+
+    // VISITORS
+    void visit(AstNodeFTask* nodep) override { visitProc(nodep); }
+    void visit(AstBegin* nodep) override { visitProc(nodep); }
+    void visit(AstFork* nodep) override {
+        if (!nodep->joinType().join()) m_async = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAssignDly* nodep) override {
+        m_async = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit ForkAsyncProcsVisitor(AstNetlist* const nodep) { iterateConst(nodep); }
+    // The tasks, functions and blocks found under nodep
+    static std::unordered_set<const AstNode*> procps(AstNetlist* const nodep) {
+        return ForkAsyncProcsVisitor{nodep}.m_procps;
+    }
+};
+
+//######################################################################
 // Dynamic scope visitor, creates classes and objects for dynamic scoping of variables and
 // replaces references to variables that need a dynamic scope with references to object's
 // members
@@ -341,6 +381,10 @@ class DynScopeVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Module we are currently under
     AstNode* m_procp = nullptr;  // Function/task/block we are currently under
     std::deque<AstNode*> m_frameOrder;  // Ordered list of frames (for determinism)
+    // Tasks, functions and blocks with a fork not joining all its processes, or an NBA, under it:
+    // found before the visit, which makes no task, function or block, and keeps each NBA it puts
+    // in a fork under the same ones, so the set stays right
+    std::unordered_set<const AstNode*> m_asyncProcps;
     std::map<AstNode*, ForkDynScopeFrame*> m_frames;  // Map nodes to related DynScopeFrames
     VMemberMap m_memberMap;  // Class member look-up
     uint64_t m_forkDepth = 0;  // Number of asynchronous forks we are currently under
@@ -393,11 +437,6 @@ class DynScopeVisitor final : public VNVisitor {
         }
         handle.relink(memberRefp);
         VL_DO_DANGLING(pushDeletep(refp), refp);
-    }
-
-    static bool hasAsyncFork(AstNode* nodep) {
-        return nodep->exists([](AstFork* forkp) { return !forkp->joinType().join(); })
-               || nodep->exists([](AstAssignDly*) { return true; });
     }
 
     void bindNodeToDynScope(AstNode* nodep, ForkDynScopeFrame* framep) {
@@ -504,13 +543,13 @@ class DynScopeVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
-        if (hasAsyncFork(nodep)) pushDynScopeFrame(m_procp);
+        if (m_asyncProcps.count(nodep)) pushDynScopeFrame(m_procp);
         iterateChildren(nodep);
     }
     void visit(AstBegin* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
-        if (hasAsyncFork(nodep)) pushDynScopeFrame(m_procp);
+        if (m_asyncProcps.count(nodep)) pushDynScopeFrame(m_procp);
         iterateChildren(nodep);
     }
     void visit(AstFork* nodep) override {
@@ -642,7 +681,8 @@ class DynScopeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit DynScopeVisitor(AstNetlist* nodep) {
+    explicit DynScopeVisitor(AstNetlist* nodep)
+        : m_asyncProcps{ForkAsyncProcsVisitor::procps(nodep)} {
         { ForkWrittenVisitor{nodep}; }
         // Create Dynamic scope class prototypes and objects
         visit(nodep);
