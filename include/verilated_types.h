@@ -379,7 +379,9 @@ public:
 class VlEvent;
 struct VlEventWaitLink;
 
-class VlProcess final {
+// Owned through VlProcessRef, also by the frames of the coroutines running it, which is why
+// VlCoroutineHandle need not own it; shared_from_this() gives a handle's owning reference
+class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     // MEMBERS
     int m_state;  // Current state of the process
     VlProcessRef m_parentp = nullptr;  // Parent process, if exists
