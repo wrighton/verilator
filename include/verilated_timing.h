@@ -143,40 +143,67 @@ class VlCoroutineHandle final {
 
     // MEMBERS
     std::coroutine_handle<VlPromise> m_coro;  // The wrapped coroutine handle
-    VlProcessRef m_process;  // Data of the suspended process, null if not needed
+    // Data of the suspended process, null if not needed. Not owned: the coroutine's frame owns
+    // it for as long as the coroutine exists, as generated code passes awaitables only its own
+    // 'vlProcess', and this is cleared once the coroutine resumes or is destroyed. So no owning
+    // reference is copied at each suspension.
+    VlProcess* m_processp;
+#ifdef VL_DEBUG
+    std::weak_ptr<VlProcess> m_processCheck;  // Checks that 'm_processp' is still owned
+#endif
     VlFileLineDebug m_fileline;  // Source location, for debug
     // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr.
     // Kept here rather than in the frame of every coroutine, as only handles awaiting trigger
     // evaluation have one, and the scheduler checks it without touching the frame.
     VlSkippableWait* m_skipWaitp = nullptr;
+    // Unused. Keeps the handle at five pointers, so a node of the time queue of
+    // VlDelayScheduler, a std::multimap node of four pointers, the 8-byte time and the handle,
+    // stays in glibc's 96-byte allocation class on 64-bit hosts, rather than the 80-byte one
+    [[maybe_unused]] void* m_unusedp = nullptr;
 
     void destroy();  // Clean up a nonempty handle, keeping the current process
+    // The process, checked to be still owned
+    VlProcess* liveProcessp() const {
+        VL_DEBUG_IFDEF(assert(!m_processp || !m_processCheck.expired()););
+        return m_processp;
+    }
 
 public:
     // CONSTRUCTORS
-    // Construct
+    // Construct with no coroutine, setting the process waiting. Without a coroutine whose frame
+    // owns the process, it does not refer to the process.
     // non-explicit:
     // cppcheck-suppress noExplicitConstructor
-    VlCoroutineHandle(VlProcessRef process)
+    VlCoroutineHandle(const VlProcessRef& process)
         : m_coro{nullptr}
-        , m_process{std::move(process)} {
-        if (m_process) m_process->state(VlProcess::WAITING);
+        , m_processp{nullptr} {
+        if (process) process->state(VlProcess::WAITING);
     }
-    VlCoroutineHandle(std::coroutine_handle<VlPromise> coro, VlProcessRef process,
+    VlCoroutineHandle(std::coroutine_handle<VlPromise> coro, VlProcess* processp,
                       VlFileLineDebug fileline)
         : m_coro{coro}
-        , m_process{std::move(process)}
+        , m_processp{processp}
         , m_fileline{fileline} {
-        if (m_process) m_process->state(VlProcess::WAITING);
+        if (m_processp) {
+            VL_DEBUG_IFDEF(m_processCheck = m_processp->shared_from_this(););
+            m_processp->state(VlProcess::WAITING);
+        }
     }
+    VlCoroutineHandle(std::coroutine_handle<VlPromise> coro, const VlProcessRef& process,
+                      VlFileLineDebug fileline)
+        : VlCoroutineHandle{coro, process.get(), fileline} {}
     // Move the handle, leaving a nullptr
     // non-explicit:
     // cppcheck-suppress noExplicitConstructor
     VlCoroutineHandle(VlCoroutineHandle&& moved)
         : m_coro{std::exchange(moved.m_coro, nullptr)}
-        , m_process{std::exchange(moved.m_process, nullptr)}
+        , m_processp{std::exchange(moved.m_processp, nullptr)}
+#ifdef VL_DEBUG
+        , m_processCheck{std::move(moved.m_processCheck)}
+#endif
         , m_fileline{moved.m_fileline}
-        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {}
+        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {
+    }
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
     }
@@ -184,9 +211,11 @@ public:
     // Move the handle, leaving a null handle
     auto& operator=(VlCoroutineHandle&& moved) {
         m_coro = std::exchange(moved.m_coro, nullptr);
-        m_process = std::exchange(moved.m_process, nullptr);
+        m_processp = std::exchange(moved.m_processp, nullptr);
+        VL_DEBUG_IFDEF(m_processCheck = std::exchange(moved.m_processCheck, {}););
         m_fileline = moved.m_fileline;
         m_skipWaitp = std::exchange(moved.m_skipWaitp, nullptr);
+        m_unusedp = nullptr;
         return *this;
     }
     // Destroy the coroutine, if any, as one suspended forever, keeping its process state
@@ -202,7 +231,7 @@ public:
     static void dropKilled(std::vector<VlCoroutineHandle>& handles);
     /// Set the event wait list the coroutine waits on, or nullptr once it no longer waits there
     void waitListp(VlEventWaitLink* listp) {
-        if (m_process) m_process->waitListp(listp);
+        if (VlProcess* const procp = liveProcessp()) procp->waitListp(listp);
     }
     // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr
     VlSkippableWait* skipWaitp() const { return m_skipWaitp; }
@@ -212,16 +241,27 @@ public:
     /// Frame of the coroutine, nullptr for an empty handle
     void* framep() const { return m_coro ? m_coro.address() : nullptr; }
     /// Process of the coroutine, nullptr if not needed
-    VlProcess* processp() const { return m_process.get(); }
-    /// Reference to the process of the coroutine, null if not needed
-    const VlProcessRef& process() const { return m_process; }
+    VlProcess* processp() const { return liveProcessp(); }
+    /// Owning reference to the process of the coroutine, null if not needed. It takes a new
+    /// reference, so it is not for every suspension. shared_from_this() cannot throw, as every
+    /// process is created owned by a VlProcessRef.
+    VlProcessRef process() const {
+        VlProcess* const procp = liveProcessp();
+        return procp ? procp->shared_from_this() : nullptr;
+    }
     // If its process, if any, is waiting, as evaluating a trigger leaves it
-    bool waiting() const { return !m_process || m_process->state() == VlProcess::WAITING; }
+    bool waiting() const {
+        const VlProcess* const procp = liveProcessp();
+        return !procp || procp->state() == VlProcess::WAITING;
+    }
     /// True if the process of the coroutine was killed
-    bool killed() const { return m_process && m_process->state() == VlProcess::KILLED; }
+    bool killed() const {
+        const VlProcess* const procp = liveProcessp();
+        return procp && procp->state() == VlProcess::KILLED;
+    }
     /// Set the slot of the handle on the event wait list the coroutine waits on
     void waitIndex(const size_t index) {
-        if (m_process) m_process->waitIndex(index);
+        if (VlProcess* const procp = liveProcessp()) procp->waitIndex(index);
     }
     /// Where to resume when this named event's wait list fires.
     VlPromise::ListWait listWait() const { return m_coro.promise().m_listWait; }
@@ -236,6 +276,10 @@ public:
     void dump() const;
 #endif
 };
+#ifndef VL_DEBUG
+static_assert(sizeof(VlCoroutineHandle) == 5 * sizeof(void*),
+              "VlCoroutineHandle changed size, see 'm_unusedp'");
+#endif
 
 // Where a delayed coroutine waits: the time queue, the #0 queue, or forever, for a delay past
 // the maximum simulation time
@@ -252,7 +296,7 @@ class VlDelayScheduler final {
     // Awaitable of delay() and forkStart()
     struct DelayAwaitable final {
         VlDelayScheduler& sched;  // Scheduler to suspend in
-        VlProcessRef process;  // Data of the suspended process, null if not needed
+        VlProcess* const processp;  // Data of the suspended process, null if not needed
         const uint64_t time;  // Resumption time, for the ACTIVE phase
         const VlDelayPhase phase;
         const VlFileLineDebug fileline;
@@ -260,17 +304,15 @@ class VlDelayScheduler final {
         bool await_ready() const { return false; }  // Always suspend
         void await_suspend(std::coroutine_handle<VlPromise> coro) {
             if (phase == VlDelayPhase::ACTIVE) {
-                sched.m_queue.emplace(time, VlCoroutineHandle{coro, std::move(process), fileline});
+                sched.m_queue.emplace(time, VlCoroutineHandle{coro, processp, fileline});
             } else if (VL_UNLIKELY(phase == VlDelayPhase::FORK_START)) {
-                sched.m_forkStarts.push_back(sched.m_queue.emplace(
-                    time, VlCoroutineHandle{coro, std::move(process), fileline}));
+                sched.m_forkStarts.push_back(
+                    sched.m_queue.emplace(time, VlCoroutineHandle{coro, processp, fileline}));
             } else if (phase == VlDelayPhase::INACTIVE) {
-                sched.m_zeroDelayed.emplace_back(
-                    VlCoroutineHandle{coro, std::move(process), fileline});
+                sched.m_zeroDelayed.emplace_back(VlCoroutineHandle{coro, processp, fileline});
             } else {
                 coro.promise().m_forever = true;
-                sched.m_forevered.emplace_back(
-                    VlCoroutineHandle{coro, std::move(process), fileline});
+                sched.m_forevered.emplace_back(VlCoroutineHandle{coro, processp, fileline});
             }
         }
         void await_resume() const {}
@@ -319,7 +361,7 @@ public:
     void dump() const;
 #endif
     // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
-    auto delay(uint64_t value, uint64_t ticksPerUnit, VlProcessRef process,
+    auto delay(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
                const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
         constexpr uint64_t MAX_TIME = std::numeric_limits<uint64_t>::max();
         const uint64_t now = m_context.time();
@@ -332,14 +374,14 @@ public:
             // Resumption time not representable in 64-bit time (IEEE 1800-2023 9.4.1)
             phase = VlDelayPhase::NEVER;
         }
-        return DelayAwaitable{*this, std::move(process), now + ticks, phase,
+        return DelayAwaitable{*this, process.get(), now + ticks, phase,
                               VlFileLineDebug{filename, lineno}};
     }
     // Used by coroutines for co_awaiting the start of a forked process, which resumes in the
     // active region of the current time slot
-    auto forkStart(VlProcessRef process, const char* filename = VL_UNKNOWN_FILENAME,
+    auto forkStart(const VlProcessRef& process, const char* filename = VL_UNKNOWN_FILENAME,
                    int lineno = 0) {
-        return DelayAwaitable{*this, std::move(process), m_context.time(),
+        return DelayAwaitable{*this, process.get(), m_context.time(),
                               m_collectForkStarts ? VlDelayPhase::FORK_START
                                                   : VlDelayPhase::ACTIVE,
                               VlFileLineDebug{filename, lineno}};
@@ -352,23 +394,23 @@ public:
 
     // Helper awaitable func for suspending coroutines forever.
     // Used for constant wait statements.
-    auto waitForever(VlProcessRef process, const char* filename = VL_UNKNOWN_FILENAME,
+    auto waitForever(const VlProcessRef& process, const char* filename = VL_UNKNOWN_FILENAME,
                      int lineno = 0) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("             Awaiting join of fork at: %s:%d\n", filename, lineno););
         struct Awaitable final {
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             std::vector<VlCoroutineHandle>& forevered;
             VlFileLineDebug fileline;
 
             bool await_ready() { return false; }
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
                 coro.promise().m_forever = true;
-                forevered.emplace_back(VlCoroutineHandle{coro, std::move(process), fileline});
+                forevered.emplace_back(VlCoroutineHandle{coro, processp, fileline});
             }
             void await_resume() const {}  // LCOV_EXCL_LINE
         };
-        return Awaitable{std::move(process), m_forevered, VlFileLineDebug{filename, lineno}};
+        return Awaitable{process.get(), m_forevered, VlFileLineDebug{filename, lineno}};
     }
 };
 
@@ -409,14 +451,14 @@ public:
     void dump(const char* eventDescription) const;
 #endif
     // Used by coroutines for co_awaiting a certain trigger
-    auto trigger(bool ready, VlProcessRef process,
+    auto trigger(bool ready, const VlProcessRef& process,
                  const char* eventDescription = VL_UNKNOWN_FILENAME,
                  const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         struct Awaitable final {
             VlCoroutineVec& suspended;  // Coros waiting on trigger
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
@@ -425,11 +467,11 @@ public:
                 if (suspended.size() == suspended.capacity()) {
                     VlCoroutineHandle::dropKilled(suspended);
                 }
-                suspended.emplace_back(coro, std::move(process), fileline);
+                suspended.emplace_back(coro, processp, fileline);
             }
             void await_resume() const {}
         };
-        return Awaitable{ready ? m_fired : m_awaiting, std::move(process),
+        return Awaitable{ready ? m_fired : m_awaiting, process.get(),
                          VlFileLineDebug{filename, lineno}};
     }
 };
@@ -613,19 +655,20 @@ class VlDynamicTriggerScheduler final {
     static constexpr size_t MAX_FREE_CAPACITY = 64;
 
     // METHODS
-    auto awaitable(VlProcessRef process, VlCoroutineVec& queue, const char* filename, int lineno) {
+    auto awaitable(const VlProcessRef& process, VlCoroutineVec& queue, const char* filename,
+                   int lineno) {
         struct Awaitable final {
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             VlCoroutineVec& suspended;  // Coros waiting on trigger
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
-                suspended.emplace_back(coro, std::move(process), fileline);
+                suspended.emplace_back(coro, processp, fileline);
             }
             void await_resume() const {}
         };
-        return Awaitable{std::move(process), queue, VlFileLineDebug{filename, lineno}};
+        return Awaitable{process.get(), queue, VlFileLineDebug{filename, lineno}};
     }
     // Returns a free wait list, live for the next order
     VlEventWaitList& takeWaitList();
@@ -839,50 +882,50 @@ public:
     void dump() const;
 #endif
     // Used by coroutines for co_awaiting trigger evaluation
-    auto evaluation(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto evaluation(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return awaitable(std::move(process), m_suspended, filename, lineno);
+        return awaitable(process, m_suspended, filename, lineno);
     }
     /// Used by coroutines for co_awaiting trigger evaluation in a model with coroutines awaiting
     /// event wait lists to evaluate their triggers, which are ordered among them (see startWait)
-    auto evaluationKeyed(VlProcessRef process, const char* eventDescription, const char* filename,
-                         int lineno) {
+    auto evaluationKeyed(const VlProcessRef& process, const char* eventDescription,
+                         const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         struct Awaitable final {
             VlDynamicTriggerScheduler& sched;
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
                 sched.startWait(coro);
-                sched.m_suspended.emplace_back(coro, std::move(process), fileline);
+                sched.m_suspended.emplace_back(coro, processp, fileline);
             }
             void await_resume() const {}
         };
-        return Awaitable{*this, std::move(process), VlFileLineDebug{filename, lineno}};
+        return Awaitable{*this, process.get(), VlFileLineDebug{filename, lineno}};
     }
     /// Used by coroutines for co_awaiting trigger evaluation for a trigger that only reads the
     /// variables 'links' (see VlSkippableLinks), whose evaluation may be skipped while they keep
     /// the values they have now
     template <typename... T_Links>
-    auto evaluationSkippable(VlProcessRef process, const char* eventDescription,
+    auto evaluationSkippable(const VlProcessRef& process, const char* eventDescription,
                              const char* filename, int lineno, const T_Links&... links) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
         struct Awaitable final : public VlSkippableWait {
             VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
-            VlProcessRef m_process;  // Data of the suspended process, null if not needed
+            VlProcess* const m_processp;  // Data of the suspended process, null if not needed
             const VlFileLineDebug m_fileline;  // Location of the wait
             const VlSkippableLinks<T_Links...> m_links;  // The variables the trigger reads
 
-            Awaitable(VlDynamicTriggerScheduler& sched, VlProcessRef process,
+            Awaitable(VlDynamicTriggerScheduler& sched, VlProcess* processp,
                       VlFileLineDebug fileline, const T_Links&... links)
                 : m_sched{sched}
-                , m_process{std::move(process)}
+                , m_processp{processp}
                 , m_fileline{fileline}
                 , m_links{links...} {}
             bool unchanged() const override { return m_links.unchanged(); }
@@ -890,27 +933,27 @@ public:
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
                 m_sched.startWait(coro);
                 m_sched.m_skippable = true;
-                m_sched.m_suspended.emplace_back(coro, std::move(m_process), m_fileline);
+                m_sched.m_suspended.emplace_back(coro, m_processp, m_fileline);
                 m_sched.m_suspended.back().skipWaitp(this);
             }
             void await_resume() const {}
         };
-        return Awaitable{*this, std::move(process), VlFileLineDebug{filename, lineno}, links...};
+        return Awaitable{*this, process.get(), VlFileLineDebug{filename, lineno}, links...};
     }
     // Used by coroutines for co_awaiting the trigger post update step
-    auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto postUpdate(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("         Process waiting for %s at %s:%d awaiting the post update step\n",
                         eventDescription, filename, lineno););
-        return awaitable(std::move(process), m_post, filename, lineno);
+        return awaitable(process, m_post, filename, lineno);
     }
     // Used by coroutines for co_awaiting the resumption step (in 'act' eval)
-    auto resumption(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+    auto resumption(const VlProcessRef& process, const char* eventDescription,
+                    const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Process waiting for %s at %s:%d awaiting resumption\n",
                                 eventDescription, filename, lineno););
-        return awaitable(std::move(process), m_triggered, filename, lineno);
+        return awaitable(process, m_triggered, filename, lineno);
     }
     // Used by coroutines for co_awaiting a named event on its wait list.
     template <typename T_Event>
@@ -1055,21 +1098,22 @@ public:
         m_state->done(filename, lineno);
     }
     // Used by coroutines for co_awaiting a join
-    auto join(VlProcessRef process, const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+    auto join(const VlProcessRef& process, const char* filename = VL_UNKNOWN_FILENAME,
+              int lineno = 0) {
         VL_DEBUG_IF(
             VL_DBG_MSGF("             Awaiting join of fork at: %s:%d\n", filename, lineno););
         struct Awaitable final {
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             const std::shared_ptr<VlForkSyncState> state;  // Join to await on
             VlFileLineDebug fileline;
 
             bool await_ready() { return state->m_counter == 0; }  // Suspend if join still exists
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
-                state->m_susp = {coro, std::move(process), fileline};
+                state->m_susp = VlCoroutineHandle{coro, processp, fileline};
             }
             void await_resume() const {}
         };
-        return Awaitable{std::move(process), m_state, VlFileLineDebug{filename, lineno}};
+        return Awaitable{process.get(), m_state, VlFileLineDebug{filename, lineno}};
     }
 };
 
