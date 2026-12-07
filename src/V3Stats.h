@@ -76,8 +76,8 @@ class V3Statistic final {
     bool m_printit = true;  ///< Print the results
 public:
     // METHODS
-    string stage() const VL_MT_SAFE { return m_stage; }
-    string name() const VL_MT_SAFE { return m_name; }
+    const string& stage() const VL_MT_SAFE { return m_stage; }
+    const string& name() const VL_MT_SAFE { return m_name; }
     double value() const VL_MT_SAFE { return m_value; }
     unsigned precision() const VL_MT_SAFE { return m_precision; }
     bool sumit() const VL_MT_SAFE { return m_sumit; }
