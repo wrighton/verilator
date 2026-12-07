@@ -1,2 +1,5 @@
-%Error: t/t_constraint_value_cond_null.v:16: Null pointer dereferenced
-Aborting...
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:22: Unsatisfied constraint: 'constraint c {!((item.flag == 1) ? pick : 1'b0);}'
+randomize=0
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:32: Unsatisfied constraint: 'constraint c {x == ((a.v > 3 && b.v > 3) ? y : 7'd2);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:42: Unsatisfied constraint: 'constraint c {x == ((a.sum() with (int'(items[item.index].v) * item) > 0) ? y : 7'd2);}'
+*-* All Finished *-*
