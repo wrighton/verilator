@@ -17599,10 +17599,13 @@ class SolverSmtLowering final : public V3SolverLowering {
     static void addSizeRef(AstVar* arrVarp, AstNodeExpr* termp, SizeRefTerms& refs) {
         refs.arrVars.insert(arrVarp);
         SizeTerms& arrTerms = refs.terms[arrVarp];
-        if (termp) {
-            arrTerms.termps.push_back(termp);
-        } else {
+        if (!termp) {
             arrTerms.always = true;
+        } else if (termp->isZero()) {
+            // Never in force, so the size is kept as if it had no such reference
+            VL_DO_DANGLING(termp->deleteTree(), termp);
+        } else {
+            arrTerms.termps.push_back(termp);
         }
     }
     // Add the size references of the constraints of classp, of whose soft constraints a
@@ -17703,6 +17706,13 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
     // Term termp, nullptr if always in force, where removedp does not hold
     static AstNodeExpr* newKeptTermp(AstNodeExpr* termp, AstNodeExpr* removedp) {
+        if (removedp->isOne()) {
+            // Never in force
+            FileLine* const fl = removedp->fileline();
+            VL_DO_DANGLING(removedp->deleteTree(), removedp);
+            if (termp) VL_DO_DANGLING(termp->deleteTree(), termp);
+            return new AstConst{fl, AstConst::BitFalse{}};
+        }
         AstNodeExpr* const keptp
             = SmtUtil::logicOp(new AstLogNot{removedp->fileline(), removedp}, removedp);
         if (!termp) return keptp;
@@ -17788,23 +17798,25 @@ class SolverSmtLowering final : public V3SolverLowering {
                 AstVar* const startVarp = getCreateElemSizesStartVar(arrVarp);
                 defaults.snapshotsp
                     = AstNode::addNext(defaults.snapshotsp, newElemSizesSyncp(fl, arrVarp, true));
-                // Not always, so has a term, each of an element, at the index the guards use
+                // The terms, if any, each of an element, at the index the guards use
                 AstNodeExpr* anyp = nullptr;
                 for (AstNodeExpr* const termp : arrTerms.termps) {
                     anyp = SmtUtil::newOrp(anyp, termp);
                 }
-                AstNodeExpr* const nonep = SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp);
+                AstNodeExpr* const nonep
+                    = anyp ? SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp) : nullptr;
                 AstVar* const guardIdxVarp = m_elemSizesIdxVars.at(arrVarp);
                 defaults.itemsp = AstNode::addNext(
                     defaults.itemsp,
                     newElemSizesItemp(
                         fl, arrVarp, [&](AstNodeExpr* const sizep, AstVar* const idxVarp) {
-                            nonep->foreach([&](AstVarRef* const refp) {
-                                if (refp->varp() == guardIdxVarp) refp->varp(idxVarp);
-                            });
                             AstNodeExpr* const keepp = new AstEq{
                                 fl, sizep, newIdxElemp(fl, startVarp, idxVarp, VAccess::READ)};
                             keepp->user1(true);
+                            if (!nonep) return keepp;
+                            nonep->foreach([&](AstVarRef* const refp) {
+                                if (refp->varp() == guardIdxVarp) refp->varp(idxVarp);
+                            });
                             return SmtUtil::logicOp(new AstLogIf{fl, nonep, keepp}, nonep, keepp);
                         }));
                 continue;
@@ -17835,11 +17847,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstVarRef* const startRefp = new AstVarRef{fl, classp, startVarp, VAccess::READ};
             AstNodeExpr* exprp
                 = SmtUtil::logicOp(new AstEq{fl, sizeRefp, startRefp}, sizeRefp, startRefp);
-            // Not always, so has a term
+            // Kept unless one of its terms, if any, holds
             AstNodeExpr* anyp = nullptr;
             for (AstNodeExpr* const termp : arrTerms.termps) anyp = SmtUtil::newOrp(anyp, termp);
-            AstNodeExpr* const nonep = SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp);
-            exprp = SmtUtil::logicOp(new AstLogIf{fl, nonep, exprp}, nonep, exprp);
+            if (anyp) {
+                AstNodeExpr* const nonep = SmtUtil::logicOp(new AstLogNot{fl, anyp}, anyp);
+                exprp = SmtUtil::logicOp(new AstLogIf{fl, nonep, exprp}, nonep, exprp);
+            }
             defaults.itemsp = AstNode::addNext(defaults.itemsp, new AstConstraintExpr{fl, exprp});
         }
         return defaults;
@@ -22702,8 +22716,6 @@ public:
                 }
             });
             SizeRefTerms sizeRefs;  // Size references
-            addClassSizeRefs(classp, sizeRefs,
-                             ConstraintSizeGuardVisitor::disabledVars(capturedTreep));
             for (AstCMethodHard* const methodp : sizeMethodps) {
                 // Of an element of an array of arrays, an element of its sizes in the solve, as
                 // in the class constraints (see lowerElemSize)
@@ -22813,6 +22825,10 @@ public:
                 methodp->replaceWith(sizeNodeExprp);
                 VL_DO_DANGLING(methodp->deleteTree(), methodp);
             }
+            // Collected after the size methods became size variables, so that a 'disable soft'
+            // of a size here matches the size variable the class's soft constraints read
+            addClassSizeRefs(classp, sizeRefs,
+                             ConstraintSizeGuardVisitor::disabledVars(capturedTreep));
             const ConstraintSizeGuardVisitor::Found found
                 = ConstraintSizeGuardVisitor::apply(capturedTreep, nullptr);
             const std::vector<ConstraintSizeRef>& inlineRefs = found.refs;
