@@ -2476,6 +2476,7 @@ class AstVar final : public AstNode {
     bool m_isHideLocal : 1;  // Verilog local
     bool m_isHideProtected : 1;  // Verilog protected
     bool m_noCReset : 1;  // Do not do automated CReset creation
+    bool m_eventsUnshared : 1;  // No other variable refers to its events, see V3CCtors
     bool m_noReset : 1;  // Do not do automated reset/randomization
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
@@ -2545,6 +2546,7 @@ class AstVar final : public AstNode {
         m_isHideLocal = false;
         m_isHideProtected = false;
         m_noCReset = false;
+        m_eventsUnshared = false;
         m_noReset = false;
         m_noSubst = false;
         m_keepPort = false;
@@ -2740,6 +2742,8 @@ public:
     void isHideProtected(bool flag) { m_isHideProtected = flag; }
     bool noCReset() const { return m_noCReset; }
     void noCReset(bool flag) { m_noCReset = flag; }
+    bool eventsUnshared() const { return m_eventsUnshared; }
+    void eventsUnshared(bool flag) { m_eventsUnshared = flag; }
     bool noReset() const { return m_noReset; }
     void noReset(bool flag) { m_noReset = flag; }
     bool noSubst() const { return m_noSubst; }

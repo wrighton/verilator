@@ -197,6 +197,19 @@ module t (/*AUTOARG*/
      return value;
   endfunction
 
+  // An automatic event, of a design assigning events
+  class EventPair;
+    event a, b;
+    function void merge();
+      a = b;
+    endfunction
+  endclass
+  task automatic local_event();
+    event e;
+    if (e.triggered) $write("");
+  endtask
+  initial local_event();
+
   Iface the_ifaces [3:0] (.*);
   localparam int CP_SCOPE_PARAM = ClsParam#(bit, 2)::PP;
 

@@ -605,7 +605,11 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         // The handle's own constructor deals with it.
         return "";
     } else if (basicp && (basicp->isEvent())) {
-        return "VlAssignableEvent{};\n";
+        // A reset on each entry of the scope of an automatic event makes it a new event, not
+        // triggered (IEEE 1800-2023 6.21), which a constructed one already is
+        if (constructing || !m_renewEvents) return "VlAssignableEvent{};\n";
+        return varNameProtected + suffix
+               + (varp->eventsUnshared() ? ".renewUnshared();\n" : ".renew();\n");
     } else if (basicp) {
         const bool zeroit
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
