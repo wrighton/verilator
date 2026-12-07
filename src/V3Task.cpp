@@ -788,6 +788,23 @@ public:
 };
 
 //######################################################################
+// Mark the nonblocking assignments with an intra-assignment timing control in the body of an
+// inlined task, which keep their process suspendable (see V3Timing::delayedNbaKeepsStatic)
+
+class TaskInlinedNbaVisitor final : public VNVisitor {
+    // VISITORS
+    void visit(AstAssignDly* nodep) override {
+        if (nodep->timingControlp()) nodep->keepsSuspendable(true);
+    }
+    void visit(AstNodeExpr*) override {}  // Accelerate
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit TaskInlinedNbaVisitor(AstNode* nodep) { iterateAndNextNull(nodep); }
+};
+
+//######################################################################
 // Task state, as a visitor of each AstNode
 
 class TaskVisitor final : public VNVisitor {
@@ -1328,6 +1345,7 @@ class TaskVisitor final : public VNVisitor {
         m_inlineLocalps.clear();
         // Clone the declarations and statements together, so the statements refer to the clones
         AstNodeFTask* const taskClonep = refp->taskp()->cloneTree(false);
+        { TaskInlinedNbaVisitor{taskClonep->stmtsp()}; }
         AstVar* const fvarp = outvscp ? taskClonep->fvarp() : nullptr;
         AstNodeStmt* const beginp
             = new AstComment{refp->fileline(), "Function: "s + refp->name(), true};
