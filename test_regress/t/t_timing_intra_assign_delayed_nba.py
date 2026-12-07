@@ -16,6 +16,6 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 test.execute()
 
 # Those not with an event control or of a trigger
-test.file_grep(test.stats, r'Timing, NBA updates delayed without a coroutine\s+(\d+)', 13)
+test.file_grep(test.stats, r'Timing, NBA updates delayed without a coroutine\s+(\d+)', 25)
 
 test.passes()
