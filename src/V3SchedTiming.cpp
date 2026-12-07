@@ -209,11 +209,42 @@ class TransformForksVisitor final : public VNVisitor {
     // STATE
     bool m_inClass = false;  // Are we in a class?
     bool m_itemHasAwaits = false;  // Does the current fork item have awaits?
+    bool m_inNbaUpdate = false;  // In a fork item of the pending update of an NBA?
     AstFork* m_forkp = nullptr;  // Current fork
     size_t m_forkItemIdx = 0;  // Index of the next fork item in the current fork
     AstCFunc* m_funcp = nullptr;  // Current function
+    VDouble0 m_statDelayedNbas;  // NBA updates delayed without a coroutine
 
     // METHODS
+    // The pending update of a nonblocking assignment awaiting a delay before enqueueing its
+    // closure to the NBA queue instead passes it with that delay to the delay scheduler, which
+    // enqueues it when due, so needs no coroutine (IEEE 1800-2023 9.4.5). The delay is
+    // evaluated when the assignment executes. Return true if done.
+    bool delayNbaUpdate(const AstForkItem* const itemp) {
+        if (!itemp->nbaUpdate() || itemp->needsVlProcess()) return false;
+        // Awaiting in the active region, as one resumed in the reactive region set enqueues to
+        // its own NBA queue there
+        AstCAwait* const awaitp = VN_CAST(itemp->stmtsp(), CAwait);
+        if (!awaitp || awaitp->reactive() || awaitp->resultp()) return false;
+        AstCMethodHard* const delayp = VN_CAST(awaitp->exprp(), CMethodHard);
+        if (!delayp || delayp->method() != VCMethod::SCHED_DELAY_NBA) return false;
+        AstNbaEnqueue* const enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
+        if (!enqueuep || enqueuep->nextp()) return false;
+        // The pins of the delay are its value and the ticks per unit, then the process and
+        // debug information, which the update does not need
+        AstNodeExpr* const valuep = delayp->pinsp();
+        AstNodeExpr* const ticksp = VN_AS(valuep->nextp(), NodeExpr);
+        FileLine* const flp = delayp->fileline();
+        AstCMethodHard* const delayedp
+            = new AstCMethodHard{flp, delayp->fromp()->unlinkFrBack(), VCMethod::SCHED_DELAYED_NBA,
+                                 valuep->unlinkFrBack()};
+        delayedp->addPinsp(ticksp->unlinkFrBack());
+        delayedp->dtypeSetVoid();
+        enqueuep->delayp(delayedp);
+        VL_DO_DANGLING(pushDeletep(awaitp->unlinkFrBack()), awaitp);
+        ++m_statDelayedNbas;
+        return true;
+    }
     // Remap local vars referenced by the given fork function
     // TODO: We should only pass variables to the fork that are
     // live in the fork body, but for that we need a proper data
@@ -319,8 +350,11 @@ class TransformForksVisitor final : public VNVisitor {
         const std::string name = m_forkp->name() + "__" + std::to_string(m_forkItemIdx++);
         // Start with children, so later we only find awaits that are actually in this fork item
         m_itemHasAwaits = false;
+        VL_RESTORER(m_inNbaUpdate);
+        m_inNbaUpdate = nodep->nbaUpdate();
         iterateChildrenConst(nodep);
         if (!nodep->stmtsp()) return;
+        if (delayNbaUpdate(nodep)) return;
         if (!m_itemHasAwaits && !nodep->needsVlProcess()) return;
 
         // Create a function to put this fork item's statements in
@@ -357,6 +391,12 @@ class TransformForksVisitor final : public VNVisitor {
     }
     void visit(AstCAwait* nodep) override {
         m_itemHasAwaits = true;
+        // The delay of the pending update of an NBA is awaited in order with the other updates
+        // pending, also when the update keeps its coroutine (see VlDelayScheduler::delayNba)
+        AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
+        if (m_inNbaUpdate && methodp && methodp->method() == VCMethod::SCHED_DELAY) {
+            methodp->method(VCMethod::SCHED_DELAY_NBA);
+        }
         iterateChildrenConst(nodep);
     }
 
@@ -366,7 +406,9 @@ class TransformForksVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     explicit TransformForksVisitor(AstNetlist* nodep) { iterate(nodep); }
-    ~TransformForksVisitor() override = default;
+    ~TransformForksVisitor() override {
+        V3Stats::addStat("Timing, NBA updates delayed without a coroutine", m_statDelayedNbas);
+    }
 };
 
 void transformForks(AstNetlist* const netlistp) {

@@ -152,16 +152,16 @@ class VlCoroutineHandle final {
 #ifdef VL_DEBUG
     std::weak_ptr<VlProcess> m_processCheck;  // Checks that 'm_processp' is still owned
 #endif
-    // Scheduler holding the Reactive region queue if a program thread, else nullptr. With it, the
-    // handle is five pointers, so a node of the time queue of VlDelayScheduler, a std::multimap
-    // node of four pointers, the 8-byte time and the handle, stays in glibc's 96-byte allocation
-    // class on 64-bit hosts
-    VlDelayScheduler* m_reactivep = nullptr;
     VlFileLineDebug m_fileline;  // Source location, for debug
     // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr.
     // Kept here rather than in the frame of every coroutine, as only handles awaiting trigger
     // evaluation have one, and the scheduler checks it without touching the frame.
     VlSkippableWait* m_skipWaitp = nullptr;
+    // Scheduler holding the Reactive region queue if a program thread, else nullptr. With it, the
+    // handle is five pointers, so a node of the time queue of VlDelayScheduler, a std::multimap
+    // node of four pointers, the 8-byte time and the handle, stays in glibc's 96-byte allocation
+    // class on 64-bit hosts
+    VlDelayScheduler* m_reactivep = nullptr;
 
     // m_reactivep of the running coroutine, inherited by the handles it suspends with
     static thread_local VlDelayScheduler* t_reactivep;
@@ -188,8 +188,8 @@ public:
                       VlFileLineDebug fileline, VlDelayScheduler* reactivep = t_reactivep)
         : m_coro{coro}
         , m_processp{processp}
-        , m_reactivep{reactivep}
-        , m_fileline{fileline} {
+        , m_fileline{fileline}
+        , m_reactivep{reactivep} {
         if (m_processp) {
             VL_DEBUG_IFDEF(m_processCheck = m_processp->shared_from_this(););
             m_processp->state(VlProcess::WAITING);
@@ -207,9 +207,9 @@ public:
 #ifdef VL_DEBUG
         , m_processCheck{std::move(moved.m_processCheck)}
 #endif
-        , m_reactivep{moved.m_reactivep}
         , m_fileline{moved.m_fileline}
-        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {
+        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)}
+        , m_reactivep{moved.m_reactivep} {
     }
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
@@ -220,9 +220,9 @@ public:
         m_coro = std::exchange(moved.m_coro, nullptr);
         m_processp = std::exchange(moved.m_processp, nullptr);
         VL_DEBUG_IFDEF(m_processCheck = std::exchange(moved.m_processCheck, {}););
-        m_reactivep = moved.m_reactivep;
         m_fileline = moved.m_fileline;
         m_skipWaitp = std::exchange(moved.m_skipWaitp, nullptr);
+        m_reactivep = moved.m_reactivep;
         return *this;
     }
     // Destroy the coroutine, if any, as one suspended forever, keeping its process state
@@ -297,6 +297,17 @@ static_assert(sizeof(VlCoroutineHandle) == 5 * sizeof(void*),
 // maximum simulation time, or for a program thread, the Reactive or the Re-Inactive region queue
 enum class VlDelayPhase : uint8_t { ACTIVE, INACTIVE, NEVER, FORK_START, REACTIVE, RE_INACTIVE };
 
+#ifdef VL_DEBUG
+// Drained vectors of pending updates every VlDelayScheduler keeps to reuse, for tests
+class VlDelaySchedulerForTest final {
+    friend class VlDelayScheduler;
+    static std::atomic<size_t> s_nbaFree;
+
+public:
+    static size_t nbaFree() { return s_nbaFree.load(std::memory_order_relaxed); }
+};
+#endif
+
 //=============================================================================
 // VlDelayScheduler stores coroutines to be resumed at a certain simulation time. If the current
 // time is equal to a coroutine's resume time, the coroutine gets resumed.
@@ -334,9 +345,60 @@ class VlDelayScheduler final {
         void await_resume() const {}
     };
 
+    // What to do with a pending update of a nonblocking assignment: perform it when due, release
+    // it when dropped at $finish, or free it with the scheduler, after the closure pools may be
+    // freed, which free the closures themselves
+    enum class NbaAction : uint8_t { PERFORM, RELEASE, FREE };
+    // The pending update of a nonblocking assignment with an intra-assignment delay: its closure,
+    // to enqueue to its NBA queue when due (see delayedNba), or the coroutine of the update, to
+    // resume when due (see delayNba)
+    struct NbaUpdate final {
+        void (*m_funcp)(const NbaUpdate& update, NbaAction action);  // Acts on the update
+        void* m_queuep;  // The NBA queue of the closure
+        void* m_poolp;  // The pool the closure was taken from
+        void* m_closurep;  // The closure, or the VlCoroutineHandle of the coroutine
+    };
+    // The pending updates due at a time, in the order they were scheduled: the first held here,
+    // as many times have just one, then the rest
+    struct NbaUpdates final {
+        NbaUpdate m_first{};  // The first, if m_funcp is set
+        std::unique_ptr<std::vector<NbaUpdate>> m_restp;  // The rest, if any
+    };
+    // Awaitable of delayNba()
+    struct NbaDelayAwaitable final {
+        VlDelayScheduler& sched;  // Scheduler to suspend in
+        VlProcess* const processp;  // Data of the suspended process, null if not needed
+        const uint64_t time;  // Due time
+        const VlDelayPhase phase;
+        const VlFileLineDebug fileline;
+
+        // Not suspending for a zero delay with no update due now still pending
+        bool await_ready() const {
+            return phase == VlDelayPhase::INACTIVE && !sched.nbaUpdatesDue();
+        }
+        void await_suspend(std::coroutine_handle<VlPromise> coro) {
+            if (VL_UNLIKELY(phase == VlDelayPhase::NEVER)) {
+                coro.promise().m_forever = true;
+                sched.m_forevered.emplace_back(VlCoroutineHandle{coro, processp, fileline});
+                return;
+            }
+            VlCoroutineHandle* const handlep = new VlCoroutineHandle{coro, processp, fileline};
+            sched.scheduleNba(time, NbaUpdate{&coroutineNba, nullptr, nullptr, handlep});
+        }
+        void await_resume() const {}
+    };
+
     // MEMBERS
     VerilatedContext& m_context;  // Context to get current time from
     VlDelayedCoroutineQueue m_queue;  // Coroutines to be restored at a certain simulation time
+    // Pending updates of nonblocking assignments by the time they are due, each time in the order
+    // they were scheduled, also those keeping a coroutine
+    std::map<uint64_t, NbaUpdates> m_nbaQueue;
+    // The updates of m_nbaQueue due at m_nbaLastTime, where most are scheduled, or nullptr
+    NbaUpdates* m_nbaLastp = nullptr;
+    uint64_t m_nbaLastTime = 0;
+    // A few drained vectors of m_nbaQueue, to reuse their storage (see enqueueDueNbaUpdates)
+    std::vector<std::unique_ptr<std::vector<NbaUpdate>>> m_nbaFree;
     std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
     // Forked processes queued to start when the process forking them returns
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStarts;
@@ -361,6 +423,7 @@ public:
     // CONSTRUCTORS
     explicit VlDelayScheduler(VerilatedContext& context)
         : m_context{context} {}
+    ~VlDelayScheduler();
     // METHODS
     // Resume coroutines waiting for the current simulation time
     void resume();
@@ -377,14 +440,15 @@ public:
         m_queue.emplace(m_context.time(), std::move(handle));
     }
     // Returns the simulation time of the next time slot (aborts if there are no delayed
-    // coroutines)
+    // coroutines or pending NBA updates)
     uint64_t nextTimeSlot() const;
-    // Are there no delayed coroutines awaiting?
-    bool empty() const { return m_queue.empty() && m_zeroDelayed.empty(); }
-    // Are there coroutines to resume at the current simulation time?
+    // Are there no delayed coroutines awaiting, nor pending NBA updates?
+    bool empty() const { return m_queue.empty() && m_zeroDelayed.empty() && m_nbaQueue.empty(); }
+    // Are there coroutines to resume, or NBA updates due, at the current simulation time?
     bool awaitingCurrentTime() const {
         return !m_context.gotFinish()
-               && (!m_queue.empty() && (m_queue.cbegin()->first <= m_context.time()));
+               && ((!m_queue.empty() && (m_queue.cbegin()->first <= m_context.time()))
+                   || (!m_nbaQueue.empty() && (m_nbaQueue.cbegin()->first <= m_context.time())));
     }
     // Are there coroutines to resume in the inactive region after a #0 delay?
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }
@@ -392,30 +456,116 @@ public:
     bool awaitingReactive() const { return !m_context.gotFinish() && !m_reactive.empty(); }
     // Are there program threads waiting after a #0 for the Re-Inactive region?
     bool awaitingReInactive() const { return !m_context.gotFinish() && !m_reInactive.empty(); }
-    void cleanupForevered() { m_forevered.clear(); };
+    // Free the coroutines that never resume, and once $finish was called, the pending NBA updates
+    void cleanupForevered() {
+        m_forevered.clear();
+        if (VL_UNLIKELY(m_context.gotFinish()) && (!m_nbaQueue.empty() || !m_nbaFree.empty())) {
+            dropNbaUpdates();
+        }
+    };
 #ifdef VL_DEBUG
     void dump() const;
 #endif
-    // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
-    auto delay(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
-               const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+private:
+    // The phase of a delay of 'value' units of 'ticksPerUnit' ticks each, and its time for the
+    // ACTIVE phase
+    VlDelayPhase delayPhase(uint64_t value, uint64_t ticksPerUnit, uint64_t& time) const {
         constexpr uint64_t MAX_TIME = std::numeric_limits<uint64_t>::max();
         const uint64_t now = m_context.time();
         const uint64_t ticks = value * ticksPerUnit;
-        VlDelayPhase phase = VlDelayPhase::ACTIVE;
-        if (value == 0) {
-            phase = VlDelayPhase::INACTIVE;
-        } else if (VL_UNLIKELY((ticksPerUnit != 1 && value > MAX_TIME / ticksPerUnit)
-                               || ticks > MAX_TIME - now)) {
+        time = now + ticks;
+        if (value == 0) return VlDelayPhase::INACTIVE;
+        if (VL_UNLIKELY((ticksPerUnit != 1 && value > MAX_TIME / ticksPerUnit)
+                        || ticks > MAX_TIME - now)) {
             // Resumption time not representable in 64-bit time (IEEE 1800-2023 9.4.1)
-            phase = VlDelayPhase::NEVER;
+            return VlDelayPhase::NEVER;
         }
+        return VlDelayPhase::ACTIVE;
+    }
+    // Enqueue the NBA updates due at the current simulation time. Not inlined, so the loop of
+    // resume() resuming coroutines compiles as without it.
+    VL_ATTR_NOINLINE void enqueueDueNbaUpdates();
+    // Release the pending NBA updates, as they are dropped at $finish
+    void dropNbaUpdates();
+    // Are there NBA updates due at the current simulation time still pending, as the delay
+    // scheduler did not resume yet?
+    bool nbaUpdatesDue() const {
+        return !m_nbaQueue.empty() && m_nbaQueue.cbegin()->first <= m_context.time();
+    }
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    static void closureNba(const NbaUpdate& update, NbaAction action) {
+        T_Closure* const closurep = static_cast<T_Closure*>(update.m_closurep);
+        if (action == NbaAction::PERFORM) {
+            static_cast<T_Queue*>(update.m_queuep)->enqueue(closurep);
+        } else if (action == NbaAction::RELEASE) {
+            static_cast<T_Pool*>(update.m_poolp)->release(*closurep);
+        }
+    }
+    static void coroutineNba(const NbaUpdate& update, NbaAction action);
+    // The updates due at 'time', created empty if none
+    NbaUpdates& nbaUpdatesAt(uint64_t time) {
+        if (VL_LIKELY(m_nbaLastp && m_nbaLastTime == time)) return *m_nbaLastp;
+        return newNbaUpdatesAt(time);
+    }
+    NbaUpdates& newNbaUpdatesAt(uint64_t time);
+    void scheduleNba(uint64_t time, const NbaUpdate& update) {
+        NbaUpdates& updates = nbaUpdatesAt(time);
+        if (VL_LIKELY(updates.m_restp)) {
+            updates.m_restp->push_back(update);
+        } else if (!updates.m_first.m_funcp) {
+            updates.m_first = update;
+        } else {
+            newNbaRest(updates).push_back(update);
+        }
+    }
+    // The vector holding the rest of 'updates', after the first
+    std::vector<NbaUpdate>& newNbaRest(NbaUpdates& updates);
+
+public:
+    // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
+    auto delay(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
+               const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+        uint64_t time;
+        VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
         // A program thread resumes from #0 in the Re-Inactive region, in order
         if (phase == VlDelayPhase::INACTIVE && VlCoroutineHandle::reactivep()) {
             phase = VlDelayPhase::RE_INACTIVE;
         }
-        return DelayAwaitable{*this, process.get(), now + ticks, phase,
+        return DelayAwaitable{*this, process.get(), time, phase,
                               VlFileLineDebug{filename, lineno}};
+    }
+    // Enqueue 'closure', taken from 'pool', to the NBA queue 'queue' after a delay of 'value'
+    // units of 'ticksPerUnit' ticks each: the update of a nonblocking assignment with an
+    // intra-assignment delay (IEEE 1800-2023 9.4.5). Updates are enqueued in the order their
+    // assignments executed (IEEE 1800-2023 4.6): one due later before the coroutines resuming
+    // then (see resume), and one with a zero delay, due in the current time step, at once
+    // (IEEE 1800-2023 4.9.4), unless updates due now are still pending, then after them. One
+    // never due is released.
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    void delayedNba(uint64_t value, uint64_t ticksPerUnit, T_Queue& queue, T_Pool& pool,
+                    T_Closure& closure) VL_MT_UNSAFE_ONE {
+        uint64_t time;
+        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
+        if (VL_UNLIKELY(phase == VlDelayPhase::NEVER)) {
+            pool.release(closure);
+            return;
+        }
+        if (phase == VlDelayPhase::INACTIVE && !nbaUpdatesDue()) {
+            queue.enqueue(&closure);
+            return;
+        }
+        scheduleNba(time,
+                    NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
+    }
+    // Used by the coroutine of the update of a nonblocking assignment for co_awaiting its delay
+    // of 'value' units of 'ticksPerUnit' ticks each, ordered with the other updates as by
+    // delayedNba
+    auto delayNba(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
+                  const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+        uint64_t time;
+        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
+        return NbaDelayAwaitable{*this, process.get(), time, phase,
+                                 VlFileLineDebug{filename, lineno}};
     }
     // Used by coroutines for co_awaiting the start of a forked process, which resumes in the
     // active region of the current time slot, or forked by a program thread, in the Reactive

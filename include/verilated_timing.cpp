@@ -142,6 +142,10 @@ void VlCoroutineHandle::dump() const {
 }
 #endif
 
+#ifdef VL_DEBUG
+std::atomic<size_t> VlDelaySchedulerForTest::s_nbaFree{0};
+#endif
+
 //======================================================================
 // VlDelayScheduler:: Methods
 
@@ -154,10 +158,19 @@ void VlDelayScheduler::resume() {
         m_zeroDelayed.clear();
         m_zeroDelayesSwap.clear();
         m_forkStarts.clear();
+        dropNbaUpdates();
         return;
     }
     bool resumed = false;
 
+    // The updates of nonblocking assignments due now were scheduled by assignments executed
+    // before now, so are enqueued before those of the coroutines resuming now, in the order they
+    // were scheduled (IEEE 1800-2023 4.6, 10.4.2). None is scheduled for now while resuming,
+    // as one with a zero delay is enqueued at once (see delayedNba).
+    if (!m_nbaQueue.empty() && (m_nbaQueue.cbegin()->first == m_context.time())) {
+        enqueueDueNbaUpdates();
+        resumed = true;
+    }
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
@@ -170,6 +183,88 @@ void VlDelayScheduler::resume() {
                     "%Error: Encountered process that should've been resumed at an "
                     "earlier simulation time. Missed a time slot?\n");
     }
+}
+
+void VlDelayScheduler::enqueueDueNbaUpdates() {
+    const auto it = m_nbaQueue.begin();
+    NbaUpdates& updates = it->second;
+    if (updates.m_first.m_funcp) {
+        const NbaUpdate update = updates.m_first;
+        update.m_funcp(update, NbaAction::PERFORM);
+    }
+    // Performing an update, resuming a coroutine, may schedule another due now, after these
+    for (size_t i = 0; updates.m_restp && i < updates.m_restp->size(); ++i) {
+        const NbaUpdate update = (*updates.m_restp)[i];
+        update.m_funcp(update, NbaAction::PERFORM);
+    }
+    if (m_nbaLastp == &updates) m_nbaLastp = nullptr;
+    // Keep a few drained vectors, of updates scheduled again and again, as with constant delays,
+    // not all, nor large ones, as many times or many updates due once need not recur
+    constexpr size_t FREE_MAX = 8;
+    constexpr size_t FREE_MAX_BYTES = 1024 * 1024;
+    if (updates.m_restp && m_nbaFree.size() < FREE_MAX
+        && updates.m_restp->capacity() * sizeof(NbaUpdate) <= FREE_MAX_BYTES) {
+        updates.m_restp->clear();
+        m_nbaFree.push_back(std::move(updates.m_restp));
+        VL_DEBUG_IFDEF(
+            VlDelaySchedulerForTest::s_nbaFree.fetch_add(1, std::memory_order_relaxed););
+    }
+    m_nbaQueue.erase(it);
+}
+
+VlDelayScheduler::NbaUpdates& VlDelayScheduler::newNbaUpdatesAt(uint64_t time) {
+    auto it = m_nbaQueue.lower_bound(time);
+    if (it == m_nbaQueue.end() || it->first != time) {
+        it = m_nbaQueue.emplace_hint(it, time, NbaUpdates{});
+    }
+    m_nbaLastTime = time;
+    m_nbaLastp = &it->second;
+    return *m_nbaLastp;
+}
+
+std::vector<VlDelayScheduler::NbaUpdate>& VlDelayScheduler::newNbaRest(NbaUpdates& updates) {
+    if (m_nbaFree.empty()) {
+        updates.m_restp.reset(new std::vector<NbaUpdate>);
+    } else {
+        updates.m_restp = std::move(m_nbaFree.back());
+        m_nbaFree.pop_back();
+        VL_DEBUG_IFDEF(
+            VlDelaySchedulerForTest::s_nbaFree.fetch_sub(1, std::memory_order_relaxed););
+    }
+    return *updates.m_restp;
+}
+
+void VlDelayScheduler::dropNbaUpdates() {
+    for (const auto& pair : m_nbaQueue) {
+        const NbaUpdates& updates = pair.second;
+        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::RELEASE);
+        if (!updates.m_restp) continue;
+        for (const NbaUpdate& update : *updates.m_restp) {
+            update.m_funcp(update, NbaAction::RELEASE);
+        }
+    }
+    m_nbaQueue.clear();
+    m_nbaLastp = nullptr;
+    VL_DEBUG_IFDEF(VlDelaySchedulerForTest::s_nbaFree.fetch_sub(m_nbaFree.size(),
+                                                                std::memory_order_relaxed););
+    std::vector<std::unique_ptr<std::vector<NbaUpdate>>>{}.swap(m_nbaFree);
+}
+
+void VlDelayScheduler::coroutineNba(const NbaUpdate& update, NbaAction action) {
+    VlCoroutineHandle* const handlep = static_cast<VlCoroutineHandle*>(update.m_closurep);
+    if (action == NbaAction::PERFORM) handlep->resume();
+    delete handlep;  // Destroys the coroutine if not resumed
+}
+
+VlDelayScheduler::~VlDelayScheduler() {
+    for (const auto& pair : m_nbaQueue) {
+        const NbaUpdates& updates = pair.second;
+        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::FREE);
+        if (!updates.m_restp) continue;
+        for (const NbaUpdate& update : *updates.m_restp) update.m_funcp(update, NbaAction::FREE);
+    }
+    VL_DEBUG_IFDEF(VlDelaySchedulerForTest::s_nbaFree.fetch_sub(m_nbaFree.size(),
+                                                                std::memory_order_relaxed););
 }
 
 void VlDelayScheduler::resumeForkStarts() {
@@ -222,6 +317,10 @@ bool VlDelayScheduler::resumeReactive() {
 }
 
 uint64_t VlDelayScheduler::nextTimeSlot() const {
+    if (!m_nbaQueue.empty()
+        && (m_queue.empty() || m_nbaQueue.cbegin()->first < m_queue.cbegin()->first)) {
+        return m_nbaQueue.cbegin()->first;
+    }
     if (!m_queue.empty()) return m_queue.cbegin()->first;
     if (m_zeroDelayed.empty())
         VL_FATAL_MT(__FILE__, __LINE__, "", "There is no next time slot scheduled");
@@ -230,7 +329,8 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty() && m_reInactive.empty()) {
+    if (m_queue.empty() && m_zeroDelayed.empty() && m_nbaQueue.empty() && m_reactive.empty()
+        && m_reInactive.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
         VL_DBG_MSGF("         Delayed processes:\n");
@@ -251,6 +351,13 @@ void VlDelayScheduler::dump() const {
         for (const auto& susp : m_queue) {
             VL_DBG_MSGF("             Awaiting time %" PRIu64 ": ", susp.first);
             susp.second.dump();
+        }
+        for (const auto& pair : m_nbaQueue) {
+            VL_DBG_MSGF("             Awaiting time %" PRIu64
+                        ": %zu pending updates of nonblocking assignments\n",
+                        pair.first,
+                        (pair.second.m_first.m_funcp ? 1 : 0)
+                            + (pair.second.m_restp ? pair.second.m_restp->size() : 0));
         }
     }
 }
