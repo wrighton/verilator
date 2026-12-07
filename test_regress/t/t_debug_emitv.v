@@ -305,6 +305,9 @@ module t (/*AUTOARG*/
     ra["k"] = 1;
     rd = new[1];
   endfunction
+  function automatic void shallow_copy(input Cls src, output Cls copyp);
+    copyp = new src;
+  endfunction
 
   // Implicit port type with explicit signedness
   function automatic int implicit_ports(input signed [3:0] sa);
