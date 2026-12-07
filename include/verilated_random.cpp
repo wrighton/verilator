@@ -2262,12 +2262,27 @@ bool VlRandomizerState::isFrozenVar(const std::string& name, const VlRandomVar& 
         const VlQueue<CData>* const modep
             = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
         // modep is never null in practice, the fallthrough matches the return below
-        if (VL_UNCOVERABLE(!modep)) return m_disabledVars.count(name) != 0;
+        if (VL_UNCOVERABLE(!modep)) return isDisabledName(name);
         if (!modep->at(var.randModeIdx())) return true;
     }
     // Struct/nested members are disabled via m_disabledVars.
     // They have no randModeIdx of their own.
-    return m_disabledVars.count(name) != 0 || m_unnamedMembers.count(name) != 0;
+    return isDisabledName(name) || m_unnamedMembers.count(name) != 0;
+}
+
+bool VlRandomizerState::isDisabledName(const std::string& name) const {
+    if (m_disabledVars.empty()) return false;
+    if (m_disabledVars.count(name)) return true;
+    // A member of a disabled variable, by its name, so m_disabledVars holds only the names
+    // disabled, not the members registered now or before
+    size_t pos = name.rfind('.');
+    if (pos == std::string::npos || !pos) return false;
+    std::string prefix = name;
+    for (; pos != std::string::npos && pos; pos = name.rfind('.', pos - 1)) {
+        prefix.resize(pos);
+        if (m_disabledVars.count(prefix)) return true;
+    }
+    return false;
 }
 
 // A member of a struct with no rand or randc member is solved when a constraint names it,
@@ -3910,7 +3925,7 @@ void VlRandomizerState::checkPersisted(VlSolverSession& sess,
     // Each variable the solve wrote pinned to its value; a disabled one keeps its value, as it
     // is not written, and is as free as in the solve
     for (const auto& var : m_vars) {
-        if (m_disabledVars.count(var.first)) continue;
+        if (isDisabledName(var.first)) continue;
         const int elements = var.second->dimension() ? var.second->elementCount() : 1;
         for (int j = 0; j < elements; ++j) {
             os << "(assert (=";
@@ -8209,7 +8224,7 @@ bool VlRandomizerState::parseModel(std::istream& is, size_t requested,
                 = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
             skipped = modep && !modep->at(varr.randModeIdx());
         }
-        skipped = skipped || m_disabledVars.count(name) || m_unnamedMembers.count(name)
+        skipped = skipped || isDisabledName(name) || m_unnamedMembers.count(name)
                   || (m_sizeSolve && !m_sizeVars.count(name));
         // An array asked whole (see applyModel), or one array of an array of arrays: each
         // element registered of it, from the stores
