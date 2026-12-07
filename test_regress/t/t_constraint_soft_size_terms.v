@@ -40,6 +40,51 @@ class CondThenAll;
   }
 endclass
 
+// References in a soft constraint under different conditions, in force where the soft
+// constraint holds and one of the conditions does
+class SoftConds;
+  rand bit q[$];
+  bit x;
+  bit hard3;
+  constraint c {
+    soft ((x ? q.size() == 1 : q.size() != 1) && (x ? q.size() < 2 : q.size() != 1));
+    hard3 -> q.size() == 3;
+  }
+endclass
+
+// A reference in a soft constraint in force under it alone, and one under a condition too, in
+// force where the soft constraint holds
+class AlwaysMix;
+  rand bit q[$];
+  bit x;
+  constraint c {soft (q.size() == 3 && (x ? q.size() == 2 : 1));}
+endclass
+
+// References in a soft constraint under different conditions, removed with it by a later
+// 'disable soft' of a variable it reads, so the size is kept
+class SoftCondsDisabled;
+  rand bit q[$];
+  rand bit a;
+  bit x;
+  constraint c_soft {soft (a && (x ? q.size() == 1 : q.size() == 2));}
+  constraint c_disable {disable soft a;}
+endclass
+
+`ifdef VERILATOR
+// A soft constraint under a condition calling a function with side effects, evaluated once.
+// IEEE 1800-2023 18.5.12 forbids such side effects, Verilator tolerates them; counting calls is
+// the only way to see that the condition is not copied.
+class Forced;
+  rand bit q[$];
+  int calls;
+  function bit tick();
+    ++calls;
+    return 1'b1;
+  endfunction
+  constraint c {if (tick()) soft (q.size() == 3 && q.size() != 4);}
+endclass
+`endif
+
 module t;
   initial begin
     automatic C c = new;
@@ -57,6 +102,48 @@ module t;
     randomize_result = ca.randomize();
     `checkd(randomize_result, 1);
     `checkd(ca.q.size(), 4);
+    begin
+      automatic SoftConds sc = new;
+      sc.x = 1'b1;
+      randomize_result = sc.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sc.q.size(), 1);
+      sc.x = 1'b0;
+      repeat (8) begin
+        randomize_result = sc.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(sc.q.size() != 1, 1'b1);
+      end
+      sc.x = 1'b1;
+      sc.hard3 = 1'b1;
+      randomize_result = sc.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sc.q.size(), 3);
+    end
+    begin
+      automatic AlwaysMix am = new;
+      am.x = 1'b0;
+      randomize_result = am.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(am.q.size(), 3);
+    end
+    begin
+      automatic SoftCondsDisabled sd = new;
+      sd.q = '{0, 1, 0};
+      sd.x = 1'b1;
+      randomize_result = sd.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sd.q.size(), 3);
+    end
+`ifdef VERILATOR
+    begin
+      automatic Forced fo = new;
+      randomize_result = fo.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(fo.q.size(), 3);
+      `checkd(fo.calls, 1);
+    end
+`endif
     $write("*-* All Finished *-*\n");
     $finish;
   end
