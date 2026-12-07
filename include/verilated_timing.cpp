@@ -533,7 +533,7 @@ VlEventWaitList& VlDynamicTriggerScheduler::waitListOf(VlEvent& event) {
 
 void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
                                           std::coroutine_handle<VlPromise> coro,
-                                          VlProcessRef process, VlFileLineDebug fileline,
+                                          VlProcess* const processp, VlFileLineDebug fileline,
                                           VlSkippableWait* skipWaitp) VL_MT_UNSAFE_ONE {
     VlEventWaitList& list = waitListOf(event);
     if (keepp && !list.m_keepp) list.m_keepp = std::move(keepp);
@@ -555,10 +555,10 @@ void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEven
             m_evaluatorLists.push_back(&list);
         }
     }
-    list.m_waiters.emplace_back(coro, std::move(process), fileline);
+    list.m_waiters.emplace_back(coro, processp, fileline);
     list.m_waiters[index].skipWaitp(skipWaitp);
     // A killed process runs on until it waits, which only leaves its destruction
-    if (VlProcess* const processp = list.m_waiters[index].processp()) {
+    if (processp) {
         processp->waitIndex(index);
         processp->waitEvaluates(evaluates);
         processp->waitListp(&list);
@@ -568,7 +568,8 @@ void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEven
 
 void VlDynamicTriggerScheduler::addQueueWaiter(const VlWaitQueue& queue,
                                                std::coroutine_handle<VlPromise> coro,
-                                               VlProcessRef process, VlFileLineDebug fileline) {
+                                               VlProcess* const processp,
+                                               VlFileLineDebug fileline) {
     if (!queue.m_listp) {
         VlEventWaitList& list = takeWaitList();
         // All its waiters resume (see addWaiter)
@@ -586,21 +587,21 @@ void VlDynamicTriggerScheduler::addQueueWaiter(const VlWaitQueue& queue,
         // The selected waiter may not proceed yet, so it takes back its slot, ahead of the later
         // waiters, and ends its turn
         index = list.m_selectedSlot;
-        waiters[index] = VlCoroutineHandle{coro, std::move(process), fileline};
+        waiters[index] = VlCoroutineHandle{coro, processp, fileline};
         list.m_selectedFramep = nullptr;
         list.m_selectedProcess.reset();
         --list.m_emptySlots;
         if (index < list.m_headSlot) list.m_headSlot = index;
     } else {
         index = waiters.size();
-        waiters.emplace_back(coro, std::move(process), fileline);
+        waiters.emplace_back(coro, processp, fileline);
         list.m_enrolledAt.emplace_back();
     }
     // A waiter that starts waiting now would test its condition at the next trigger evaluation
     list.m_enrolledAt[index] = m_evals;
     ++list.m_live;
     // A killed process runs on until it waits, which only leaves its destruction
-    if (VlProcess* const processp = waiters[index].processp()) {
+    if (processp) {
         processp->waitIndex(index);
         processp->waitEvaluates(false);
         processp->waitListp(&list);
@@ -1103,7 +1104,7 @@ void VlProcess::state(int s) {
     }
 }
 
-void VlForkSync::onKill(VlProcessRef process) {
+void VlForkSync::onKill(const VlProcessRef& process) {
     if (!process) return;
     process->forkSyncOnKill(m_state);
 }
