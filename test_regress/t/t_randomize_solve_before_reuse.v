@@ -30,16 +30,41 @@ class Keep;
   constraint c_soft_c {soft c != 7'd9;}
 endclass
 
-// A random trial value almost never fits len, so after one round of trials its phase is
-// solved afresh without trials, even as the constraint's bound changes between calls, until
-// it is tried again
+// A random trial value almost never fits len, whose bound is no range of len alone, so after
+// one round of trials its phase is solved afresh without trials, even as the constraint's
+// bound changes between calls, until it is tried again
 class Narrow;
+  rand bit [3:0] k;
+  rand int len;
+  int lim;
+  constraint c_order {solve k before len;}
+  constraint c_bound {$unsigned(len - 1) < $unsigned(lim);}
+  constraint c_hard {len != 32'(k);}
+endclass
+
+// With the bound a range of len, each trial value is of the range, so nearly every one fits
+class NarrowRanged;
   rand bit [3:0] k;
   rand int len;
   int lim;
   constraint c_order {solve k before len;}
   constraint c_bound {len inside {[1 : lim]};}
   constraint c_hard {len != 32'(k);}
+endclass
+
+// A variable ordered first equal to one of a wider range takes the values of both ranges only,
+// each of which fits, so its first trial does
+class Intersect;
+  rand bit [7:0] ia;
+  rand bit [7:0] ib;
+  rand bit [7:0] ic;
+  constraint c_order {solve ia before ic;}
+  constraint c_eq {
+    ia == ib;
+    ic != ia;
+  }
+  constraint c_a {ia inside {[0 : 9]};}
+  constraint c_b {ib inside {[5 : 20]};}
 endclass
 
 module t;
@@ -64,6 +89,30 @@ module t;
       end
     end else if ($value$plusargs("narrow=%d", calls)) begin
       Narrow n;
+      int rc;
+      n = new;
+      for (int i = 0; i < calls; ++i) begin
+        n.lim = 10 + i % 7;
+        rc = n.randomize();
+        `checkd(rc, 1);
+        `check_range(n.len, 1, n.lim);
+        `checkd(n.len != 32'(n.k), 1);
+      end
+    end
+    else if ($value$plusargs("intersect=%d", calls)) begin
+      Intersect n;
+      int rc;
+      n = new;
+      repeat (calls) begin
+        rc = n.randomize();
+        `checkd(rc, 1);
+        `check_range(n.ia, 5, 9);
+        `checkd(n.ib, n.ia);
+        `checkd(n.ic != n.ia, 1'b1);
+      end
+    end
+    else if ($value$plusargs("ranged=%d", calls)) begin
+      NarrowRanged n;
       int rc;
       n = new;
       for (int i = 0; i < calls; ++i) begin
