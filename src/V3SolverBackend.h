@@ -129,6 +129,8 @@ public:
 //######################################################################
 // Helpers shared by the randomize front end and the back-ends
 
+class RandDispatch;
+
 class RandomizeUtil final {
 public:
     // Look through unpacked array dimensions to the element type
@@ -153,6 +155,19 @@ public:
     static const AstClass* nonRandHandleClassp(const AstNodeExpr* handlep) VL_MT_DISABLED;
     // The rand class handle variable handlep reads, else nullptr
     static AstVar* randHandleVarp(const AstNodeExpr* handlep) VL_MT_DISABLED;
+    // Return whether a value of dtypep holds class handles.
+    static bool holdsClassHandles(const AstNodeDType* dtypep) VL_MT_DISABLED;
+    // Return whether the variable and every member and struct member that exprp, a chain of
+    // selects, selects through are rand, so the object it selects is randomized
+    // (IEEE 1800-2023 18.4).
+    static bool isRandPath(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Return the class handle in an unpacked struct that exprp, a chain of member selects,
+    // reads through, as 's.o' of 's.o.v', if rand struct member selects reach it from a rand
+    // member of the object randomized, and its class neither holds rand class handles nor has
+    // a dispatching descendant (RandDispatch::hasDispatchingDescendant). Its object is then
+    // solved with that object (IEEE 1800-2023 18.5.8). Otherwise return nullptr.
+    static const AstStructSel* solvedStructHandlep(const AstNodeExpr* exprp,
+                                                   const RandDispatch& dispatch) VL_MT_DISABLED;
     // The rand class handles, outermost first, through which an object holds another, which
     // its randomize() then solves with it (IEEE 1800-2023 18.5.8); none for the object itself
     using HolderPath = std::vector<AstVar*>;
@@ -207,6 +222,9 @@ public:
     };
 
 private:
+    // Classes with a descendant declaring constraints or rand class handles, including those
+    // that cannot be merged.
+    std::unordered_set<const AstClass*> m_hasDispatchingDescendantps;
     // Classes with a derived class declaring constraints or rand class handles
     std::unordered_set<const AstClass*> m_dispatchps;
     // Classes whose objects reach objects of them through rand class handles (see
@@ -315,6 +333,11 @@ public:
     }
     // Whether objects of classp may be of a derived class declaring constraints, so dispatch
     bool dispatches(const AstClass* classp) const { return m_dispatchps.count(classp); }
+    // Return whether a descendant of classp declares constraints or rand class handles, whether
+    // or not the objects of classp dispatch.
+    bool hasDispatchingDescendant(const AstClass* classp) const {
+        return m_hasDispatchingDescendantps.count(classp);
+    }
     // Make the solve of holderClassp merge each object of its array arrVarp of class handles
     void mergeElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
         m_elemMergeps.emplace(holderClassp, arrVarp);
