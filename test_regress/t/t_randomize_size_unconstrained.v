@@ -125,6 +125,40 @@ class SoftIntegralRow;
   }
 endclass
 
+// Only in a soft constraint that a later 'disable soft' removes
+class DisabledSoft;
+  rand bit [6:0] q[$];
+  rand bit x;
+  constraint soft_c {soft (q.size() != 3 && x);}
+  constraint disable_c {disable soft x;}
+endclass
+
+// Only in a soft constraint that a 'disable soft' of a 'with' removes
+class WithDisabledSoft;
+  rand int q[$:3];
+  rand bit x;
+  constraint soft_c {
+    x == 1;
+    soft (q.size() != 3 && x);
+  }
+endclass
+
+// In a soft constraint on the size, which a 'disable soft' of the array leaves, the size being a
+// variable of its own (IEEE 1800-2023 18.5.13.2)
+class ArrayDisabled;
+  rand int q[$:4];
+  constraint size_c {
+    soft q.size() == 1;
+    disable soft q;
+  }
+endclass
+
+// Sized only by a soft constraint of a 'randomize() with' that a later 'disable soft' of the size
+// removes
+class InlineDisabled;
+  rand int q[$:4];
+endclass
+
 class Base;
   rand bit [6:0] q[$];
   constraint c_over {q.size() == 4;}
@@ -233,6 +267,35 @@ module t;
       randomize_result = soft_integral_row.randomize();
       `checkd(randomize_result, 1);
       `checkd(soft_integral_row.qq[1].size(), 1);
+    end
+
+    // Test: a soft constraint a 'disable soft' removes leaves the size
+    begin
+      automatic DisabledSoft disabled = new;
+      automatic WithDisabledSoft with_disabled = new;
+      automatic ArrayDisabled array_disabled = new;
+      automatic InlineDisabled inline_disabled = new;
+      repeat (20) begin
+        disabled.q = '{1, 2, 3};
+        randomize_result = disabled.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(disabled.q.size(), 3);
+        with_disabled.q = '{1, 2, 3};
+        randomize_result = with_disabled.randomize() with {disable soft x;};
+        `checkd(randomize_result, 1);
+        `checkd(with_disabled.q.size(), 3);
+        array_disabled.q = '{1, 2, 3};
+        randomize_result = array_disabled.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(array_disabled.q.size(), 1);
+        inline_disabled.q = '{1, 2, 3};
+        randomize_result = inline_disabled.randomize() with {
+          soft q.size() == 1;
+          disable soft q.size();
+        };
+        `checkd(randomize_result, 1);
+        `checkd(inline_disabled.q.size(), 3);
+      end
     end
 
     // Test: inline constraints, in force or not
