@@ -215,6 +215,53 @@ class MixHolder;
   endfunction
 endclass
 
+// The object of a solved struct handle also reached through a plain rand handle: randomized
+// once a call, so its randc member goes through each value once a cycle (IEEE 1800-2023 18.4.2)
+class AliasHolder;
+  rand Obj h;
+  rand s_t s;
+  rand bit [7:0] p;
+  constraint c {p == s.o.v;}
+  function new;
+    h = new;
+    s.o = h;
+    s.o2 = new;
+  endfunction
+endclass
+
+// Likewise with the plain handle read by the constraints too, in both orders
+class AliasReadHolder;
+  rand Obj h;
+  rand s_t s;
+  rand bit [7:0] p;
+  rand bit [7:0] q;
+  constraint c {
+    p == s.o.v;
+    q == h.v;
+  }
+  function new;
+    h = new;
+    s.o = h;
+    s.o2 = new;
+  endfunction
+endclass
+
+class ReadAliasHolder;
+  rand s_t s;
+  rand Obj h;
+  rand bit [7:0] p;
+  rand bit [7:0] q;
+  constraint c {
+    p == s.o.v;
+    q == h.v;
+  }
+  function new;
+    h = new;
+    s.o = h;
+    s.o2 = new;
+  endfunction
+endclass
+
 module t;
   localparam int N = 20;
   initial begin
@@ -426,6 +473,37 @@ module t;
       `checkd(sm.n.t.o.v, 11);
       `checkd(sm.n.t.o.w, 3);
       `checkd(sm.p, 11);
+    end
+
+    begin
+      automatic AliasHolder ah = new;
+      automatic AliasReadHolder arh = new;
+      automatic ReadAliasHolder rah = new;
+      repeat (16) begin
+        automatic bit [3:0] cycle = '0;
+        automatic bit [3:0] readCycle = '0;
+        automatic bit [3:0] orderCycle = '0;
+        repeat (4) begin
+          ok = ah.randomize();
+          `checkd(ok, 1);
+          `checkd(ah.p, ah.s.o.v);
+          `checkd(ah.s.o.v > 100, 1'b1);
+          cycle[ah.h.r] = 1'b1;
+          ok = arh.randomize();
+          `checkd(ok, 1);
+          `checkd(arh.p, arh.s.o.v);
+          `checkd(arh.q, arh.h.v);
+          readCycle[arh.h.r] = 1'b1;
+          ok = rah.randomize();
+          `checkd(ok, 1);
+          `checkd(rah.p, rah.s.o.v);
+          `checkd(rah.q, rah.h.v);
+          orderCycle[rah.h.r] = 1'b1;
+        end
+        `checkd(cycle, 4'hf);
+        `checkd(readCycle, 4'hf);
+        `checkd(orderCycle, 4'hf);
+      end
     end
 
     // Through a null handle, randomize() fails, and the solved variables keep their values

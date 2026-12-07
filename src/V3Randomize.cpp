@@ -5265,6 +5265,12 @@ class RandomizeVisitor final : public VNVisitor {
                 new AstAnd{fl, new AstVarRef{fl, outputVarp, VAccess::READ}, callp}};
             AstNodeExpr* condp
                 = new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            if (solved && isRandTarget(classRefDtp->classp())) {
+                condp = new AstLogAnd{fl, condp,
+                                      newSolvedOnceCondp(fl, classRefDtp->classp(), [&]() {
+                                          return exprp->cloneTree(false);
+                                      })};
+            }
             // Guard the selected object during ordinary randomize and each null phase.
             if (AstVar* const flagVarp = getRandomizingVarIfCycle(classRefDtp->classp())) {
                 condp = new AstLogAnd{
@@ -6031,6 +6037,16 @@ class RandomizeVisitor final : public VNVisitor {
         exprp->dtypeSetBit();
         return exprp;
     }
+    // Whether the unsplit basic randomization of the object of a solved handle, by newObjp, of
+    // class classp, runs: one also reached through another rand handle runs it once in the call,
+    // through whichever handle reaches it first.
+    AstNodeExpr* newSolvedOnceCondp(FileLine* fl, AstClass* classp,
+                                    const std::function<AstNodeExpr*()>& newObjp) {
+        AstMemberRef* const stampRefp
+            = new AstMemberRef{fl, newObjp(), getCreateStampVar(classp, "rand")};
+        stampRefp->access(VAccess::READWRITE);
+        return newTakeStampp(fl, stampRefp, newObjp());
+    }
     static AstCExpr* newCallStampp(FileLine* fl) {
         AstCExpr* const callStampp = new AstCExpr{fl, "VlRandomizeCall::stamp()", 64};
         callStampp->dtypeSetUInt64();
@@ -6491,6 +6507,13 @@ class RandomizeVisitor final : public VNVisitor {
             condp = new AstLogAnd{
                 fl, condp,
                 new AstNot{fl, newRandomizingSelp(fl, ownerClassp, memberVarp, VAccess::READ)}};
+        }
+        // Not of an interface class, which keeps no stamp
+        if (name == BASIC_RANDOMIZE_FUNC_NAME && isRandTarget(memberClassp)) {
+            condp = new AstLogAnd{fl, condp, newSolvedOnceCondp(fl, memberClassp, [&]() {
+                                      return new AstVarRef{fl, ownerClassp, memberVarp,
+                                                           VAccess::READ};
+                                  })};
         }
         AstNodeStmt* stmtsp = newBasicAndAssignp(fl, funcp->fvarp(), callp);
         AstVar* walkedVarp = nullptr;

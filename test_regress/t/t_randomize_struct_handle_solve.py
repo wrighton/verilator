@@ -17,8 +17,9 @@ if not test.have_solver:
 test.compile(verilator_flags2=['--stats'])
 
 # One clone of the object's constraint for each handle read, of Holder's two, and of Nested,
-# FieldHolder, Inline, Two, Base, Gated, Cyclic, ModeHolder and MixHolder
-test.file_grep(test.stats, r'Randomize, Struct handle constraints cloned\s+(\d+)', 11)
+# FieldHolder, Inline, Two, Base, Gated, Cyclic, ModeHolder, MixHolder and the three alias
+# holders
+test.file_grep(test.stats, r'Randomize, Struct handle constraints cloned\s+(\d+)', 14)
 
 test.execute(expect_filename=test.golden_filename)
 
