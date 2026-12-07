@@ -218,6 +218,7 @@ class TransformForksVisitor final : public VNVisitor {
     // STATE
     bool m_inClass = false;  // Are we in a class?
     bool m_itemHasAwaits = false;  // Does the current fork item have awaits?
+    bool m_inNbaUpdate = false;  // In a fork item of the pending update of an NBA?
     AstFork* m_forkp = nullptr;  // Current fork
     size_t m_forkItemIdx = 0;  // Index of the next fork item in the current fork
     AstCFunc* m_funcp = nullptr;  // Current function
@@ -225,10 +226,9 @@ class TransformForksVisitor final : public VNVisitor {
 
     // METHODS
     // The pending update of a nonblocking assignment awaiting a delay before enqueueing its
-    // closure to the NBA queue instead enqueues it with that delay, which the delay scheduler
-    // keeps in order with the coroutines it resumes, so needs no coroutine (IEEE 1800-2023
-    // 9.4.5). The delay is evaluated when the assignment executes, as the process would have.
-    // Return true if done.
+    // closure to the NBA queue instead passes it with that delay to the delay scheduler, which
+    // enqueues it when due, so needs no coroutine (IEEE 1800-2023 9.4.5). The delay is
+    // evaluated when the assignment executes. Return true if done.
     bool delayNbaUpdate(const AstForkItem* const itemp) {
         if (!itemp->nbaUpdate() || itemp->needsVlProcess()) return false;
         // Awaiting in the active region, as one resumed in the reactive region set enqueues to
@@ -236,7 +236,7 @@ class TransformForksVisitor final : public VNVisitor {
         AstCAwait* const awaitp = VN_CAST(itemp->stmtsp(), CAwait);
         if (!awaitp || awaitp->reactive() || awaitp->resultp()) return false;
         AstCMethodHard* const delayp = VN_CAST(awaitp->exprp(), CMethodHard);
-        if (!delayp || delayp->method() != VCMethod::SCHED_DELAY) return false;
+        if (!delayp || delayp->method() != VCMethod::SCHED_DELAY_NBA) return false;
         AstNbaEnqueue* const enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
         if (!enqueuep || enqueuep->nextp()) return false;
         // The pins of the delay are its value and the ticks per unit, then the process and
@@ -359,6 +359,8 @@ class TransformForksVisitor final : public VNVisitor {
         const std::string name = m_forkp->name() + "__" + std::to_string(m_forkItemIdx++);
         // Start with children, so later we only find awaits that are actually in this fork item
         m_itemHasAwaits = false;
+        VL_RESTORER(m_inNbaUpdate);
+        m_inNbaUpdate = nodep->nbaUpdate();
         iterateChildrenConst(nodep);
         if (!nodep->stmtsp()) return;
         if (delayNbaUpdate(nodep)) return;
@@ -398,6 +400,12 @@ class TransformForksVisitor final : public VNVisitor {
     }
     void visit(AstCAwait* nodep) override {
         m_itemHasAwaits = true;
+        // The delay of the pending update of an NBA is awaited in order with the other updates
+        // pending, also when the update keeps its coroutine (see VlDelayScheduler::delayNba)
+        AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
+        if (m_inNbaUpdate && methodp && methodp->method() == VCMethod::SCHED_DELAY) {
+            methodp->method(VCMethod::SCHED_DELAY_NBA);
+        }
         iterateChildrenConst(nodep);
     }
 
