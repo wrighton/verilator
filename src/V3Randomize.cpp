@@ -6583,6 +6583,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* const pathp
             = new AstVar{fl, VVarType::MEMBER, "__Vpath", classp->findStringDType()};
         pathp->direction(VDirection::INPUT);
+        pathp->solverText(true);
         for (AstVar* const varp : {intop, pathp}) {
             varp->funcLocal(true);
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -9056,6 +9057,63 @@ class RandomizeProtectNames final {
     // Of each variable and member of a struct or union, its name
     std::unordered_set<std::string> m_names;
 
+    // Collects the variables holding constraint text (see AstVar::solverText) that are
+    // arguments, as the path of the objects merged (see newJointMergep), and their writes: the
+    // arguments of the calls for them, given by position
+    class TextArgCollector final : public VNVisitorConst {
+        // Of each such variable, its writes
+        std::unordered_map<const AstVar*, std::vector<AstNode*>>& m_writersr;
+        std::vector<const AstVar*>& m_varpsr;  // Each such variable written, once
+        // Of each task or function, such arguments of it, with their positions; kept for the
+        // collection only, in which no declaration changes
+        std::unordered_map<const AstNodeFTask*, std::vector<std::pair<size_t, const AstVar*>>>
+            m_textPorts;
+
+        const std::vector<std::pair<size_t, const AstVar*>>& textPorts(const AstNodeFTask* taskp) {
+            const auto pair
+                = m_textPorts.emplace(taskp, std::vector<std::pair<size_t, const AstVar*>>{});
+            if (pair.second) {
+                size_t pos = 0;
+                for (AstNode* declp = taskp->declsp(); declp; declp = declp->nextp()) {
+                    const AstVar* const portp = VN_CAST(declp, Var);
+                    if (!portp || !portp->isIO() || portp == taskp->fvarp()) continue;
+                    if (portp->solverText()) pair.first->second.emplace_back(pos, portp);
+                    ++pos;
+                }
+            }
+            return pair.first->second;
+        }
+
+        void visit(AstNodeFTaskRef* nodep) override {
+            if (const AstNodeFTask* const taskp = nodep->taskp()) {
+                const AstArg* argp = nodep->argsp();
+                size_t pos = 0;
+                for (const auto& posPort : textPorts(taskp)) {
+                    for (; argp && pos < posPort.first; ++pos) {
+                        argp = VN_AS(argp->nextp(), Arg);
+                    }
+                    // The calls made for it give each argument, by position
+                    UASSERT_OBJ(argp && argp->name().empty() && argp->exprp(), nodep,
+                                "Text argument not given by position");
+                    std::vector<AstNode*>& writesr = m_writersr[posPort.second];
+                    if (writesr.empty()) m_varpsr.push_back(posPort.second);
+                    writesr.push_back(argp->exprp());
+                }
+            }
+            iterateChildrenConst(nodep);
+        }
+        void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    public:
+        TextArgCollector(AstNetlist* netlistp,
+                         std::unordered_map<const AstVar*, std::vector<AstNode*>>& writersr,
+                         std::vector<const AstVar*>& varpsr)
+            : m_writersr{writersr}
+            , m_varpsr{varpsr} {
+            iterateConst(netlistp);
+        }
+    };
+
     // Whether the word of text at pos, of length len, is not a name but part of a solver
     // literal, format or symbol
     static bool notName(const std::string& text, size_t pos, size_t len) {
@@ -9210,6 +9268,9 @@ public:
             UASSERT_OBJ(!refp || !refp->varp()->solverText(), formatp,
                         "Constraint text variable written by $sformat");
         });
+        // And by the arguments of calls for such a variable that is an argument
+        std::vector<const AstVar*> argVarps;
+        TextArgCollector{netlistp, writersp, argVarps};
         // The text variables a text read reads, to protect the text they hold too. Text is
         // built in variables, not returned by functions, so a function's result is not
         // followed.
@@ -9222,6 +9283,10 @@ public:
                 }
             });
         };
+        // An argument holding text, as a path, also if no call reads it
+        for (const AstVar* const varp : argVarps) {
+            if (textVarSet.insert(varp).second) textVarps.push_back(varp);
+        }
         // All collected first, each once, as a node protected may be replaced
         std::vector<AstNode*> nodeps;
         std::unordered_set<AstNode*> seen;
