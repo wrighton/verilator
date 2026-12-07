@@ -776,6 +776,10 @@ public:
         return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
+    // Make it a new event, as an automatic event is on each entry of its scope
+    VL_ATTR_ALWINLINE void renew() { VL_ATOMIC_STORE_RELAXED(m_state, 0); }
+    // As renew(), where no other handle, so no other thread, can refer to the event
+    VL_ATTR_ALWINLINE void renewUnshared() { m_state = 0; }
 };
 
 class VlAssignableEvent final : public std::shared_ptr<VlEvent>, public VlEventBase {
@@ -792,6 +796,21 @@ public:
         return (*this)->isTriggered(evalStamp);
     }
     VL_ATTR_ALWINLINE void clearFired() override { (*this)->m_state &= ~static_cast<QData>(1); }
+    // Make it a new event, as an automatic event is on each entry of its scope: in place, unless
+    // another handle refers to the old one, which keeps it. Only copies of this handle refer to
+    // an event (the model makes no weak references), so a count of one means no other does.
+    VL_ATTR_ALWINLINE void renew() {
+        if (VL_LIKELY(use_count() == 1)) {
+            (*this)->renew();
+        } else {
+            referToNew();
+        }
+    }
+    // As renew(), where no other handle can refer to the event
+    VL_ATTR_ALWINLINE void renewUnshared() { (*this)->renewUnshared(); }
+
+private:
+    VL_ATTR_NOINLINE void referToNew() { std::shared_ptr<VlEvent>::reset(new VlEvent); }
 };
 
 // Type trait: whether T is an event, or an unpacked array of events
