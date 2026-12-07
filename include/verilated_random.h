@@ -1067,6 +1067,9 @@ class VlRandomizerState VL_NOT_FINAL {
     // The name here of a variable of a merged randomizer
     static std::string renamedVar(const std::unordered_map<std::string, std::string>& renames,
                                   const std::string& name);
+    // Whether name, or a variable it is a member of, as a struct is registered as its members
+    // (see modifyMembers), has rand_mode off (see set_var_disabled)
+    bool isDisabledName(const std::string& name) const;
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
