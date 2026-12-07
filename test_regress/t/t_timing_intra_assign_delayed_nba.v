@@ -12,9 +12,11 @@
 `timescale 1ns / 1ps
 
 // Updates of nonblocking assignments with intra-assignment delays, which are scheduled events,
-// not processes (IEEE 1800-2023 9.4.5): ordered with processes resuming at the same time, also
-// processes with handles, at the delay evaluated when the assignment executes, not affected by
-// 'disable fork', 'wait fork' or killing the process, and dropped by $finish
+// not processes (IEEE 1800-2023 9.4.5): performed in the order the assignments executed
+// (IEEE 1800-2023 4.6, 10.4.2), with a zero delay in the current time step
+// (IEEE 1800-2023 4.9.4), also where processes have handles, at the delay evaluated when the
+// assignment executes, not affected by 'disable fork', 'wait fork' or killing the process, and
+// dropped by $finish
 
 module t;
   logic clk = 1'b0;
@@ -88,6 +90,90 @@ module t;
   initial ->>#2 ev;
   always @(ev) n_ev += 1;
 
+  // IEEE 1800-2023 10.4.2 Example 6
+  int q_ex6 = 0;
+  initial #8 q_ex6 <= #8 1;
+  initial #12 q_ex6 <= #4 0;
+  initial #17 `checkd(q_ex6, 0);
+  // Before the update of an assignment executing when due
+  int q_late;
+  initial #3 q_late <= 5;
+  initial #1 q_late <= #2 6;
+  initial #4 `checkd(q_late, 5);
+  // Also of a process waiting since before the delayed assignment executed
+  int q_first;
+  initial #10 q_first <= 5;
+  initial #8 q_first <= #2 6;
+  initial #11 `checkd(q_first, 5);
+  int q_both;
+  initial #2 q_both <= 5;
+  initial q_both <= #2 6;
+  initial #3 `checkd(q_both, 5);
+  // Also of logic triggered when due
+  int q_clk;
+  always @(posedge clk) if ($time == 15) q_clk <= 5;
+  initial #13 q_clk <= #2 6;
+  initial #16 `checkd(q_clk, 5);
+  // Due together, in the order executed
+  int q_two;
+  initial #1 q_two <= #5 1;
+  initial #2 q_two <= #4 2;
+  initial #7 `checkd(q_two, 2);
+  // A zero delay updates in the order executed, as without a delay
+  int q_zord;
+  initial begin
+    #4 q_zord <= #0 1;
+    q_zord <= 2;
+    #1 `checkd(q_zord, 2);
+  end
+  int q_zafter;
+  initial begin
+    #4 q_zafter <= 1;
+    q_zafter <= #0 2;
+    #1 `checkd(q_zafter, 2);
+  end
+  int q_zclk;
+  always @(posedge clk) begin
+    if ($time == 25) begin
+      q_zclk <= #0 1;
+      q_zclk <= 2;
+    end
+  end
+  initial #26 `checkd(q_zclk, 2);
+  // Also where a task called in the Reactive region too keeps the update a process
+  class UpdCls;
+    int q = 0;
+    int q0 = 0;
+    int qn = 0;
+    task upd();
+      q <= #8 1;
+    endtask
+    task upd0();
+      q0 <= #0 1;
+    endtask
+    task updNever();
+      qn <= #(64'hffff_ffff_ffff_ffff) 1;
+    endtask
+  endclass
+  UpdCls c_mix = new;
+  assert property (@(posedge clk) 1) begin
+    c_mix.upd();
+    c_mix.upd0();
+    c_mix.updNever();
+  end
+  initial begin
+    #1 c_mix.upd();
+    #1 c_mix.q <= #7 2;
+    #8 `checkd(c_mix.q, 2);
+  end
+  initial begin
+    #3 c_mix.upd0();
+    c_mix.q0 <= 2;
+    c_mix.updNever();
+    #1 `checkd(c_mix.q0, 2);
+    `checkd(c_mix.qn, 0);
+  end
+
   always @(posedge clk) begin
     sh1 <= #1 in;
     sh2 <= #1 sh1;
@@ -129,13 +215,13 @@ module t;
     `checkd(t_sh2.size(), 2);
     `checkd(t_sh2[0], 16);
     `checkd(t_sh2[1], 26);
-    // Waiting for #0 at $finish
+    // Due in the current time step, so updated before $finish, as without a delay
     q_zfin <= #0 1;
     $write("*-* All Finished *-*\n");
     $finish;
   end
   final begin
     `checkd(q_fin, 0);
-    `checkd(q_zfin, 0);
+    `checkd(q_zfin, 1);
   end
 endmodule

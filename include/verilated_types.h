@@ -3824,6 +3824,18 @@ struct VlClosure VL_NOT_FINAL {
     };
 };
 
+#ifdef VL_DEBUG
+// Closures taken from any VlClosurePool and not returned to it, for tests
+class VlClosurePoolsForTest final {
+    template <typename T_Closure>
+    friend class VlClosurePool;
+    static std::atomic<size_t> s_live;
+
+public:
+    static size_t live() { return s_live.load(std::memory_order_relaxed); }
+};
+#endif
+
 // Pool of closures of type T_Closure, to allow reuse without heap churn
 template <typename T_Closure>
 class VlClosurePool final {
@@ -3853,10 +3865,12 @@ public:
         if (VL_UNLIKELY(!m_freep)) grow();
         T_Closure* const closurep = m_freep;
         m_freep = static_cast<T_Closure*>(closurep->m_nextp);
+        VL_DEBUG_IFDEF(VlClosurePoolsForTest::s_live.fetch_add(1, std::memory_order_relaxed););
         return *closurep;
     }
     // Return a closure to the pool
     void release(T_Closure& closure) {
+        VL_DEBUG_IFDEF(VlClosurePoolsForTest::s_live.fetch_sub(1, std::memory_order_relaxed););
         // Drop what it captured, e.g. a class handle keeping its object alive.
         if (!std::is_trivially_destructible<T_Closure>::value) {
             closure.~T_Closure();
