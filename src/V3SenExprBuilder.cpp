@@ -34,6 +34,37 @@
 //######################################################################
 // SenExprBuilder implementation
 
+//######################################################################
+// Variables a statement within an expression writes. Writing a member through a handle
+// variable writes the variable.
+
+class SenStmtWritesVisitor final : public VNVisitorConst {
+    // STATE
+    std::unordered_set<const AstVar*> m_writtenps;  // Written
+    bool m_inStmt = false;  // Under a statement of an AstExprStmt
+
+    // VISITORS
+    void visit(AstExprStmt* nodep) override {
+        {
+            VL_RESTORER(m_inStmt);
+            m_inStmt = true;
+            iterateAndNextConstNull(nodep->stmtsp());
+        }
+        iterateAndNextConstNull(nodep->resultp());
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        if (m_inStmt && nodep->access().isWriteOrRW()) m_writtenps.emplace(nodep->varp());
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    explicit SenStmtWritesVisitor(AstNode* nodep) { iterateConst(nodep); }
+
+public:
+    static std::unordered_set<const AstVar*> apply(const AstNode* nodep) {
+        return SenStmtWritesVisitor{const_cast<AstNode*>(nodep)}.m_writtenps;
+    }
+};
+
 // Builds the condition under which evaluating an expression reads through no null class or
 // virtual interface reference. Checks come innermost first, so that the short-circuit
 // evaluation of their conjunction also guards the outer references themselves.
@@ -154,11 +185,7 @@ public:
     // Returns the checks of 'exprp', or nullptr if there are none
     static AstNodeExpr* newGuard(AstNodeExpr* const exprp) {
         NullGuardVisitor visitor;
-        exprp->foreach([&](const AstExprStmt* stmtp) {
-            stmtp->stmtsp()->foreachAndNext([&](const AstVarRef* refp) {
-                if (refp->access().isWriteOrRW()) visitor.m_stmtWrittenps.insert(refp->varp());
-            });
-        });
+        visitor.m_stmtWrittenps = SenStmtWritesVisitor::apply(exprp);
         visitor.iterateConst(exprp);
         return visitor.m_guardp;
     }
@@ -190,6 +217,172 @@ bool SenExprBuilder::isNullableRef(const AstNodeExpr* const refp) {
     return VN_IS(dtypep, ClassRefDType) || (ifaceDtypep && ifaceDtypep->isVirtual());
 }
 
+//######################################################################
+// Whether an expression contains statements, as an inlined call
+
+class SenHasStmtsVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found an AstExprStmt
+
+    // VISITORS
+    void visit(AstExprStmt*) override { m_found = true; }
+    void visit(AstNode* nodep) override {
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+    explicit SenHasStmtsVisitor(AstNode* nodep) { iterateConst(nodep); }
+
+public:
+    static bool apply(const AstNode* nodep) {
+        return SenHasStmtsVisitor{const_cast<AstNode*>(nodep)}.m_found;
+    }
+};
+
+bool SenExprBuilder::hasStmts(const AstNode* exprp) { return SenHasStmtsVisitor::apply(exprp); }
+
+//######################################################################
+// Rewrites a capture of a sen expression with statements so each access through a nullable
+// reference checks it where the access executes, honouring what the statements set before. An
+// access through null sets a flag instead, a read giving an arbitrary value and a statement
+// being skipped, and so are the later statements of the expression, so the flagged capture, then
+// discarded, has no more side effects than it must. The references no statement changes are also
+// checked before the expression, see newNullSafeCapturep.
+
+class SenExprBuilder::NullSafeVisitor final : public VNVisitor {
+    // STATE
+    SenExprBuilder& m_builder;  // For temporaries
+    AstVarScope* const m_nullHitp;  // Set when an access finds its reference null
+    std::vector<AstNodeExpr*> m_writeBaseps;  // Nullable bases of members an lvalue writes
+    // Accesses already checked, and the expressions made, which iteration revisits
+    std::unordered_set<const AstNode*> m_doneps;
+    std::vector<AstExprStmt*> m_exprStmtps;  // The expressions with statements rewritten
+    bool m_checked = false;  // Checked an access
+    // Stand-ins for reads through null, by type, see guardRead
+    std::unordered_map<const AstNodeDType*, AstVarScope*> m_anyps;
+
+    // METHODS
+    AstNodeStmt* newSetNullHit(FileLine* flp) const {
+        return new AstAssign{flp, new AstVarRef{flp, m_nullHitp, VAccess::WRITE},
+                             new AstConst{flp, AstConst::BitTrue{}}};
+    }
+    // Check that the reference 'basep' is not null. A base other than a variable reference, as
+    // a checked member read, is first moved into a temporary, assigned by a statement appended
+    // to 'stmtsp', so it is evaluated once.
+    AstNodeExpr* newNotNull(AstNodeExpr* basep, AstNodeStmt*& stmtsp) {
+        FileLine* const flp = basep->fileline();
+        if (!VN_IS(basep, VarRef)) {
+            AstVarScope* const tempp = m_builder.createTemp(basep);
+            AstVarRef* const refp = new AstVarRef{flp, tempp, VAccess::READ};
+            basep->replaceWith(refp);
+            AstNodeStmt* const assignp
+                = new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, basep};
+            stmtsp = stmtsp ? AstNode::addNext(stmtsp, assignp) : assignp;
+            basep = refp;
+        }
+        return new AstNeq{flp, basep->cloneTree(false), new AstConst{flp, AstConst::Null{}}};
+    }
+    // Check the member read 'nodep' through a nullable reference
+    void guardRead(AstMemberRef* nodep) {
+        FileLine* const flp = nodep->fileline();
+        AstNodeStmt* stmtsp = nullptr;
+        AstNodeExpr* const checkp = newNotNull(nodep->fromp(), stmtsp);
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        // The capture is discarded, so any value of the type stands in for the read
+        AstVarScope*& anypr = m_anyps[nodep->dtypep()];
+        if (!anypr) anypr = m_builder.createTemp(nodep);
+        AstExprStmt* const elsep
+            = new AstExprStmt{flp, newSetNullHit(flp), new AstVarRef{flp, anypr, VAccess::READ}};
+        m_doneps.emplace(elsep);
+        AstNodeExpr* newp = new AstCond{flp, checkp, nodep, elsep};
+        if (stmtsp) {
+            newp = new AstExprStmt{flp, stmtsp, newp};
+            m_doneps.emplace(newp);
+        }
+        relinker.relink(newp);
+        m_checked = true;
+    }
+    // Check the statement 'stmtp' accessing through the nullable references 'bases'
+    void guardStmt(AstNodeStmt* stmtp, const std::vector<AstNodeExpr*>& bases) {
+        FileLine* const flp = stmtp->fileline();
+        AstNodeStmt* stmtsp = nullptr;
+        AstNodeExpr* condp = nullptr;
+        for (AstNodeExpr* const basep : bases) {
+            AstNodeExpr* const checkp = newNotNull(basep, stmtsp);
+            condp = condp ? new AstLogAnd{flp, condp, checkp} : checkp;
+        }
+        VNRelinker relinker;
+        stmtp->unlinkFrBack(&relinker);
+        AstNodeStmt* const ifp = new AstIf{flp, condp, stmtp, newSetNullHit(flp)};
+        relinker.relink(stmtsp ? AstNode::addNext(stmtsp, ifp) : ifp);
+        m_checked = true;
+    }
+    // Skip the statements of 'nodep' once an access found its reference null
+    void skipAfterHit(AstExprStmt* nodep) {
+        for (AstNode *stmtp = nodep->stmtsp(), *nextp; stmtp; stmtp = nextp) {
+            nextp = stmtp->nextp();
+            if (VN_IS(stmtp, Comment)) continue;
+            FileLine* const flp = stmtp->fileline();
+            VNRelinker relinker;
+            stmtp->unlinkFrBack(&relinker);
+            relinker.relink(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, m_nullHitp, VAccess::READ}},
+                          VN_AS(stmtp, NodeStmt)});
+        }
+    }
+
+    // VISITORS
+    void visit(AstExprStmt* nodep) override {
+        if (!m_doneps.emplace(nodep).second) return;
+        m_exprStmtps.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (!m_doneps.emplace(nodep).second) return;
+        iterateChildren(nodep);
+        if (!isNullableRef(nodep->fromp())) return;
+        if (nodep->access().isWriteOrRW()) {
+            m_writeBaseps.push_back(nodep->fromp());
+        } else {
+            guardRead(nodep);
+        }
+    }
+    // A method call is a statement after V3Task, its result returned through an argument
+    void visit(AstStmtExpr* nodep) override {
+        AstCMethodCall* const callp = VN_CAST(nodep->exprp(), CMethodCall);
+        if (!callp || !isNullableRef(callp->fromp())) {
+            iterateChildren(nodep);
+            return;
+        }
+        if (!m_doneps.emplace(callp).second) return;
+        iterateChildren(callp);
+        guardStmt(nodep, {callp->fromp()});
+    }
+    void visit(AstNodeAssign* nodep) override {
+        iterateAndNextNull(nodep->rhsp());
+        VL_RESTORER_CLEAR(m_writeBaseps);
+        iterateAndNextNull(nodep->lhsp());
+        if (!m_writeBaseps.empty()) guardStmt(nodep, m_writeBaseps);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+    // CONSTRUCTORS
+    NullSafeVisitor(SenExprBuilder& builder, AstNodeAssign* capturep, AstVarScope* nullHitp)
+        : m_builder{builder}
+        , m_nullHitp{nullHitp} {
+        iterate(capturep);
+        if (m_checked) {
+            for (AstExprStmt* const exprStmtp : m_exprStmtps) skipAfterHit(exprStmtp);
+        }
+    }
+
+public:
+    // Rewrite the capture 'capturep' of a sen expression
+    static void apply(SenExprBuilder& builder, AstNodeAssign* capturep, AstVarScope* nullHitp) {
+        NullSafeVisitor{builder, capturep, nullHitp};
+    }
+};
+
 AstVarScope* SenExprBuilder::createTemp(AstNodeExpr* exprp) {
     // For readability, use the scoped signal name if the trigger is a simple AstVarRef
     string name;
@@ -200,15 +393,53 @@ AstVarScope* SenExprBuilder::createTemp(AstNodeExpr* exprp) {
     } else {
         name = m_prevNames.get(exprp);
     }
+    return createTemp(name, exprp->dtypep());
+}
+
+AstVarScope* SenExprBuilder::createTemp(const string& name, AstNodeDType* dtypep) {
     // Not shared between instances, as the users might move the variables into processes
     FileLine* const flp = m_scopep->fileline();
-    AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, exprp->dtypep()};
+    AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, dtypep};
     varp->isInternal(true);
     m_scopep->modp()->addStmtsp(varp);
     AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
     m_scopep->addVarsp(vscp);
     m_results.m_vars.push_back(varp);
     return vscp;
+}
+
+AstVarScope* SenExprBuilder::getCreateNullHit(AstNodeExpr* exprp) {
+    const auto result = m_nullHit.emplace(*exprp, nullptr);
+    if (result.second)
+        result.first->second = createTemp(m_prevNames.get("__VnullHit"), exprp->findBitDType());
+    return result.first->second;
+}
+
+AstNodeStmt* SenExprBuilder::newNullSafeCapturep(AstNodeExpr* exprp, AstVarScope* nullHitp,
+                                                 AstVarScope* valuep) {
+    FileLine* const flp = exprp->fileline();
+    // The references no statement changes are checked before the expression, so a capture
+    // reading through them while null runs no statement, as the flag skips them
+    AstNodeExpr* const guardp = NullGuardVisitor::newGuard(exprp);
+    AstNodeStmt* const stmtsp
+        = new AstAssign{flp, new AstVarRef{flp, nullHitp, VAccess::WRITE},
+                        guardp ? static_cast<AstNodeExpr*>(new AstLogNot{flp, guardp})
+                               : new AstConst{flp, AstConst::BitFalse{}}};
+    AstAssign* const capturep
+        = new AstAssign{flp, new AstVarRef{flp, valuep, VAccess::WRITE}, exprp};
+    NullSafeVisitor::apply(*this, capturep, nullHitp);
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, capturep);
+}
+
+void SenExprBuilder::addNullSafeCapture(std::vector<AstNodeStmt*>& stmtps, AstNodeExpr* exprp,
+                                        AstVarScope* nullHitp, AstVarScope* dstp) {
+    FileLine* const flp = exprp->fileline();
+    AstVarScope* const valuep = createTemp(exprp);
+    stmtps.push_back(newNullSafeCapturep(exprp->cloneTree(false), nullHitp, valuep));
+    stmtps.push_back(new AstIf{flp,
+                               new AstLogNot{flp, new AstVarRef{flp, nullHitp, VAccess::READ}},
+                               new AstAssign{flp, new AstVarRef{flp, dstp, VAccess::WRITE},
+                                             new AstVarRef{flp, valuep, VAccess::READ}}});
 }
 
 AstNodeStmt* SenExprBuilder::wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
@@ -240,10 +471,15 @@ AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
 
     // Add pre update if it does not exist yet in this round
     if (m_hasPreUpdate.emplace(*currp).second) {
-        m_results.m_preUpdates.push_back(wrapStmtWithNullCheck(
-            flp,
-            new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE}, exprp->cloneTree(false)},
-            exprp));
+        if (hasStmts(exprp)) {
+            addNullSafeCapture(m_results.m_preUpdates, exprp, getCreateNullHit(exprp), currp);
+        } else {
+            m_results.m_preUpdates.push_back(
+                wrapStmtWithNullCheck(flp,
+                                      new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE},
+                                                    exprp->cloneTree(false)},
+                                      exprp));
+        }
     }
     return new AstVarRef{flp, currp, VAccess::READ};
 }
@@ -353,9 +589,13 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
         AstVarScope* const prevp = createTemp(exprp);
         pair.first->second = prevp;
         // Add the initializer init (guarded if through a nullable reference)
-        AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
-                                               keptPortConnection(exprp->cloneTree(false))};
-        m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, exprp));
+        if (hasStmts(exprp)) {
+            addNullSafeCapture(m_results.m_inits, exprp, getCreateNullHit(exprp), prevp);
+        } else {
+            AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
+                                                   keptPortConnection(exprp->cloneTree(false))};
+            m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, exprp));
+        }
     }
 
     AstVarScope* const prevp = pair.first->second;
@@ -536,7 +776,15 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenTree* senTreep) 
 }
 
 AstNodeExpr* SenExprBuilder::guardExpr(AstNodeExpr* exprp) {
-    return wrapExprWithNullCheck(exprp->fileline(), exprp, exprp);
+    FileLine* const flp = exprp->fileline();
+    if (!hasStmts(exprp)) return wrapExprWithNullCheck(flp, exprp, exprp);
+    AstVarScope* const nullHitp = createTemp(m_prevNames.get("__VnullHit"), exprp->findBitDType());
+    AstVarScope* const valuep = createTemp(exprp);
+    AstNodeStmt* const stmtsp = newNullSafeCapturep(exprp, nullHitp, valuep);
+    AstNodeExpr* const resultp
+        = new AstLogAnd{flp, new AstLogNot{flp, new AstVarRef{flp, nullHitp, VAccess::READ}},
+                        new AstVarRef{flp, valuep, VAccess::READ}};
+    return new AstExprStmt{flp, stmtsp, resultp};
 }
 
 SenExprBuilder::Results SenExprBuilder::getResultsAndClearUpdates() {
@@ -550,6 +798,7 @@ SenExprBuilder::Results SenExprBuilder::getResultsAndClearUpdates() {
 SenExprBuilder::Results SenExprBuilder::getAndClearResults() {
     m_curr.clear();
     m_prev.clear();
+    m_nullHit.clear();
     m_hasPreUpdate.clear();
     m_hasPostUpdate.clear();
     return std::move(m_results);
