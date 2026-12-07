@@ -168,6 +168,42 @@ class OwnOuter;
   endfunction
 endclass
 
+// One object of two rand handles of a class, both read by its constraints, is randomized once a
+// call, so its randc member goes through each value once a cycle
+class TwoRead;
+  rand Leaf o, h;
+  rand bit [7:0] p;
+  constraint c {
+    p == o.x;
+    h.x < 8'd200;
+  }
+  function new(Leaf s);
+    o = s;
+    h = s;
+  endfunction
+endclass
+
+// A rand handle of an interface class passed to a constraint function, so solved with its holder
+interface class Ided;
+  pure virtual function int id();
+endclass
+
+class IdedImpl implements Ided;
+  rand bit [3:0] x;
+  virtual function int id();
+    return 7;
+  endfunction
+endclass
+
+class IdedHolder;
+  rand Ided h;
+  rand int p;
+  function automatic int fromHandle(Ided arg);
+    return arg.id();
+  endfunction
+  constraint c {p == fromHandle(h);}
+endclass
+
 module t;
   initial begin
     automatic Leaf shared = new;
@@ -361,6 +397,31 @@ module t;
         `checkd(ownOuter.p.a.v, t.x);
         `checkd(ownOuter.p.b.v, s.x);
       end
+    end
+
+    begin
+      automatic Leaf twoShared = new;
+      automatic TwoRead two = new(twoShared);
+      for (int cycle = 0; cycle < 16; ++cycle) begin
+        seen = '0;
+        repeat (4) begin
+          result = two.randomize();
+          `checkd(result, 1);
+          `checkd(two.p, twoShared.x);
+          `checkd(twoShared.x < 8'd200, 1'b1);
+          `checkd(seen[twoShared.rc], 1'b0);
+          seen[twoShared.rc] = 1'b1;
+        end
+      end
+    end
+
+    begin
+      automatic IdedHolder ided = new;
+      automatic IdedImpl idedImpl = new;
+      ided.h = idedImpl;
+      result = ided.randomize();
+      `checkd(result, 1);
+      `checkd(ided.p, 7);
     end
 
     $write("*-* All Finished *-*\n");
