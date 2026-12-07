@@ -996,6 +996,12 @@ class VlRandomizerState VL_NOT_FINAL {
     bool m_failWarned = false;  // The cause was reported where it was found
     bool m_sizeSolve = false;  // Set for the solve of array sizes before the final solve
     bool m_sizeSolved = false;  // The sizes are solved, so the final solve is next
+    // Of a phased solve of sizes, the values it chose of the scalars ordered before its last
+    // layer, which the final solve keeps (see solvePhases)
+    std::map<std::string, std::string> m_sizeLayerValues;  // SMT term -> value literal
+    uint64_t m_sizeLayerCall = 0;  // VlRandomizeCall::stamp() of the call that kept them
+    // Of this final solve, those values as soft constraints (see relaxSoftConstraints)
+    std::vector<std::string> m_keptLayerPins;
     bool m_keepSizes = false;  // This solve keeps sizes over the limit, see boundSizes
     std::unordered_map<std::string, IData> m_sizeStarts;  // Size variables' values before
     std::unordered_set<std::string> m_resized;  // See markResized
@@ -2939,6 +2945,17 @@ public:
         m_softHold.count = fromp->m_softHold.count;
         m_softHold.on = true;
     }
+    // As this state, of a copy of randomizer sourcep, replaces fromp: take the values a solve of
+    // sizes of fromp chose for the final solve, if fromp was of a copy of it too
+    void takeSizeLayerValues(VlRandomizerState* fromp, const void* sourcep) {
+        m_sizeLayerValues.clear();
+        if (fromp && fromp->m_softHold.sourcep == sourcep) {
+            m_sizeLayerValues.swap(fromp->m_sizeLayerValues);
+            m_sizeLayerCall = fromp->m_sizeLayerCall;
+        }
+    }
+    // As a copy, which no solve of sizes of this call made
+    void clearSizeLayerValues() { m_sizeLayerValues.clear(); }
     /// Report why the constraints set up now, with the sizes excluded, are unsatisfied, as an
     /// unsatisfied solve does when not quiet. Returns true.
     bool report_unsat();
@@ -3029,6 +3046,7 @@ class VlRandomizer VL_NOT_FINAL {
         // Sharing no other randomizer's samples unless operator= says so, as the copy may
         // outlive the randomizer the original shared
         statep->shareSamples(nullptr);
+        statep->clearSizeLayerValues();
         return statep;
     }
     template <typename T>
@@ -3081,6 +3099,8 @@ public:
         const std::unique_ptr<VlRandomizerState> oldp = std::move(m_statep);
         m_statep = stateCopy(other);
         if (m_statep) {
+            // Before takeSoftHold, which records the source of this state
+            m_statep->takeSizeLayerValues(oldp.get(), &other);
             m_statep->takeSoftHold(oldp.get(), &other);
             m_statep->shareSamples(other.m_statep.get());
         }
