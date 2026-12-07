@@ -156,10 +156,13 @@ class VlCoroutineHandle final {
     // Kept here rather than in the frame of every coroutine, as only handles awaiting trigger
     // evaluation have one, and the scheduler checks it without touching the frame.
     VlSkippableWait* m_skipWaitp = nullptr;
-    // Unused. Keeps the handle at five pointers, so a node of the time queue of
-    // VlDelayScheduler, a std::multimap node of four pointers, the 8-byte time and the handle,
-    // stays in glibc's 96-byte allocation class on 64-bit hosts, rather than the 80-byte one
-    [[maybe_unused]] void* m_unusedp = nullptr;
+    // For a handle the queues of VlDelayScheduler hold in place of the pending update of a
+    // nonblocking assignment, one plus the index of that update (see
+    // VlDelayScheduler::delayedNba), else 0. Also keeps the handle at five pointers, so a node of
+    // the time queue of VlDelayScheduler, a std::multimap node of four pointers, the 8-byte time
+    // and the handle, stays in glibc's 96-byte allocation class on 64-bit hosts, rather than the
+    // 80-byte one
+    size_t m_nbaUpdate = 0;
 
     void destroy();  // Clean up a nonempty handle, keeping the current process
     // The process, checked to be still owned
@@ -192,6 +195,13 @@ public:
     VlCoroutineHandle(std::coroutine_handle<VlPromise> coro, const VlProcessRef& process,
                       VlFileLineDebug fileline)
         : VlCoroutineHandle{coro, process.get(), fileline} {}
+    // Construct in place of the pending update of a nonblocking assignment of index 'index' (see
+    // VlDelayScheduler::delayedNba)
+    static VlCoroutineHandle nbaUpdate(size_t index) {
+        VlCoroutineHandle handle{nullptr, nullptr, VlFileLineDebug{}};
+        handle.m_nbaUpdate = index + 1;
+        return handle;
+    }
     // Move the handle, leaving a nullptr
     // non-explicit:
     // cppcheck-suppress noExplicitConstructor
@@ -202,7 +212,8 @@ public:
         , m_processCheck{std::move(moved.m_processCheck)}
 #endif
         , m_fileline{moved.m_fileline}
-        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {
+        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)}
+        , m_nbaUpdate{std::exchange(moved.m_nbaUpdate, 0)} {
     }
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
@@ -215,7 +226,7 @@ public:
         VL_DEBUG_IFDEF(m_processCheck = std::exchange(moved.m_processCheck, {}););
         m_fileline = moved.m_fileline;
         m_skipWaitp = std::exchange(moved.m_skipWaitp, nullptr);
-        m_unusedp = nullptr;
+        m_nbaUpdate = std::exchange(moved.m_nbaUpdate, 0);
         return *this;
     }
     // Destroy the coroutine, if any, as one suspended forever, keeping its process state
@@ -236,6 +247,8 @@ public:
     // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr
     VlSkippableWait* skipWaitp() const { return m_skipWaitp; }
     void skipWaitp(VlSkippableWait* waitp) { m_skipWaitp = waitp; }
+    // If in place of the pending update of a nonblocking assignment, one plus its index, else 0
+    size_t nbaUpdate() const { return m_nbaUpdate; }
     // The wrapped coroutine handle
     std::coroutine_handle<VlPromise> coro() const { return m_coro; }
     /// Frame of the coroutine, nullptr for an empty handle
@@ -278,7 +291,7 @@ public:
 };
 #ifndef VL_DEBUG
 static_assert(sizeof(VlCoroutineHandle) == 5 * sizeof(void*),
-              "VlCoroutineHandle changed size, see 'm_unusedp'");
+              "VlCoroutineHandle changed size, see 'm_nbaUpdate'");
 #endif
 
 // Where a delayed coroutine waits: the time queue, the #0 queue, or forever, for a delay past
@@ -318,10 +331,27 @@ class VlDelayScheduler final {
         void await_resume() const {}
     };
 
+    // The pending update of a nonblocking assignment with an intra-assignment delay, enqueueing
+    // its closure to its NBA queue when due, or releasing it to its pool if dropped (see
+    // delayedNba)
+    struct NbaUpdate final {
+        // Enqueues the closure to the queue if 'enqueue', else releases it to the pool
+        void (*m_funcp)(const NbaUpdate& update, bool enqueue);
+        void* m_queuep;  // The NBA queue
+        void* m_poolp;  // The pool the closure was taken from
+        void* m_closurep;  // The closure
+    };
+
     // MEMBERS
     VerilatedContext& m_context;  // Context to get current time from
-    VlDelayedCoroutineQueue m_queue;  // Coroutines to be restored at a certain simulation time
-    std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
+    // Coroutines to be restored at a certain simulation time, and pending NBA updates due then
+    VlDelayedCoroutineQueue m_queue;
+    // Pending updates of nonblocking assignments, each in place of a handle in the queues, which
+    // keep them in order with the coroutines (see VlCoroutineHandle::nbaUpdate). Never shrinks,
+    // so it holds as many as were pending at once at most, reusing the entries of those done.
+    std::vector<NbaUpdate> m_nbaUpdates;
+    std::vector<size_t> m_freeNbaUpdates;  // Indices of m_nbaUpdates not pending
+    std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines and NBA updates waiting for #0
     // Forked processes queued to start when the process forking them returns
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStarts;
     bool m_collectForkStarts = false;  // Forked processes start when the forking one returns
@@ -360,22 +390,88 @@ public:
 #ifdef VL_DEBUG
     void dump() const;
 #endif
-    // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
-    auto delay(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
-               const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+private:
+    // The phase of a delay of 'value' units of 'ticksPerUnit' ticks each, and its time for the
+    // ACTIVE phase
+    VlDelayPhase delayPhase(uint64_t value, uint64_t ticksPerUnit, uint64_t& time) const {
         constexpr uint64_t MAX_TIME = std::numeric_limits<uint64_t>::max();
         const uint64_t now = m_context.time();
         const uint64_t ticks = value * ticksPerUnit;
-        VlDelayPhase phase = VlDelayPhase::ACTIVE;
-        if (value == 0) {
-            phase = VlDelayPhase::INACTIVE;
-        } else if (VL_UNLIKELY((ticksPerUnit != 1 && value > MAX_TIME / ticksPerUnit)
-                               || ticks > MAX_TIME - now)) {
+        time = now + ticks;
+        if (value == 0) return VlDelayPhase::INACTIVE;
+        if (VL_UNLIKELY((ticksPerUnit != 1 && value > MAX_TIME / ticksPerUnit)
+                        || ticks > MAX_TIME - now)) {
             // Resumption time not representable in 64-bit time (IEEE 1800-2023 9.4.1)
-            phase = VlDelayPhase::NEVER;
+            return VlDelayPhase::NEVER;
         }
-        return DelayAwaitable{*this, process.get(), now + ticks, phase,
+        return VlDelayPhase::ACTIVE;
+    }
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    static void updateNba(const NbaUpdate& update, bool enqueue) {
+        T_Closure* const closurep = static_cast<T_Closure*>(update.m_closurep);
+        if (enqueue) {
+            static_cast<T_Queue*>(update.m_queuep)->enqueue(closurep);
+        } else {
+            static_cast<T_Pool*>(update.m_poolp)->release(*closurep);
+        }
+    }
+    // Release the closure of the update in place of which 'handle' is, if any, as it is dropped
+    void releaseNbaUpdate(const VlCoroutineHandle& handle) {
+        if (handle.nbaUpdate()) {
+            const NbaUpdate& update = m_nbaUpdates[handle.nbaUpdate() - 1];
+            update.m_funcp(update, false);
+        }
+    }
+    // Resume the coroutine of 'handle', or enqueue the closure of the update in its place
+    void resume(VlCoroutineHandle& handle) {
+        if (VL_UNLIKELY(handle.nbaUpdate())) {
+            const size_t index = handle.nbaUpdate() - 1;
+            const NbaUpdate& update = m_nbaUpdates[index];
+            update.m_funcp(update, true);
+            m_freeNbaUpdates.push_back(index);
+        } else {
+            handle.resume();
+        }
+    }
+
+public:
+    // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
+    auto delay(uint64_t value, uint64_t ticksPerUnit, const VlProcessRef& process,
+               const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
+        uint64_t time;
+        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
+        return DelayAwaitable{*this, process.get(), time, phase,
                               VlFileLineDebug{filename, lineno}};
+    }
+    // Enqueue 'closure', taken from 'pool', to the NBA queue 'queue' after a delay of 'value'
+    // units of 'ticksPerUnit' ticks each, as a process awaiting delay() and then enqueueing it
+    // would, in the same order with the coroutines resuming at that time, but without a
+    // process: the update of a nonblocking assignment with an intra-assignment delay
+    // (IEEE 1800-2023 9.4.5). One never due is released.
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    void delayedNba(uint64_t value, uint64_t ticksPerUnit, T_Queue& queue, T_Pool& pool,
+                    T_Closure& closure) VL_MT_UNSAFE_ONE {
+        uint64_t time;
+        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
+        if (VL_UNLIKELY(phase == VlDelayPhase::NEVER)) {
+            pool.release(closure);
+            return;
+        }
+        const NbaUpdate update{&updateNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure};
+        size_t index;
+        if (m_freeNbaUpdates.empty()) {
+            index = m_nbaUpdates.size();
+            m_nbaUpdates.push_back(update);
+        } else {
+            index = m_freeNbaUpdates.back();
+            m_freeNbaUpdates.pop_back();
+            m_nbaUpdates[index] = update;
+        }
+        if (phase == VlDelayPhase::ACTIVE) {
+            m_queue.emplace(time, VlCoroutineHandle::nbaUpdate(index));
+        } else {
+            m_zeroDelayed.emplace_back(VlCoroutineHandle::nbaUpdate(index));
+        }
     }
     // Used by coroutines for co_awaiting the start of a forked process, which resumes in the
     // active region of the current time slot
