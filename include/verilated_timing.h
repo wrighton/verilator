@@ -676,7 +676,7 @@ class VlDynamicTriggerScheduler final {
     VlEventWaitList& waitListOf(VlEvent& event);
     // Adds a coroutine to the waiters of 'queue', in the slot it had if it was selected last
     void addQueueWaiter(const VlWaitQueue& queue, std::coroutine_handle<VlPromise> coro,
-                        VlProcessRef process, VlFileLineDebug fileline);
+                        VlProcess* processp, VlFileLineDebug fileline);
     // Selects the first waiter of a wait queue to resume, if any. Returns if there was one.
     bool selectFirst(VlEventWaitList& list);
     // Wakes the first waiter of a wait queue (see VlWaitQueue::wake)
@@ -707,7 +707,7 @@ class VlDynamicTriggerScheduler final {
     // Adds a coroutine to the waiters of 'event', with the wait it may skip trigger evaluation
     // for after a handle write if any (see takeHandleWaiters)
     void addWaiter(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
-                   std::coroutine_handle<VlPromise> coro, VlProcessRef process,
+                   std::coroutine_handle<VlPromise> coro, VlProcess* processp,
                    VlFileLineDebug fileline,
                    VlSkippableWait* skipWaitp = nullptr) VL_MT_UNSAFE_ONE;
     // Removes the empty slots of a wait list, keeping the order and slots of its waiters
@@ -761,13 +761,13 @@ class VlDynamicTriggerScheduler final {
     // is destroyed, which may happen without any evaluation after finishing.
     void shutdown();
     auto eventAwaitable(VlEvent& event, std::shared_ptr<VlEvent>&& keepp, VlPromise::ListWait kind,
-                        VlProcessRef process, const char* filename, int lineno) {
+                        const VlProcessRef& process, const char* filename, int lineno) {
         struct Awaitable final {
             VlDynamicTriggerScheduler& sched;
             VlEvent& event;
             std::shared_ptr<VlEvent> keepp;  // Keeps an assignable event's storage alive
             VlPromise::ListWait kind;
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
@@ -777,52 +777,49 @@ class VlDynamicTriggerScheduler final {
                     sched.startWait(coro);
                 }
                 coro.promise().m_listWait = kind;
-                sched.addWaiter(event, std::move(keepp), coro, std::move(process), fileline);
+                sched.addWaiter(event, std::move(keepp), coro, processp, fileline);
             }
             void await_resume() const {}
         };
-        return Awaitable{*this,
-                         event,
-                         std::move(keepp),
-                         kind,
-                         std::move(process),
-                         VlFileLineDebug{filename, lineno}};
+        return Awaitable{*this, event,         std::move(keepp),
+                         kind,  process.get(), VlFileLineDebug{filename, lineno}};
     }
-    auto namedEventAwaitable(VlEvent& event, VlProcessRef process, const char* eventDescription,
-                             const char* filename, int lineno, VlPromise::ListWait kind) {
-        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
-                                eventDescription, filename, lineno););
-        return eventAwaitable(event, nullptr, kind, std::move(process), filename, lineno);
-    }
-    auto namedEventAwaitable(VlAssignableEvent& event, VlProcessRef process,
+    auto namedEventAwaitable(VlEvent& event, const VlProcessRef& process,
                              const char* eventDescription, const char* filename, int lineno,
                              VlPromise::ListWait kind) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return eventAwaitable(*event, std::shared_ptr<VlEvent>{event}, kind, std::move(process),
-                              filename, lineno);
+        return eventAwaitable(event, nullptr, kind, process, filename, lineno);
+    }
+    auto namedEventAwaitable(VlAssignableEvent& event, const VlProcessRef& process,
+                             const char* eventDescription, const char* filename, int lineno,
+                             VlPromise::ListWait kind) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        return eventAwaitable(*event, std::shared_ptr<VlEvent>{event}, kind, process, filename,
+                              lineno);
     }
     // Awaitable of trigger evaluation on the wait list of 'event', reached through the handles
     // 'links' (see VlSkippableLinks), which a handle write only wakes if one of them changed
     template <typename... T_Links>
     auto linkedEventAwaitable(VlEvent& event, std::shared_ptr<VlEvent>&& keepp,
-                              VlProcessRef process, VlFileLineDebug fileline,
+                              const VlProcessRef& process, VlFileLineDebug fileline,
                               const T_Links&... links) VL_MT_UNSAFE_ONE {
         struct Awaitable final : public VlSkippableWait {
             VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
             VlEvent& m_event;  // The event waited on
             std::shared_ptr<VlEvent> m_keepp;  // Keeps an assignable event's storage alive
-            VlProcessRef m_process;  // Data of the suspended process, null if not needed
+            VlProcess* const m_processp;  // Data of the suspended process, null if not needed
             const VlFileLineDebug m_fileline;  // Location of the wait
             const VlSkippableLinks<T_Links...> m_links;  // The handles reaching the event
 
             Awaitable(VlDynamicTriggerScheduler& sched, VlEvent& event,
-                      std::shared_ptr<VlEvent>&& keepp, VlProcessRef process,
+                      std::shared_ptr<VlEvent>&& keepp, VlProcess* processp,
                       VlFileLineDebug fileline, const T_Links&... links)
                 : m_sched{sched}
                 , m_event{event}
                 , m_keepp{std::move(keepp)}
-                , m_process{std::move(process)}
+                , m_processp{processp}
                 , m_fileline{fileline}
                 , m_links{links...} {}
             bool unchanged() const override { return m_links.unchanged(); }
@@ -830,33 +827,32 @@ class VlDynamicTriggerScheduler final {
             void await_suspend(std::coroutine_handle<VlPromise> coro) VL_MT_UNSAFE_ONE {
                 m_sched.startWait(coro);
                 coro.promise().m_listWait = VlPromise::ListWait::EVALUATE;
-                m_sched.addWaiter(m_event, std::move(m_keepp), coro, std::move(m_process),
-                                  m_fileline, this);
+                m_sched.addWaiter(m_event, std::move(m_keepp), coro, m_processp, m_fileline, this);
             }
             void await_resume() const {}
         };
-        return Awaitable{*this, event, std::move(keepp), std::move(process), fileline, links...};
+        return Awaitable{*this, event, std::move(keepp), process.get(), fileline, links...};
     }
-    auto queueAwaitable(const VlWaitQueue& queue, VlProcessRef process, const char* filename,
-                        int lineno) {
+    auto queueAwaitable(const VlWaitQueue& queue, const VlProcessRef& process,
+                        const char* filename, int lineno) {
         struct Awaitable final {
             VlDynamicTriggerScheduler& sched;
             const VlWaitQueue& queue;
-            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlProcess* const processp;  // Data of the suspended process, null if not needed
             VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
                 // It resumes when woken, as do the other waiters on wait queues
                 coro.promise().m_listWait = VlPromise::ListWait::ACTIVE;
-                sched.addQueueWaiter(queue, coro, process, fileline);
+                sched.addQueueWaiter(queue, coro, processp, fileline);
             }
             // A selected waiter is linked to the list until it resumes (see selectFirst)
             void await_resume() const {
-                if (process) process->waitListp(nullptr);
+                if (processp) processp->waitListp(nullptr);
             }
         };
-        return Awaitable{*this, queue, std::move(process), VlFileLineDebug{filename, lineno}};
+        return Awaitable{*this, queue, process.get(), VlFileLineDebug{filename, lineno}};
     }
 
 public:
@@ -957,56 +953,57 @@ public:
     }
     // Used by coroutines for co_awaiting a named event on its wait list.
     template <typename T_Event>
-    auto eventTrigger(T_Event& event, VlProcessRef process, const char* eventDescription,
+    auto eventTrigger(T_Event& event, const VlProcessRef& process, const char* eventDescription,
                       const char* filename, int lineno) {
-        return namedEventAwaitable(event, std::move(process), eventDescription, filename, lineno,
+        return namedEventAwaitable(event, process, eventDescription, filename, lineno,
                                    VlPromise::ListWait::ACTIVE);
     }
     /// Register on the same event list as an Active waiter, but resume in Reactive.
     /// As for other event waits, registration is serialized with respect to all MTasks.
     template <typename T_Event>
-    auto eventTriggerReactive(T_Event& event, VlProcessRef process, const char* eventDescription,
-                              const char* filename, int lineno, VlTriggerScheduler& reactive) {
+    auto eventTriggerReactive(T_Event& event, const VlProcessRef& process,
+                              const char* eventDescription, const char* filename, int lineno,
+                              VlTriggerScheduler& reactive) {
         VL_DEBUG_IFDEF(assert(!m_reactiveSchedp || m_reactiveSchedp == &reactive););
         m_reactiveSchedp = &reactive;
-        return namedEventAwaitable(event, std::move(process), eventDescription, filename, lineno,
+        return namedEventAwaitable(event, process, eventDescription, filename, lineno,
                                    VlPromise::ListWait::REACTIVE);
     }
     /// Used by coroutines for co_awaiting trigger evaluation after a clocking block event of a
     /// virtual interface, or an event of a class object, fires, while the handles reaching it
     /// are set. Only called while no MTask runs in parallel, as waits start.
     template <typename T_Event>
-    auto eventEvaluation(T_Event& event, VlProcessRef process, const char* eventDescription,
+    auto eventEvaluation(T_Event& event, const VlProcessRef& process, const char* eventDescription,
                          const char* filename, int lineno) {
-        return namedEventAwaitable(event, std::move(process), eventDescription, filename, lineno,
+        return namedEventAwaitable(event, process, eventDescription, filename, lineno,
                                    VlPromise::ListWait::EVALUATE);
     }
     /// As eventEvaluation(), given the handles reaching the event, outermost first: a handle
     /// write only resumes the coroutine to evaluate its trigger if one of them changed
     template <typename T_Link, typename... T_Links>
-    auto eventEvaluation(VlEvent& event, VlProcessRef process, const char* eventDescription,
+    auto eventEvaluation(VlEvent& event, const VlProcessRef& process, const char* eventDescription,
                          const char* filename, int lineno, const T_Link& link,
                          const T_Links&... links) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return linkedEventAwaitable(event, nullptr, std::move(process),
-                                    VlFileLineDebug{filename, lineno}, link, links...);
+        return linkedEventAwaitable(event, nullptr, process, VlFileLineDebug{filename, lineno},
+                                    link, links...);
     }
     template <typename T_Link, typename... T_Links>
-    auto eventEvaluation(VlAssignableEvent& event, VlProcessRef process,
+    auto eventEvaluation(VlAssignableEvent& event, const VlProcessRef& process,
                          const char* eventDescription, const char* filename, int lineno,
                          const T_Link& link, const T_Links&... links) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return linkedEventAwaitable(*event, std::shared_ptr<VlEvent>{event}, std::move(process),
+        return linkedEventAwaitable(*event, std::shared_ptr<VlEvent>{event}, process,
                                     VlFileLineDebug{filename, lineno}, link, links...);
     }
     /// Used by coroutines in 'wait fork' for co_awaiting trigger evaluation after a child of
     /// their process completes, which fires 'event'. Only called while no MTask runs in
     /// parallel, as waits start.
-    auto forkEvaluation(VlEvent& event, VlProcessRef process, const char* eventDescription,
+    auto forkEvaluation(VlEvent& event, const VlProcessRef& process, const char* eventDescription,
                         const char* filename, int lineno) {
-        return namedEventAwaitable(event, std::move(process), eventDescription, filename, lineno,
+        return namedEventAwaitable(event, process, eventDescription, filename, lineno,
                                    VlPromise::ListWait::EVALUATE_DIRECT);
     }
     /// Notes that a tracked handle (see V3Timing) was written, so the next evaluate() resumes the
@@ -1018,11 +1015,11 @@ public:
         m_handlesWritten.store(true, std::memory_order_relaxed);
     }
     // Used by coroutines of the std package for co_awaiting their turn on a wait queue
-    auto queueWait(const VlWaitQueue& queue, VlProcessRef process, const char* eventDescription,
-                   const char* filename, int lineno) {
+    auto queueWait(const VlWaitQueue& queue, const VlProcessRef& process,
+                   const char* eventDescription, const char* filename, int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return queueAwaitable(queue, std::move(process), filename, lineno);
+        return queueAwaitable(queue, process, filename, lineno);
     }
 };
 
@@ -1082,7 +1079,7 @@ public:
 
     // METHODS
     // Create the join object and set the counter to the specified number
-    void init(size_t count, VlProcessRef process) {
+    void init(size_t count, const VlProcessRef& process) {
         const size_t pendingDones = m_state->m_pendingDones;
         m_state->m_pendingDones = 0;
         count = (pendingDones >= count) ? 0 : (count - pendingDones);
@@ -1091,7 +1088,7 @@ public:
         m_state->m_inited = true;
     }
     // Register process kill callback so killed fork branches still decrement join counter
-    void onKill(VlProcessRef process);
+    void onKill(const VlProcessRef& process);
     // Called whenever any of the forked processes finishes. If the join counter reaches 0, the
     // main process gets resumed
     void done(const char* filename = VL_UNKNOWN_FILENAME, int lineno = 0) {
