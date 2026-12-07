@@ -41,6 +41,8 @@ public:
     };
 
 private:
+    class NullSafeVisitor;
+
     // STATE
     AstScope* const m_scopep;  // The scope
 
@@ -48,6 +50,8 @@ private:
 
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_prev;  // The 'previous value' signals
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_curr;  // The 'current value' signals
+    // Whether the last capture of a sen expression with statements read through null
+    std::unordered_map<VNRef<AstNode>, AstVarScope*> m_nullHit;
     std::unordered_set<VNRef<AstNode>> m_hasPreUpdate;  // Whether the given sen expression already
                                                         // has an update statement in m_preUpdates
     std::unordered_set<VNRef<AstNode>> m_hasPostUpdate;  // Likewise for m_postUpdates
@@ -59,6 +63,8 @@ private:
     static bool isSimpleExpr(const AstNode* exprp) VL_MT_DISABLED;
     // Whether a reference may be null: a class reference or a virtual interface
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
+    // Whether an expression contains statements, as an inlined call
+    static bool hasStmts(const AstNode* exprp) VL_MT_DISABLED;
     // Bases of member accesses and method calls through nullable references, in traversal
     // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
     static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) VL_MT_DISABLED;
@@ -73,7 +79,18 @@ private:
     wrapExprWithNullChecks(FileLine* flp, AstNodeExpr* exprp,
                            const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
 
+    // Statements assigning 'exprp', which has statements, to 'valuep', setting 'nullHitp' if it
+    // reads through a null reference, see NullSafeVisitor. Consumes 'exprp'.
+    AstNodeStmt* newNullSafeCapturep(AstNodeExpr* exprp, AstVarScope* nullHitp,
+                                     AstVarScope* valuep) VL_MT_DISABLED;
+    // Statements assigning the value of 'exprp', which has statements, to 'dstp' unless it
+    // reads through a null reference, setting 'nullHitp' if it does
+    void addNullSafeCapture(std::vector<AstNodeStmt*>& stmtps, AstNodeExpr* exprp,
+                            AstVarScope* nullHitp, AstVarScope* dstp) VL_MT_DISABLED;
+
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstVarScope* createTemp(const string& name, AstNodeDType* dtypep) VL_MT_DISABLED;
+    AstVarScope* getCreateNullHit(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
@@ -87,7 +104,8 @@ public:
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) VL_MT_DISABLED;
 
     // Guard an expression against nullable bases, for consumers that evaluate it
-    // outside the trigger update statements.
+    // outside the trigger update statements. With statements, it is false if it reads through
+    // a null reference, see addNullSafeCapture.
     AstNodeExpr* guardExpr(AstNodeExpr* exprp) VL_MT_DISABLED;
 
     Results getResultsAndClearUpdates() VL_MT_DISABLED;
