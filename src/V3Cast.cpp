@@ -60,9 +60,10 @@ class CastVisitor final : public VNVisitor {
     void insertCast(AstNodeExpr* nodep, int needsize) {  // We'll insert ABOVE passed node
         VNRelinker relinkHandle;
         nodep->unlinkFrBack(&relinkHandle);
-        //
-        AstCCast* const castp
-            = new AstCCast{nodep->fileline(), nodep, needsize, nodep->widthMin()};
+        // A cast to fewer bits than the value needs keeps only those bits, e.g. of a position
+        // added up in a quad indexing a word
+        AstCCast* const castp = new AstCCast{nodep->fileline(), nodep, needsize,
+                                             std::min(nodep->widthMin(), needsize)};
         UINFO(4, "  MadeCast " << static_cast<void*>(castp) << " for " << nodep);
         relinkHandle.relink(castp);
         // UINFOTREE(9, castp, "", "castins");
