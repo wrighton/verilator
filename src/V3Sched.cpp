@@ -127,12 +127,11 @@ void createEvalRegion(
     // Index of the region's 'first iteration' extra trigger, if it has one, otherwise ignored
     uint32_t firstIterTrigger,
     const TriggerKit& trigKit,  // The trigger kit
-    AstVarScope* trigp,  // The trigger vector - may be nullptr if no triggers or using 'condp'
-    AstNodeExpr* condp,  // Explicit condition that must be true to run 'phaseWorkp'
+    AstVarScope* trigp,  // The trigger vector - may be nullptr if no triggers
+    AstNodeExpr* condp,  // Explicit condition to also run 'phaseWorkp' - may be nullptr
     AstNodeStmt* phasePrepp,  // Prep statements run before checking triggers
     AstNodeStmt* phaseWorkp  // The work to do if anything triggered
 ) {
-    UASSERT(!trigp || !condp, "Cannot use both 'trigp' and 'condp' in 'createEvalRegion'");
     UASSERT(!eval.firstIteration() || trigp,
             "Region without triggers cannot need a first iteration flag");
 
@@ -183,9 +182,13 @@ void createEvalRegion(
         // If there is work in this region, execute it if any triggers fired
         if (phaseWorkp) {
             AstNodeExpr* const lhsp = new AstVarRef{flp, executeFlagp, VAccess::WRITE};
-            // If using explicit condition, that directly determines whether to execute,
-            // otherwise check if any triggers are fired
-            AstNodeExpr* const rhsp = condp ? condp : trigKit.newAnySetCall(trigp);
+            // Execute if any triggers are fired, or the explicit condition holds
+            AstNodeExpr* rhsp = condp;
+            if (trigp) {
+                AstNodeExpr* const anySetp = trigKit.newAnySetCall(trigp);
+                rhsp = condp ? new AstLogOr{flp, anySetp, condp} : anySetp;
+            }
+            UASSERT_OBJ(rhsp, funcp, "Region with work needs triggers or a condition");
             funcp->addStmtsp(new AstAssign{flp, lhsp, rhsp});
 
             // Add the work
@@ -2144,12 +2147,13 @@ void createEval(AstNetlist* netlistp,  //
                 const EvalKit& obsKit,  //
                 const EvalKit& reactKit,  //
                 const ReactTriggers& reactTriggers,  //
-                TimingKit& timingKit  //
+                TimingKit& timingKit,  //
+                AstVarScope* reactResumedVscp  // Set when program threads resumed, if any
 ) {
     FileLine* const flp = netlistp->fileline();
 
     // Grab the delay scheduler variable, if any
-    AstVarScope* const delaySchedVscp = timingKit.getDelayScheduler(netlistp);
+    AstVarScope* const delaySchedVscp = TimingKit::getDelayScheduler(netlistp);
 
     // 'createResume' consumes the contents that 'createReady' needs, so do the right order
     AstCCall* const timingReadyp = timingKit.createReady(trigKit.vscp());
@@ -2310,7 +2314,55 @@ void createEval(AstNetlist* netlistp,  //
         }());
 
     // Create the 'react' region. The reactive region set iterates until empty before the active
-    // region set resumes (IEEE 1800-2023 4.5).
+    // region set resumes (IEEE 1800-2023 4.5). It also runs if program threads are pending.
+    // Program threads ready in the Reactive region, or pending in the Re-Inactive region after a
+    // #0, in the delay scheduler, if the design has programs
+    const auto newProgramsp = [&](VCMethod method) -> AstNodeExpr* {
+        if (!reactResumedVscp) return nullptr;
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, delaySchedVscp, VAccess::READ}, method};
+        callp->dtypeSetBit();
+        return callp;
+    };
+    AstNodeExpr* pendingProgramsp = nullptr;
+    if (reactResumedVscp) {
+        pendingProgramsp = new AstLogOr{flp, newProgramsp(VCMethod::SCHED_AWAITING_REACTIVE),
+                                        newProgramsp(VCMethod::SCHED_AWAITING_RE_INACTIVE)};
+    }
+    // Promote program threads pending in the Re-Inactive region to the Reactive region, once no
+    // work is ready in the Reactive region, if the design has programs
+    const auto newPromotep = [&]() -> AstNodeStmt* {
+        if (!reactResumedVscp) return nullptr;
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
+                                 VCMethod::SCHED_PROMOTE_RE_INACTIVE};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    };
+    // Without 'react' logic, the work ready in the Reactive region is of program threads
+    const auto newPromoteIfIdlep = [&]() -> AstNodeStmt* {
+        if (!reactResumedVscp) return nullptr;
+        return new AstIf{flp, new AstLogNot{flp, newProgramsp(VCMethod::SCHED_AWAITING_REACTIVE)},
+                         newPromotep()};
+    };
+    // Resume pending program threads, noting if any
+    const auto newResumeReactivep = [&]() -> AstNodeStmt* {
+        if (!reactResumedVscp) return nullptr;
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
+                                 VCMethod::SCHED_RESUME_REACTIVE};
+        callp->dtypeSetBit();
+        return new AstAssign{flp, new AstVarRef{flp, reactResumedVscp, VAccess::WRITE}, callp};
+    };
+    // Compute the triggers of what the pass changed, accumulated for 'act', as the reactive
+    // region set iterates before 'act' runs again
+    const auto newAccumulatep = [&]() -> AstNodeStmt* {
+        AstNodeStmt* stmtsp = trigKit.newCompBaseCall();
+        if (timingReadyp) {
+            stmtsp = AstNode::addNext(stmtsp, timingReadyp->cloneTree(false)->makeStmt());
+        }
+        return AstNode::addNext(stmtsp, trigKit.newOrIntoCall(trigKit.vscAccp(), trigKit.vscp()));
+    };
     AstVarScope* const inReactivep = netlistp->inReactivep();
     // The schedulers of processes continuing in the reactive region set (see V3Timing): those
     // waiting for the Re-Inactive region in the previous pass first, then those resumed
@@ -2394,13 +2446,30 @@ void createEval(AstNetlist* netlistp,  //
         netlistp, VEval::REACT, 0, trigKit,
         // Use trigger, or with continuing processes, an explicit condition
         useCond ? nullptr : reactKit.m_vscp,
-        useCond ? new AstLogOr{flp, trigKit.newAnySetCall(reactKit.m_vscp), newContinuationsp()}
-                : nullptr,
+        // Also run if program threads are pending in the delay scheduler
+        [&]() -> AstNodeExpr* {
+            AstNodeExpr* condp = nullptr;
+            if (useCond) {
+                condp = new AstLogOr{flp, trigKit.newAnySetCall(reactKit.m_vscp),
+                                     newContinuationsp()};
+            }
+            if (!pendingProgramsp) return condp;
+            return condp ? new AstLogOr{flp, condp, pendingProgramsp} : pendingProgramsp;
+        }(),
         // Prep statements
         nullptr,
         // Work statements
         [&]() -> AstNodeStmt* {
-            if (reactKit.empty()) return nullptr;
+            if (reactKit.empty()) {
+                // Only pending program threads to resume, if any
+                AstNodeStmt* const resumep = newResumeReactivep();
+                if (!resumep) return nullptr;
+                AstIf* const ifp = new AstIf{
+                    flp, new AstVarRef{flp, reactResumedVscp, VAccess::READ}, newAccumulatep()};
+                AstNodeStmt* workp = newPromoteIfIdlep();
+                workp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(workp, resumep);
+                return AstNode::addNext<AstNodeStmt, AstNodeStmt>(workp, ifp);
+            }
             // Note reactive logic runs, for V3Delayed and V3Timing
             AstNodeStmt* workp = nullptr;
             if (armedp) {
@@ -2430,34 +2499,46 @@ void createEval(AstNetlist* netlistp,  //
                     reactivep, newSchedCallp(reactSchedp, VCMethod::SCHED_RESUME)->makeStmt());
             }
             reactivep = AstNode::addNext(reactivep, timingKit.m_reactResumesp);
-            if (AstVarScope* const reInactp = netlistp->reInactSchedp()) {
+            // Whether work is ready in the Reactive region: 'react' triggers, processes of the
+            // reactive region set continuing in it, or program threads. Until there is none,
+            // the events of the Re-Inactive region, and the program threads pending after a #0,
+            // wait, then are promoted together
+            const auto newReactiveReadyp = [&]() {
                 AstNodeExpr* condp = trigKit.newAnySetCall(reactKit.m_vscp);
                 std::vector<AstVarScope*> reactSchedps;
                 if (reactSchedp) reactSchedps.push_back(reactSchedp);
                 if (AstNodeExpr* const pendingp = newPendingp(reactSchedps)) {
                     condp = new AstLogOr{flp, condp, pendingp};
                 }
-                AstIf* const ifp = new AstIf{flp, condp, reactivep};
+                if (AstNodeExpr* const readyp = newProgramsp(VCMethod::SCHED_AWAITING_REACTIVE)) {
+                    condp = new AstLogOr{flp, condp, readyp};
+                }
+                return condp;
+            };
+            if (AstVarScope* const reInactp = netlistp->reInactSchedp()) {
+                AstIf* const ifp = new AstIf{flp, newReactiveReadyp(), reactivep};
+                if (AstNodeStmt* const promotep = newPromotep()) ifp->addElsesp(promotep);
                 ifp->addElsesp(
                     newSchedCallp(reInactp, VCMethod::SCHED_MOVE_TO_RESUME_QUEUE)->makeStmt());
                 ifp->addElsesp(newSchedCallp(reInactp, VCMethod::SCHED_RESUME)->makeStmt());
                 workp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(workp, ifp);
-            } else if (reactivep) {
-                workp = AstNode::addNext(workp, reactivep);
+            } else {
+                if (AstNodeStmt* const promotep = newPromotep()) {
+                    workp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                        workp, new AstIf{flp, new AstLogNot{flp, newReactiveReadyp()}, promotep});
+                }
+                if (reactivep) workp = AstNode::addNext(workp, reactivep);
             }
             // Invoke the 'react' function
             workp = AstNode::addNext(workp, util::callVoidFunc(reactKit.m_funcp));
             if (inReactivep) workp = AstNode::addNext(workp, util::setVar(inReactivep, 0));
             // Clear the 'react' triggers
             workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
+            // Resume pending program threads, noting if any
+            workp = AstNode::addNext(workp, newResumeReactivep());
             // Compute the triggers of what the pass changed: those of reactive logic trigger
             // the next pass, all are accumulated for 'act'
-            workp = AstNode::addNext(workp, trigKit.newCompBaseCall());
-            if (timingReadyp) {
-                workp = AstNode::addNext(workp, timingReadyp->cloneTree(false)->makeStmt());
-            }
-            workp = AstNode::addNext(workp,
-                                     trigKit.newOrIntoCall(trigKit.vscAccp(), trigKit.vscp()));
+            workp = AstNode::addNext(workp, newAccumulatep());
             // But not the Re-NBA commit trigger, which 'act' has no use for. The other triggers
             // of 'react' logic reach the 'react' region again through 'act', which reactive
             // logic tolerates: an action runner or a scheduler with nothing pending does nothing
@@ -2493,6 +2574,11 @@ void createEval(AstNetlist* netlistp,  //
                                     new AstLogNot{flp, trigKit.newAnySetCall(reactKit.m_vscp)}};
                 if (AstNodeExpr* const contp = newContinuationsp()) {
                     condp = new AstLogAnd{flp, condp, new AstLogNot{flp, contp}};
+                }
+                // Nor while program threads are pending
+                if (pendingProgramsp) {
+                    condp = new AstLogAnd{flp, condp,
+                                          new AstLogNot{flp, pendingProgramsp->cloneTree(false)}};
                 }
                 AstIf* const ifp = new AstIf{flp, condp, util::setVar(pendingp, 0)};
                 ifp->addThensp(util::setVar(armedp, 1));
@@ -3141,6 +3227,13 @@ void schedule(AstNetlist* netlistp) {
     const uint32_t dpiExportTriggerIndex = dpiExportTriggerVscp
                                                ? extraTriggers.allocate("DPI export trigger")
                                                : std::numeric_limits<uint32_t>::max();
+    // Program threads resumed in the 'react' region write variables after the triggers they
+    // awaited fired in 'act', so their writes need an extra trigger
+    AstVarScope* const reactResumedVscp
+        = v3Global.usesReactiveTiming() ? topScopep->createTemp("__VreactResumed", 1) : nullptr;
+    const uint32_t reactResumedTriggerIndex
+        = reactResumedVscp ? extraTriggers.allocate("program threads resumed")
+                           : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
         extraTriggers.allocate("virtual interface member: " + entry.m_ifaceps.front()->name() + "."
@@ -3163,6 +3256,9 @@ void schedule(AstNetlist* netlistp) {
 
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
+    }
+    if (reactResumedVscp) {
+        trigKit.addExtraTriggerAssignment(reactResumedVscp, reactResumedTriggerIndex);
     }
     addVirtIfaceTriggerAssignments(netlistp, staticp, virtIfaceTriggers, firstVifTriggerIndex,
                                    trigKit);
@@ -3199,6 +3295,9 @@ void schedule(AstNetlist* netlistp) {
         std::set<uint32_t> others;
         if (vscp->varp()->isWrittenByDpi()) {
             others.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
+        }
+        if (reactResumedVscp && vscp->varp()->isWrittenBySuspendable()) {
+            others.insert(trigKit.extraTriggerIndex(reactResumedTriggerIndex));
         }
         addTriggeredIface(vscp, vifVscpToTrig, vifIfaceToTrig, virtIfaceTriggers, others);
         if (others.empty()) return timingp;
@@ -3280,7 +3379,8 @@ void schedule(AstNetlist* netlistp) {
     createPostponed(netlistp, logicClasses);
 
     // Step 16: Populate the eval entry point function of each region of a time step
-    createEval(netlistp, trigKit, actKit, nbaKit, obsKit, reactKit, reactTriggers, timingKit);
+    createEval(netlistp, trigKit, actKit, nbaKit, obsKit, reactKit, reactTriggers, timingKit,
+               reactResumedVscp);
 
     // Step 17: Add neccessary evaluation before awaits
     beforeTrigVisitor(netlistp, senExprBuilder, trigKit, timingKit);

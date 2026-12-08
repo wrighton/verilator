@@ -2751,20 +2751,14 @@ void AstImplication::dumpJson(std::ostream& str) const {
 void AstInitial::dump(std::ostream& str) const {
     Super::dump(str);
     if (inReactive()) str << " [REACTIVE]";
-}
-void AstInitial::dumpJson(std::ostream& str) const {
-    dumpJsonBoolFuncIf(str, inReactive);
-    Super::dumpJson(str);
-}
-void AstInitial::dump(std::ostream& str) const {
-    Super::dump(str);
     if (fromSource()) str << " [SRC]";
     if (!programName().empty()) str << " [PROGRAM " << programName() << "]";
 }
 void AstInitial::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, inReactive);
     dumpJsonBoolFuncIf(str, fromSource);
     if (!programName().empty()) dumpJsonStrFunc(str, programName);
-    dumpJsonGen(str);
+    Super::dumpJson(str);
 }
 AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp,
                                               AstNodeExpr* rhsp, bool typed) {

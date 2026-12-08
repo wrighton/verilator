@@ -50,6 +50,7 @@ VlDpiCall::VlDpiCall(VlProcessRef process, std::function<void()> fn)
 void VlDpiCall::saveThreadLocals() VL_MT_UNSAFE_ONE {
     m_verilatedTls = Verilated::t_s;
     m_currentProcessp = VlProcess::currentp();
+    m_reactivep = VlCoroutineHandle::reactivep();
     m_rng = VlRNG::vl_thread_rng();
 }
 
@@ -58,6 +59,7 @@ void VlDpiCall::restoreThreadLocals(bool onWorker) VL_MT_UNSAFE_ONE {
     // The worker runs in m_workerProcess, not in whatever process was current on the side that
     // handed off, which may be gone before the worker gets control back.
     VlProcess::currentp(onWorker ? m_workerProcess.get() : m_currentProcessp);
+    VlCoroutineHandle::reactivep(m_reactivep);
     VlRNG::vl_thread_rng() = m_rng;
 }
 
@@ -84,6 +86,7 @@ void VlDpiCall::run() VL_MT_UNSAFE_ONE {
     t_currentp = nullptr;
     saveThreadLocals();
     VlProcess::currentp(nullptr);  // The worker goes idle, so keep no process current
+    VlCoroutineHandle::reactivep(nullptr);
     // The caller can destroy this object once it acquires the mutex. All accesses to the
     // call, including the notification, must finish before releasing the lock.
     const VerilatedLockGuard lock{m_mutex};

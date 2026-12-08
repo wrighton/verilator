@@ -48,6 +48,14 @@
                       t/t_lint_always_comb_multidriven_bad.v:40:15: ... Location of other write
    40 |   always_comb out6 = d;
       |               ^~~~
+%Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:125:15: Variable written to in always_comb also written by other process (IEEE 1800-2023 9.2.2.2): 'nest_elem_last_ok'
+                                                                   : ... note: In instance 't'
+                      t/t_lint_always_comb_multidriven_bad.v:125:15: 
+  125 |   always_comb nest_elem_last_ok.arr[0] = d;   
+      |               ^~~~~~~~~~~~~~~~~
+                      t/t_lint_always_comb_multidriven_bad.v:124:15: ... Location of other write
+  124 |   always_comb nest_elem_last_ok = nest_ok;
+      |               ^~~~~~~~~~~~~~~~~
 %Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:147:15: Variable written to in always_comb also written by other process (IEEE 1800-2023 9.2.2.2): 'str_same'
                                                                    : ... note: In instance 't'
                       t/t_lint_always_comb_multidriven_bad.v:147:15: 

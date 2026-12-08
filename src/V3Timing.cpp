@@ -51,8 +51,6 @@
 // - for each event control:
 //     - if there is no corresponding trigger scheduler (see verilated_timing.{h,cpp}), create it
 //     - replace with a CAwait statement waiting on the corresponding trigger scheduler
-// - for each initial in a program (always suspendable):
-//     - start it with a CAwait moving it to the Reactive region of the delay scheduler
 //     - if a trigger scheduler cannot be used (e.g. in a class), a wait only on an event variable
 //       whose storage outlives the wait, not through a handle and without 'iff', becomes a CAwait
 //       on the event's wait list in the dynamic trigger scheduler, resumed after the event fires;
@@ -74,6 +72,8 @@
 //       timing control. In a model with a wait listed this way, or with a 'wait fork', which
 //       awaits trigger evaluation on the wait list of the fork-done event of its process, the
 //       waits awaiting trigger evaluation are ordered among the listed ones (evaluationKeyed).
+// - for each initial in a program (always suspendable):
+//     - start it with a CAwait moving it to the Reactive region of the delay scheduler
 // - for each wait(cond) statement:
 //     - replace it with a loop like: while (!cond) @(<vars from cond>)
 // - for each fork:
@@ -85,7 +85,8 @@
 // functions, chooses how std::mailbox waits: on the wait queues of the mailbox, unless the
 // condition of a wait or the expression of an event control, outside the std package, may
 // change a mailbox or a semaphore, or kill a process, which may resume another one, or the
-// design references a variable of the std package, such as a member of a mailbox. Such a
+// design references a variable of the std package, such as a member of a mailbox, or has a
+// program, whose threads resume in the Reactive region. Such a
 // condition could change a mailbox while the triggers are evaluated, and a member changed
 // directly does not wake the waiters, which would then resume otherwise than if they tested
 // their conditions, so they then do (see verilated_std.sv and VlWaitQueue). The conditions,
@@ -3026,6 +3027,15 @@ class MailboxWaitVisitor final : public VNVisitorConst {
         if (!m_inStd) {
             if (nodep->sensp()) scanCondition(nodep->sensp());
             if (nodep->condp()) scanCondition(nodep->condp());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstInitial* nodep) override {
+        // A selected waiter resumes with the turn of its wait queue, in the region of the
+        // process passing it, so a program thread waits polling to resume in the Reactive region
+        if (nodep->inReactive() && !m_mayChange) {
+            m_mayChange = true;
+            m_mayChangep = nodep;
         }
         iterateChildrenConst(nodep);
     }
