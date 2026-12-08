@@ -1124,6 +1124,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
     bool inPct = false;
     bool widthSet = false;
     bool left = false;
+    bool inPrecision = false;  // After the '.', so digits are a precision, not the width
     size_t width = 0;
     output.clear();
     output.reserve(format.length());
@@ -1132,6 +1133,8 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
             pctit = pos;
             inPct = true;
             widthSet = false;
+            left = false;
+            inPrecision = false;
             width = 0;
         } else if (!inPct) {  // Normal text
             // Fast-forward to next escape and add to output
@@ -1156,15 +1159,21 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
             case '8':  // FALLTHRU
             case '9':
                 inPct = true;  // Get more digits
-                widthSet = true;
-                width = width * 10 + (fmt - '0');
+                // A precision is used only by the real formats, which take the format text
+                if (!inPrecision) {
+                    widthSet = true;
+                    width = width * 10 + (fmt - '0');
+                }
                 continue;
             case '-':
                 left = true;
                 inPct = true;  // Get more digits
                 continue;
             case '.':
+                // As in V3Number::displayed, a precision gives a width, of the digits before it
                 inPct = true;  // Get more digits
+                widthSet = true;
+                inPrecision = true;
                 continue;
             case '%':  //
                 output += '%';
@@ -1266,7 +1275,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 } else if (enump && !enump->empty()) {
                     formatAttr = (fmt == 'p') ? VL_VFORMATATTR_COMPLEX : VL_VFORMATATTR_STRING;
                     thingp = const_cast<std::string*>(enump);
-                } else if (fmt == 'p' && widthSet && width == 0) {
+                } else if (fmt == 'p' && widthSet && width == 0 && !inPrecision) {
                     output += "'h";
                     fmt = 'h';
                     formatAttr = VL_VFORMATATTR_UNSIGNED;
@@ -1276,7 +1285,8 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     fmt = 'd';
                     formatAttr = numericAttr;
                 }
-                if (widthSet && width == 0) {
+                // As in V3Number::displayed, a numeric %s drops leading zeros only for %0
+                if (widthSet && width == 0 && (fmt != 's' || !inPrecision)) {
                     while (lsb && !VL_BITISSET_W(lwp, lsb)) --lsb;
                 }
             } else {  // Numeric
@@ -1292,7 +1302,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     ld = VL_SET_QW(lwp);  // Low 64 bits, for %c/%t
                 }
                 if (fmt == 'p') {
-                    if (widthSet && width == 0) {  // For %0p, IEEE our choice, use 'h%0h
+                    if (widthSet && width == 0 && !inPrecision) {  // %0p: IEEE our choice, 'h%0h
                         output += "'h";
                         fmt = 'h';
                     } else {  // UVM tests require %0d
@@ -1302,7 +1312,8 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     }
                 }
                 lsb = lbits - 1;
-                if (widthSet && width == 0) {
+                // As in V3Number::displayed, a numeric %s drops leading zeros only for %0
+                if (widthSet && width == 0 && (fmt != 's' || !inPrecision)) {
                     while (lsb && !VL_BITISSET_W(lwp, lsb)) --lsb;
                 }
             }
