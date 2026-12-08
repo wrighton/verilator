@@ -3165,6 +3165,15 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     const VerilatedLockGuard lock{sess.m_mutex};
     m_checkOnly = checkOnly;
     m_sizeSolve = sizeSolve;
+    // The values the last solve of sizes kept, for a final solve of the same call, and every
+    // round of one
+    std::map<std::string, std::string> layerValues = std::move(m_sizeLayerValues);
+    m_sizeLayerValues.clear();
+    if (sizeSolve || checkOnly || m_sizeLayerCall != VlRandomizeCall::stamp()) {
+        layerValues.clear();
+    } else if (funcPreRound()) {
+        m_sizeLayerValues = layerValues;
+    }
     m_prePinned.clear();
     m_prePinnedTerms.clear();
     // A large uniqueness group is solved lazily, see refineUnique, unless the solve is of the
@@ -3236,6 +3245,30 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             m_constraintTablesHash.push_back(0);
         }
     }
+    // The values the solve of sizes kept, which the constraints of the elements and the soft
+    // constraints may rule out: with soft constraints, tried with them as soft constraints
+    // below theirs; else asserted with the constraints, as this call's function arguments
+    // are, and dropped if the constraints do not allow them, so that no check is added when
+    // they hold
+    m_keptLayerPins.clear();
+    const size_t pinStart = m_constraints.size();
+    const auto dropLayerPins = [this, pinStart]() {
+        m_constraints.resize(pinStart);
+        m_constraintVarEnds.resize(pinStart);
+        m_constraintTablesHash.resize(pinStart);
+    };
+    const bool softPins = !m_softConstraints.empty() || !m_distPicks.empty();
+    for (const auto& entry : layerValues) {
+        std::string pin = "(ite (= " + entry.first + " " + entry.second + ") #b1 #b0)";
+        if (softPins) {
+            m_keptLayerPins.push_back(std::move(pin));
+        } else {
+            m_constraints.push_back(std::move(pin));
+            m_constraintVarEnds.push_back(m_constraintVarNames.size());
+            m_constraintTablesHash.push_back(0);
+        }
+    }
+    bool pinned = !softPins && !layerValues.empty();  // Asserted with the constraints
 
     // A frozen array the solver is given no text naming keeps its value, unregistered: the
     // solver needs no array logic or values for it (IEEE 1800-2023 18.8)
@@ -3294,6 +3327,15 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             } else {
                 result = nextFlat(rngr, sess, uniqueExprs);
             }
+            if (!result && pinned && !drawn && m_unsat) {
+                dropLayerPins();
+                pinned = false;
+                m_unsat = false;
+                if (!round && !keep) static_cast<VlRNG&>(rngr) = startRng;
+                sess.os() << "; size layer pins failed\n";
+                --keep;
+                continue;
+            }
             if (!result && drawn && m_unsat) {
                 // The draws do not satisfy the other constraints: solved as without them, the
                 // groups drawn refined from now on, from the start as without the draws
@@ -3326,6 +3368,8 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     }
     m_uniqueLazy = false;
     m_quietUnsat = quietUnsat;
+    m_keptLayerPins.clear();
+    if (pinned) dropLayerPins();
     if (!result && !kept.empty()) setValues(kept);
     // Only a final solve writes every variable: a size solve or an earlier function-call round
     // leaves values to the solves after it
@@ -7160,10 +7204,10 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     // dropped, it takes up to about 1.5 checks per soft. Of many softs, once a chunk fits,
     // those left that conflict are dropped at once if they can be (see dropConflicting).
     std::iostream& os = sess.os();
-    // In the order they are tried: the other soft constraints, then the picks of the dists,
-    // each the last first
+    // In the order they are tried: the other soft constraints, the values a solve of sizes
+    // kept, then the picks of the dists, each the last first
     std::vector<const std::string*> softps;
-    softps.reserve(m_distPicks.size() + m_softConstraints.size());
+    softps.reserve(m_distPicks.size() + m_softConstraints.size() + m_keptLayerPins.size());
     std::vector<uint32_t> softpIds;  // The numbers of the soft constraints, first in softps
     softpIds.reserve(m_softConstraints.size());
     std::vector<uint32_t> heldIds;  // The numbers of those held
@@ -7187,6 +7231,9 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
         softps.push_back(&m_softConstraints[i]);
         softpIds.push_back(id);
     }
+    // The values a solve of sizes kept, below the soft constraints, above the picks, which
+    // this solve draws again for the variables the solve of sizes chose with its own
+    for (const std::string& pin : m_keptLayerPins) softps.push_back(&pin);
     const auto addressOf = [](const std::string& constraint) { return &constraint; };
     std::transform(m_distPicks.rbegin(), m_distPicks.rend(), std::back_inserter(softps),
                    addressOf);
@@ -8524,7 +8571,9 @@ bool VlRandomizerState::nextGuarded(VlRNGReseeds& rngr) {
     // guard holds. It continues the randc history and the sizes the first started from.
     const auto randcUsed = m_randcUsedValues;
     const bool sizeSolved = m_sizeSolved;
+    const std::map<std::string, std::string> layerValues = m_sizeLayerValues;
     if (!nextSolve(rngr, false, false)) return false;
+    m_sizeLayerValues = layerValues;
     std::unordered_set<uint32_t> dropped;
     m_guardedPins.clear();
     for (const GuardedDisable& disable : m_guardedDisables) {
@@ -9742,6 +9791,17 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         restarted = false;
     }
 
+    // A solve of sizes chose the variables of the layers before the last as their order asks,
+    // which the final solve keeps rather than choosing them again with the sizes fixed (IEEE
+    // 1800-2023 18.5.9)
+    if (m_sizeSolve) {
+        m_sizeLayerCall = VlRandomizeCall::stamp();
+        for (const auto& entry : solvedValues) {
+            const auto it = m_vars.find(entry.first);
+            if (it == m_vars.end() || it->second->dimension()) continue;
+            m_sizeLayerValues.emplace(entry);
+        }
+    }
     // Record solved randc values for future exclusion
     recordRandcValues();
     return true;
