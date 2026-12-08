@@ -35,12 +35,13 @@ with open(solver_log, encoding="utf8") as fh:
             calls[-1] += 1
 calls = [n for n in calls if n]
 
-# Each array's size is solved first. Ones: the few elements that conflict are dropped one
-# by one (16 checks with z3 4.13 to 5.4), rather than dropping every element and spreading
-# all of them again part by part (25 checks). Below: still dropped for all (43 to 47 checks),
-# where going one by one would take hundreds. Most: dropped for all once too many conflict
-# one by one (61 checks), rather than spending every check one by one (513).
-if len(calls) != 6 or calls[1] > 20 or calls[3] > 100 or calls[5] > 200:
+# Each array's size is solved first, and being fixed it spreads nothing, so only the final
+# solves count. Ones: the few elements that conflict are dropped one by one (16 checks with
+# z3 4.13 to 5.4), rather than dropping every element and spreading all of them again part by
+# part (25 checks). Below: still dropped for all (43 to 47 checks), where going one by one
+# would take hundreds. Most: dropped for all once too many conflict one by one (61 checks),
+# rather than spending every check one by one (513).
+if len(calls) != 3 or calls[0] > 20 or calls[1] > 100 or calls[2] > 200:
     test.error("Spreading checks per solve: " + str(calls))
 
 test.passes()

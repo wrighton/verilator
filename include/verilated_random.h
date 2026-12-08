@@ -1745,6 +1745,11 @@ class VlRandomizerState VL_NOT_FINAL {
     void drawGuards(VlRNG& rngr, const std::vector<PinTerm>& terms,
                     const std::unordered_map<const void*, FastTarget>& unguarded,
                     std::unordered_map<const void*, QData>& tiedr) const;
+    // Whether name is of a variable holding the sizes of the elements of an array of arrays
+    static bool isElemSizesName(const std::string& name);
+    // Whether the hard constraints give every array size of a solve of sizes a single value,
+    // with no array of arrays whose element sizes are solved later
+    bool sizesFixed() const;
     // Move the solution towards random values the constraints allow; uniqueExprsp, for a
     // flat solve, lets the solution be found again in a fresh session. Whether it wrote values
     bool solveDiversity(VlRNG& rngr, VlSolverSession& sess,
