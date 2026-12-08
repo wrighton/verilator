@@ -472,6 +472,33 @@ functions at simulation runtime requiring at best hundreds of instructions,
 while the direct references are evaluated by the compiler and result in
 only a couple of instructions.
 
+The VPI names of objects in module instances start at the top module. The
+name of a model constructed with the default name "TOP" or with an empty
+name is left out of them, so the signal "readme" in the example below is
+named "our.readme", which is what ``vpiFullName`` returns and
+``vpi_handle_by_name`` finds. With the default model name, the name with
+"TOP." prepended, "TOP.our.readme", is also found. A model constructed with
+another name, such as "foo", has VPI names starting with that name, such as
+"foo.our.readme", except that a leading "TOP." is left out of it too, so
+the objects of a model named "TOP.lib" are named like "lib.our.readme".
+
+The top-level ports of a model with the default or an empty name are also
+variables of a scope named "TOP": were the port "clk" in the example below
+public, it would be named "TOP.clk" there, besides "our.clk" in the top
+module. A name starting with "$root." starts at the
+top level of the context of the scope it is given with. A name relative to
+a scope, such as a module, generate block, interface or package, is only
+searched for below that scope, and one relative to a struct within it. A
+name given with any other variable is looked up as it is, as a name from
+the top level, but without the default model name added.
+
+Some combinations of models in one context are unsupported, as objects of
+different models then have the same VPI names: several models with the
+default or an empty name; a model whose name, after leaving out a leading
+"TOP.", equals or starts with a hierarchical path of a model with the
+default name, such as "our" or "our.sub"; and two models whose names are
+the same after leaving out a leading "TOP.", such as "TOP.lib" and "lib".
+
 For signal callbacks to work the main loop of the program must call
 ``VerilatedVpi::callValueCbs()``.
 
@@ -522,7 +549,7 @@ accesses the above signal "readme" would be:
      double sc_time_stamp() { return main_time; }
 
      void read_and_check() {
-         vpiHandle vh1 = vpi_handle_by_name((PLI_BYTE8*)"TOP.our.readme", NULL);
+         vpiHandle vh1 = vpi_handle_by_name((PLI_BYTE8*)"our.readme", NULL);
          if (!vh1) vl_fatal(__FILE__, __LINE__, "sim_main", "No handle found");
          const char* name = vpi_get_str(vpiName, vh1);
          const char* type = vpi_get_str(vpiType, vh1);
