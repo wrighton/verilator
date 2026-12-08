@@ -435,11 +435,9 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
     FileLine* const flp = netlistp->fileline();
     AstNodeDType* const dtypep = instVscp->dtypep()->skipRefp();
 
-    if (!supportsValueChange(dtypep)) {
-        instVscp->v3warn(E_UNSUPPORTED, "Unsupported: virtual interface trigger on "
-                                            << dtypep->prettyDTypeNameQ() << " type");
-        return;
-    }
+    // Writes and reads of members without value-change comparison, i.e. events, are not tracked
+    UASSERT_OBJ(supportsValueChange(dtypep), instVscp,
+                "Virtual interface trigger on a type without value-change comparison");
     // Events in a container are compared as handles, so must be assignable (shared) events
     if (containerElementDType(dtypep)->isEvent()) v3Global.setAssignsEvents();
 
