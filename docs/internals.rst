@@ -1080,16 +1080,27 @@ trigger scheduler in the 'act' region, it is deferred to the delay
 scheduler instead. The 'react' region resumes these deferred coroutines
 (``VlDelayScheduler::resumeReactive()``). Likewise, an unmarked coroutine
 resumed by a program thread is deferred to the delay scheduler's queue for
-the current time, which the 'act' region resumes. A ``#0`` in a program
-thread, and the start of processes it forks, also go to the delay
-scheduler's Reactive queue, in order, approximating the Re-Inactive region.
+the current time, which the 'act' region resumes. The start of processes a
+program thread forks also goes to the delay scheduler's Reactive queue, in
+order.
 
 Program threads write variables after the triggers they awaited fired in
 'act', so the 'react' region also sets an extra "program threads resumed"
 trigger, used for all variables written by suspendable code. Logic reading
-those variables is then re-evaluated in the following 'act' region. Program
-threads waking other program threads also pass through the 'act' region, as
-triggers are only evaluated there.
+those variables is then re-evaluated in the following 'act' region.
+Triggers of program threads waiting on other program threads fire in 'act',
+which defers them to the Reactive region. As the reactive region set
+iterates before 'act' runs again, each 'react' pass computes the triggers
+of what program threads changed and accumulates them for 'act'. A ``#0`` of
+a program thread waits in a separate queue of the delay scheduler for the
+Re-Inactive region: once no work is ready in the Reactive region, neither
+of program threads nor of the reactive region set, the 'react' region
+promotes those to the Reactive queue together with the Re-Inactive events
+of the reactive region set. Pending program threads keep the Re-NBA region
+waiting. In a design with programs, mailbox and semaphore waits evaluate
+their conditions rather than wait on the wait queues of the mailbox, whose
+waiter resumes in the region of the process passing the turn (see
+``MailboxWaitVisitor``).
 
 Forks
 ~~~~~

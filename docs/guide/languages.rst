@@ -125,10 +125,10 @@ as well as all flavors of ``fork``.
 
 With :vlopt:`--timing`, processes started by ``initial`` procedures in a
 ``program`` run in the Reactive region (IEEE 1800-2023 24.3.1), as does
-code they call and the processes they fork. Wakeups between such processes,
-including after a ``#0`` delay, first allow pending Active region
-processing. Without :vlopt:`--timing`, they run in the Active region like
-module processes.
+code they call and the processes they fork. Such processes resuming after a
+``#0`` delay, and the processes they fork, run in the Reactive region before
+the Active region runs again. Without :vlopt:`--timing`, they run in the
+Active region like module processes.
 
 The processes that a ``fork..join_none`` forks start in the region the
 forking procedure runs in, before the nonblocking assignment updates of the
