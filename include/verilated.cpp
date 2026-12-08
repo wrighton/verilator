@@ -1420,7 +1420,10 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     // string, or may have a runtime format
                     const std::string* const strp = static_cast<const std::string*>(thingp);
                     const int chars = static_cast<int>(strp->size());
-                    int truncFront = widthSet ? (chars - (static_cast<int>(width) / 2)) : 0;
+                    // A field width keeps the leading characters that fit, for V3SolverSmt's
+                    // fixed-width keys; a zero width is the minimum width, so keeps them all
+                    int truncFront
+                        = (widthSet && width) ? (chars - (static_cast<int>(width) / 2)) : 0;
                     if (truncFront < 0) truncFront = 0;
                     lbits = std::max(chars, 1) * 8;  // An empty string formats as zero
                     strwide.resize(VL_WORDS_I(lbits));

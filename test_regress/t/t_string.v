@@ -233,6 +233,15 @@ module t (
       // Format only known at runtime
       fmt = cyc[0] ? "<%0d>" : "[%0d]";
       `checks({"x", $sformatf(fmt, cyc)}, "x<5>");
+`ifdef VERILATOR
+      begin
+        // A zero field width is the minimum width, so keeps every character of a string
+        string word;
+        word = "ab";
+        fmt = cyc[0] ? "<%0x>" : "[%0x]";
+        `checks($sformatf(fmt, word), "<6162>");
+      end
+`endif
     end
   end
 
