@@ -890,5 +890,14 @@ endpackage
 class ClsParamExt extends ClsParam #(bit, 2);
 endclass
 
+class ClsForkLocal;
+  task automatic fork_local;
+    int local_v;
+    fork
+      #1 local_v = 1;
+    join_none
+  endtask
+endclass
+
 `verilator_config
 threads_group -module "sub"
