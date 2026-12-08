@@ -1,0 +1,17 @@
+%Error: t/t_cover_action_noassert_bad.v:26:34: Observed deferred immediate assertion action argument must be input, ref, or const ref (IEEE 1800-2023 16.4).
+   26 |     cover #0 (n == 0) out_action(n);
+      |                                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_cover_action_noassert_bad.v:27:37: Observed deferred immediate assertion action argument must be input, ref, or const ref (IEEE 1800-2023 16.4).
+   27 |     cover final (n == 0) out_action(n);
+      |                                     ^
+%Error: t/t_cover_action_noassert_bad.v:28:34: Observed deferred immediate assertion ref action argument cannot have automatic or dynamic storage (IEEE 1800-2023 16.4).
+   28 |     cover #0 (n == 0) ref_action(arg);
+      |                                  ^~~
+%Error: t/t_cover_action_noassert_bad.v:29:36: Observed deferred immediate assertion action argument must be input, ref, or const ref (IEEE 1800-2023 16.4).
+   29 |     cover #0 (n == 0) inout_action(n);
+      |                                    ^
+%Error: t/t_cover_action_noassert_bad.v:30:39: Observed deferred immediate assertion action argument must be input, ref, or const ref (IEEE 1800-2023 16.4).
+   30 |     cover final (n == 0) inout_action(n);
+      |                                       ^
+%Error: Exiting due to
