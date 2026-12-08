@@ -99,7 +99,8 @@
 // - Then all not stronger assignments can be removed.
 //
 // All assignments that are stronger than the strongest with non-tristate RHS are then tried to be
-// handled dynamically. On this legacy route, dynamic resolution requires symmetric strengths.
+// handled dynamically. On this legacy route, dynamic resolution requires symmetric strengths,
+// except for the continuous drivers of packed nets described below.
 // In this case, the exact value of the RHS doesn't matter. It only matters if it equals z or not.
 // Such assignments are handled by changing the values to z of these bits that are overwritten by
 // stronger assignments. Then all assignments can be aggregated as they would have equal strengths
@@ -118,6 +119,12 @@
 // orp = orp | (var__strength & ~enp)
 // enp = enp | var__strength__en,
 // where orp is aggregated value and enp is aggregated __en value.
+//
+// A continuous driver of a packed net with unequal strengths for 0 and 1, which the route allows
+// as the net's only assignment or from an output port whose drivers all share those strengths,
+// is aggregated alone into DATA/EN first. Its EN&~DATA then joins the group of strength0 and its
+// EN&DATA the group of strength1, so a pull or a driver of another strength resolves with each
+// of its values.
 //
 // Ordinary non-wired, non-I/O interface NETs also retain each driver's computed DATA/EN and
 // captured strength0/strength1. Asymmetric continuous drivers first split their enable into
@@ -2282,6 +2289,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength pullStrength = VStrength::PULL;  // Weakest strength of the pulls
         VStrength outStrength = VStrength::STRONG;  // Strength of a port's drivers, for the
                                                     // connection driving the outside net
+        VStrength outStrength0 = VStrength::STRONG;  // Its strength for 0s, if unequal
+        VStrength outStrength1 = VStrength::STRONG;  // Its strength for 1s, if unequal
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
         bool assigned = false;  // Written as a whole other than by a cell's port connection
@@ -2382,6 +2391,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
     };
+    struct StrengthTerm final {
+        VStrength m_strength;  // Strength the term drives with
+        AstVar* m_datap;  // Value, z bits 0, or nullptr if it drives 0s only; for the 1s of a
+                          // driver also its enable
+        AstNodeExpr* m_enp;  // Enable
+    };
     struct LhsProjection final {
         AstNodeExpr* m_lhsp;  // LHS giving the enable assign
         AstNodeVarRef* m_varrefp;  // Variable reference within m_lhsp to retarget to enable var
@@ -2480,6 +2495,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     // force value
     std::vector<std::pair<AstNodeStmt*, AstNodeExpr*>> m_forceEnables;
     bool m_processedIfaces = false;  // Interface modules already processed (interfaces-first pass)
+    VStrength m_currentStrength0 = VStrength::STRONG;  // Current strength for 0s, if unequal
+    VStrength m_currentStrength1 = VStrength::STRONG;  // Current strength for 1s, if unequal
     VStrength m_currentStrength = VStrength::STRONG;  // Current strength of assignment,
                                                       // Used only on LHS of assignment
     AstDelay* m_currentDelayp = nullptr;  // Delay of assignment currently collecting LHS drivers
@@ -3945,6 +3962,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         pair.first->second->push_back(RefStrength{nodep, m_assignp, procedurep, enLhsp, enVarrefp,
                                                   enRhsp, m_currentStrength, m_currentDelayp});
+        if (m_currentStrength0 != m_currentStrength1) {
+            pair.first->second->back().m_strength0 = m_currentStrength0;
+            pair.first->second->back().m_strength1 = m_currentStrength1;
+        }
     }
 
     AstDelay* newEnableDelay(AstDelay* delayp, AstNodeExpr* datap) {
@@ -4731,6 +4752,28 @@ class TristateVisitor final : public TristateBaseVisitor {
         modp->addStmtsp(new AstAlways{assp});
     }
 
+    // Whether the drivers of varp, a net of packed bits, can split by value
+    static bool packedNet(const AstVar* varp) {
+        return varp->dtypep()->skipRefp()->isIntegralOrPacked();
+    }
+    // Whether ref is a continuous driver with unequal strengths for 0 and 1
+    static bool unequalStrengths(const RefStrength& ref) {
+        return !ref.m_procedurep && ref.m_strength0 != ref.m_strength1
+               && ref.m_strength0 != VStrength::HIGHZ && ref.m_strength1 != VStrength::HIGHZ;
+    }
+    // The unequal strengths for 0 and 1 all of a port's drivers drive with, if any, which its
+    // connections drive the outside net with
+    static void noteUnequalStrengths(AuxAstVar& aux, const RefStrengthVec& refs) {
+        if (refs.empty() || !unequalStrengths(refs.front())) return;
+        for (const RefStrength& ref : refs) {
+            if (!unequalStrengths(ref) || ref.m_strength0 != refs.front().m_strength0
+                || ref.m_strength1 != refs.front().m_strength1) {
+                return;
+            }
+        }
+        aux.outStrength0 = refs.front().m_strength0;
+        aux.outStrength1 = refs.front().m_strength1;
+    }
     // The strength all the drivers drive both values with, or strong if they differ
     static VStrength commonStrength(const RefStrengthVec& refs) {
         if (refs.empty()) return VStrength::STRONG;
@@ -4749,6 +4792,37 @@ class TristateVisitor final : public TristateBaseVisitor {
             return;
         reconnectp->strengthSpecp(new AstStrengthSpec{reconnectp->fileline(), strength, strength});
     }
+    // Aggregate each continuous driver of unequal strengths in [beginp, endp) alone, and return
+    // its driven 0s and 1s as terms of their strengths, strongest first
+    std::vector<StrengthTerm> unequalStrengthTerms(AstNodeModule* nodep, AstVar* invarp,
+                                                   RefStrengthVec::iterator beginp,
+                                                   RefStrengthVec::iterator endp) {
+        std::vector<StrengthTerm> terms;
+        terms.reserve(2 * (endp - beginp));
+        for (RefStrengthVec::iterator it = beginp; it != endp; ++it) {
+            FileLine* const fl = it->m_varrefp->fileline();
+            const string name = "__VtriUnequal" + std::to_string(m_unique++);
+            AstVar* const datap = new AstVar{fl, VVarType::MODULETEMP, name, invarp};
+            AstVar* const unequalEnp = new AstVar{fl, VVarType::MODULETEMP, name + "__en", invarp};
+            datap->setDfgTriLowered();
+            unequalEnp->setDfgTriLowered();
+            nodep->addStmtsp(datap);
+            nodep->addStmtsp(unequalEnp);
+            aggregateTriSameStrength(nodep, datap, unequalEnp, it, it + 1);
+            // The driven 1s, which datap holds alone, and the driven 0s; both read the driver's
+            // aggregated value and enable, so its RHS is evaluated once
+            terms.push_back({it->m_strength1, datap, new AstVarRef{fl, datap, VAccess::READ}});
+            terms.push_back({it->m_strength0, nullptr,
+                             new AstAnd{fl, new AstVarRef{fl, unequalEnp, VAccess::READ},
+                                        new AstNot{fl, new AstVarRef{fl, datap, VAccess::READ}}}});
+        }
+        std::stable_sort(terms.begin(), terms.end(),
+                         [](const StrengthTerm& a, const StrengthTerm& b) {
+                             return a.m_strength > b.m_strength;
+                         });
+        return terms;
+    }
+
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
     // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
     // empty for local drivers within the interface itself. ifaceDottedPath is the interface
@@ -4802,6 +4876,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                     = m_varAux(invarp).bitPulls;  // Per-bit pull propagation
                 m_varAux(outvarp).pullStrength = m_varAux(invarp).pullStrength;
                 m_varAux(invarp).outStrength = commonStrength(*refsp);
+                if (!m_varAux(invarp).pullp && !hasPerBitPulls(invarp) && packedNet(invarp)) {
+                    noteUnequalStrengths(m_varAux(invarp), *refsp);
+                }
                 if (m_varAux(invarp).pullp) UINFO(9, "propagate pull to " << outvarp);
                 if (!m_varAux(invarp).bitPulls.empty()) {
                     UINFO(9, "propagate per-bit pulls to " << outvarp);
@@ -4815,9 +4892,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
 
-        std::sort(refsp->begin(), refsp->end(), [](const RefStrength& a, const RefStrength& b) {
+        // A continuous driver of unequal strengths drives its 0s with one and its 1s with the
+        // other (IEEE 1800-2023 10.3.4): resolve each with the drivers and pulls of its strength
+        const RefStrengthVec::iterator unequalBegin
+            = isIfaceTri || invarp->isWiredNet() || !packedNet(invarp)
+                  ? refsp->end()
+                  : std::stable_partition(
+                        refsp->begin(), refsp->end(),
+                        [](const RefStrength& ref) { return !unequalStrengths(ref); });
+        std::sort(refsp->begin(), unequalBegin, [](const RefStrength& a, const RefStrength& b) {
             return a.m_strength > b.m_strength;
         });
+        // Each value of those drivers, strongest first
+        std::vector<StrengthTerm> unequalTerms
+            = unequalStrengthTerms(nodep, invarp, unequalBegin, refsp->end());
 
         // Keep actual-rank accumulation across every nominal source-strength group in this
         // target/path partition. Only the interface route uses these scratch roots.
@@ -4827,18 +4915,19 @@ class TristateVisitor final : public TristateBaseVisitor {
         // their values with it.
         const bool hasPull = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
         const VStrength pullStrength = m_varAux(lhsp).pullStrength;
-        // The first driver weaker than the pull, the drivers being sorted strongest first
-        RefStrengthVec::iterator pullBeforep = hasPull ? refsp->begin() : refsp->end();
-        while (pullBeforep != refsp->end() && !(pullBeforep->m_strength < pullStrength)) {
-            ++pullBeforep;
-        }
-        const bool pullApplied = pullBeforep != refsp->end();
+        bool pullApplied = false;
         AstNodeExpr* maskEnp = nullptr;  // Enable of the stronger drivers and the pull, if any
         RefStrengthVec::iterator beginStrength = refsp->begin();
-        while (beginStrength != refsp->end()) {
-            RefStrengthVec::iterator endStrength = beginStrength + 1;
-            while (endStrength != refsp->end()
-                   && endStrength->m_strength == beginStrength->m_strength)
+        std::vector<StrengthTerm>::iterator termIt = unequalTerms.begin();
+        while (beginStrength != unequalBegin || termIt != unequalTerms.end()) {
+            // The strongest remaining drivers, the drivers being sorted strongest first
+            VStrength strength
+                = beginStrength != unequalBegin ? beginStrength->m_strength : termIt->m_strength;
+            if (termIt != unequalTerms.end() && strength < termIt->m_strength) {
+                strength = termIt->m_strength;
+            }
+            RefStrengthVec::iterator endStrength = beginStrength;
+            while (endStrength != unequalBegin && endStrength->m_strength == strength)
                 ++endStrength;
 
             if (isIfaceTri) {
@@ -4846,8 +4935,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 beginStrength = endStrength;
                 continue;
             }
-            FileLine* const fl = beginStrength->m_varrefp->fileline();
-            if (beginStrength == pullBeforep) {
+            FileLine* const fl = beginStrength != endStrength
+                                     ? beginStrength->m_varrefp->fileline()
+                                     : invarp->fileline();
+            if (hasPull && !pullApplied && strength < pullStrength) {
+                pullApplied = true;
                 AstNodeExpr* pullValuep = createPerBitPullConst(lhsp);
                 if (enp) {
                     pullValuep
@@ -4858,44 +4950,54 @@ class TristateVisitor final : public TristateBaseVisitor {
                 maskEnp = pullMaskp;
                 if (enp) maskEnp = new AstOr{fl, enp->cloneTreePure(false), maskEnp};
             }
-            const string strengthVarName = lhsp->name() + "__" + beginStrength->m_strength.ascii();
+            AstNodeExpr* valuep = nullptr;  // Value of the drivers of this strength
+            AstNodeExpr* strengthEnp = nullptr;  // Their enable
+            if (beginStrength != endStrength) {
+                const string strengthVarName = lhsp->name() + "__" + strength.ascii();
 
-            // var__strength variable
-            AstVar* const varStrengthp = new AstVar{fl, VVarType::MODULETEMP, strengthVarName,
-                                                    invarp};  // 2-state ok; sep enable;
-            varStrengthp->setDfgTriLowered();
-            UINFO(9, "       newstrength " << varStrengthp);
-            nodep->addStmtsp(varStrengthp);
+                // var__strength variable
+                AstVar* const varStrengthp = new AstVar{fl, VVarType::MODULETEMP, strengthVarName,
+                                                        invarp};  // 2-state ok; sep enable;
+                varStrengthp->setDfgTriLowered();
+                UINFO(9, "       newstrength " << varStrengthp);
+                nodep->addStmtsp(varStrengthp);
 
-            // var__strength__en variable
-            AstVar* const enVarStrengthp = new AstVar{
-                fl, VVarType::MODULETEMP, strengthVarName + "__en", invarp};  // 2-state ok;
-            enVarStrengthp->setDfgTriLowered();
-            UINFO(9, "       newenstrength " << enVarStrengthp);
-            nodep->addStmtsp(enVarStrengthp);
+                // var__strength__en variable
+                AstVar* const enVarStrengthp = new AstVar{
+                    fl, VVarType::MODULETEMP, strengthVarName + "__en", invarp};  // 2-state ok;
+                enVarStrengthp->setDfgTriLowered();
+                UINFO(9, "       newenstrength " << enVarStrengthp);
+                nodep->addStmtsp(enVarStrengthp);
 
-            aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                     endStrength, nullptr,
-                                     invarp->isWiredNet() && !invarp->isWor());
+                aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
+                                         endStrength, nullptr,
+                                         invarp->isWiredNet() && !invarp->isWor());
+                valuep = new AstVarRef{fl, varStrengthp, VAccess::READ};
+                strengthEnp = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
+            }
+            for (; termIt != unequalTerms.end() && termIt->m_strength == strength; ++termIt) {
+                if (termIt->m_datap) {
+                    AstNodeExpr* const termValuep
+                        = new AstVarRef{fl, termIt->m_datap, VAccess::READ};
+                    valuep = valuep ? new AstOr{fl, valuep, termValuep} : termValuep;
+                }
+                strengthEnp
+                    = strengthEnp ? new AstOr{fl, strengthEnp, termIt->m_enp} : termIt->m_enp;
+            }
+            if (!valuep) valuep = newAllZerosOrOnes(invarp, false);
 
             AstNodeExpr* exprCurrentStrengthp;
             if (AstNodeExpr* const strongerEnp = maskEnp ? maskEnp : enp) {
                 // If weaker driver should be overwritten by a stronger, replace its value with z
                 exprCurrentStrengthp
-                    = new AstAnd{fl, new AstVarRef{fl, varStrengthp, VAccess::READ},
-                                 new AstNot{fl, strongerEnp->cloneTreePure(false)}};
+                    = new AstAnd{fl, valuep, new AstNot{fl, strongerEnp->cloneTreePure(false)}};
             } else {
-                exprCurrentStrengthp = new AstVarRef{fl, varStrengthp, VAccess::READ};
+                exprCurrentStrengthp = valuep;
             }
             orp = (!orp) ? exprCurrentStrengthp : new AstOr{fl, orp, exprCurrentStrengthp};
 
-            AstNodeExpr* const enVarStrengthRefp
-                = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
-
-            if (maskEnp) {
-                maskEnp = new AstOr{fl, maskEnp, enVarStrengthRefp->cloneTreePure(false)};
-            }
-            enp = (!enp) ? enVarStrengthRefp : new AstOr{fl, enp, enVarStrengthRefp};
+            if (maskEnp) maskEnp = new AstOr{fl, maskEnp, strengthEnp->cloneTreePure(false)};
+            enp = (!enp) ? strengthEnp : new AstOr{fl, enp, strengthEnp};
 
             beginStrength = endStrength;
         }
@@ -6369,6 +6471,20 @@ class TristateVisitor final : public TristateBaseVisitor {
                         break;
                     }
                     strength = strength0;
+                }
+                // The unequal strengths for 0 and 1 all of its drivers drive with, if any
+                const AstAssignW* const firstp = it->second.front();
+                const VStrength strength0{getStrength(firstp, 0)};
+                const VStrength strength1{getStrength(firstp, 1)};
+                if (!aux.cellOutput && packedNet(varp) && strength0 != strength1
+                    && strength0 != VStrength::HIGHZ && strength1 != VStrength::HIGHZ
+                    && std::all_of(it->second.begin(), it->second.end(),
+                                   [&](const AstAssignW* const assignp) {
+                                       return getStrength(assignp, 0) == strength0
+                                              && getStrength(assignp, 1) == strength1;
+                                   })) {
+                    aux.outStrength0 = strength0;
+                    aux.outStrength1 = strength1;
                 }
             }
             if (strength != VStrength::HIGHZ) aux.outStrength = strength;
@@ -7965,7 +8081,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 exprrefp->user1p(new AstVarRef{nodep->fileline(), enVarp, VAccess::READ});
                 if (!outAssignp) {
                     VL_RESTORER(m_currentStrength);
+                    VL_RESTORER(m_currentStrength0);
+                    VL_RESTORER(m_currentStrength1);
                     m_currentStrength = outStrength;
+                    m_currentStrength0 = m_varAux(nodep->modVarp()).outStrength0;
+                    m_currentStrength1 = m_varAux(nodep->modVarp()).outStrength1;
                     mapInsertLhsVarRef(exprrefp);  // insertTristates will convert
                     //                     // to a varref to the __out# variable
                 }  // else the assignment deals with the connection
@@ -8031,7 +8151,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             // An output drives the connected net with the strength of its drivers
             VL_RESTORER(m_currentStrength);
+            VL_RESTORER(m_currentStrength0);
+            VL_RESTORER(m_currentStrength1);
             m_currentStrength = m_varAux(nodep->modVarp()).outStrength;
+            m_currentStrength0 = m_varAux(nodep->modVarp()).outStrength0;
+            m_currentStrength1 = m_varAux(nodep->modVarp()).outStrength1;
             setForwardedOutputEn(nodep);
             iteratePinGuts(nodep);
         }
