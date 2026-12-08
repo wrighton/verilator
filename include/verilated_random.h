@@ -1002,6 +1002,7 @@ class VlRandomizerState VL_NOT_FINAL {
     uint64_t m_sizeLayerCall = 0;  // VlRandomizeCall::stamp() of the call that kept them
     // Of this final solve, those values as soft constraints (see relaxSoftConstraints)
     std::vector<std::string> m_keptLayerPins;
+    std::unordered_set<std::string> m_keptLayerVars;  // Of this final solve, those variables
     bool m_keepSizes = false;  // This solve keeps sizes over the limit, see boundSizes
     std::unordered_map<std::string, IData> m_sizeStarts;  // Size variables' values before
     std::unordered_set<std::string> m_resized;  // See markResized
@@ -1761,6 +1762,8 @@ class VlRandomizerState VL_NOT_FINAL {
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
+    // Whether every variable of the layer is one this final solve keeps
+    bool layerKept(const std::vector<std::string>& layerVars);
     // Whether any of the variables is an array
     bool layerHasArray(const std::vector<std::string>& layerVars);
     // Whether to sample a phase, from how often its trials have been satisfiable; counts the
