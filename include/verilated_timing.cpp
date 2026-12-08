@@ -1121,6 +1121,67 @@ void VlProcess::forkSyncOnKillClear(VlForkSyncState* forkSyncp) {
     m_forkSyncOnKillDone = false;
 }
 
+void VlProcess::disableNested(bool kill, int depth) {
+    // Shallow trees, the usual ones, are disabled recursively, the cheapest way; deeper levels
+    // without recursing, as a chain of nested forks may be deeper than the stack allows
+    // recursion. Recursing this deep needs well under the smallest default thread stack
+    // (128 KiB), even unoptimized with sanitizers.
+    static constexpr int MAX_DEPTH = 64;
+    if (depth >= MAX_DEPTH) {
+        disableTree(kill);
+        return;
+    }
+    if (kill) state(KILLED);
+    // childp->disableNested() may resume coroutines and mutate m_children
+    const std::set<VlProcess*> children = m_children;
+    for (VlProcess* const childp : children) {
+        childp->disableNested(!childp->completed(), depth + 1);
+    }
+    if (kill) m_forkSyncOnKillp = nullptr;
+}
+
+void VlProcess::disableTree(bool kill) {
+    // A process disabling its children, which it took when it started disabling them, as
+    // disabling a child may resume coroutines that change them
+    struct Level final {
+        VlProcess* procp;  // The process
+        bool killed;  // If killed here, so its fork..join on-kill counter goes once done
+        size_t begin;  // Index of its first child in 'children'
+        size_t next;  // Index of the next child to disable
+        size_t end;  // Index after its last child
+    };
+    // The descendants are disabled depth first, each before its children, keeping the levels
+    // of those with children on a stack rather than recursing, as a chain of nested forks may be
+    // deeper than the stack allows recursion; their children share one buffer, deepest last
+    std::vector<Level> levels;
+    std::vector<VlProcess*> children;
+    VlProcess* procp = this;  // Process to disable next, if any
+    while (true) {
+        if (procp) {
+            if (kill) procp->state(KILLED);
+            if (!procp->m_children.empty()) {
+                const size_t begin = children.size();
+                children.insert(children.end(), procp->m_children.begin(),
+                                procp->m_children.end());
+                levels.push_back(Level{procp, kill, begin, begin, children.size()});
+            } else if (kill) {
+                procp->m_forkSyncOnKillp = nullptr;
+            }
+            procp = nullptr;
+        }
+        if (levels.empty()) return;
+        Level& level = levels.back();
+        if (level.next < level.end) {
+            procp = children[level.next++];
+            kill = !procp->completed();
+            continue;
+        }
+        if (level.killed) level.procp->m_forkSyncOnKillp = nullptr;
+        children.resize(level.begin);
+        levels.pop_back();
+    }
+}
+
 void VlProcess::state(int s) {
     if (completed()) {
         // We can't change the sttaus of completed process
