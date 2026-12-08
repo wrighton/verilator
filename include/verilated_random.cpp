@@ -2398,14 +2398,14 @@ void VlRandomizerState::setSolved(const VlRandomVar& var, const std::string& idx
 void VlRandomizerState::inline_vars_begin() {
     InlineCall& callr = *inlineCallp();
     callr.before.clear();
-    for (const auto& var : m_vars) callr.before.insert(var.second.get());
+    for (const auto& var : m_vars) callr.before.insert(var.second);
     callr.hardNames = m_constraintVarNames.size();
 }
 
 void VlRandomizerState::inline_vars_end() {
     InlineCall& callr = *inlineCallp();
     for (const auto& var : m_vars) {
-        if (!callr.before.count(var.second.get())) {
+        if (!callr.before.count(var.second)) {
             callr.added.insert(var.first);
             callr.names.insert(var.first);
         }
