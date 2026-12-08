@@ -214,6 +214,19 @@ module t (/*AUTOARG*/
      return value;
   endfunction
 
+  // An automatic event, of a design assigning events
+  class EventPair;
+    event a, b;
+    function void merge();
+      a = b;
+    endfunction
+  endclass
+  task automatic local_event();
+    event e;
+    if (e.triggered) $write("");
+  endtask
+  initial local_event();
+
   function automatic e_t capture_enum(input bit value);
     return value ? ONE : ZERO;
   endfunction
