@@ -63,6 +63,9 @@ private:
     std::unordered_set<VNRef<AstNode>> m_hasPreUpdate;  // Whether the given sen expression already
                                                         // has an update statement in m_preUpdates
     std::unordered_set<VNRef<AstNode>> m_hasPostUpdate;  // Likewise for m_postUpdates
+    // The copies of events a dynamic wait reads, taken when it starts
+    std::unordered_map<VNRef<AstNode>, AstVarScope*> m_captured;
+    bool m_captureEvents = false;  // Whether waits read the events they started on, see setter
 
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
@@ -135,6 +138,10 @@ private:
     // copy.
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstVarScope* getCaptured(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether an expression names one event object throughout a wait: a variable, or a member of
+    // a fork's dynamic scope
+    static bool isFixedEvent(const AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
 public:
@@ -174,6 +181,9 @@ public:
     size_t funcScans() const { return m_funcScans; }
     // Set the function holding the waits built next, so their events may be read in place
     void waitFunc(const AstCFunc* funcp) { m_waitFuncp = funcp; }
+    // Set that the expressions built are for waits that start, as of dynamic triggers, which
+    // wait on the events their expressions hold when they start
+    void captureEvents(bool flag) { m_captureEvents = flag; }
 
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module
