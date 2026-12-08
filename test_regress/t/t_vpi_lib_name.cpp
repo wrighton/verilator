@@ -24,9 +24,18 @@
 #include "TestSimulator.h"
 #include "TestVpi.h"
 
+// VPI names leave out the default model name, DPI scope names do not
+#ifdef TEST_MODEL_DEFAULT_NAME
+#define TEST_DPI_TOP "TOP."
+#define TEST_VPI_TOP ""
+#else
+#define TEST_DPI_TOP "top."
+#define TEST_VPI_TOP "top."
+#endif
+
 extern "C" int dpic_check_scope() {
     const char* const namep = svGetNameFromScope(svGetScope());
-    if (std::strcmp(namep, "top.t.u_sub") == 0) return 0;
+    if (std::strcmp(namep, TEST_DPI_TOP "t.u_sub") == 0) return 0;
     printf("%%Error: DPI scope name %s\n", namep);
     return 1;
 }
@@ -38,18 +47,20 @@ static int checkValue(const char* namep, int expected) {
     value.format = vpiIntVal;
     vpi_get_value(handle, &value);
     CHECK_RESULT(value.value.integer, expected);
+    CHECK_RESULT_CSTR(vpi_get_str(vpiFullName, handle), namep);
     return 0;
 }
 
 static int checkNames() {
     // The same names as in the non-hierarchical build, without the top module of the library
-    if (const int line = checkValue("top.t.u_sub.count", 1)) return line;
-    if (const int line = checkValue("top.t.u_sub.u_leaf.last", 2)) return line;
+    if (const int line = checkValue(TEST_VPI_TOP "t.u_sub.count", 1)) return line;
+    if (const int line = checkValue(TEST_VPI_TOP "t.u_sub.u_leaf.last", 2)) return line;
     TestVpiHandle handle
-        = vpi_handle_by_name(const_cast<PLI_BYTE8*>("top.t.u_sub.sub.count"), nullptr);
+        = vpi_handle_by_name(const_cast<PLI_BYTE8*>(TEST_VPI_TOP "t.u_sub.sub.count"), nullptr);
     CHECK_RESULT_Z(handle);
     // The instance is named after itself, not after its module
-    TestVpiHandle scope = vpi_handle_by_name(const_cast<PLI_BYTE8*>("top.t.u_sub"), nullptr);
+    TestVpiHandle scope
+        = vpi_handle_by_name(const_cast<PLI_BYTE8*>(TEST_VPI_TOP "t.u_sub"), nullptr);
     CHECK_RESULT_NZ(scope);
     CHECK_RESULT_CSTR(vpi_get_str(vpiName, scope), "u_sub");
     return 0;
@@ -59,7 +70,11 @@ int main(int argc, char** argv) {
     const std::unique_ptr<VerilatedContext> contextp{new VerilatedContext};
     contextp->commandArgs(argc, argv);
     contextp->fatalOnVpiError(0);
+#ifdef TEST_MODEL_DEFAULT_NAME
+    const std::unique_ptr<VM_PREFIX> topp{new VM_PREFIX{contextp.get()}};
+#else
     const std::unique_ptr<VM_PREFIX> topp{new VM_PREFIX{contextp.get(), "top"}};
+#endif
     topp->eval();
     if (checkNames()) return 1;
     topp->final();
