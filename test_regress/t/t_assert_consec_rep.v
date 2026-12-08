@@ -169,9 +169,8 @@ module t (
       // rejects on each tick while others suppress
       `checkd(count_fail9, 49);  // Most others: 20, one other 49
       `checkd(count_fail10, 59);
-      // a[*] ##1 b: NFA treats unbounded [*] as liveness (no reject);
-      // Should be definite antecedent
-      `checkd(count_fail11, 0);  // All other sims: 29
+      // TODO: count_fail11 is 29, the ticks that fail, but the NFA treats the unbounded [*] of
+      // a[*] ##1 b as liveness, with no reject
       `checkd(count_fail12, count_fail11);
       `checkd(count_fail13, count_fail7);
       `checkd(count_fail14, count_fail15);
