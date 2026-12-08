@@ -4863,6 +4863,24 @@ class WidthVisitor final : public VNVisitor {
         return dtypep->subDTypep()->skipRefp()->isIntegralOrPacked();
     }
     // An unpacked array, struct or union, which has a fixed size
+    // Whether the type is an event, or an unpacked array or struct holding one in place. Clearing
+    // a queue, dynamic or associative array already makes its events new.
+    static bool holdsEvents(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+            return basicp->isEvent();
+        }
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            return holdsEvents(adtypep->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* memberp = sdtypep->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (holdsEvents(memberp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
     static bool isUnpackedArrayOrUOrStruct(const AstNodeDType* const dtypep) {
         return dtypep->isAggregateType() && !dtypep->isDynamicallySized();
     }
@@ -11284,11 +11302,26 @@ class WidthVisitor final : public VNVisitor {
             }
         }
 
+        AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset);
+        if (resetp) {
+            // The reset of an automatic variable on each entry of its scope makes its events new
+            // events (IEEE 1800-2023 6.21)
+            if (const AstNodeVarRef* const refp = VN_CAST(nodep->lhsp(), NodeVarRef)) {
+                const AstVar* const varp = refp->varp();
+                if (varp->lifetime().isAutomatic() && !varp->isIO()
+                    && holdsEvents(varp->dtypep())) {
+                    resetp->renewsEvents(true);
+                }
+            }
+        }
         if (nodep->hasDType() && nodep->dtypep()->isEvent()) {
-            // An event is not reset (AstVar::needsCReset), but one of a type not known when
-            // V3LinkParse made the reset was given one
-            if (VN_IS(nodep->rhsp(), CReset)) {
-                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            // A reset is not an assignment of another event. A static event is not reset
+            // (AstVar::needsCReset), but one of a type not known when V3LinkParse made the reset
+            // was given one.
+            if (resetp) {
+                if (!resetp->renewsEvents()) {
+                    VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                }
                 return;
             }
             checkEventAssignment(nodep);
