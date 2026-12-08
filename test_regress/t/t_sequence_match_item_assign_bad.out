@@ -1,0 +1,27 @@
+%Error: t/t_sequence_match_item_assign_bad.v:20:51: Match item assigns 'v', which is not a local variable of the sequence or property (IEEE 1800-2023 16.6, F.3.2).
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest assigning a local variable of the property or sequence.
+   20 |   cover property (@(posedge clk) a ##1 (b [-> 1], v = cyc) [* 2]);
+      |                                                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sequence_match_item_assign_bad.v:21:38: Match item assigns 'v', which is not a local variable of the sequence or property (IEEE 1800-2023 16.6, F.3.2).
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest assigning a local variable of the property or sequence.
+   21 |   cover property (@(posedge clk) (b, v++));
+      |                                      ^
+%Error: t/t_sequence_match_item_assign_bad.v:22:45: Match item assigns 'v', which is not a local variable of the sequence or property (IEEE 1800-2023 16.6, F.3.2).
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest assigning a local variable of the property or sequence.
+   22 |   cover property (@(posedge clk) (b [-> 1], v = cyc)) n++;
+      |                                             ^
+%Error: t/t_sequence_match_item_assign_bad.v:28:38: Match item assigns 'mw', which is not a local variable of the sequence or property (IEEE 1800-2023 16.6, F.3.2).
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest assigning a local variable of the property or sequence.
+   28 |   cover property (@(posedge clk) (a, mw[pick_idx(cyc)] += 1'b1));
+      |                                      ^~
+%Error: t/t_sequence_match_item_assign_bad.v:35:5: Match item assigns 'v', which is not a local variable of the sequence or property (IEEE 1800-2023 16.6, F.3.2).
+                                                 : ... note: In instance 't'
+                                                 : ... Suggest assigning a local variable of the property or sequence.
+   35 |     v = lv
+      |     ^
+%Error: Exiting due to
