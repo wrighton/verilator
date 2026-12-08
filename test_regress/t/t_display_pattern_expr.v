@@ -97,6 +97,21 @@ module t (
     formatter = new;
   end
 
+`ifdef VERILATOR
+  // An event prints as an event, also of a type defined as an event
+  typedef event event_t;
+  event_t typed_ev;
+  initial begin
+    event ev;
+    $display("%p", ev);
+    `checks($sformatf("%p", ev), "event");
+    `checks($sformatf("%p", typed_ev), "event");
+    ->ev;
+    `checks($sformatf("%p", ev), "event");
+    `checks($sformatf("%e %f %g", ev, ev, typed_ev), "event event event");
+  end
+`endif
+
   always @(posedge clk) begin
     string expected0;
     string expected1;
