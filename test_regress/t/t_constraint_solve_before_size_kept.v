@@ -11,7 +11,7 @@
 
 // A variable ordered before a size is chosen once per call, by the solve of the sizes
 class SizeAfter;
-  rand bit [7:0] mode;
+  rand bit [7:0] ordered;
   rand int unsigned len;
   rand bit [2:0] q[];
   constraint c_q {
@@ -19,10 +19,10 @@ class SizeAfter;
     len inside {[1 : 8]};
     foreach (q[i]) q[i] != 0;
   }
-  constraint c_mode {
-    mode < 2;
-    mode == 0 -> len == 1;
-    solve mode before len;
+  constraint c_ordered {
+    ordered < 2;
+    ordered == 0 -> len == 1;
+    solve ordered before len;
   }
 endclass
 
@@ -66,8 +66,8 @@ module t;
       ok = a.randomize();
       `checkd(ok, 1);
       `checkd(a.q.size(), a.len);
-      `checkd(a.mode < 2, 1'b1);
-      if (a.mode == 0) `checkd(a.len, 1);
+      `checkd(a.ordered < 2, 1'b1);
+      if (a.ordered == 0) `checkd(a.len, 1);
       foreach (a.q[i]) `checkd(a.q[i] != 0, 1'b1);
     end
     repeat (20) begin
