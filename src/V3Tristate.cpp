@@ -3564,7 +3564,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             const bool resolveWritten = nodep->modVarp()->resolveWrittenInput();
             const bool bufferInput = inDeclProcessing && !nodep->returnWrittenInput();
             AstVar* inVarp = nullptr;  // Tristate variable connected to an input port
-            if (!nodep->exprp()) {  // No-connect; covert to empty connection
+            const bool unconnected = !nodep->exprp();
+            if (unconnected) {  // No-connect; covert to empty connection
                 UINFO(5, "Unconnected pin terminate " << nodep);
                 AstVar* const ucVarp = getCreateUnconnVarp(nodep, nodep->modVarp()->dtypep());
                 // We converted, so use declaration output state
@@ -3597,8 +3598,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                                        : new AstVar{nodep->fileline(), VVarType::MODULETEMP,
                                                     nodep->name() + "__en" + cvtToStr(m_unique++),
                                                     VFlagBitPacked{}, enModVarp->width()};
-            // One shared enable direction, regardless of how this instance routes feedback.
-            const bool enIsInput = resolveWritten || inDeclProcessing || inOnly;
+            // One shared enable direction, regardless of how this instance routes feedback:
+            // an output when the module drives the port, as it then drives the enable too
+            const bool enIsInput = !outModVarp && (resolveWritten || inDeclProcessing || inOnly);
             if (enIsInput) {  // __en(from-resolver-const) or __en(from-resolver-wire)
                 enModVarp->varType2In();
             } else {
@@ -3642,12 +3644,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 outpinp->user2Or(U2_BOTH);  // don't iterate the pin later
                 nodep->addNextHere(outpinp);
                 // Simplify
-                if (bufferInput) {  // Not an input that was a converted tristate
+                if (bufferInput || unconnected) {  // Not an input that was a converted tristate
                     // The pin is an input, but we need an output
                     // The if() above is needed because the Visitor is
                     // simple, it will flip ArraySel's and such, but if the
-                    // pin is an input the earlier reconnectSimple made it
-                    // a VarRef without any ArraySel, etc
+                    // pin is an input the earlier reconnectSimple made it,
+                    // and the no-connect above, a VarRef without any ArraySel, etc
                     TristatePinVisitor{outexprp, m_tgraph, true};
                 }
                 UINFOTREE(9, outpinp, "", "pin-opr");
