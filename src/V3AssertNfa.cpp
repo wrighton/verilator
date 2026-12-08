@@ -3369,7 +3369,10 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             return;
         }
-        if (countMatches && !v3Global.opt.coverageUser()) {
+        // Without coverage collection, a cover sequence counts matches only for its pass
+        // statement, if assertions are on
+        if (countMatches && !v3Global.opt.coverageUser()
+            && (!assertp->passsp() || !v3Global.opt.assertOn())) {
             SvaNfaBuilder::freeUnlinkedCondp(result.finalCondp);
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             AstNode* const innerPropp = propp->propp();
