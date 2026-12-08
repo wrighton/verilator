@@ -61,7 +61,64 @@ class Frozen;
   constraint c_order {solve a, n before t;}
 endclass
 
+// A size solved apart from the elements, after a variable ordered before it: the variable still
+// takes each value about as often
+class SizeAfter;
+  rand bit mode;
+  rand int unsigned len;
+  rand bit [2:0] q[];
+  constraint c_q {
+    q.size() == len;
+    len inside {[1 : 8]};
+    foreach (q[i]) q[i] != 0;
+  }
+  constraint c_mode {
+    mode == 0 -> len == 1;
+    solve mode before len;
+  }
+endclass
+
+// Likewise for a variable of a dist
+class SizeAfterDist;
+  rand bit mode;
+  rand int unsigned len;
+  rand bit [2:0] q[];
+  constraint c_q {
+    q.size() == len;
+    len inside {[1 : 8]};
+    foreach (q[i]) q[i] != 0;
+  }
+  constraint c_mode {
+    mode dist {
+      0 := 1,
+      1 := 3
+    };
+    mode == 0 -> len == 1;
+    solve mode before len;
+  }
+endclass
+
 module t;
+  // Of the values of mode and len, and those of len with mode 1
+  task automatic check_size_after(bit with_call);
+    automatic SizeAfter a = new;
+    automatic int modes[2] = '{0, 0};
+    automatic int lens[9] = '{0, 0, 0, 0, 0, 0, 0, 0, 0};
+    automatic int ok;
+    a.srandom(1);
+    repeat (400) begin
+      ok = with_call ? a.randomize() with {len > 0;} : a.randomize();
+      `checkd(ok, 1);
+      `checkd(a.q.size(), a.len);
+      modes[a.mode]++;
+      if (a.mode) lens[a.len]++;
+    end
+    // 200 each expected
+    foreach (modes[i]) `check_range(modes[i], 150, 250);
+    // 25 each expected
+    for (int i = 1; i <= 8; ++i) `check_range(lens[i], 8, 50);
+  endtask
+
   initial begin
     automatic Few f = new;
     automatic Many m = new;
@@ -107,6 +164,21 @@ module t;
       `checkd(m.q.size() >= 1 && m.q.size() <= 3, 1'b1);
       foreach (m.q[i]) `checkd(m.q[i] != 0, 1'b1);
       `checkd(m.s, m.a[0] + m.q[0]);
+    end
+    check_size_after(0);
+    check_size_after(1);
+    begin
+      automatic SizeAfterDist d = new;
+      automatic int dist_modes[2] = '{0, 0};
+      d.srandom(1);
+      repeat (400) begin
+        ok = d.randomize();
+        `checkd(ok, 1);
+        `checkd(d.q.size(), d.len);
+        dist_modes[d.mode]++;
+      end
+      // 100 and 300 expected
+      `check_range(dist_modes[0], 60, 140);
     end
     $write("*-* All Finished *-*\n");
     $finish;
