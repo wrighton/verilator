@@ -22,3 +22,10 @@ forceable -module "top" -var ""
 forceable -module "top" -task "foo" -var "x"
 // unsupported, no_inline for task
 no_inline -module "top" -task "tk"
+// bad, -lines range ends before it starts
+lint_off --rule WIDTH -file "t/*.v" -lines 5-2
+lint_on --rule WIDTH -file "t/*.v" -lines 9-3
+// bad, -lines value too large for a line number
+lint_off --rule WIDTH -file "t/*.v" -lines 2147483648
+lint_on --rule WIDTH -file "t/*.v" -lines 1-4294967297
+lint_on --rule WIDTH -file "t/*.v" -lines 2147483649
