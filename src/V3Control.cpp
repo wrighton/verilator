@@ -442,6 +442,8 @@ private:
             minval = std::min(minval, cign.m_lineMin);
             maxval = std::max(maxval, cign.m_lineMax);
         }
+        // Every point applies to every line, so is in m_everyLines alone
+        if (minval > maxval) return nullptr;
 
         const int center = minval + (maxval - minval) / 2;
         auto entp = std::unique_ptr<Entry>(new Entry{center});
