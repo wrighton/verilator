@@ -11,14 +11,13 @@ import vltest_bootstrap
 
 test.priority(30)
 test.scenarios('vlt_all')
-test.top_filename = "t/t_hier_block.v"
-
 # stats will be deleted but generation will be skipped if libs of hierarchical blocks exist.
 test.clean_objs()
 
 test.compile(verilator_flags2=[
-    't/t_hier_block.cpp', '--stats', '--hierarchical', '--Wno-TIMESCALEMOD', '--CFLAGS',
-    '"-pipe -DCPP_MACRO=cplusplus"', '--binary', '--coverage-line'
+    't/t_hier_block.v', 't/t_hier_block.cpp', '--top-module', 'top', '--stats', '--hierarchical',
+    '--Wno-TIMESCALEMOD', '--CFLAGS', '"-pipe -DCPP_MACRO=cplusplus"', '--binary',
+    '--coverage-line'
 ])
 
 # Coverage is written after final, so the blocks' counters must still be valid
