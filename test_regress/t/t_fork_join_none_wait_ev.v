@@ -16,9 +16,11 @@ module t (
   int cnt = 0;
   event ev[128];
 
+  // Each process forked on the first edge wakes on the event its block triggers on the second
+  // edge; nothing forks or triggers on the edge of the check
   always @(posedge clk) begin
-    ++cyc;
-    if (cyc >= 3) begin
+    cyc <= cyc + 1;
+    if (cyc == 3) begin
       `checkd(cnt, 128);
       $finish;
     end
@@ -26,7 +28,7 @@ module t (
 
   for (genvar i = 0; i < 128; ++i) begin : gen_ev_wait
     always @(posedge clk) begin
-      if (cyc < 3) begin
+      if (cyc < 2) begin
         fork
           begin
             ->ev[i];
