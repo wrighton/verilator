@@ -1221,6 +1221,10 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
             expandSN(origp, lPlacep, rhsp);
         } else if (rPlacep) {
             expandNS(origp, lhsp, rPlacep);
+        } else if (VN_IS(rhsp, CReset) && rhsp->isEvent()) {
+            // An event component is not reset, as an event variable is not (AstVar::needsCReset)
+            VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
+            VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
         } else {
             addNewAssign(origp, lhsp, rhsp);
         }
