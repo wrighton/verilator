@@ -446,6 +446,7 @@ static size_t _vl_snprintf_string(std::string& str, const char* format,
 // Process -- parts of std::process implementation
 
 thread_local VlProcess* VlProcess::t_currentp = nullptr;
+thread_local VlProcessRef* VlProcess::t_releasingp = nullptr;
 
 std::string VlProcess::randstate() const VL_MT_UNSAFE { return m_rng.get_randstate(); }
 void VlProcess::randstate(const std::string& state) VL_MT_UNSAFE { m_rng.set_randstate(state); }
