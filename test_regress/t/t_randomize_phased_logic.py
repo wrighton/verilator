@@ -22,12 +22,15 @@ test.compile()
 # A session of QF_BV, found by the first variable it declares
 bv_session = r'^  \(set-logic QF_BV\)\n(?:  \(define-fun .*\n)*  \(declare-fun '
 
-# Of few constraints, or a costly operation, each keeps QF_ABV, unprobed
+# Of few constraints, or a costly operation, each keeps QF_ABV, unprobed; of the two of many
+# constraints, only the one with a product by a literal is probed, once
 solver_log = test.obj_dir + '/solver.log'
 test.execute(all_run_flags=['+verilator+solver+file+' + solver_log],
              run_env='VERILATOR_SOLVER="z3 -in"')
-test.file_grep_not(solver_log, r'; phased logic')
-for name in ('small_a', 'soft_a', 'ord_x', 'sum_p', 'shift_a'):
+test.file_grep_count(solver_log, r'; phased logic probe', 1)
+test.file_grep_not(solver_log, r'; phased logic QF_BV')
+for name in ('small_a', 'soft_a', 'ord_x', 'sum_p', 'shift_a', 'lp_a', 'lb_a', 'lq_a', 'ls_a',
+             'lw_a', 'lx_a', 'pp_a', 'pq_a'):
     test.file_grep_not(solver_log, bv_session + name + ' ')
 
 test.passes()
