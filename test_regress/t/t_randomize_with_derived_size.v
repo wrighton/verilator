@@ -236,6 +236,20 @@ class PtsDer extends Pts;
   }
 endclass
 
+// Calls through handles of two classes of one chain, randomizing one object
+class Chain;
+  rand bit [14:0] ca[];
+  rand bit [8:0] cs;
+endclass
+
+class ChainMid extends Chain;
+endclass
+
+class ChainLeaf extends ChainMid;
+  rand bit [3:0] ce[];
+  constraint c_ce {ce.size() == 2;}
+endclass
+
 module t;
   initial begin
     automatic Dyn d = new;
@@ -524,6 +538,33 @@ module t;
         `checkd(pd.pq[0].y, 15'(i + 20));
         foreach (pd.pv[k]) `checkd(pd.pv[k].y < 15'd100, 1'b1);
         `checkd(pd.pe.size(), 2);
+      end
+    end
+    // Test: calls through handles of two classes of one chain, randomizing one object
+    begin
+      automatic ChainLeaf cl = new;
+      automatic Chain ch = cl;
+      automatic ChainMid cm = cl;
+      for (int i = 0; i < 2; ++i) begin
+        ok = ch.randomize() with {
+          ca.size() == 4;
+          ca[3] == 15'(i + 54);
+          cs == 9'(i + 11);
+        };
+        `checkd(ok, 1);
+        `checkd(cl.ca.size(), 4);
+        `checkd(cl.ca[3], 15'(i + 54));
+        `checkd(cl.cs, 9'(i + 11));
+        `checkd(cl.ce.size(), 2);
+        ok = cm.randomize() with {
+          ca.size() == 2;
+          ca[1] == 15'(i + 706);
+          cs == 9'(i + 21);
+        };
+        `checkd(ok, 1);
+        `checkd(cl.ca.size(), 2);
+        `checkd(cl.ca[1], 15'(i + 706));
+        `checkd(cl.cs, 9'(i + 21));
       end
     end
     $write("*-* All Finished *-*\n");
