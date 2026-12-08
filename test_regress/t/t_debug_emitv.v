@@ -1019,5 +1019,14 @@ function int rand_size(ClsSize obj);
   return obj.randomize();
 endfunction
 
+class ClsForkLocal;
+  task automatic fork_local;
+    int local_v;
+    fork
+      #1 local_v = 1;
+    join_none
+  endtask
+endclass
+
 `verilator_config
 threads_group -module "sub"
