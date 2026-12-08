@@ -397,6 +397,8 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
 
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
+    // Parent left to release by the destructor releasing parents, if one runs (see ~VlProcess)
+    static thread_local VlProcessRef* t_releasingp;
 
 public:
     // std::process object of this process, not owned. Cleared by its destructor.
@@ -424,38 +426,42 @@ public:
 
     inline ~VlProcess();
 
+private:
+    // Kills this process if 'kill', and its descendants that have not completed, recursing
+    // while 'depth' is shallow
+    void disableNested(bool kill, int depth);
+    // Kills this process if 'kill', and its descendants that have not completed, without
+    // recursing
+    void disableTree(bool kill);
+
+public:
     void attach(VlProcess* childp) {
         // A killed process runs on until it suspends, so it may fork after leaving its parent.
         if (m_children.empty() && completed() && m_parentp) m_parentp->attach(this);
         m_children.insert(childp);
     }
-    void detach(VlProcess* childp) {
-        if (m_children.erase(childp)) detachIfDone();
-    }
     // A finished process without children no longer matters to its parent's 'wait fork' or
-    // 'disable fork', so leave the parent even while handles to it keep it alive.
-    void detachIfDone() {
-        if (completed() && m_children.empty() && m_parentp) m_parentp->detach(this);
+    // 'disable fork', so it leaves the parent even while handles to it keep it alive, which
+    // may leave the parent finished without children too, so this walks up the ancestors in a
+    // loop, as a chain of nested forks may be deeper than the stack allows recursion
+    void detach(VlProcess* childp) {
+        for (VlProcess* procp = this; procp->m_children.erase(childp) && procp->leaves();
+             procp = procp->m_parentp.get()) {
+            childp = procp;
+        }
     }
+    void detachIfDone() {
+        if (leaves()) m_parentp->detach(this);
+    }
+    // Whether it leaves its parent, being finished without children
+    bool leaves() const { return completed() && m_children.empty() && m_parentp; }
 
     int state() const { return m_state; }
     void state(int s);
     // IEEE 1800-2023 9.7: killing a completed process still terminates its live
     // descendants, but leaves the process state unchanged
-    void disable() {
-        if (completed()) {
-            disableFork();
-            return;
-        }
-        state(KILLED);
-        disableFork();
-        m_forkSyncOnKillp = nullptr;
-    }
-    void disableFork() {
-        // childp->disable() may resume coroutines and mutate m_children
-        const std::set<VlProcess*> children = m_children;
-        for (VlProcess* childp : children) childp->disable();
-    }
+    void disable() { disableNested(!completed(), 0); }
+    void disableFork() { disableNested(false, 0); }
     void forkSyncOnKill(std::shared_ptr<VlForkSyncState> forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
@@ -798,6 +804,22 @@ struct VlIsEvent<VlUnpacked<T_Element, N_Depth>> final
 inline VlProcess::~VlProcess() {
     if (m_parentp) m_parentp->detach(this);
     if (t_currentp == this) currentp(m_parentp.get());
+    // Releasing the last reference to the parent destroys it, which releases its own parent, and
+    // so on up a chain of nested forks, so the outermost destructor releasing a last reference
+    // releases them in turn
+    if (!m_parentp || m_parentp.use_count() > 1) return;
+    if (t_releasingp) {
+        if (!*t_releasingp) *t_releasingp = std::move(m_parentp);
+        return;
+    }
+    VlProcessRef releasing = std::move(m_parentp);
+    t_releasingp = &releasing;
+    while (releasing) {
+        // reset() empties 'releasing' before dropping the parent, so the parent's destructor,
+        // if this destroys it, refills 'releasing'
+        releasing.reset();
+    }
+    t_releasingp = nullptr;
 }
 VlEvent& VlProcess::forkDoneEvent() {
     if (!m_forkDonep) m_forkDonep.reset(new VlEvent);
