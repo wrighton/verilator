@@ -193,6 +193,20 @@ static void UNSUPREAL(FileLine* fileline) {
                      "Unsupported: shortreal being promoted to real (suggest use real instead)");
 }
 
+// Apply a lint_on or lint_off of lines minp to maxp of a file, or report an invalid range
+static void VLTIGNORE(FileLine* fileline, V3ErrorCode code, bool on, const string& filename,
+                      const V3Number* minp, const V3Number* maxp) {
+    if (minp->mostSetBitP1() > 31 || maxp->mostSetBitP1() > 31) {
+        fileline->v3error("Argument -lines value too large: '"
+                          << (minp->mostSetBitP1() > 31 ? minp : maxp)->toDecimalU() << "'");
+    } else if (maxp->toUInt() < minp->toUInt()) {
+        fileline->v3error("Argument -lines range ends before it starts: '"
+                          << minp->toUInt() << "-" << maxp->toUInt() << "'");
+    } else {
+        V3Control::addIgnore(code, on, filename, minp->toUInt(), maxp->toUInt());
+    }
+}
+
 //======================================================================
 
 void yyerror(const char* errmsg);  // In V3ParseGrammar.cpp
@@ -8827,9 +8841,9 @@ vltItem:
         |       vltOffFront vltDFile
                         { V3Control::addIgnore($1, false, *$2, 0, 0); }
         |       vltOffFront vltDFile yVLT_D_LINES yaINTNUM
-                        { V3Control::addIgnore($1, false, *$2, $4->toUInt(), $4->toUInt()); }
+                        { VLTIGNORE($3, $1, false, *$2, $4, $4); }
         |       vltOffFront vltDFile yVLT_D_LINES yaINTNUM '-' yaINTNUM
-                        { V3Control::addIgnore($1, false, *$2, $4->toUInt(), $6->toUInt()); }
+                        { VLTIGNORE($3, $1, false, *$2, $4, $6); }
         |       vltOffFront vltDFile vltDMatch
                         { if (($1 == V3ErrorCode::I_COVERAGE) || ($1 == V3ErrorCode::I_TRACING)) {
                               $<fl>1->v3error("Argument -match only supported for lint_off");
@@ -8865,9 +8879,9 @@ vltItem:
         |       vltOnFront vltDFile
                         { V3Control::addIgnore($1, true, *$2, 0, 0); }
         |       vltOnFront vltDFile yVLT_D_LINES yaINTNUM
-                        { V3Control::addIgnore($1, true, *$2, $4->toUInt(), $4->toUInt()); }
+                        { VLTIGNORE($3, $1, true, *$2, $4, $4); }
         |       vltOnFront vltDFile yVLT_D_LINES yaINTNUM '-' yaINTNUM
-                        { V3Control::addIgnore($1, true, *$2, $4->toUInt(), $6->toUInt()); }
+                        { VLTIGNORE($3, $1, true, *$2, $4, $6); }
         |       vltOnFront vltDScope
                         { if ($1 != V3ErrorCode::I_TRACING) {
                               $<fl>1->v3error("Argument -scope only supported for tracing_on/off");
