@@ -3346,6 +3346,39 @@ private:
                             shape.dims[0]->elementsConst());
         return new AstForeach{fl, new AstForeachHeader{fl, arrayp, loopVarp}, rowBuild.stmtsp};
     }
+    // Whether refp is of a scalar spreading may tie, as findTarget takes one
+    static bool aliasable(const AstVarRef* refp, const AstNode* exprp) {
+        const AstVar* const varp = refp->varp();
+        if (!refp->user1()
+            || !(varp->rand().isRandomizable()
+                 || (varp->isRandSizeVar() && ownerOf(varp) == ownerOf(exprp)))
+            || varp->rand().isRandC()) {
+            return false;
+        }
+        const AstNodeDType* const dtp = varp->dtypep()->skipRefToEnump();
+        return (VN_IS(dtp, BasicDType) || VN_IS(dtp, EnumDType)) && dtp->isIntegralOrPacked()
+               && varp->width() >= 1 && varp->width() <= VL_QUADSIZE;
+    }
+    // Of a hard item that two such scalars of one width are equal, their spread_alias
+    AstNodeStmt* newAliasp(const AstConstraintExpr* exprp) const {
+        if (exprp->isSoft() || exprp->isDisableSoft()) return nullptr;
+        const AstEq* const eqp = VN_CAST(exprp->exprp(), Eq);
+        if (!eqp) return nullptr;
+        AstVarRef* const lhsp = VN_CAST(eqp->lhsp(), VarRef);
+        AstVarRef* const rhsp = VN_CAST(eqp->rhsp(), VarRef);
+        if (!lhsp || !rhsp || lhsp->varp() == rhsp->varp() || !aliasable(lhsp, exprp)
+            || !aliasable(rhsp, exprp) || lhsp->varp()->width() != rhsp->varp()->width()) {
+            return nullptr;
+        }
+        AstCMethodHard* const callp
+            = newCallp(exprp->fileline(), VCMethod::RANDOMIZER_SPREAD_ALIAS);
+        for (AstVarRef* const refp : {lhsp, rhsp}) {
+            AstVarRef* const pinp = refp->cloneTreePure(false);
+            pinp->access(VAccess::READWRITE);
+            callp->addPinsp(pinp);
+        }
+        return callp->makeStmt();
+    }
     AstNodeStmt* build(AstConstraintExpr* exprp) {
         findTarget(exprp->exprp());
         if (m_spreadOnly) return buildSpread(exprp);
@@ -3499,12 +3532,13 @@ public:
         return stmtsp;
     }
     // Descriptions of the constraint items itemsp; nullPathsp and setupTaskp, if any, give the
-    // setup task they are made in, see newIfNonNullp
+    // setup task they are made in, see newIfNonNullp; with the equalities of scalars if
+    // aliases, as the design orders variables (solve...before), whose trials they narrow
     static AstNodeStmt* apply(AstNode* itemsp, AstVar* genp, bool allow = true,
                               FastDistGens* distGensp = nullptr, V3UniqueNames* namesp = nullptr,
                               const SpreadCoupling* couplingp = nullptr,
                               NullPathSetups* nullPathsp = nullptr,
-                              AstNodeFTask* setupTaskp = nullptr) {
+                              AstNodeFTask* setupTaskp = nullptr, bool aliases = false) {
         // Without any description the runtime keeps the solver (nextFast needs metadata)
         if (!allow || !v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()) return nullptr;
         V3UniqueNames names;
@@ -3527,11 +3561,11 @@ public:
                     && !readsSelInWith(ifp->condp())) {
                     FileLine* const fl = ifp->fileline();
                     AstNodeStmt* const thenp = apply(ifp->thensp(), genp, true, distGensp, namesp,
-                                                     nullptr, nullPathsp, setupTaskp);
-                    AstNodeStmt* const elsep = ifp->elsesp()
-                                                   ? apply(ifp->elsesp(), genp, true, distGensp,
-                                                           namesp, nullptr, nullPathsp, setupTaskp)
-                                                   : nullptr;
+                                                     nullptr, nullPathsp, setupTaskp, aliases);
+                    AstNodeStmt* const elsep
+                        = ifp->elsesp() ? apply(ifp->elsesp(), genp, true, distGensp, namesp,
+                                                nullptr, nullPathsp, setupTaskp, aliases)
+                                        : nullptr;
                     AstNodeStmt* stmtp
                         = new AstIf{fl, ifp->condp()->cloneTreePure(false), thenp, elsep};
                     // An element read at an invalid index or key, an evaluation error, is left
@@ -3550,6 +3584,13 @@ public:
                       ? builder.build(VN_AS(itemp, ConstraintExpr))
                       : builder.newCallp(itemp->fileline(), VCMethod::RANDOMIZER_FAST_DISABLE)
                             ->makeStmt();
+            const AstConstraintExpr* const aliasExprp
+                = aliases ? VN_CAST(itemp, ConstraintExpr) : nullptr;
+            if (aliasExprp) {
+                if (AstNodeStmt* const aliasp = builder.newAliasp(aliasExprp)) {
+                    stmtp->addNext(aliasp);
+                }
+            }
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 if (AstNodeStmt* const spreadp = buildSpreadArray(
                         foreachp, genp, *namesp, false, nullptr, false, nullPathsp, setupTaskp)) {
@@ -16750,6 +16791,11 @@ class SolverSmtLowering final : public V3SolverLowering {
     NullPathSetups m_nullPathSetups{m_uniqueNames};  // Levels of the paths read by the setups
     bool m_scalarsDecided = false;  // SolverScalarArrayVisitor ran, see prepareClass
     bool m_freeBitsDecided = false;  // SolverFreeBitsVisitor ran, see decideScalars
+    // Classes whose solves may order variables (solve...before): those with an order of their
+    // own, and the classes they extend or are extended by, which share their constraints, so
+    // whose equalities of scalars narrow the trials of layers (see
+    // FastConstraintBuilder::newAliasp)
+    std::unordered_set<const AstClass*> m_orderedClasses;
     // m_writtenVars of each class, with those of its base classes
     std::map<const AstClass*, std::set<std::string>> m_classWrittenVars;
     // Classes whose randomization may randomize a randc variable
@@ -17282,6 +17328,34 @@ class SolverSmtLowering final : public V3SolverLowering {
             new AstVarRef{fl, VN_CAST(fromGenp->user2p(), NodeModule), fromGenp, VAccess::READ}};
         callp->dtypeSetVoid();
         return callp->makeStmt();
+    }
+    // Find m_orderedClasses, after m_derivedClasses
+    void findOrderedClasses(AstNetlist* const nodep) {
+        std::vector<AstClass*> pendingps;  // Ordered classes, whose derived classes are next
+        nodep->foreach([&](AstClass* const classp) {
+            for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                const AstConstraint* const constrp = VN_CAST(itemp, Constraint);
+                if (constrp && constrp->exists([](const AstConstraintBefore*) { return true; })) {
+                    pendingps.push_back(classp);
+                    break;
+                }
+            }
+        });
+        for (const AstClass* const orderedp : pendingps) {
+            for (const AstClass* classp = orderedp; classp;
+                 classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
+                m_orderedClasses.insert(classp);
+            }
+        }
+        while (!pendingps.empty()) {
+            AstClass* const classp = pendingps.back();
+            pendingps.pop_back();
+            const auto it = m_derivedClasses.find(classp);
+            if (it == m_derivedClasses.end()) continue;
+            for (AstClass* const derivedp : it->second) {
+                if (m_orderedClasses.insert(derivedp).second) pendingps.push_back(derivedp);
+            }
+        }
     }
     // Find m_randcClasses: the classes with a randc variable, and, from those, the classes with
     // a rand handle to one, or extending one
@@ -21151,6 +21225,7 @@ public:
             if (classp->extendsp())
                 m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
         });
+        findOrderedClasses(v3Global.rootp());
         // The bounds a sum reads are of the constraints of any class, which are unlinked as
         // they are lowered, so all are found first, in one walk
         v3Global.rootp()->foreach([&](AstConstraint* const constrp) {
@@ -21813,7 +21888,8 @@ public:
                     // SMT setup. Inherited setup tasks retain their own metadata.
                     if (AstNodeStmt* fastp = FastConstraintBuilder::apply(
                             constrp->itemsp(), genp, true, &m_fastDistGens, &m_uniqueNames,
-                            &m_spreadCoupling, &m_nullPathSetups, taskp)) {
+                            &m_spreadCoupling, &m_nullPathSetups, taskp,
+                            m_orderedClasses.count(classp))) {
                         fastp = wrapIfConstraintMode(nodep, constrp, fastp, taskp);
                         // Test cloned owners before reading their modes or storage,
                         // exactly as the SMT setup below does.
@@ -22652,7 +22728,10 @@ public:
             = new AstBegin{nodep->fileline(), "__Vsetup_constraints", holderp, true};
         // Analyze before dist loses its membership/weight/soft-priority structure.
         AstNodeStmt* const fastStmtsp = FastConstraintBuilder::apply(
-            holderp->declsp(), localGenp, true, &m_fastDistGens, &m_uniqueNames);
+            holderp->declsp(), localGenp, true, &m_fastDistGens, &m_uniqueNames, nullptr, nullptr,
+            nullptr,
+            m_orderedClasses.count(classp)
+                || holderp->exists([](const AstConstraintBefore*) { return true; }));
         // For the solve after a size solve, which starts from a copy of the class's generator
         AstNodeStmt* fastCopyp = fastStmtsp ? fastStmtsp->cloneTree(true) : nullptr;
         // Its blocks renamed, so the locals they hold, flattened into the function, are not

@@ -4809,6 +4809,29 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
     }
 }
 
+// The ranges of target in the ordered coordinates of a variable of its width signed if
+// isSigned: those of the other signedness have the sign bit flipped, splitting a range across it
+VlRandomizerState::FastRanges VlRandomizerState::fastRecoded(const FastTarget& target,
+                                                             bool isSigned) {
+    if (target.isSigned == isSigned) return target.ranges;
+    const QData sign = QData{1} << (target.width - 1);
+    FastRanges recoded;
+    for (const FastRange& range : target.ranges) {
+        FastRange part = range;
+        if ((range.lo & sign) != (range.hi & sign)) {
+            part.lo = range.lo ^ sign;
+            part.hi = (sign - 1) ^ sign;
+            recoded.push_back(part);
+            part.lo = sign;
+            part.hi = range.hi;
+        }
+        part.lo ^= sign;
+        part.hi ^= sign;
+        recoded.push_back(part);
+    }
+    return fastUnion(recoded);
+}
+
 // Into targetsr, each scalar's values by its range constraints, as nextFast reads them, where
 // they narrow it: those of its whole width, but soft ones, which may be dropped, and dist
 // ones, whose weights a uniform value would not follow. Variables with rand_mode off are not
@@ -4841,6 +4864,27 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
     for (const FastConstraint& constraint : m_fastConstraints) add(constraint);
     for (const FastConstraint& constraint : m_spreadConstraints) {
         if (constraint.always || many) add(constraint);
+    }
+    // While the layers of an order are solved, a variable one constrained equal to another
+    // ranged takes its range, as their intersection if both are ranged, in the ordered
+    // coordinates of the one narrowed
+    if (m_aliasesOn) {
+        for (const std::pair<const void*, const void*>& alias : m_spreadAliases) {
+            const auto firstIt = targetsr.find(alias.first);
+            const auto secondIt = targetsr.find(alias.second);
+            if (firstIt == targetsr.end() && secondIt == targetsr.end()) continue;
+            if (secondIt == targetsr.end()) {
+                targetsr.emplace(alias.second, firstIt->second);
+            } else if (firstIt == targetsr.end()) {
+                targetsr.emplace(alias.first, secondIt->second);
+            } else {
+                FastTarget& firstr = firstIt->second;
+                FastTarget& secondr = secondIt->second;
+                firstr.ranges
+                    = fastIntersect(firstr.ranges, fastRecoded(secondr, firstr.isSigned));
+                secondr.ranges = fastRecoded(firstr, secondr.isSigned);
+            }
+        }
     }
     for (auto it = targetsr.begin(); it != targetsr.end();) {
         FastTarget& target = it->second;
@@ -9241,6 +9285,7 @@ void VlRandomizerState::clearConstraints() {
     m_nestedChains.clear();
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
+    m_spreadAliases.clear();
     m_spreadGuards.clear();
     m_rowGuards.clear();
     m_rowGuardNames.clear();
@@ -9307,6 +9352,7 @@ void VlRandomizerState::clearConstraints() {
 void VlRandomizerState::clearAll() {
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
+    m_spreadAliases.clear();
     m_spreadGuards.clear();
     m_rowGuards.clear();
     m_rowGuardNames.clear();
@@ -9787,7 +9833,10 @@ bool VlRandomizerState::nextPhased(VlRNG& rngr, VlSolverSession& sess,
 
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
-    return solvePhases(rngr, sess, layers, uniqueExprs);
+    m_aliasesOn = true;
+    const bool ok = solvePhases(rngr, sess, layers, uniqueExprs);
+    m_aliasesOn = false;
+    return ok;
 }
 
 bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
@@ -10056,17 +10105,20 @@ bool VlRandomizerState::sampleWorthwhile(const std::vector<std::string>& phaseVa
 // Sample a phase's scalars from the kept base, in scopes that leave the base unchanged.
 // A solver started fresh for each phase varies its model with the pins, but a kept solver
 // returns models near its last one, so the variation must come from the constraints sent.
-// Up to phaseSampleTries uniformly random assignments of the variables are tried; given
-// that one is satisfiable, the first such is uniform over the feasible assignments
-// (rejection sampling). An intermediate phase takes the assignment into valuesp; the final
-// phase writes the model to the variables. Returns SAT when an assignment was taken, UNSAT
-// or UNKNOWN when none was, and FAIL when a reply was unusable.
+// Up to phaseSampleTries uniformly random assignments of the variables are tried, each value
+// of the ranges of its variable spreading would tie it to (fastTargets), a superset of the
+// values it may take; given that one is satisfiable, the first such is uniform over the
+// feasible assignments (rejection sampling). An intermediate phase takes the assignment into
+// valuesp; the final phase writes the model to the variables. Returns SAT when an assignment was
+// taken, UNSAT or UNKNOWN when none was, and FAIL when a reply was unusable.
 VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr,
                                               const std::vector<std::string>& phaseVars,
                                               std::map<std::string, std::string>* const valuesp)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     PhaseSampleStats& stats = m_phaseSampleStats[phaseVars.front()];
+    std::unordered_map<const void*, FastTarget> targets;
+    fastTargets(targets, true, nullptr);
     std::vector<std::string> trial(phaseVars.size());
     std::vector<IData> words;
     for (int i = 0; i < phaseSampleTries; ++i) {
@@ -10076,7 +10128,15 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
             const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
             const int width = varp->width();
             words.resize(VL_WORDS_I(width));
-            for (IData& word : words) word = VL_RANDOM_RNG_I(rngr);
+            const auto targetIt = targets.find(varp->VlRandomVar::datap(0));
+            if (targetIt != targets.end() && targetIt->second.width == width) {
+                const QData value = fastTargetValue(rngr, targetIt->second);
+                std::fill(words.begin(), words.end(), 0);
+                words[0] = static_cast<IData>(value);
+                if (width > VL_IDATASIZE) words[1] = static_cast<IData>(value >> VL_IDATASIZE);
+            } else {
+                for (IData& word : words) word = VL_RANDOM_RNG_I(rngr);
+            }
             std::string& literal = trial[v];
             literal.reserve(width + 2);
             literal = "#b";
