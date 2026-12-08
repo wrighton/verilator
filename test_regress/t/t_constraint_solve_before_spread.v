@@ -151,6 +151,66 @@ class DroppedOrder extends DroppedPlain;
   constraint c_o {solve x[idx] before w;}
 endclass
 
+// A randc variable equal to an ordered one keeps its cycle
+class RandcEquals;
+  rand bit [3:0] a;
+  randc bit [3:0] r;
+  rand bit [3:0] z;
+  constraint c_eq {
+    a == r;
+    z != a;
+    solve a before z;
+  }
+endclass
+
+// An equality in either branch of a state condition holds in that branch only
+class StateEquals;
+  bit sel;
+  rand bit [3:0] a;
+  rand bit [3:0] b;
+  rand bit [3:0] c;
+  rand bit [3:0] z;
+  constraint c_eq {
+    if (sel) {a == b;} else {a == c;}
+    b inside {[1 : 3]};
+    c inside {[8 : 10]};
+    z != a;
+    solve a before z;
+  }
+endclass
+
+// A class extending an ordered class shares its order, so an equality of its own takes the
+// range of the variable it is equal to
+class OrderedBase;
+  rand bit m;
+  rand bit [7:0] x;
+  constraint c_order {
+    m -> x < 8'd3;
+    solve m before x;
+  }
+endclass
+
+class EqualsDerived extends OrderedBase;
+  rand bit [7:0] y;
+  constraint c_eq {
+    y == x;
+    y inside {[1 : 4]};
+  }
+endclass
+
+// An ordered variable equal to one only it is ranged by takes that range
+class RangedFirst;
+  rand bit [7:0] y;
+  rand bit [7:0] x;
+  rand bit [7:0] z;
+  constraint c_eq {
+    y inside {[3 : 6]};
+    y == x;
+    z != x;
+    solve x before z;
+  }
+endclass
+
 module t;
   // Of the values of mode and len, and those of len with mode 1
   task automatic check_size_after(bit with_call);
@@ -276,6 +336,66 @@ module t;
         `checkd(dropped.w, unordered.w);
         `checkd(dropped.x, unordered.x);
       end
+    end
+    begin
+      automatic RandcEquals q = new;
+      automatic bit [15:0] seen = '0;
+      q.srandom(1);
+      repeat (16) begin
+        ok = q.randomize();
+        `checkd(ok, 1);
+        `checkd(q.a, q.r);
+        `checkd(q.z != q.a, 1'b1);
+        seen[q.r] = 1'b1;
+      end
+      // A cycle takes every value once
+      `checkd(seen, 16'hffff);
+    end
+    begin
+      automatic StateEquals s = new;
+      s.srandom(1);
+      repeat (100) begin
+        s.sel = 1'b1;
+        ok = s.randomize();
+        `checkd(ok, 1);
+        `checkd(s.a, s.b);
+        `check_range(s.a, 1, 3);
+        s.sel = 1'b0;
+        ok = s.randomize();
+        `checkd(ok, 1);
+        `checkd(s.a, s.c);
+        `check_range(s.a, 8, 10);
+      end
+    end
+    begin
+      automatic EqualsDerived e = new;
+      automatic int ms = 0;
+      e.srandom(1);
+      repeat (400) begin
+        ok = e.randomize();
+        `checkd(ok, 1);
+        `checkd(e.y, e.x);
+        `check_range(e.y, 1, 4);
+        if (e.m) `check_range(e.y, 1, 2);
+        ms += int'(e.m);
+      end
+      // The order takes m as often either way: 200 expected, standard deviation 10
+      `check_range(ms, 150, 250);
+    end
+    begin
+      automatic RangedFirst r = new;
+      automatic int xs[8] = '{0, 0, 0, 0, 0, 0, 0, 0};
+      r.srandom(1);
+      repeat (400) begin
+        ok = r.randomize();
+        `checkd(ok, 1);
+        `checkd(r.x, r.y);
+        `check_range(r.x, 3, 6);
+        `checkd(r.z != r.x, 1'b1);
+        ++xs[3'(r.x)];
+      end
+      // 100 each expected, standard deviation about 9
+      for (int i = 3; i <= 6; ++i) `check_range(xs[i], 60, 145);
     end
     $write("*-* All Finished *-*\n");
     $finish;
