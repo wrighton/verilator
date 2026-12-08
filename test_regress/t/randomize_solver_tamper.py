@@ -38,8 +38,8 @@
 #         | select_arity | select_carry | select_digit | select_dup | select_empty
 #         | select_extra | select_lead | select_narrow | select_octal | select_prefix
 #         | select_scalar | select_unknown | select_whole | select_wide
-#         | short_model | stale_assume | success | unknown_once | unknown_or | unknown_reason_once
-#         | unknown_thrice | unknown_twice
+#         | short_model | stale_assume | success | unknown_limited | unknown_once | unknown_or
+#         | unknown_reason_once | unknown_thrice | unknown_twice
 #         | unknown_var | unsat_recheck | unsupported_once | upper_hex | value_digit
 #         | value_lead | value_narrow | value_wide | whole_asarray | whole_chain
 #         | whole_cycle | whole_dup_let | whole_error | whole_fail | whole_lambda
@@ -182,6 +182,8 @@
 #   short_model      - replace the Nth model reply with one omitting a requested variable
 #   stale_assume     - answer every unsat assumptions reply from the Nth with the literal __Va0
 #   success          - echo a print-success line before every reply
+#   unknown_limited  - answer unknown to the first status after each resource limit of
+#                      TAMPER_LIMIT, as a check cut short by it
 #   unknown_once     - answer the Nth status with unknown
 #   unknown_or       - answer unknown to the first check of a disjunction of softs, which
 #                      the relaxation of many softs sends to drop those that conflict
@@ -214,12 +216,13 @@
 # TAMPER_AT: reply index to act on (default 3)
 # TAMPER_EXIT: exit status of die_assuming, die_at, die_status_at and model_trunc (default
 #   0); z3 exits with 101 when out of memory
+# TAMPER_LIMIT: the resource limit unknown_limited acts after (default any but 0)
 # TAMPER_MATCH: text a check-sat-assuming must hold for die_assuming to act (default any)
 # TAMPER_ONCE: file marking that the tamper already acted. The runtime restarts
 #   a solver that died, which starts this wrapper again, so without the file a
 #   mode acts once per solver rather than once per simulation.
 
-# pylint: disable=C0103,C0114,consider-using-with
+# pylint: disable=C0103,C0114,C0302,consider-using-with
 
 import os
 import re
@@ -234,6 +237,7 @@ mode = os.environ.get("TAMPER", "none")
 at = int(os.environ.get("TAMPER_AT", "3"))
 once = os.environ.get("TAMPER_ONCE", "")
 exit_status = int(os.environ.get("TAMPER_EXIT", "0"))
+limit_value = os.environ.get("TAMPER_LIMIT", "")
 match = os.environ.get("TAMPER_MATCH", "")
 
 # Modes acting on the TAMPER_AT'th status line rather than the Nth model reply
@@ -387,7 +391,7 @@ STREAM_MODES = ("bin_literals", "bv_literals", "bv_spaced", "crlf", "csa_unsuppo
                 "limit_unsupported", "multiline", "success", "wide_core", "wide_core_cut")
 # Modes that read or change the commands on their way to the solver
 INPUT_MODES = ("csa_unsupported", "die_assuming", "die_lazy", "err_cell", "false_values",
-               "limit_unsupported", "unknown_or", "wide_core", "wide_core_cut")
+               "limit_unsupported", "unknown_limited", "unknown_or", "wide_core", "wide_core_cut")
 # Echoed in place of a command, to mark where in the replies its answer belongs
 TAMPER_MARK = "vl_tamper"
 
@@ -418,12 +422,40 @@ sent = types.SimpleNamespace(distinct=False)
 # status of its check is still to be answered; false_values: whether the last command was
 # that check, and whether values asked after it are still to be answered
 ors = types.SimpleNamespace(asserted=False, pending=False, checked=False, values=False)
+# unknown_limited: whether a limit was set whose first status is still to be answered
+limits = types.SimpleNamespace(pending=False)
+
+
+def note_command(text):
+    """Note from a command the state the reply modes act on: the push, pop and reset
+    commands for err_cell, the literals assumed for wide_core, the disjunctions of softs
+    for unknown_or and false_values, and the resource limits for unknown_limited"""
+    if mode == "unknown_limited" and text.startswith("(set-option :reproducible-resource-limit "):
+        value = text.split()[2].rstrip(")")
+        if value != "0" and (not limit_value or value == limit_value):
+            limits.pending = True
+    # The runtime reads each status before it sends the next push, pop or reset,
+    # so a status is read while the count is still that of its check-sat
+    if text.startswith(("(push", "(pop", "(reset)")):
+        scopes.count += 1
+        scopes.pushed = text.startswith("(push")
+    if text.startswith("(reset)"):
+        scopes.cell_after = None
+    if text.startswith("(check-sat-assuming"):
+        assumed.literals = re.findall(r"__Va\d+", text)
+    # The runtime reads that status before it sends anything else
+    if text.startswith("(check-sat)") and ors.asserted:
+        ors.pending = True
+    if text.startswith("(get-value") and ors.checked:
+        ors.values = True
+    ors.checked = text.startswith("(check-sat)") and ors.asserted
+    ors.asserted = text.startswith("(assert (or false (= #b1 ")
 
 
 def feed():
-    """Pass the runtime's commands on, counting push, pop and reset for err_cell
-    and replacing check-sat-assuming with a marker echo for csa_unsupported, or the
-    resource-limit option for limit_unsupported"""
+    """Pass the runtime's commands on, replacing check-sat-assuming with a marker echo
+    for csa_unsupported, or the resource-limit option for limit_unsupported, and noting
+    each (see note_command)"""
     for cmd in sys.stdin:
         text = cmd.lstrip()
         if mode == "csa_unsupported" and text.startswith("(check-sat-assuming"):
@@ -445,22 +477,7 @@ def feed():
         if mode == "limit_unsupported" and text.startswith(
                 "(set-option :reproducible-resource-limit"):
             cmd = '(echo "' + TAMPER_MARK + '")\n'
-        # The runtime reads each status before it sends the next push, pop or reset,
-        # so a status is read while the count is still that of its check-sat
-        if text.startswith(("(push", "(pop", "(reset)")):
-            scopes.count += 1
-            scopes.pushed = text.startswith("(push")
-        if text.startswith("(reset)"):
-            scopes.cell_after = None
-        if text.startswith("(check-sat-assuming"):
-            assumed.literals = re.findall(r"__Va\d+", text)
-        # The runtime reads that status before it sends anything else
-        if text.startswith("(check-sat)") and ors.asserted:
-            ors.pending = True
-        if text.startswith("(get-value") and ors.checked:
-            ors.values = True
-        ors.checked = text.startswith("(check-sat)") and ors.asserted
-        ors.asserted = text.startswith("(assert (or false (= #b1 ")
+        note_command(text)
         proc.stdin.write(cmd)
         proc.stdin.flush()
     proc.stdin.close()
@@ -689,6 +706,10 @@ for line in proc.stdout:
     if cut_next and is_status:
         cut_next = False
         done = True
+        emit("unknown")
+        continue
+    if mode == "unknown_limited" and is_status and limits.pending:
+        limits.pending = False
         emit("unknown")
         continue
     if mode == "unknown_or" and is_status and ors.pending and not done:
