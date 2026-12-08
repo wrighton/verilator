@@ -1495,6 +1495,7 @@ class VlRandomizerState VL_NOT_FINAL {
         // change so the expensive search is not repeated on every call.
         bool paramsValid = false;  // Whether the values below are set
         size_t paramHash = 0;  // Constraint set they were computed for
+        bool abv = false;  // Its cells are enumerated with QF_ABV (see unigen2)
         int hashBits = 0;  // How many XOR equations to cut the space with
         int loThresh = 0;  // Smallest usable cell, and how many samples to take
         int hiThresh = 0;  // First cell size counted as too big
