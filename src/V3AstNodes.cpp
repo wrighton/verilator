@@ -1543,6 +1543,7 @@ string AstClass::dtypeNameScope() const {
 void AstClass::dump(std::ostream& str) const {
     Super::dump(str);
     if (isCovergroup()) str << " [CG]";
+    if (isDynScope()) str << " [DYNSCOPE]";
     if (isExtended()) str << " [EXT]";
     if (implChecksDeferred()) str << " [IMPLDEFER]";
     if (isInterfaceClass()) str << " [IFCCLS]";
@@ -1560,6 +1561,7 @@ void AstClass::dump(std::ostream& str) const {
 void AstClass::dumpJson(std::ostream& str) const {
     // dumpJsonNumFunc(str, declTokenNum);  // Not dumped as adding token changes whole file
     dumpJsonBoolFuncIf(str, isCovergroup);
+    dumpJsonBoolFuncIf(str, isDynScope);
     dumpJsonBoolFuncIf(str, isExtended);
     dumpJsonBoolFuncIf(str, implChecksDeferred);
     dumpJsonBoolFuncIf(str, isInterfaceClass);
