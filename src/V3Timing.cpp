@@ -2032,6 +2032,7 @@ class TimingControlVisitor final : public VNVisitor {
         VL_RESTORER(m_scopep);
         m_scopep = nodep;
         SenExprBuilder senExprBuilder{m_scopep, "__VdynTrigprevexpr"};
+        senExprBuilder.captureEvents(true);
         {  // Restore m_senExprBuilderp before destroying senExprBuilder
             VL_RESTORER(m_senExprBuilderp);
             m_senExprBuilderp = &senExprBuilder;
