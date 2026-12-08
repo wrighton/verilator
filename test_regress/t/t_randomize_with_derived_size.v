@@ -210,6 +210,32 @@ class BagOwnerElems extends BagOwner;
   constraint c_f {foreach (f[i]) f[i].size() inside {[1 : 3]};}
 endclass
 
+// Members of new elements of arrays of structs, constrained by 'randomize() with' through a
+// base handle
+typedef struct {
+  rand bit [6:0] x;
+  rand bit [14:0] y;
+} pt_t;
+
+class Pts;
+  rand pt_t pv[];
+  rand pt_t pq[$];
+  constraint c_size {
+    pv.size() == 3;
+    pq.size() == 2;
+  }
+endclass
+
+// Sizing its own array, and constraining members of the elements of the others
+class PtsDer extends Pts;
+  rand bit [3:0] pe[];
+  constraint c_pe {
+    pe.size() == 2;
+    pv[1].y == 15'd77;
+    foreach (pv[i]) pv[i].y < 15'd100;
+  }
+endclass
+
 module t;
   initial begin
     automatic Dyn d = new;
@@ -463,6 +489,42 @@ module t;
       `checkd(be.b.q.size(), 4);
       `checkd(be.b.q[3], 8'd4);
       foreach (be.f[k]) `checkd(be.f[k].size() inside {[1 : 3]}, 1'b1);
+    end
+    // Test: members of new elements of arrays of structs, constrained through a base handle,
+    // before and once the elements exist. Repeated calls also check that each call keeps its
+    // solution for the elements it constrains.
+    begin
+      automatic Pts pt = new;
+      automatic PtsDer pd = new;
+      for (int i = 0; i < 4; ++i) begin
+        ok = pt.randomize() with {
+          pv[0].x == 7'(i + 5);
+          pv[2].y == 15'(i + 9);
+          pq[1].x == 7'(i + 1);
+        };
+        `checkd(ok, 1);
+        `checkd(pt.pv.size(), 3);
+        `checkd(pt.pq.size(), 2);
+        `checkd(pt.pv[0].x, 7'(i + 5));
+        `checkd(pt.pv[2].y, 15'(i + 9));
+        `checkd(pt.pq[1].x, 7'(i + 1));
+      end
+      // Of a class solving the sizes before its final solve
+      pt = pd;
+      for (int i = 0; i < 4; ++i) begin
+        ok = pt.randomize() with {
+          pv[1].x == 7'(i + 3);
+          pq[0].y == 15'(i + 20);
+        };
+        `checkd(ok, 1);
+        `checkd(pd.pv.size(), 3);
+        `checkd(pd.pq.size(), 2);
+        `checkd(pd.pv[1].x, 7'(i + 3));
+        `checkd(pd.pv[1].y, 15'd77);
+        `checkd(pd.pq[0].y, 15'(i + 20));
+        foreach (pd.pv[k]) `checkd(pd.pv[k].y < 15'd100, 1'b1);
+        `checkd(pd.pe.size(), 2);
+      end
     end
     $write("*-* All Finished *-*\n");
     $finish;
