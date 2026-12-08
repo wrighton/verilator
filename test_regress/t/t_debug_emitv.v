@@ -1105,5 +1105,14 @@ module dump_forced_inout(inout wire p);
   assign p = 1'b1;
 endmodule
 
+class ClsForkLocal;
+  task automatic fork_local;
+    int local_v;
+    fork
+      #1 local_v = 1;
+    join_none
+  endtask
+endclass
+
 `verilator_config
 threads_group -module "sub"
