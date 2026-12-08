@@ -5364,10 +5364,45 @@ bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
     return false;
 }
 
+// Whether name is that of a variable holding the sizes of the elements of an array of arrays,
+// as V3SolverSmt's elemSizesVarName() gives it, made unique with "__<n>" for a member object's.
+// Another variable taken for one only keeps its size solve from being skipped.
+bool VlRandomizerState::isElemSizesName(const std::string& name) {
+    static const std::string suffix = "_elem_sizes";
+    size_t end = name.size();
+    const size_t unique = name.rfind("__");
+    if (unique != std::string::npos && unique + 2 < end
+        && std::all_of(name.begin() + unique + 2, name.end(),
+                       [](char c) { return std::isdigit(static_cast<unsigned char>(c)); })) {
+        end = unique;
+    }
+    return end >= suffix.size() && name.compare(end - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool VlRandomizerState::sizesFixed() const {
+    // The sizes of the elements of an array of arrays are not sizes of this solve: the final
+    // solve gives them, after it, so this solve cannot show that they have a single value
+    for (const auto& var : m_vars) {
+        if (isElemSizesName(var.first)) return false;
+    }
+    // The hard constraints in force give each size a single value (see fastTargets)
+    std::unordered_map<const void*, FastTarget> targets;
+    fastTargets(targets, false, nullptr);
+    return std::all_of(m_sizeVars.begin(), m_sizeVars.end(), [&](const std::string& name) {
+        const auto it = m_vars.find(name);
+        if (it == m_vars.end()) return false;
+        const auto targetIt = targets.find(it->second->datap(0));
+        return targetIt != targets.end() && targetIt->second.count == 1;
+    });
+}
+
 bool VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
                                        const std::set<std::string>* fixedp,
                                        const std::vector<std::string>* uniqueExprsp)
     VL_REQUIRES(sess.m_mutex) {
+    // The model is already read. Only sizes are written in this solve, so if every size
+    // is fixed there is nothing to spread here. Earlier solve-before layers are separate.
+    if (m_sizeSolve && sizesFixed()) return false;
     const uint64_t writes = m_modelWrites;
     // Each variable and array element, but those in fixedp, already pinned
     std::vector<PinTerm> terms;
