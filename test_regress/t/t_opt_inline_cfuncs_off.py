@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = "t/t_opt_inline_cfuncs.v"
 
-test.compile(verilator_flags2=["--stats", "--binary", "-fno-inline-cfuncs"])
+test.compile(verilator_flags2=["--stats", "--timing", "-fno-inline-cfuncs"])
 
 test.execute()
 

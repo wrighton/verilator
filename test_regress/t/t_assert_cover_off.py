@@ -12,8 +12,12 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = "t/t_assert_cover.v"
 
-test.compile(verilator_flags2=['--timing'])
+test.compile(verilator_flags2=['--timing', '--coverage-line'])
 
 test.execute()
+
+# Without --coverage-user, the covers count nothing in the coverage written for the lines
+test.file_grep(test.coverage_filename, r'v_line')
+test.file_grep_not(test.coverage_filename, r'v_user')
 
 test.passes()
