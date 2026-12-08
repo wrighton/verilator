@@ -1832,6 +1832,20 @@ class ClsParamExt extends ClsParam__Tz7d09f080_P2;
         new();
     endfunction
 endclass
+class ClsForkLocal;
+    task fork_local();
+        int local_v;
+        local_v = /*CRESET*/;
+        fork
+        begin
+            #1;
+            local_v = 1;
+        end
+        join_none
+    endtask
+    function new();
+    endfunction
+endclass
 class \Cls.c__Tzc7cce3e0_P2 ;
     byte \m.m ;
     task \t.k (input int \a.a );
