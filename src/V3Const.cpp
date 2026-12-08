@@ -3821,7 +3821,7 @@ class ConstVisitor final : public VNVisitor {
         if (!bdtypep->isZeroInit()) return;
         AstConst* const newp = new AstConst{nodep->fileline(), V3Number{nodep, bdtypep}};
         UINFO(9, "CRESET(0) => CONST(0) " << nodep);
-        nodep->replaceWith(newp);
+        nodep->replaceWithKeepDType(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstCvtUnpackToUnpack* nodep) override {

@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end
+`define checkh(gotv,expv) if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end
 `define checkd_elab(gotv,expv) if ((gotv) !== (expv)) begin $error("%%Error: %s:%0d:  got=%0d exp=%0d", `__FILE__,`__LINE__, (gotv), (expv)); end
 // verilog_format: on
 
@@ -171,6 +172,40 @@ module t;
     join
   endtask
 
+  // Automatic packed aggregates wider than 64 bits start at zero on each entry
+  typedef struct packed {
+    bit a;
+    bit [63:0] b;
+  } wide_t;
+  typedef union packed {
+    bit [128:0] a;
+    struct packed {
+      bit x;
+      bit [127:0] y;
+    } b;
+  } wider_t;
+
+  function automatic wide_t wide_result(bit set);
+    if (set) wide_result = '1;
+  endfunction
+
+  task wide_reset;
+    for (int i = 0; i < 3; i++) begin
+      automatic wide_t wj_auto;
+      automatic wider_t uj_auto;
+      automatic bit [2:0][32:0] aj_auto;
+      static wide_t rj_static;
+      `checkh(wj_auto, 65'h0);
+      `checkh(uj_auto, 129'h0);
+      `checkh(aj_auto, 99'h0);
+      rj_static = wide_result(i == 0);
+      `checkh(rj_static, (i == 0) ? {65{1'b1}} : 65'h0);
+      wj_auto = '1;
+      uj_auto = '1;
+      aj_auto = '1;
+    end
+  endtask
+
   initial begin
     Cls c;
     c = new();
@@ -216,6 +251,8 @@ module t;
       pqueue_static_init.push_back(i + 20);
       `checkd(pqueue_static_init.size(), i + 2);
     end
+
+    wide_reset();
 
     forked();
     forked_begin();
