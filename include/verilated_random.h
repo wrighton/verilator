@@ -1113,6 +1113,28 @@ class VlRandomizerState VL_NOT_FINAL {
         QData scale;
     };
     using FastRanges = std::vector<FastRange>;
+    // Ranges read as a FastRanges, held once by all the targets copied from one another, as
+    // of variables equal to one another (see fastTargets); assigning makes new ranges, so the
+    // ranges held are never changed
+    class FastSharedRanges final {
+        std::shared_ptr<const FastRanges> m_rangesp;
+
+    public:
+        FastSharedRanges()
+            : m_rangesp{std::make_shared<const FastRanges>()} {}
+        explicit FastSharedRanges(FastRanges ranges)
+            : m_rangesp{std::make_shared<const FastRanges>(std::move(ranges))} {}
+        FastSharedRanges(std::initializer_list<FastRange> ranges)
+            : FastSharedRanges{FastRanges{ranges}} {}
+        const FastRanges& get() const { return *m_rangesp; }
+        operator const FastRanges&() const { return *m_rangesp; }  // NOLINT
+        FastRanges::const_iterator begin() const { return m_rangesp->begin(); }
+        FastRanges::const_iterator end() const { return m_rangesp->end(); }
+        size_t size() const { return m_rangesp->size(); }
+        bool empty() const { return m_rangesp->empty(); }
+        const FastRange& front() const { return m_rangesp->front(); }
+        const FastRange& back() const { return m_rangesp->back(); }
+    };
     struct FastConstraint final {
         void* datap;
         int width;
@@ -1169,7 +1191,7 @@ class VlRandomizerState VL_NOT_FINAL {
     };
     // A scalar's values by its range constraints, to tie it to when spreading
     struct FastTarget final {
-        FastRanges ranges;  // In the constraints' ordered coordinates
+        FastSharedRanges ranges;  // In the constraints' ordered coordinates
         int width;
         bool isSigned;
         QData count;  // Values in ranges
@@ -1180,6 +1202,7 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<bool> activeGuards(const std::unordered_map<const void*, QData>& tied) const;
     static QData fastTargetValue(VlRNG& rngr, const FastTarget& target);
     static FastRanges fastRecoded(const FastTarget& target, bool isSigned);
+    static bool fastSameRanges(const FastRanges& ranges, const FastRanges& others);
     std::vector<FastConstraint> m_fastConstraints;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
     std::vector<std::pair<const void*, const void*>> m_spreadAliases;  // See spread_alias

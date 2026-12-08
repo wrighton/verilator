@@ -15669,9 +15669,33 @@ static bool distSetupUnphased(const AstNode* const itemsp) {
     });
 }
 
+// Into relativesr, the classes roots, with their ancestors, which own setup the solves of roots
+// reuse, and their descendants, which inherit the constraints of roots
+static void addClassRelatives(const std::unordered_set<AstClass*>& roots,
+                              const std::map<AstClass*, std::vector<AstClass*>>& derivedClasses,
+                              std::unordered_set<AstClass*>& relativesr) {
+    for (AstClass* const rootClassp : roots) {
+        for (AstClass* classp = rootClassp; classp && relativesr.insert(classp).second;
+             classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {}
+    }
+    // An ancestor added above may be a root's descendant too, so they are walked apart
+    std::unordered_set<AstClass*> walked{roots.begin(), roots.end()};
+    std::vector<AstClass*> pending{roots.begin(), roots.end()};
+    while (!pending.empty()) {
+        AstClass* const classp = pending.back();
+        pending.pop_back();
+        const auto it = derivedClasses.find(classp);
+        if (it == derivedClasses.end()) continue;
+        for (AstClass* const derivedp : it->second) {
+            if (!walked.insert(derivedp).second) continue;
+            relativesr.insert(derivedp);
+            pending.push_back(derivedp);
+        }
+    }
+}
+
 // Into 'phased', the classes whose constraints solve in phases, or that read an array a
-// constraint sizes at random, with their ancestors, which own setup the phases reuse, and
-// their descendants, which run those phases
+// constraint sizes at random, with their relatives (see addClassRelatives)
 class SolverSmtDistSetupVisitor final : public VNVisitorConst {
 public:
     using ClassChildren = std::map<AstClass*, std::vector<AstClass*>>;
@@ -15741,27 +15765,72 @@ private:
                 break;
             }
         }
-        for (AstClass* const rootClassp : m_roots) {
-            for (AstClass* classp = rootClassp; classp && phasedr.insert(classp).second;
-                 classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {}
-        }
-        std::vector<AstClass*> pending{m_roots.begin(), m_roots.end()};
-        for (size_t i = 0; i < pending.size(); ++i) {
-            const auto it = m_derivedClasses.find(pending[i]);
-            if (it == m_derivedClasses.end()) continue;
-            for (AstClass* const derivedp : it->second) {
-                if (m_roots.insert(derivedp).second) {
-                    phasedr.insert(derivedp);
-                    pending.push_back(derivedp);
-                }
-            }
-        }
+        addClassRelatives(m_roots, m_derivedClasses, phasedr);
     }
 
 public:
     static void apply(AstNetlist* const rootp, const ClassChildren& derivedClasses,
                       ClassSet& phasedr) {
         SolverSmtDistSetupVisitor{rootp, derivedClasses, phasedr};
+    }
+};
+
+// Into 'orderedr', the classes whose solves may order variables (solve...before): those whose
+// constraints order, or a randomize() with on which does, with their relatives (see
+// addClassRelatives), so whose equalities of scalars narrow the trials of layers (see
+// FastConstraintBuilder::newAliasp)
+class SolverSmtOrderedVisitor final : public VNVisitorConst {
+    using ClassChildren = std::map<AstClass*, std::vector<AstClass*>>;
+    using ClassSet = std::unordered_set<AstClass*>;
+    ClassSet m_roots;  // Classes whose solves order, without their relatives
+    AstClass* m_classp = nullptr;  // Enclosing class, if any
+    AstClass* m_readerp = nullptr;  // Class whose constraint or with-clause is being visited
+
+    void visit(AstClass* nodep) override {
+        VL_RESTORER(m_classp);
+        m_classp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConstraint* nodep) override {
+        VL_RESTORER(m_readerp);
+        m_readerp = m_classp;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConstraintBefore*) override {
+        if (m_readerp) m_roots.insert(m_readerp);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        // A std::randomize(), of a package, orders its arguments, not the constraints of the
+        // enclosing class
+        if (nodep->name() != "randomize" || !nodep->withp()
+            || VN_IS(nodep->classOrPackagep(), Package)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        VL_RESTORER(m_readerp);
+        // The class of the object a method call randomizes, else the enclosing class, as
+        // V3Randomize takes it
+        m_readerp = m_classp;
+        if (const AstMethodCall* const methodp = VN_CAST(nodep, MethodCall)) {
+            const AstClassRefDType* const dtypep
+                = VN_CAST(methodp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+            m_readerp = dtypep ? dtypep->classp() : nullptr;
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    SolverSmtOrderedVisitor(AstNetlist* const rootp, const ClassChildren& derivedClasses,
+                            ClassSet& orderedr) {
+        iterateConst(rootp);
+        addClassRelatives(m_roots, derivedClasses, orderedr);
+        V3Stats::addStat("Randomize, classes ordering variables", orderedr.size());
+    }
+
+public:
+    static void apply(AstNetlist* const rootp, const ClassChildren& derivedClasses,
+                      ClassSet& orderedr) {
+        SolverSmtOrderedVisitor{rootp, derivedClasses, orderedr};
     }
 };
 
@@ -16791,11 +16860,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     NullPathSetups m_nullPathSetups{m_uniqueNames};  // Levels of the paths read by the setups
     bool m_scalarsDecided = false;  // SolverScalarArrayVisitor ran, see prepareClass
     bool m_freeBitsDecided = false;  // SolverFreeBitsVisitor ran, see decideScalars
-    // Classes whose solves may order variables (solve...before): those with an order of their
-    // own, and the classes they extend or are extended by, which share their constraints, so
-    // whose equalities of scalars narrow the trials of layers (see
-    // FastConstraintBuilder::newAliasp)
-    std::unordered_set<const AstClass*> m_orderedClasses;
+    std::unordered_set<AstClass*> m_orderedClasses;  // See SolverSmtOrderedVisitor
     // m_writtenVars of each class, with those of its base classes
     std::map<const AstClass*, std::set<std::string>> m_classWrittenVars;
     // Classes whose randomization may randomize a randc variable
@@ -17328,34 +17393,6 @@ class SolverSmtLowering final : public V3SolverLowering {
             new AstVarRef{fl, VN_CAST(fromGenp->user2p(), NodeModule), fromGenp, VAccess::READ}};
         callp->dtypeSetVoid();
         return callp->makeStmt();
-    }
-    // Find m_orderedClasses, after m_derivedClasses
-    void findOrderedClasses(AstNetlist* const nodep) {
-        std::vector<AstClass*> pendingps;  // Ordered classes, whose derived classes are next
-        nodep->foreach([&](AstClass* const classp) {
-            for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
-                const AstConstraint* const constrp = VN_CAST(itemp, Constraint);
-                if (constrp && constrp->exists([](const AstConstraintBefore*) { return true; })) {
-                    pendingps.push_back(classp);
-                    break;
-                }
-            }
-        });
-        for (const AstClass* const orderedp : pendingps) {
-            for (const AstClass* classp = orderedp; classp;
-                 classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
-                m_orderedClasses.insert(classp);
-            }
-        }
-        while (!pendingps.empty()) {
-            AstClass* const classp = pendingps.back();
-            pendingps.pop_back();
-            const auto it = m_derivedClasses.find(classp);
-            if (it == m_derivedClasses.end()) continue;
-            for (AstClass* const derivedp : it->second) {
-                if (m_orderedClasses.insert(derivedp).second) pendingps.push_back(derivedp);
-            }
-        }
     }
     // Find m_randcClasses: the classes with a randc variable, and, from those, the classes with
     // a rand handle to one, or extending one
@@ -21225,7 +21262,6 @@ public:
             if (classp->extendsp())
                 m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
         });
-        findOrderedClasses(v3Global.rootp());
         // The bounds a sum reads are of the constraints of any class, which are unlinked as
         // they are lowered, so all are found first, in one walk
         v3Global.rootp()->foreach([&](AstConstraint* const constrp) {
@@ -21249,6 +21285,7 @@ public:
         v3Global.rootp()->foreach(
             [&](AstWith* const withp) { m_spreadCoupling.addItems(withp->exprp()); });
         SolverSmtDistSetupVisitor::apply(v3Global.rootp(), m_derivedClasses, m_phasedDistClasses);
+        SolverSmtOrderedVisitor::apply(v3Global.rootp(), m_derivedClasses, m_orderedClasses);
     }
     ~SolverSmtLowering() override {
         if (m_statDisablesExamined) {
@@ -22748,9 +22785,7 @@ public:
         // Analyze before dist loses its membership/weight/soft-priority structure.
         AstNodeStmt* const fastStmtsp = FastConstraintBuilder::apply(
             holderp->declsp(), localGenp, true, &m_fastDistGens, &m_uniqueNames, nullptr, nullptr,
-            nullptr,
-            m_orderedClasses.count(classp)
-                || holderp->exists([](const AstConstraintBefore*) { return true; }));
+            nullptr, m_orderedClasses.count(classp));
         // For the solve after a size solve, which starts from a copy of the class's generator
         AstNodeStmt* fastCopyp = fastStmtsp ? fastStmtsp->cloneTree(true) : nullptr;
         // Its blocks renamed, so the locals they hold, flattened into the function, are not
