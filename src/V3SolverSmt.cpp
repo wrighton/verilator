@@ -22286,10 +22286,12 @@ public:
     }
     // The task of classp that runs the setup of the 'randomize() with' call in progress through a
     // handle of it, see lowerInlineDelegated
+    // Uniquely named: classes below call it unqualified, so a same-named task of a class in
+    // between would hide it
     AstTask* getCreateInlineSetupTask(AstClass* const classp) {
         AstTask*& taskpr = m_inlineSetupTasks[classp];
         if (!taskpr) {
-            taskpr = new AstTask{classp->fileline(), "__Vrandwith_setup"};
+            taskpr = new AstTask{classp->fileline(), m_uniqueNames.get("__Vrandwith_setup")};
             taskpr->classMethod(true);
             classp->addMembersp(taskpr);
             m_memberMap.insert(classp, taskpr);
@@ -22298,10 +22300,12 @@ public:
     }
     // The task of classp resizing the arrays the 'randomize() with' call in progress through a
     // handle of it sizes, run before the constraints are set up, so that they see the sizes
+    // Uniquely named: classes below call it unqualified, so a same-named task of a class in
+    // between would hide it
     AstTask* getCreateInlineResizeTask(AstClass* const classp) {
         AstTask*& taskpr = m_inlineResizeTasks[classp];
         if (!taskpr) {
-            taskpr = new AstTask{classp->fileline(), "__Vrandwith_resize"};
+            taskpr = new AstTask{classp->fileline(), m_uniqueNames.get("__Vrandwith_resize")};
             taskpr->classMethod(true);
             classp->addMembersp(taskpr);
             m_memberMap.insert(classp, taskpr);
@@ -22472,6 +22476,8 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         std::set<std::string> memberSizePaths = sizedMemberPaths(classp);
         for (const auto& memberArray : memberSizedr) memberSizePaths.insert(memberArray.first);
+        StagedFieldGroup staged;
+        staged.ownerp = stagedFieldOwner(classp);
         const ConstraintExprVisitor exprVisitor{
             classp,
             m_memberMap,
@@ -22489,8 +22495,21 @@ public:
             m_uniqueNames,
             m_dispatch,
             nullptr,
-            &allSizeArrays};
+            &allSizeArrays,
+            nullptr,
+            nullptr,
+            &staged};
         SmtUtil::replaceWithLowered(holderp);
+        if (staged.phasep) {
+            // Until the sizes are solved, members of elements the solve may add are staged
+            AstNodeStmt* const stagep = new AstAssign{
+                fl, newStagedRefp(fl, staged.phasep, VAccess::WRITE),
+                new AstLogNot{fl, newGenExprp(fl, genp, VCMethod::RANDOMIZER_INLINE_SIZED)}};
+            stagep->addNext(newStagedTaskCallp(fl, staged.resetp, staged.ownerp));
+            setupBlockp->addHereThisAsNext(stagep);
+            setupBlockp->addNextHere(staged.registrationsp->stmtsp()->unlinkFrBackWithNext());
+            VL_DO_DANGLING(staged.registrationsp->deleteTree(), staged.registrationsp);
+        }
         setupsp
             = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_VARS_END));
         // Each array the constraints read keeps its size, once the sizes are solved
