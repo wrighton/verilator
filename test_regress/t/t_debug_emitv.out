@@ -2175,6 +2175,20 @@ function int rand_size(input ClsSize obj);
         disable label13;
     end
 endfunction
+class ClsForkLocal;
+    task fork_local();
+        int local_v;
+        local_v = /*CRESET*/;
+        fork
+        begin
+            #1;
+            local_v = 1;
+        end
+        join_none
+    endtask
+    function new();
+    endfunction
+endclass
 process __VprocessQueue_named__0[$];
 package __Vconstpool;
     const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE"};
