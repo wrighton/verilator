@@ -328,6 +328,22 @@ module t;
     #1;
     `checkh(far_v, 8'h90);
   end
+  // A part-select of an element at a variable position of a packed array as wide as a quad,
+  // assigned from part of a wider vector, so the positions add up in a quad
+  logic [127:0] quad_q;
+  logic [1:0] quad_idx;
+  logic [3:0][15:0] quad_w;
+  logic [3:0] quad_o;
+  assign quad_w = quad_q[63:0];
+  assign quad_o = quad_w[quad_idx-1][15:12];
+  initial begin
+    quad_q = 128'h0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+    for (int i = 1; i < 4; ++i) begin
+      quad_idx = 2'(i);
+      #1;
+      `checkh(quad_o, quad_q[(i-1)*16+12+:4]);
+    end
+  end
   // Continuous assignments of part-selects at variable positions partly out of range, of a
   // packed array element and of a vector
   logic [1:0] cont_k2;
