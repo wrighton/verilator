@@ -199,6 +199,30 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     return prevp;
 }
 
+bool SenExprBuilder::isFixedEvent(const AstNodeExpr* exprp) {
+    if (VN_IS(exprp, NodeVarRef)) return true;
+    if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+        // A class handle may be reassigned or null, but not one to a fork's dynamic scope,
+        // holding the automatic variables of the forking process
+        const AstClassRefDType* const dtypep
+            = VN_CAST(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+        return VN_IS(refp->fromp(), VarRef) && dtypep && dtypep->classp()->isDynScope();
+    }
+    return false;
+}
+
+AstVarScope* SenExprBuilder::getCaptured(AstNodeExpr* exprp) {
+    const auto pair = m_captured.emplace(*exprp, nullptr);
+    if (pair.second) {
+        AstVarScope* const vscp = createTemp(exprp);
+        pair.first->second = vscp;
+        FileLine* const flp = exprp->fileline();
+        m_results.m_inits.push_back(
+            new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, exprp->cloneTree(false)});
+    }
+    return pair.first->second;
+}
+
 std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senItemp) {
     FileLine* const flp = senItemp->fileline();
     AstNodeExpr* const senp = senItemp->sensp();
@@ -243,9 +267,21 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
     case VEdgeType::ET_EVENT: {
         UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
 
+        // Assigning an event variable affects only waits started after the assignment (IEEE
+        // 1800-2023 15.5.5.1), so a dynamic wait reads a copy of the event taken when it starts.
+        // Events are only assigned if assignable. One reached through a class handle, or selected
+        // from an array, whose index may be lowered or change, is still read through it.
+        AstVarScope* const capturedp
+            = m_captureEvents && v3Global.assignsEvents() && isFixedEvent(senp) ? getCaptured(senp)
+                                                                                : nullptr;
+        const auto eventp = [&]() -> AstNodeExpr* {
+            if (capturedp) return new AstVarRef{flp, capturedp, VAccess::READ};
+            return currp();
+        };
+
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
-        AstNodeExpr* const clearFromp = currp();
+        AstNodeExpr* const clearFromp = eventp();
         AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
         if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
             refp->access(VAccess::WRITE);
@@ -261,7 +297,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         m_results.m_destructivePostUpdates.push_back(clearStmtp);
 
         // Get 'fired' state
-        AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+        AstCMethodHard* const callp = new AstCMethodHard{flp, eventp(), VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
         AstNodeExpr* const firedp = wrapExprWithNullChecks(flp, callp, bases);
         // Do not trigger user named-event processes after $finish.
@@ -317,6 +353,7 @@ SenExprBuilder::Results SenExprBuilder::getResultsAndClearUpdates() {
 SenExprBuilder::Results SenExprBuilder::getAndClearResults() {
     m_curr.clear();
     m_prev.clear();
+    m_captured.clear();
     m_hasPreUpdate.clear();
     m_hasPostUpdate.clear();
     return std::move(m_results);
