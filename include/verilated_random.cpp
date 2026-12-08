@@ -125,6 +125,10 @@ static constexpr uint64_t phasedProbeLimit = 4 * diversityCheckLimit;
 // Constraints, hard and soft, from which a phased solve QF_BV may take is probed: fewer solve
 // at once with either logic, so keep QF_ABV unprobed
 static constexpr size_t phasedProbeMin = 1000;
+// Resource limit of each check of UniGen2's cells enumerated with QF_BV (see unigen2): many
+// times what any of them takes in the randomize tests, which the cells of a sum of many wide
+// terms with their parity constraints take far past, bit-blasted
+static constexpr uint64_t samplerBvLimit = diversityCheckLimit / 2;
 // The largest limit z3 takes, an unsigned 32-bit option value. From about 20000 terms on,
 // the limit is this one, effectively none, as before there were limits.
 static constexpr uint64_t diversityCheckLimitMax = 0xffffffffULL;
@@ -814,6 +818,7 @@ class VlSolverSession final {
     bool m_warnedRestart VL_GUARDED_BY(m_mutex) = false;
     bool m_takesLimit VL_GUARDED_BY(m_mutex) = false;  // Takes :reproducible-resource-limit
     bool m_limited VL_GUARDED_BY(m_mutex) = false;  // Checks are under a resource limit
+    uint64_t m_limitHits VL_GUARDED_BY(m_mutex) = 0;  // Checks cut short by that limit
     bool m_broke VL_GUARDED_BY(m_mutex) = false;  // A transaction of this call broke the solver
     bool m_holdReplies VL_GUARDED_BY(m_mutex) = false;  // Hold reply warnings (warnReply)
     std::string m_heldReply VL_GUARDED_BY(m_mutex);  // First reply warning held
@@ -943,6 +948,7 @@ public:
         if (m_stale) return VlSolverStatus::FAIL;
         std::string reply;  // A reply that is not a status
         const VlSolverStatus status = ::readStatus(m_proc, m_limited, reply);
+        if (status == VlSolverStatus::UNKNOWN && m_limited) ++m_limitHits;
         if (!reply.empty()) warnReply(reply);
         m_stale = status == VlSolverStatus::FAIL;
         return status;
@@ -954,6 +960,8 @@ public:
         abandon();
         return false;
     }
+    // Checks cut short by their resource limit so far
+    uint64_t limitHits() const VL_REQUIRES(m_mutex) { return m_limitHits; }
     // Limit the effort of each later check, or lift the limit with 0; a solver that does
     // not take the option checks without one
     void limitChecks(uint64_t limit) VL_REQUIRES(m_mutex) {
@@ -4193,6 +4201,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
         m_ug2.loThreshWitnesses.clear();
         m_ug2.paramsValid = false;
         m_ug2.isLargeSpace = false;
+        m_ug2.abv = false;
         m_ug2.paramHash = currentHash;
         // First sighting of this constraint set.
         // Decline now and let the next call with the same set run UG2.
@@ -4214,23 +4223,54 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
         if (!txn.ok()) return false;
         std::iostream& solver = sess.os();
 
-        sess.leaveBase();
-        solver << "(set-option :produce-models true)\n";
-        emitSetLogic(solver, solverLogic(), usesConstArrays());
-        emitDefines(solver);
-        emitDeclares(solver, false);
-        emitAsserts(solver, uniqueExprs, false);
-
-        if (!m_ug2.paramsValid) {
-            // Searches once per constraint set for how finely to cut the space, and
-            // caches parameters
-            if (!estimateParameters(sess, rngr)) return false;
-            m_ug2.paramsValid = true;
-            m_ug2.lastSuccessI = -1;  // new params, so the old hint no longer applies
+        // QF_BV enumerates most cells fastest, but the parity constraints over a sum of many wide
+        // terms make some of its checks take minutes, which z3's SMT core, with QF_ABV, answers
+        // in a moment. So with z3 each check of an enumeration with QF_BV is made under a bound
+        // of work, not of time; one check past it has the enumeration made again with QF_ABV,
+        // from the same random state, and the object's next ones with QF_ABV too until its
+        // constraints change or it is seeded again. The choice is the object's own: its values
+        // depend on its random state and constraints, not on other objects. Another solver
+        // keeps QF_BV.
+        const char* logicp = m_ug2.abv ? "QF_ABV" : solverLogic();
+        bool limited = !std::strcmp(logicp, "QF_BV") && sess.m_isZ3 && !persists(sess);
+        // Before an enumeration under the bound, to take back
+        const VlRNG rngBefore = rngr;
+        std::unique_ptr<Unigen2State> ug2Beforep;
+        if (limited) ug2Beforep.reset(new Unigen2State{m_ug2});
+        while (true) {
+            sess.leaveBase();
+            solver << "(set-option :produce-models true)\n";
+            emitSetLogic(solver, logicp, usesConstArrays());
+            emitDefines(solver);
+            emitDeclares(solver, false);
+            emitAsserts(solver, uniqueExprs, false);
+            const uint64_t limitHits = sess.limitHits();
+            if (limited) sess.limitChecks(samplerBvLimit);
+            // Searches once per constraint set for how finely to cut the space, and caches
+            // parameters
+            bool sampled = m_ug2.paramsValid || estimateParameters(sess, rngr);
+            if (sampled && !m_ug2.paramsValid) {
+                m_ug2.paramsValid = true;
+                m_ug2.lastSuccessI = -1;  // new params, so the old hint no longer applies
+            }
+            sampled = sampled && generateSamples(sess, rngr);
+            if (limited) {
+                sess.limitChecks(0);
+                limited = false;
+                if (sess.limitHits() != limitHits) {
+                    solver << "; sampler logic QF_ABV\n";
+                    sess.reset();
+                    logicp = "QF_ABV";
+                    rngr = rngBefore;
+                    m_ug2 = *ug2Beforep;
+                    m_ug2.abv = true;
+                    continue;
+                }
+            }
+            // A failed enumeration, as after a solver error, falls back to the plain solve
+            if (!sampled) return false;
+            break;
         }
-
-        // A failed enumeration, as after a solver error, falls back to the plain solve
-        if (!generateSamples(sess, rngr)) return false;
     }
 
     // Cached or just refilled - there is a witness to write into the variables
