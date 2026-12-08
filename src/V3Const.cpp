@@ -5377,6 +5377,8 @@ class ConstVisitor final : public VNVisitor {
         // An event is reset to a new event, not to a value
         if (nodep->renewsEvents()) return;
         AstConst* const newp = new AstConst{nodep->fileline(), V3Number{nodep, bdtypep}};
+        // As wide as the variable, so all its words are cleared
+        newp->dtypeFrom(nodep);
         UINFO(9, "CRESET(0) => CONST(0) " << nodep);
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
