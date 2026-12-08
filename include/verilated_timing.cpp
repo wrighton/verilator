@@ -57,6 +57,8 @@ void resumeAborted() VL_MT_UNSAFE_ONE {
 //======================================================================
 // VlCoroutineHandle:: Methods
 
+thread_local VlDelayScheduler* VlCoroutineHandle::t_reactivep = nullptr;
+
 void VlCoroutineHandle::destroy() {
     // Usually these coroutines should get resumed; we only need to clean up if we destroy a
     // model with some coroutines suspended
@@ -88,6 +90,8 @@ void VlCoroutineHandle::resume() {
         VerilatedEvalLoop::t_lastResumed = m_fileline;
 #endif
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
+        VlDelayScheduler* const prevReactivep = t_reactivep;
+        t_reactivep = m_reactivep;
         VlProcess* const procp = liveProcessp();
         if (procp && procp->isKilled()) {
             destroy();
@@ -103,7 +107,18 @@ void VlCoroutineHandle::resume() {
             m_coro();
             VlProcess::currentp(callerProcessp);
         }
+        t_reactivep = prevReactivep;
         m_coro = nullptr;
+    }
+}
+
+void VlCoroutineHandle::resumeOrDefer() {
+    if (!m_coro || m_reactivep == t_reactivep) {
+        resume();
+    } else if (m_reactivep) {
+        m_reactivep->deferReactive(std::move(*this));
+    } else {
+        t_reactivep->deferActive(std::move(*this));
     }
 }
 
@@ -155,7 +170,7 @@ void VlDelayScheduler::resume() {
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
-        handle.resume();
+        handle.resumeOrDefer();
         resumed = true;
     }
 
@@ -218,6 +233,26 @@ void VlDelayScheduler::resumeZeroDelay() {
     m_zeroDelayesSwap.clear();
 }
 
+void VlDelayScheduler::promoteReInactive() {
+    for (VlCoroutineHandle& handle : m_reInactive) m_reactive.emplace_back(std::move(handle));
+    m_reInactive.clear();
+}
+
+bool VlDelayScheduler::resumeReactive() {
+#ifdef VL_DEBUG
+    VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming Reactive region processes\n"););
+#endif
+    m_reactiveSwap.swap(m_reactive);
+    const bool resumed = !m_reactiveSwap.empty();
+    for (VlCoroutineHandle& handle : m_reactiveSwap) {
+        // Also called when only 'react' logic triggered, and threads may call $finish
+        if (VL_UNLIKELY(m_context.gotFinish())) break;
+        handle.resume();
+    }
+    m_reactiveSwap.clear();
+    return resumed;
+}
+
 uint64_t VlDelayScheduler::nextTimeSlot() const {
     if (!m_nbaQueue.empty()
         && (m_queue.empty() || m_nbaQueue.cbegin()->first < m_queue.cbegin()->first)) {
@@ -231,10 +266,19 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty() && m_nbaQueue.empty()) {
+    if (m_queue.empty() && m_zeroDelayed.empty() && m_nbaQueue.empty() && m_reactive.empty()
+        && m_reInactive.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
         VL_DBG_MSGF("         Delayed processes:\n");
+        for (const auto& susp : m_reactive) {
+            VL_DBG_MSGF("             Awaiting Reactive region resumption: ");
+            susp.dump();
+        }
+        for (const auto& susp : m_reInactive) {
+            VL_DBG_MSGF("             Awaiting Re-Inactive region resumption: ");
+            susp.dump();
+        }
         for (const auto& susp : m_zeroDelayed) {
             VL_DBG_MSGF("             Awaiting #0-delayed resumption, "
                         "time () %" PRIu64 ": ",
@@ -268,7 +312,7 @@ void VlTriggerScheduler::resume(const char* eventDescription) {
         m_awaiting.clear();
         return;
     }
-    for (VlCoroutineHandle& coro : m_toResume) coro.resume();
+    for (VlCoroutineHandle& coro : m_toResume) coro.resumeOrDefer();
     m_toResume.clear();
 }
 
@@ -1074,8 +1118,11 @@ void VlDynamicTriggerScheduler::resumeSelected(VlCoroutineHandle& coro, VlEventW
             // something is still available
             if (listp->m_available && listp->m_live) queuePassTurn(*listp);
         }
+        // A selected waiter takes its turn now, before the turn passes on
+        coro.resume();
+        return;
     }
-    coro.resume();
+    coro.resumeOrDefer();
 }
 
 #ifdef VL_DEBUG
@@ -1233,7 +1280,7 @@ void VlForkSyncState::done(const char* filename, int lineno) {
     m_inDone = true;
     do {
         m_resumePending = false;
-        m_susp.resume();
+        m_susp.resumeOrDefer();
     } while (m_resumePending && m_inited && m_counter == 0);
     m_inDone = false;
 }
