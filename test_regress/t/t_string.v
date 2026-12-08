@@ -223,6 +223,37 @@ module t (
       // Format of a format
       `checks($sformatf("<%s|%0d>", $sformatf("%0d-%0h", cyc, cyc + 10), cyc), "<5-f|5>");
       `checks($sformatf("[%3s]", $sformatf("%0d", cyc)), "[  5]");
+`ifdef VERILATOR
+      // A precision of an integer format is not part of its width, each conversion has its
+      // own alignment, and formatting at runtime matches formatting of constants
+      `checks($sformatf("[%5.2d][%5.2s]", cyc, $sformatf("%0d", cyc)), "[    5][    5]");
+      `checks($sformatf("[%-5d][%5d][%5h]", cyc, cyc, cyc), "[5    ][    5][00005]");
+      `checks($sformatf(
+              "[%.0d][%.3d][%0.2d][%.0h][%.3h][%.3b][%.3o][%0.2p]",
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc
+              ), "[5][5][5][5][5][101][5][5]");
+      `checks($sformatf(
+              "[%.0d][%.3d][%0.2d][%.0h][%.3h][%.3b][%.3o][%0.2p]",
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc,
+              cyc
+              ), $sformatf(
+              "[%.0d][%.3d][%0.2d][%.0h][%.3h][%.3b][%.3o][%0.2p]", 5, 5, 5, 5, 5, 5, 5, 5));
+      `checks($sformatf("[%.3x][%0.3p][%.3p][%0.3s]", cyc, cyc, cyc, cyc), $sformatf(
+              "[%.3x][%0.3p][%.3p][%0.3s]", 5, 5, 5, 5));
+`endif
       // Format of a concatenation
       fmt = cyc[0] ? "y" : "n";
       `checks($sformatf("<%s>", {"%", $sformatf("%0d", cyc), fmt}), "<%5y>");
