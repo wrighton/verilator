@@ -13,7 +13,7 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=["--binary"])
 
-test.execute()
+test.execute(check_finished=True)
 
 test.file_grep_not(test.run_log_filename, r'Ran after finish')
 
