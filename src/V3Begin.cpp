@@ -411,8 +411,12 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstInitialAutomaticStmt* nodep) override {
         if (nodep->user1SetOnce()) return;
-        // Automatic sets go at the current location
-        nodep->replaceWith(nodep->stmtsp()->unlinkFrBackWithNext());
+        // Automatic sets go at the current location; V3Width may have removed them all
+        if (AstNode* const stmtsp = nodep->stmtsp()) {
+            nodep->replaceWith(stmtsp->unlinkFrBackWithNext());
+        } else {
+            nodep->unlinkFrBack();
+        }
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstInitialStaticStmt* nodep) override {
