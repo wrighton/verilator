@@ -157,6 +157,11 @@ public:
         return dynamic_cast<VerilatedVpio*>(reinterpret_cast<VerilatedVpio*>(h));
     }
     vpiHandle castVpiHandle() { return reinterpret_cast<vpiHandle>(this); }
+    // VPI full name of the scope named 'namep': VPI names leave out the default model name
+    // "TOP", which also starts the names of the library models instantiated under that model
+    static const char* vpiFullnamep(const char* namep) VL_PURE {
+        return (std::strncmp(namep, "TOP.", 4) == 0) ? namep + 4 : namep;
+    }
     // ACCESSORS
     virtual const char* name() const { return "<null>"; }
     virtual const char* fullname() const { return "<null>"; }
@@ -270,7 +275,8 @@ public:
     const VerilatedRange* rangep() const override { return get_range(); }
     const char* name() const override { return m_varp->name(); }
     const char* fullname() const override {
-        if (m_fullname.empty()) m_fullname = std::string{m_scopep->name()} + '.' + m_varp->name();
+        if (m_fullname.empty())
+            m_fullname = std::string{vpiFullnamep(m_scopep->name())} + '.' + m_varp->name();
         return m_fullname.c_str();
     }
     virtual void* readDatap() const { return m_varp->datap(); }
@@ -385,9 +391,6 @@ public:
         m_fullname = vpiFullnamep(m_scopep->name());
         m_name = m_scopep->identifier();
         m_defname = m_scopep->defname();
-    }
-    static const char* vpiFullnamep(const char* namep) VL_PURE {
-        return (std::strncmp(namep, "TOP.", 4) == 0) ? namep + 4 : namep;
     }
     ~VerilatedVpioScope() override = default;
     // cppcheck-suppress duplInheritedMember
@@ -589,7 +592,7 @@ public:
     }
     const char* fullname() const override {
         m_fullname = m_fullNameOverride.empty()
-                         ? std::string{scopep()->name()} + "." + varp()->name()
+                         ? std::string{vpiFullnamep(scopep()->name())} + "." + varp()->name()
                          : m_fullNameOverride;
         for (auto idx : index()) m_fullname += "[" + std::to_string(idx) + "]";
         return m_fullname.c_str();
@@ -901,8 +904,7 @@ public:
     VerilatedVpioModport(const VerilatedScope* scopep, const char* namep)
         : m_scopep{scopep}
         , m_name{namep}
-        , m_fullname{std::string{VerilatedVpioScope::vpiFullnamep(scopep->name())} + "." + namep} {
-    }
+        , m_fullname{std::string{vpiFullnamep(scopep->name())} + "." + namep} {}
     ~VerilatedVpioModport() override = default;
     // cppcheck-suppress duplInheritedMember
     static VerilatedVpioModport* castp(vpiHandle h) {
@@ -931,9 +933,7 @@ public:
     uint32_t type() const override { return vpiRefObj; }
     const VerilatedIfaceRef* ifaceRefp() const { return &m_ifaceRef; }
     const char* name() const override { return m_ifaceRef.name(); }
-    const char* fullname() const override {
-        return VerilatedVpioScope::vpiFullnamep(m_ifaceRef.fullname());
-    }
+    const char* fullname() const override { return vpiFullnamep(m_ifaceRef.fullname()); }
     // IEEE 1800-2023 37.15: modport name, else the interface definition name
     const char* defname() const override {
         return m_ifaceRef.hasModport() ? m_ifaceRef.modport() : m_ifaceRef.scopep()->defname();
@@ -2825,12 +2825,12 @@ static const VerilatedScope* _vl_vpi_top_port_scopep(const VerilatedScope* const
     if (scopep->type() != VerilatedScope::SCOPE_MODULE) return nullptr;
     if (std::strcmp(scopep->name(), "TOP") == 0) return nullptr;
     if (_vl_vpi_find_unescaped_dot(scopep->name())) return nullptr;
-    return Verilated::threadContextp()->scopeFind("TOP");
+    return scopep->contextp()->scopeFind("TOP");
 }
 
-static bool _vl_vpi_find_dotted_var(const std::string& scopename, const std::string& basename,
-                                    const VerilatedScope*& scopep, const VerilatedVar*& varp,
-                                    std::string& fullname) {
+static bool _vl_vpi_find_dotted_var(const VerilatedContext* contextp, const std::string& scopename,
+                                    const std::string& basename, const VerilatedScope*& scopep,
+                                    const VerilatedVar*& varp, std::string& fullname) {
     if (scopename.empty()) return false;
 
     // Unpacked struct/union members are exposed as synthetic vars whose names contain dots
@@ -2845,8 +2845,7 @@ static bool _vl_vpi_find_dotted_var(const std::string& scopename, const std::str
         dottedName = (lastDot == std::string::npos ? dottedScope : dottedScope.substr(lastDot + 1))
                      + "." + dottedName;
         dottedScope.resize(lastDot == std::string::npos ? 0 : lastDot);
-        scopep = Verilated::threadContextp()->scopeFind(dottedScope.empty() ? "TOP"
-                                                                            : dottedScope.c_str());
+        scopep = contextp->scopeFind(dottedScope.empty() ? "TOP" : dottedScope.c_str());
         if (scopep) {
             if (const VerilatedScope* const topScopep = _vl_vpi_top_port_scopep(scopep)) {
                 if (const VerilatedVar* const topVarp = topScopep->varFind(dottedName.c_str())) {
@@ -2967,7 +2966,8 @@ _vl_vpi_handle_indexed_member_from_scope(const VerilatedScope* const scopep,
 }
 
 static VerilatedVpioVar*
-_vl_vpi_handle_dotted_indexed_member_by_name(const std::string& scopeAndName) {
+_vl_vpi_handle_dotted_indexed_member_by_name(const VerilatedContext* contextp,
+                                             const std::string& scopeAndName) {
     std::vector<std::string> parts;
     _vl_vpi_split_dotted_name(scopeAndName, parts);
     if (parts.size() < 2) return nullptr;
@@ -2975,8 +2975,7 @@ _vl_vpi_handle_dotted_indexed_member_by_name(const std::string& scopeAndName) {
     for (size_t firstPart = parts.size() - 1; firstPart > 0; --firstPart) {
         std::string scopeName = parts[0];
         for (size_t i = 1; i < firstPart; ++i) scopeName += "." + parts[i];
-        const VerilatedScope* const scopep
-            = Verilated::threadContextp()->scopeFind(scopeName.c_str());
+        const VerilatedScope* const scopep = contextp->scopeFind(scopeName.c_str());
         if (!scopep) continue;
         if (VerilatedVpioVar* const vop
             = _vl_vpi_handle_indexed_member_from_scope(scopep, parts, firstPart)) {
@@ -2984,25 +2983,13 @@ _vl_vpi_handle_dotted_indexed_member_by_name(const std::string& scopeAndName) {
         }
     }
 
-    const VerilatedScope* const topScopep = Verilated::threadContextp()->scopeFind("TOP");
+    const VerilatedScope* const topScopep = contextp->scopeFind("TOP");
     return _vl_vpi_handle_indexed_member_from_scope(topScopep, parts, 0);
 }
 
-// for obtaining handles
-
-vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
-    VerilatedVpiImp::assertOneCheck();
-    VL_VPI_ERROR_RESET_();
-    if (VL_UNLIKELY(!namep)) return nullptr;
-    VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: vpi_handle_by_name %s %p\n", namep, scope););
-
-    std::string scopeAndName = namep;
-
-    // Collapse consecutive spaces into single spaces (can occur with escaped identifiers)
-    scopeAndName.erase(std::unique(scopeAndName.begin(), scopeAndName.end(),
-                                   [](char a, char b) { return a == ' ' && b == ' '; }),
-                       scopeAndName.end());
-
+// Handle to the object named 'scopeAndName' in the scope map of the context
+static vpiHandle _vl_vpi_handle_by_scope_map_name(const VerilatedContext* contextp,
+                                                  const std::string& scopeAndName) {
     static thread_local std::vector<PLI_INT32> indices;
     VlVpiBitRange bitRange;
     bool hasIndices = false;
@@ -3010,33 +2997,13 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
     const VerilatedVar* varp = nullptr;
     const VerilatedScope* scopep;
     std::string fullnameOverride;
-    const VerilatedVpioScope* const voScopep = VerilatedVpioScope::castp(scope);
-    const VerilatedVpioVar* const voVarp = VerilatedVpioVar::castp(scope);
-
-    // Not scopes, so no name resolves relative to them; must not fall through to
-    // the unprefixed lookup below, which would resolve from the top level
-    if (VerilatedVpioIfaceRef::castp(scope) || VerilatedVpioModport::castp(scope)) return nullptr;
-
-    if (0 == std::strncmp(scopeAndName.c_str(), "$root.", std::strlen("$root."))) {
-        scopeAndName.erase(0, std::strlen("$root."));
-    } else if (voScopep) {
-        const bool scopeIsPackage = VerilatedVpioPackage::castp(scope) != nullptr;
-        scopeAndName
-            = std::string{voScopep->fullname()} + (scopeIsPackage ? "" : ".") + scopeAndName;
-    } else if (voVarp && (voVarp->isStructOrUnion() || voVarp->isPackedAgg())) {
-        if (VerilatedVpioVar* const memberp
-            = _vl_vpi_handle_member_by_name(scopeAndName, voVarp)) {
-            return memberp->castVpiHandle();
-        }
-        scopeAndName = std::string{voVarp->fullname()} + "." + scopeAndName;
-    }
     {
         // This doesn't yet follow the hierarchy in the proper way
         bool isPackage = false;
 
         // Scopes in generate blocks can also end with an index, so look it up first before
         // interpreting the trailing brackets as array indices or bit selects.
-        scopep = Verilated::threadContextp()->scopeFind(scopeAndName.c_str());
+        scopep = contextp->scopeFind(scopeAndName.c_str());
         if (scopep) {  // Whole thing found as a scope
             if (scopep->type() == VerilatedScope::SCOPE_MODULE) {
                 return (new VerilatedVpioModule{scopep})->castVpiHandle();
@@ -3050,7 +3017,7 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
             return (new VerilatedVpioScope{scopep})->castVpiHandle();
         }
         if (const VerilatedIfaceRef* const ifaceRefp
-            = Verilated::threadContextp()->ifaceRefFind(scopeAndName.c_str())) {
+            = contextp->ifaceRefFind(scopeAndName.c_str())) {
             return (new VerilatedVpioIfaceRef{*ifaceRefp})->castVpiHandle();
         }
         std::string basename = scopeAndName;
@@ -3089,24 +3056,25 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
 
         if (prevpos == std::string::npos) {
             // scopename is a toplevel (no '.' separator), so search in our TOP ports first.
-            scopep = Verilated::threadContextp()->scopeFind("TOP");
+            scopep = contextp->scopeFind("TOP");
             if (scopep) varp = scopep->varFind(basename.c_str());
         }
         if (!varp) {
-            scopep = Verilated::threadContextp()->scopeFind(scopename.c_str());
+            scopep = contextp->scopeFind(scopename.c_str());
             if (scopep) { varp = scopep->varFind(basename.c_str()); }
             // Unpacked struct members are exposed as synthetic variables with dotted names.
             // Exact unindexed member names can be found directly; indexed member paths need the
             // component walker so array indices are applied before member offsets.
             if (!varp)
-                _vl_vpi_find_dotted_var(scopename, basename, scopep, varp, fullnameOverride);
+                _vl_vpi_find_dotted_var(contextp, scopename, basename, scopep, varp,
+                                        fullnameOverride);
             // Packed struct/union members are found the same way, but only valid on a whole
             // struct. Selecting through an array without an index, e.g. "arr.hi", must not
             // resolve, as the member table has one entry for all elements.
             if (varp && varp->isPackedNeedsIndex()) varp = nullptr;
             if (!varp) {
                 if (VerilatedVpioVar* const memberp
-                    = _vl_vpi_handle_dotted_indexed_member_by_name(scopeAndName)) {
+                    = _vl_vpi_handle_dotted_indexed_member_by_name(contextp, scopeAndName)) {
                     return memberp->castVpiHandle();
                 }
                 return nullptr;
@@ -3153,6 +3121,68 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
     }
 
     return resultHandle;
+}
+
+// for obtaining handles
+
+vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
+    VerilatedVpiImp::assertOneCheck();
+    VL_VPI_ERROR_RESET_();
+    if (VL_UNLIKELY(!namep)) return nullptr;
+    VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: vpi_handle_by_name %s %p\n", namep, scope););
+
+    std::string scopeAndName = namep;
+
+    // Collapse consecutive spaces into single spaces (can occur with escaped identifiers)
+    scopeAndName.erase(std::unique(scopeAndName.begin(), scopeAndName.end(),
+                                   [](char a, char b) { return a == ' ' && b == ' '; }),
+                       scopeAndName.end());
+
+    const VerilatedVpioScope* const voScopep = VerilatedVpioScope::castp(scope);
+    const VerilatedVpioVar* const voVarp = VerilatedVpioVar::castp(scope);
+    const bool fromRoot = 0 == std::strncmp(scopeAndName.c_str(), "$root.", std::strlen("$root."));
+
+    // A name given with a scope is in the scope's context. A name relative to a module or other
+    // scope is below it, one relative to a struct is within it, and one given with another
+    // variable is looked up as given, as a name from the top level.
+    const VerilatedContext* contextp = Verilated::threadContextp();
+    const VerilatedVpioIfaceRef* const refp = VerilatedVpioIfaceRef::castp(scope);
+    const VerilatedVpioModport* const modportp = VerilatedVpioModport::castp(scope);
+    if (refp || modportp) {
+        // Not scopes: no name is relative to them (IEEE 1800-2023 38.21)
+        if (!fromRoot) return nullptr;
+        contextp = (refp ? refp->ifaceRefp()->scopep() : modportp->scopep())->contextp();
+    } else if (voScopep) {
+        contextp = voScopep->scopep()->contextp();
+        if (!fromRoot) {
+            scopeAndName = std::string{voScopep->scopep()->name()} + "." + scopeAndName;
+        }
+    } else if (voVarp) {
+        contextp = voVarp->scopep()->contextp();
+        if (!fromRoot && (voVarp->isStructOrUnion() || voVarp->isPackedAgg())) {
+            if (VerilatedVpioVar* const memberp
+                = _vl_vpi_handle_member_by_name(scopeAndName, voVarp)) {
+                return memberp->castVpiHandle();
+            }
+            // Add back the default model name the variable's full name leaves out
+            const char* const scopeNamep = voVarp->scopep()->name();
+            const size_t modelNameLen = VerilatedVpio::vpiFullnamep(scopeNamep) - scopeNamep;
+            scopeAndName
+                = std::string(scopeNamep, modelNameLen) + voVarp->fullname() + "." + scopeAndName;
+        }
+    }
+    if (fromRoot) scopeAndName.erase(0, std::strlen("$root."));
+
+    if (const vpiHandle resultHandle = _vl_vpi_handle_by_scope_map_name(contextp, scopeAndName))
+        return resultHandle;
+    // VPI names leave out the default model name, see vpiFullnamep, so a name from the top level
+    // not found as given may be under the model with that name
+    if (scope && !fromRoot) return nullptr;
+    // The scope of $unit is named as an escaped identifier
+    if (0 == scopeAndName.compare(0, std::strlen("$unit::"), "$unit::")
+        || 0 == scopeAndName.compare(0, std::strlen("$unit."), "$unit."))
+        scopeAndName.replace(0, std::strlen("$unit"), "\\$unit ");
+    return _vl_vpi_handle_by_scope_map_name(contextp, "TOP." + scopeAndName);
 }
 
 vpiHandle vpi_handle_by_index(vpiHandle object, PLI_INT32 indx) {
