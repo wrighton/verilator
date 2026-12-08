@@ -32,7 +32,7 @@ module t (
   assert property (p_nexttime)
   else begin
     ++fails;
-    failCyc = cyc;
+    failCyc = $sampled(cyc);
   end
 
   always @(posedge clk) begin
