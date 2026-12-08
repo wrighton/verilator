@@ -30,4 +30,19 @@
    24 | no_inline -module "top" -task "tk"
       | ^~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_vlt_syntax_bad.vlt:26:37: Argument -lines range ends before it starts: '5-2'
+   26 | lint_off --rule WIDTH -file "t/*.v" -lines 5-2
+      |                                     ^~~~~~
+%Error: t/t_vlt_syntax_bad.vlt:27:36: Argument -lines range ends before it starts: '9-3'
+   27 | lint_on --rule WIDTH -file "t/*.v" -lines 9-3
+      |                                    ^~~~~~
+%Error: t/t_vlt_syntax_bad.vlt:29:37: Argument -lines value too large: '2147483648'
+   29 | lint_off --rule WIDTH -file "t/*.v" -lines 2147483648
+      |                                     ^~~~~~
+%Error: t/t_vlt_syntax_bad.vlt:30:36: Argument -lines value too large: '4294967297'
+   30 | lint_on --rule WIDTH -file "t/*.v" -lines 1-4294967297
+      |                                    ^~~~~~
+%Error: t/t_vlt_syntax_bad.vlt:31:36: Argument -lines value too large: '2147483649'
+   31 | lint_on --rule WIDTH -file "t/*.v" -lines 2147483649
+      |                                    ^~~~~~
 %Error: Exiting due to
