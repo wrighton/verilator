@@ -821,7 +821,9 @@ class VlRandomizerState VL_NOT_FINAL {
         // Their solution: name, index and value, see release_inline
         std::vector<std::tuple<std::string, std::string, std::string>> kept;
         std::set<std::string> added;  // Variables only the call's setup registers
-        std::unordered_set<const VlRandomVar*> before;  // Registrations before the call's setup
+        // Registrations before the call's setup, held so that a new one cannot take the address
+        // of one the setup replaced
+        std::unordered_set<std::shared_ptr<const VlRandomVar>> before;
         size_t hardNames;  // Size of m_constraintVarNames before the call's setup
         uint32_t solves;  // Solves that succeeded in the call
         bool resized;  // The sizes are solved and resized, see inline_resize
