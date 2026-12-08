@@ -21,6 +21,10 @@
 //
 //      For primary inputs, add _eval_debug_assertions.
 //
+//      Where the design assigns events, mark the variables whose events their reset renews that
+//      no other variable may refer to, so the reset makes their events new in place. Remove
+//      such resets just before a fire of the event.
+//
 //      This transformation honors outputSplitCFuncs.
 //*************************************************************************
 
@@ -29,6 +33,7 @@
 #include "V3CCtors.h"
 
 #include "V3EmitCBase.h"
+#include "V3Stats.h"
 
 #include <list>
 
@@ -377,9 +382,168 @@ void V3CCtors::evalAsserts() {
     }
 }
 
+//######################################################################
+// Find the variables whose events their reset renews (AstCReset::renewsEvents) that no other
+// variable may refer to, so the reset can make their events new in place. Conservatively, only
+// firing, testing or resetting an event, or selecting an element or member to do so, is known
+// not to share it.
+
+class CCtorsEventsUnsharedVisitor final : public VNVisitorConst {
+    // NODE STATE
+    //  AstVar::user1()  -> bool. Its events may be shared
+    //  AstVar::user2()  -> bool. In m_varps
+    const VNUser1InUse m_inuser1;
+    const VNUser2InUse m_inuser2;
+
+    // STATE
+    std::vector<AstVar*> m_varps;  // Variables whose events their reset renews
+    bool m_inPlace = false;  // An event the expression gives is used in place
+    VDouble0 m_statUnshared;  // Variables whose events no other variable refers to
+
+    // METHODS
+    // Whether a method of an event tests or changes it in place
+    static bool isInPlaceMethod(VCMethod method) {
+        return method == VCMethod::EVENT_CLEAR_FIRED || method == VCMethod::EVENT_FIRE
+               || method == VCMethod::EVENT_IS_FIRED || method == VCMethod::EVENT_IS_TRIGGERED;
+    }
+    void used(AstVar* varp) const {
+        if (!m_inPlace) varp->user1(true);
+    }
+
+    // VISITORS
+    void visit(AstNodeVarRef* nodep) override { used(nodep->varp()); }
+    void visit(AstMemberRef* nodep) override {
+        used(nodep->varp());
+        VL_RESTORER(m_inPlace);
+        m_inPlace = false;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstArraySel* nodep) override {
+        // The element is used as the selection is
+        iterateAndNextConstNull(nodep->fromp());
+        VL_RESTORER(m_inPlace);
+        m_inPlace = false;
+        iterateAndNextConstNull(nodep->bitp());
+    }
+    void visit(AstStructSel* nodep) override {
+        // The member is used as the selection is
+        iterateAndNextConstNull(nodep->fromp());
+    }
+    void visit(AstFireEvent* nodep) override {
+        VL_RESTORER(m_inPlace);
+        m_inPlace = true;
+        iterateAndNextConstNull(nodep->operandp());
+        m_inPlace = false;
+        iterateAndNextConstNull(nodep->timingControlp());
+    }
+    void visit(AstCMethodHard* nodep) override {
+        VL_RESTORER(m_inPlace);
+        m_inPlace = isInPlaceMethod(nodep->method());
+        iterateAndNextConstNull(nodep->fromp());
+        m_inPlace = false;
+        iterateAndNextConstNull(nodep->pinsp());
+        iterateAndNextConstNull(nodep->withp());
+    }
+    void visit(AstNodeAssign* nodep) override {
+        const AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset);
+        if (resetp && resetp->renewsEvents()) {
+            AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const refp = VN_CAST(nodep->lhsp(), NodeVarRef)) {
+                varp = refp->varp();
+            } else {
+                varp = VN_AS(nodep->lhsp(), MemberRef)->varp();
+            }
+            if (!varp->user2SetOnce()) m_varps.push_back(varp);
+        }
+        VL_RESTORER(m_inPlace);
+        m_inPlace = false;
+        iterateAndNextConstNull(nodep->rhsp());
+        m_inPlace = resetp;
+        iterateAndNextConstNull(nodep->lhsp());
+        m_inPlace = false;
+        iterateAndNextConstNull(nodep->timingControlp());
+    }
+    void visit(AstNode* nodep) override {
+        VL_RESTORER(m_inPlace);
+        m_inPlace = false;
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit CCtorsEventsUnsharedVisitor(AstNetlist* nodep) {
+        iterateConst(nodep);
+        for (AstVar* const varp : m_varps) {
+            if (varp->user1()) continue;
+            varp->eventsUnshared(true);
+            ++m_statUnshared;
+        }
+    }
+    ~CCtorsEventsUnsharedVisitor() override {
+        V3Stats::addStat("CCtors, unshared event variables", m_statUnshared);
+    }
+};
+
+//######################################################################
+// Remove the reset making an event new where the event is fired next, as the fire replaces all
+// of its state, unless another handle may refer to it. The C++ compiler cannot always remove it,
+// as it may not know the event is not the evaluation stamp the fire reads.
+
+class CCtorsEventRenewFiredVisitor final : public VNVisitor {
+    // STATE
+    VDouble0 m_statRemoved;  // Resets removed
+
+    // METHODS
+    static bool sameVar(const AstVarRef* ap, const AstVarRef* bp) {
+        return ap->varp() == bp->varp() && ap->selfPointer() == bp->selfPointer()
+               && ap->classOrPackagep() == bp->classOrPackagep();
+    }
+    // Whether the statement resets a variable other than the one 'refp' refers to, to a constant
+    // or its reset value
+    static bool isOtherReset(const AstNode* stmtp, const AstVarRef* refp) {
+        const AstNodeAssign* const assignp = VN_CAST(stmtp, NodeAssign);
+        if (!assignp || !(VN_IS(assignp->rhsp(), CReset) || VN_IS(assignp->rhsp(), Const))) {
+            return false;
+        }
+        const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
+        return lhsp && lhsp->varp() != refp->varp();
+    }
+
+    // VISITORS
+    void visit(AstNodeAssign* nodep) override {
+        const AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset);
+        if (!resetp || !resetp->renewsEvents()) return;
+        const AstVarRef* const refp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!refp) return;
+        if (v3Global.assignsEvents() && !refp->varp()->eventsUnshared()) return;
+        // Resets of other variables, as of the other automatic variables of the scope, may come
+        // first
+        AstNode* stmtp = nodep->nextp();
+        while (isOtherReset(stmtp, refp)) stmtp = stmtp->nextp();
+        const AstFireEvent* const firep = VN_CAST(stmtp, FireEvent);
+        if (!firep || firep->isDelayed()) return;
+        const AstVarRef* const firedp = VN_CAST(firep->operandp(), VarRef);
+        if (!firedp || !sameVar(refp, firedp)) return;
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        ++m_statRemoved;
+    }
+    void visit(AstNodeExpr*) override {}  // Accelerate
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit CCtorsEventRenewFiredVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~CCtorsEventRenewFiredVisitor() override {
+        V3Stats::addStat("CCtors, event resets before fires removed", m_statRemoved);
+    }
+};
+
 void V3CCtors::cctorsAll() {
     UINFO(2, __FUNCTION__ << ":");
     evalAsserts();
+    // Events are shared only if assigned, see V3Width
+    if (v3Global.assignsEvents()) CCtorsEventsUnsharedVisitor{v3Global.rootp()};
+    if (v3Global.hasEvents()) CCtorsEventRenewFiredVisitor{v3Global.rootp()};
     { CCtorsVisitor{v3Global.rootp()}; }
     V3Global::dumpCheckGlobalTree("cctors", 0, dumpTreeEitherLevel() >= 3);
 }

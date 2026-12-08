@@ -136,6 +136,7 @@ protected:
 
     EmitCLazyDecls m_lazyDecls{*this};  // Visitor for emitting lazy declarations
     bool m_useSelfForThis = false;  // Replace "this" with "vlSelf"
+    bool m_renewEvents = false;  // The reset emitted makes events new events
     bool m_usevlSelfRef = false;  // Use vlSelfRef reference instead of vlSelf pointer
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
     const AstCFunc* m_cfuncp = nullptr;  // Current function being emitted
@@ -742,6 +743,8 @@ public:
 
     void visit(AstNodeAssign* nodep) override {
         if (AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset)) {
+            VL_RESTORER(m_renewEvents);
+            m_renewEvents = resetp->renewsEvents();
             // TODO get rid of emitVarReset and instead let AstNodeAssign understand how to init
             // anything
             AstNode* fromp = nodep->lhsp();
