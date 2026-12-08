@@ -432,7 +432,7 @@ class SvaNfaBuilder final {
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
             return fixedLength(throughp->rhsp());
         }
-        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
             // Alternatives must share one end cycle; buildSWithin relies on
             // this to pair the OR with an SIntersect.
             const int lhsLen = fixedLength(orp->lhsp());
@@ -1608,6 +1608,53 @@ class SvaNfaBuilder final {
     }
 
 public:
+    // True if the sequence nodep may have an empty match (IEEE 1800-2023 16.9.2.1): a
+    // repetition with a zero minimum count, and an 'or' or 'throughout' of one
+    static bool mayMatchEmpty(AstNodeExpr* nodep) {
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return getConstUInt(repp->countp()) == 0;
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return mayMatchEmpty(orp->lhsp()) || mayMatchEmpty(orp->rhsp());
+        }
+        if (const AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            return mayMatchEmpty(throughoutp->rhsp());
+        }
+        return false;
+    }
+    // A sequence of the nonempty matches of the sequence nodep (IEEE 1800-2023 16.9.2.1), or
+    // nullptr if it has a repetition with a zero minimum count under another operator, as next
+    // to a cycle delay, where the timing of its empty match is left to the automaton
+    static AstNodeExpr* newNonEmptyp(AstNodeExpr* nodep) {
+        FileLine* const flp = nodep->fileline();
+        AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        if (repp) {
+            AstSConsRep* const newp = repp->cloneTreePure(false);
+            if (getConstUInt(repp->countp()) == 0) {
+                AstNodeExpr* const countp = newp->countp();
+                countp->replaceWith(new AstConst{flp, 1});
+                VL_DO_DANGLING(countp->deleteTree(), countp);
+            }
+            return newp;
+        }
+        if (const AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            AstNodeExpr* const rhsp = newNonEmptyp(throughoutp->rhsp());
+            if (!rhsp) return nullptr;
+            return new AstSThroughout{flp, throughoutp->lhsp()->cloneTreePure(false), rhsp};
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            AstNodeExpr* const lhsp = newNonEmptyp(orp->lhsp());
+            AstNodeExpr* const rhsp = lhsp ? newNonEmptyp(orp->rhsp()) : nullptr;
+            if (!rhsp) {
+                if (lhsp) VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+                return nullptr;
+            }
+            AstSOr* const newp = new AstSOr{flp, lhsp, rhsp};
+            newp->dtypeSetBit();
+            return newp;
+        }
+        return hasZeroMinRep(nodep) ? nullptr : nodep->cloneTreePure(false);
+    }
     // Free a dropped sub-result condition that is not linked into the AST
     // (abort folds synthesize unparented finalCondp trees).
     static void freeUnlinkedCondp(AstNodeExpr* condp) {
@@ -2956,6 +3003,24 @@ class AssertNfaVisitor final : public VNVisitor {
         bool isFollowedBy = false;  // True for #-# / #=# (non-vacuous-fail on antecedent miss)
     };
 
+    // An empty match of the antecedent of an overlapped implication starts no consequent
+    // (IEEE 1800-2023 F.5.3), so replace such an antecedent by its nonempty matches
+    void dropEmptyAntecedentMatches(AstNode* propp) {
+        std::vector<AstImplication*> implps;
+        propp->foreach([&](AstImplication* implp) {
+            if (implp->isOverlapped() && SvaNfaBuilder::mayMatchEmpty(implp->lhsp())) {
+                implps.push_back(implp);
+            }
+        });
+        for (AstImplication* const implp : implps) {
+            AstNodeExpr* const lhsp = implp->lhsp();
+            AstNodeExpr* const newp = SvaNfaBuilder::newNonEmptyp(lhsp);
+            if (!newp) continue;
+            lhsp->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
+        }
+    }
+
     static PropertyParts decomposeProperty(AstNode* propp) {
         PropertyParts parts;
         if (AstPropSpec* const specp = VN_CAST(propp, PropSpec)) { propp = specp->propp(); }
@@ -3289,6 +3354,7 @@ class AssertNfaVisitor final : public VNVisitor {
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp) return;
+        dropEmptyAntecedentMatches(propp);
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
