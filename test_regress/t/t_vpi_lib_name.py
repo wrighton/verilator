@@ -10,6 +10,11 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
+# Also run by the variant of this test with the model constructed with its default name
+stem = re.sub(r'_default_name$', '', test.name)
+test.top_filename = "t/" + stem + ".v"
+test.pli_filename = "t/" + stem + ".cpp"
+main_flags = ["-CFLAGS -DTEST_MODEL_DEFAULT_NAME"] if stem != test.name else []
 
 # Build 3 flavours: flat, --hierarchical, manual --lib-create, all should be the same
 test.vm_prefix = "Vlib_sub"
@@ -30,7 +35,7 @@ for prefix, extra_flags in (("Vnonh", []), ("Vhier", ["--hierarchical"]),
                          "#include \"" + os.path.abspath(test.pli_filename) + "\"\n")
     test.compile(make_main=False,
                  make_top_shell=False,
-                 verilator_flags2=["--exe", "--vpi", main_filename] + extra_flags)
+                 verilator_flags2=["--exe", "--vpi", main_filename] + main_flags + extra_flags)
     test.execute(executable=test.obj_dir + "/" + prefix,
                  logfile=test.obj_dir + "/" + prefix + "__sim.log")
 
