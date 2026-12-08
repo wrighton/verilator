@@ -392,6 +392,7 @@ void VlTriggerScheduler::dump(const char* eventDescription) const {
 #ifdef VL_DEBUG
 std::atomic<size_t> VlWaitQueue::s_maxSlotsForTest{0};
 std::atomic<size_t> VlDynamicTriggerScheduler::s_evaluatedForTest{0};
+std::atomic<size_t> VlDynamicTriggerScheduler::s_watchedForTest{0};
 #endif
 
 bool VlDynamicTriggerScheduler::evaluate() {
@@ -423,16 +424,22 @@ bool VlDynamicTriggerScheduler::evaluate() {
         m_handlesWritten.store(false, std::memory_order_relaxed);
         takeHandleWaiters();
     }
+    // The waits watching values that changed since may now have their triggers set. Not once
+    // $finish is pending, as for the wait lists above.
+    const bool watchWoken = VL_UNLIKELY(m_watchingp)
+                            && !Verilated::threadContextp()->finishPending()
+                            && m_watchingp->m_opsp->m_compare(*this);
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
     std::swap(m_suspended, m_evaluated);
 #ifdef VL_DEBUG
-    s_evaluatedForTest.fetch_add(m_evaluated.size() + m_listWoken.size(),
+    s_evaluatedForTest.fetch_add(m_evaluated.size() + m_listWoken.size()
+                                     + (m_watchingp ? m_watchingp->m_watchWoken.size() : 0),
                                  std::memory_order_relaxed);
 #endif
     m_evaluating = true;
     m_step = Step::EVALUATE;
-    if (m_listWoken.empty()) {
+    if (m_listWoken.empty() && !watchWoken) {
         // In a design with wait queues, evaluating a trigger changes no mailbox (see V3Timing),
         // so a waiter selected above would have seen the same had it tested its condition here
         if (VL_LIKELY(!m_skippable)) {
@@ -443,7 +450,11 @@ bool VlDynamicTriggerScheduler::evaluate() {
         }
     } else {
         m_skippable = false;  // Until a coroutine awaits a skippable evaluation again
-        evaluateWithListWoken();
+        if (VL_UNLIKELY(watchWoken)) {
+            m_watchingp->m_opsp->m_evaluateWoken(*this);
+        } else {
+            evaluateWithListWoken();
+        }
     }
     m_step = Step::OTHER;
     m_evaluating = false;
@@ -498,6 +509,7 @@ void VlDynamicTriggerScheduler::takeHandleWaiters() {
         }
     }
     m_evaluatorLists.resize(keptLists);
+    if (VL_UNLIKELY(m_watchingp)) m_watchingp->m_opsp->m_takeHandleWaiters(*this);
 }
 
 uint64_t VlDynamicTriggerScheduler::listWokenKey(const VlCoroutineHandle& coro) const {
@@ -577,6 +589,8 @@ void VlDynamicTriggerScheduler::shutdown() {
     m_evaluatorLists.clear();
     m_firedEventps.clear();
     m_firedKeepps.clear();
+    // The waiters of watched values are destroyed once every list is released
+    if (VL_UNLIKELY(m_watchingp)) m_watchingp->m_opsp->m_shutdown(*this);
 }
 
 VlEventWaitList& VlDynamicTriggerScheduler::takeWaitList() {
@@ -972,6 +986,10 @@ bool VlDynamicTriggerScheduler::wakePending(VlCoroutineVec& killed) {
     for (VlEventWaitList* const listp : m_drainedLists) {
         VlEventWaitList& list = *listp;
         list.m_pending.store(false, std::memory_order_relaxed);
+        if (listp == m_watchRelayp) {
+            m_watchingp->m_opsp->m_takeKilled(*this);
+            continue;
+        }
         if (list.m_isQueue) {
             woken |= drainQueue(list, killed);
             continue;
@@ -1035,6 +1053,8 @@ bool VlDynamicTriggerScheduler::wakePending(VlCoroutineVec& killed) {
             recycle(list);
         }
     }
+    // Destroyed once every list is drained, as those killed on lists are (see evaluate)
+    if (VL_UNLIKELY(m_watchingp)) m_watchingp->m_opsp->m_destroyKilled(*this);
     return woken;
 }
 
