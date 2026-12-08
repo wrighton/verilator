@@ -799,6 +799,33 @@ class AssertElabVisitor final : public VNVisitor {
                            << "... Suggest attaching it to an enclosing sequence that has no"
                               " empty match.");
         }
+        if (nodep->matchItems()) checkItemsAssignLocals(nodep);
+    }
+    // A match item may assign only a local variable, as an expression in an assertion has no
+    // other side effect (IEEE 1800-2023 16.6), and a match item assignment is defined only to a
+    // local variable (IEEE 1800-2023 F.3.2). Report one assigning another variable. By here each
+    // local variable is a temporary, made one where its instance was inlined, and V3LinkInc
+    // assigns a temporary for an impure index, which a match item lvalue may not have
+    // (IEEE 1800-2023 A.10 footnote 51), so the error names only the user variable. The error
+    // stops compilation after this pass, which leaves the item in place.
+    static void checkItemsAssignLocals(const AstExprStmt* nodep) {
+        for (const AstNodeStmt* const stmtp : nodep->stmtspList()) {
+            const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+            if (!assignp) continue;
+            const AstNodeVarRef* writep = nullptr;
+            assignp->lhsp()->exists([&writep](const AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW() && !refp->varp()->isTemp()) writep = refp;
+                return writep != nullptr;
+            });
+            if (!writep) continue;
+            writep->v3error("Match item assigns "
+                            << writep->varp()->prettyNameQ()
+                            << ", which is not a local variable of the sequence or property"
+                               " (IEEE 1800-2023 16.6, F.3.2).\n"
+                            << writep->warnMore()
+                            << "... Suggest assigning a local variable of the property or"
+                               " sequence.");
+        }
     }
     // Declarations are inlined at their instances
     void visit(AstProperty*) override {}
