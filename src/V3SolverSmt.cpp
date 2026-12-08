@@ -22396,6 +22396,8 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         std::set<std::string> memberSizePaths = sizedMemberPaths(classp);
         for (const auto& memberArray : memberSizedr) memberSizePaths.insert(memberArray.first);
+        StagedFieldGroup staged;
+        staged.ownerp = stagedFieldOwner(classp);
         const ConstraintExprVisitor exprVisitor{
             classp,
             m_memberMap,
@@ -22413,8 +22415,21 @@ public:
             m_uniqueNames,
             m_dispatch,
             nullptr,
-            &allSizeArrays};
+            &allSizeArrays,
+            nullptr,
+            nullptr,
+            &staged};
         SmtUtil::replaceWithLowered(holderp);
+        if (staged.phasep) {
+            // Until the sizes are solved, members of elements the solve may add are staged
+            AstNodeStmt* const stagep = new AstAssign{
+                fl, newStagedRefp(fl, staged.phasep, VAccess::WRITE),
+                new AstLogNot{fl, newGenExprp(fl, genp, VCMethod::RANDOMIZER_INLINE_SIZED)}};
+            stagep->addNext(newStagedTaskCallp(fl, staged.resetp, staged.ownerp));
+            setupBlockp->addHereThisAsNext(stagep);
+            setupBlockp->addNextHere(staged.registrationsp->stmtsp()->unlinkFrBackWithNext());
+            VL_DO_DANGLING(staged.registrationsp->deleteTree(), staged.registrationsp);
+        }
         setupsp
             = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_VARS_END));
         // Each array the constraints read keeps its size, once the sizes are solved
