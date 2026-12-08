@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=[
-    "--stats", "--binary", "--inline-cfuncs-product", "200", "--dumpi-V3InlineCFuncs", "9"
+    "--stats", "--timing", "--inline-cfuncs-product", "200", "--dumpi-V3InlineCFuncs", "9"
 ])
 
 test.execute()
