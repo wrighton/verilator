@@ -88,6 +88,7 @@ public:
 
         m_instance.m_classp
             = new AstClass{m_procp->fileline(), generateDynScopeClassName(), m_modp->libname()};
+        m_instance.m_classp->isDynScope(true);
         UINFO(9, "new dynscope class " << m_instance.m_classp);
         m_instance.m_refDTypep
             = new AstClassRefDType{m_procp->fileline(), m_instance.m_classp, nullptr};
