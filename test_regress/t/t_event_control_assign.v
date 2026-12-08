@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 int evt_recv_cnt;
@@ -77,6 +78,17 @@ module t;
       `checkd(events[0][1] == evt1, 1);
     endtask
 
+`ifdef VERILATOR
+    // An assignable event prints as an event
+    task check_display();
+      event e;
+      `checks($sformatf("%p", e), "event");
+      ->e;
+      `checks($sformatf("%p", e), "event");
+      `checks($sformatf("%f", e), "event");
+    endtask
+`endif
+
     task automatic send_evt();
       fork
         #10 begin
@@ -113,6 +125,9 @@ module t;
     foo1.check_queue();
     foo1.check_queue_referenced();
     foo1.check_associative_array();
+`ifdef VERILATOR
+    foo1.check_display();
+`endif
 
     evt_recv_cnt = 0;
     new_evt_recv_cnt = 0;
