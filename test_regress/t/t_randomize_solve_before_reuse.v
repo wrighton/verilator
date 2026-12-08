@@ -67,6 +67,62 @@ class Intersect;
   constraint c_b {ib inside {[5 : 20]};}
 endclass
 
+// A class sharing an ordered base with another ordered class shares the order of the base, so
+// its variable equal to a ranged one takes that range, each value of which fits
+class SiblingRoot;
+  rand bit [30:0] sa;
+  rand bit [3:0] sw;
+  constraint c_order {
+    sw inside {[1 : 8]};
+    solve sa before sw;
+  }
+endclass
+
+class SiblingMiddle extends SiblingRoot;
+endclass
+
+// Ordered by a class never randomized: its order still decides the setup of the others
+class SiblingOrdered extends SiblingMiddle;
+  rand bit sz;
+  constraint c_leaf {
+    sz == sw[0];
+    solve sw before sz;
+  }
+endclass
+
+class SiblingEquals extends SiblingMiddle;
+  rand bit [30:0] sb;
+  constraint c_eq {
+    sa == sb;
+    sb inside {3, 21, 547};
+  }
+endclass
+
+// A variable ordered only in a randomize() with, equal to a ranged one, takes that range too
+class InlineEquals;
+  rand bit [30:0] ea;
+  rand bit [30:0] eb;
+  rand bit [3:0] ew;
+  constraint c_eq {
+    ea == eb;
+    eb inside {3, 21, 547};
+  }
+endclass
+
+// Ordering only the arguments of a std::randomize(), never the class
+class StdOrders;
+  int sa;
+  int sb;
+  function int pick();
+    return std::randomize(
+        sa, sb
+    ) with {
+      sa < sb;
+      solve sa before sb;
+    };
+  endfunction
+endclass
+
 module t;
   initial begin
     int calls;
@@ -109,6 +165,31 @@ module t;
         `check_range(n.ia, 5, 9);
         `checkd(n.ib, n.ia);
         `checkd(n.ic != n.ia, 1'b1);
+      end
+    end
+    else if ($value$plusargs("sibling=%d", calls)) begin
+      SiblingEquals e;
+      int rc;
+      e = new;
+      repeat (calls) begin
+        rc = e.randomize();
+        `checkd(rc, 1);
+        `checkd(e.sa, e.sb);
+        `checkd(e.sa inside {3, 21, 547}, 1'b1);
+      end
+    end
+    else if ($value$plusargs("inline=%d", calls)) begin
+      InlineEquals e;
+      int rc;
+      e = new;
+      repeat (calls) begin
+        rc = e.randomize() with {
+          solve ea before ew;
+          ew inside {[1 : 8]};
+        };
+        `checkd(rc, 1);
+        `checkd(e.ea, e.eb);
+        `checkd(e.ea inside {3, 21, 547}, 1'b1);
       end
     end
     else if ($value$plusargs("ranged=%d", calls)) begin
