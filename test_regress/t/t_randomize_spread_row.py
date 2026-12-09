@@ -19,8 +19,8 @@ test.compile(verilator_flags2=['--stats'])
 solver_log = test.obj_dir + '/solver.log'
 test.execute(all_run_flags=['+verilator+solver+file+' + solver_log])
 
-# One chain of each row, of both classes
-test.file_grep(test.stats, r'Optimizations, Randomize row-guarded spreading rows\s+(\d+)', 100)
+# One chain of each row, of the three classes
+test.file_grep(test.stats, r'Optimizations, Randomize row-guarded spreading rows\s+(\d+)', 108)
 
 # Each row is tied to its branch: about two checks a call, the solve and the spreading,
 # not one or more a row
@@ -35,5 +35,8 @@ test.execute(logfile=test.obj_dir + '/sim_two.log',
 checks = test.file_contents(two_log).count('(check-sat')
 if checks > 3264:
     test.error('Spreading TwoInBranch took ' + str(checks) + ' solver checks, over 3264')
+
+# The arrays declared in base classes, alone
+test.execute(logfile=test.obj_dir + '/sim_base.log', all_run_flags=['+base'])
 
 test.passes()

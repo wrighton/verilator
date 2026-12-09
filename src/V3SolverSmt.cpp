@@ -3029,13 +3029,13 @@ private:
     }
     // The shape of a row chain (see buildRowSpread)
     struct RowShape final {
-        AstVar* arrVarp = nullptr;  // The array of the targets
+        AstVarRef* arrRefp = nullptr;  // The foreach's reference to the array of the targets
         std::vector<const AstUnpackArrayDType*> dims;  // Its dimensions, outermost first
         const AstNodeDType* leafp = nullptr;  // Its elements' type
         int count = 1;  // Elements of a row
         std::vector<const AstVar*> idxVarps;  // The foreach indices, outermost first
         AstConstraintIf* ifp = nullptr;  // The chain
-        AstVar* selVarp = nullptr;  // The selector array
+        AstVarRef* selRefp = nullptr;  // A condition's reference to the selector array
         const AstNodeDType* selBasicp = nullptr;  // Its elements' type
         bool drawn = false;  // Whether a dist draws the selector
     };
@@ -3062,12 +3062,12 @@ private:
     // (see SolverScalarArrayVisitor), and not asked
     static bool rowShape(AstConstraintForeach* foreachp, const SpreadCoupling& coupling,
                          bool decided, RowShape& shaper) {
-        const AstVarRef* const arrRefp = VN_CAST(foreachp->headerp()->fromp(), VarRef);
+        AstVarRef* const arrRefp = VN_CAST(foreachp->headerp()->fromp(), VarRef);
         if (!arrRefp) return false;
-        shaper.arrVarp = arrRefp->varp();
+        shaper.arrRefp = arrRefp;
         // The dimensions of the array, all fixed-size unpacked; skipRefp() skips an enum to
         // its base, so its elements' enum is found before
-        const AstNodeDType* leafp = shaper.arrVarp->dtypep()->skipRefp();
+        const AstNodeDType* leafp = shaper.arrRefp->varp()->dtypep()->skipRefp();
         bool leafEnum = false;
         while (const AstUnpackArrayDType* const dimp = VN_CAST(leafp, UnpackArrayDType)) {
             shaper.dims.push_back(dimp);
@@ -3085,7 +3085,7 @@ private:
         // The foreach indices, outermost first, down to the chain
         AstConstraintForeach* innerp = foreachp;
         while (true) {
-            if (!rowElement(innerp->headerp()->fromp(), shaper.arrVarp, shaper.idxVarps,
+            if (!rowElement(innerp->headerp()->fromp(), shaper.arrRefp->varp(), shaper.idxVarps,
                             shaper.idxVarps.size())) {
                 return false;
             }
@@ -3105,13 +3105,13 @@ private:
         // The selector, sel[i] of every condition, i the outermost index
         AstArraySel* selp = nullptr;
         const AstVar* const chainSelp = SpreadCoupling::chainSelector(shaper.ifp);
-        if (!chainSelp || chainSelp == shaper.arrVarp
+        if (!chainSelp || chainSelp == shaper.arrRefp->varp()
             || !soleRowElement(shaper.ifp->condp(), chainSelp, {shaper.idxVarps[0]}, 1, selp)) {
             return false;
         }
-        shaper.selVarp = VN_AS(selp->fromp(), VarRef)->varp();
+        shaper.selRefp = VN_AS(selp->fromp(), VarRef);
         const AstUnpackArrayDType* const selDtp
-            = VN_CAST(shaper.selVarp->dtypep()->skipRefp(), UnpackArrayDType);
+            = VN_CAST(shaper.selRefp->varp()->dtypep()->skipRefp(), UnpackArrayDType);
         if (!selDtp) return false;
         const bool selEnum = VN_IS(selDtp->subDTypep()->skipRefToEnump(), EnumDType);
         shaper.selBasicp = selDtp->subDTypep()->skipRefp();
@@ -3121,26 +3121,26 @@ private:
             || selDtp->declRange().right() != shaper.dims[0]->declRange().right()) {
             return false;
         }
-        const auto distsIt = coupling.elemDists.find(shaper.selVarp);
+        const auto distsIt = coupling.elemDists.find(shaper.selRefp->varp());
         const int dists = distsIt == coupling.elemDists.end() ? 0 : distsIt->second;
         shaper.drawn = dists == 1;
         // Read by no other conditional, nor otherwise than counted, nor of a rand_mode; but a
         // selector its dist draws may be constrained otherwise too, as the dist draws it among
         // the values all the constraints in force allow (IEEE 1800-2023 18.5.3)
-        for (AstVar* const varp : {shaper.arrVarp, shaper.selVarp}) {
+        for (AstVar* const varp : {shaper.arrRefp->varp(), shaper.selRefp->varp()}) {
             const RandomizeMode rmode = {.asUQuad = varp->user1()};
             if (rmode.usesMode || (coupling.elemModesp && coupling.elemModesp->hasModes(varp))) {
                 return false;
             }
-            if (varp == shaper.selVarp && shaper.drawn) continue;
+            if (varp == shaper.selRefp->varp() && shaper.drawn) continue;
             const auto it = coupling.conditionals.find(varp);
             if (coupling.elemCoupled.count(varp) || it == coupling.conditionals.end()
                 || it->second.size() != 1 || !it->second.count(shaper.ifp)) {
                 return false;
             }
         }
-        return !coupling.elemDists.count(shaper.arrVarp) && dists <= 1
-               && (!shaper.drawn || !decided || shaper.selVarp->solverScalar())
+        return !coupling.elemDists.count(shaper.arrRefp->varp()) && dists <= 1
+               && (!shaper.drawn || !decided || shaper.selRefp->varp()->solverScalar())
                && (shaper.drawn || !selEnum);
     }
     // The descriptions of the items of a branch of a row chain (see buildRowSpread), into
@@ -3153,7 +3153,7 @@ private:
         const RowShape& shape = rowBuild.shape;
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             const std::unordered_set<const AstVar*> varps = SpreadCoupling::randVars(itemp);
-            if (varps.count(shape.selVarp)) return false;
+            if (varps.count(shape.selRefp->varp())) return false;
             AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
             if (ifp && stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())
                 && !readsIndex(ifp->condp(), shape.idxVarps)) {
@@ -3177,8 +3177,8 @@ private:
             AstArraySel* elemp = nullptr;
             const bool target = exprp && !exprp->isSoft() && !exprp->isDisableSoft()
                                 && (!distp || shape.drawn) && varps.size() == 1
-                                && soleRowElement(exprp->exprp(), shape.arrVarp, shape.idxVarps,
-                                                  shape.idxVarps.size(), elemp);
+                                && soleRowElement(exprp->exprp(), shape.arrRefp->varp(),
+                                                  shape.idxVarps, shape.idxVarps.size(), elemp);
             // Under a selector a dist draws, which no share counts, an item undescribed
             // narrows nothing
             if (!target) {
@@ -3238,7 +3238,8 @@ private:
         Ranges ranges;
         if (!otherwise) {
             AstArraySel* selp = nullptr;
-            if (!soleRowElement(branchp->condp(), shape.selVarp, {shape.idxVarps[0]}, 1, selp)) {
+            if (!soleRowElement(branchp->condp(), shape.selRefp->varp(), {shape.idxVarps[0]}, 1,
+                                selp)) {
                 return false;
             }
             guard.m_targetp = selp;
@@ -3254,8 +3255,8 @@ private:
         AstCMethodHard* const guardp = guard.newCallp(fl, VCMethod::RANDOMIZER_SPREAD_ROW_GUARD);
         guardp->addPinsp(rowBuild.selArrayp->cloneTree(false));
         guardp->addPinsp(rowBuild.selElemp->cloneTree(false));
-        guardp->addPinsp(
-            new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(shape.selVarp->name())});
+        guardp->addPinsp(new AstConst{fl, AstConst::String{},
+                                      SmtUtil::smtSymbol(shape.selRefp->varp()->name())});
         guardp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.selBasicp->width())});
         guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.selBasicp->isSigned()});
         guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, first});
@@ -3312,8 +3313,12 @@ private:
         AstVar* const loopVarp = new AstVar{fl, VVarType::BLOCKTEMP, names.get("__Vrow"),
                                             shape.idxVarps[0]->dtypep()};
         loopVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        AstVarRef* const arrayp = new AstVarRef{fl, shape.arrVarp, VAccess::READWRITE};
-        AstVarRef* const selArrayp = new AstVarRef{fl, shape.selVarp, VAccess::READWRITE};
+        // Clones of the constraint's references, which name the class declaring an inherited
+        // variable
+        AstVarRef* const arrayp = shape.arrRefp->cloneTreePure(false);
+        arrayp->access(VAccess::READWRITE);
+        AstVarRef* const selArrayp = shape.selRefp->cloneTreePure(false);
+        selArrayp->access(VAccess::READWRITE);
         RowBuild rowBuild{genp,
                           names,
                           shape,
@@ -16417,7 +16422,7 @@ public:
                 FastConstraintBuilder::RowShape shape;
                 bool accepted = false;
                 if (foreachp && FastConstraintBuilder::rowShape(foreachp, m_coupling, false, shape)
-                    && shape.arrVarp == pair.first) {
+                    && shape.arrRefp->varp() == pair.first) {
                     V3UniqueNames names{"__Vrowdry"};
                     FastConstraintBuilder::buildRowSpread(foreachp, nullptr, names, m_coupling,
                                                           &accepted);
