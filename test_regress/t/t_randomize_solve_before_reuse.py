@@ -16,7 +16,7 @@ test.scenarios('vlt')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
+test.compile(verilator_flags2=['--stats'])
 
 
 # tamper: the answer the tamper solver changes, (its index, how), if any; expect: the count of
@@ -78,5 +78,16 @@ run('ranged_scoped', 0, flags=['+ranged=129'], regexp=r'\(push 1\)\n *\(check-sa
 
 # With ia equal to ib, both ranged, every ia trial is of both ranges, so fits: one per call
 run('intersect', 50, flags=['+intersect=50'], regexp=r'\(push 1\)\n *\(assert \(= ia #b')
+
+# With sa, of a class sharing an ordered base with another ordered class, equal to the ranged
+# sb, every sa trial is of sb's values, so fits: one per call
+run('sibling', 50, flags=['+sibling=50'], regexp=r'\(push 1\)\n *\(assert \(= sa #b')
+
+# So with ea, ordered only in a randomize() with, equal to the ranged eb
+run('inline', 50, flags=['+inline=50'], regexp=r'\(push 1\)\n *\(assert \(= ea #b')
+
+# The classes with an order of their own or in a randomize() with, and those related to them,
+# not StdOrders
+test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 9)
 
 test.passes()
