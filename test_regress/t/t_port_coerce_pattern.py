@@ -10,6 +10,7 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.compile(verilator_flags2=['--binary'])
+test.compile(verilator_flags2=['--binary', '--quiet-build', '-Wno-fatal', '--no-skip-identical'],
+             expect_filename=test.golden_filename)
 test.execute()
 test.passes()

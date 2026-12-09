@@ -714,9 +714,8 @@ module leaf_cases(output bit done);
       .value(value)
   );
 
-  // verilator lint_off ASCRANGE
+  // An ascending range, which ASCRANGE reports
   wire [1:3][3:0] lane_net;
-  // verilator lint_on ASCRANGE
   lane_backing_sink lane_backing (
       .p(halves_t'{lane_net[1], lane_net[3]}),
       .value(value)
@@ -863,9 +862,7 @@ module member_cases(output bit done);
 endmodule
 
 package frame_types;
-  // verilator lint_off ASCRANGE
   typedef logic [1:3][6:0] lanes_t;
-  // verilator lint_on ASCRANGE
   typedef struct packed {
     logic flag;
     logic [4:0] count;
@@ -881,23 +878,31 @@ package frame_types;
   } flat_t;
 endpackage
 
-// Input ports driven inside the sink itself
+// Input ports driven by a bound driver of the sink
+interface frame_driver (
+    output wire [$bits(frame_types::frame_t)-1:0] data,
+    input logic [$bits(frame_types::frame_t)-1:0] value
+);
+  assign data = value;
+endinterface
 interface frame_sink_if (
     input logic [$bits(frame_types::frame_t)-1:0] data
 );
   logic [$bits(frame_types::frame_t)-1:0] data_drv;
-  // verilator lint_off ASSIGNIN
-  assign data = data_drv;
-  // verilator lint_on ASSIGNIN
 endinterface
+bind frame_sink_if frame_driver driver (
+    .data(data),
+    .value(data_drv)
+);
 module frame_sink_mod (
     input logic [$bits(frame_types::frame_t)-1:0] data
 );
   logic [$bits(frame_types::frame_t)-1:0] data_drv;
-  // verilator lint_off ASSIGNIN
-  assign data = data_drv;
-  // verilator lint_on ASSIGNIN
 endmodule
+bind frame_sink_mod frame_driver driver (
+    .data(data),
+    .value(data_drv)
+);
 
 // The pattern members are net ports of the instantiating module.
 module frame_wire_harness (
