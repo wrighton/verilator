@@ -234,6 +234,50 @@ module t;
     end
   end
 
+  // A wait that woke on a value, then waits while the handle is null, waits for the handle
+  class WokeWaiter;
+    Cls h;
+    int woke_expr = 0;
+    int woke_call = 0;
+
+    function Cls get();
+      return h;
+    endfunction
+
+    task wait_expr();
+      repeat (2) begin
+        wait (h.x + 1 == 2);
+        `checkd(h != null, 1'b1);
+        ++woke_expr;
+        h = null;
+      end
+    endtask
+
+    task wait_call();
+      repeat (2) begin
+        wait (get().x + 1 == 2);
+        `checkd(h != null, 1'b1);
+        ++woke_call;
+        h = null;
+      end
+    endtask
+  endclass
+
+  WokeWaiter woke_waiter_expr = new;
+  WokeWaiter woke_waiter_call = new;
+  initial begin
+    fork
+      woke_waiter_expr.wait_expr();
+      woke_waiter_call.wait_call();
+    join_none
+    repeat (2) begin
+      #1 woke_waiter_expr.h = new;
+      woke_waiter_call.h = new;
+      #1 woke_waiter_expr.h.x = 1;
+      woke_waiter_call.h.x = 1;
+    end
+  end
+
   // While the handle is null, the condition runs none of its statements
   Cls hs;
   int side_in = 0;
@@ -418,6 +462,43 @@ module t;
     #1 g_in = 2;
   end
 
+  // A call in the expression clears the selector of a conditional through another handle
+  // before the conditional selects, so the branch through the null handle does not run
+  class Flag;
+    bit selected = 1;
+    function bit clear_selection();
+      selected = 0;
+      return 1;
+    endfunction
+  endclass
+  Flag sel_flag = new;
+  Flag sel_alias;
+  Cls sel_item;
+  bit sel_woke = 0;
+  initial begin
+    sel_alias = sel_flag;
+    wait (sel_flag.clear_selection() & (sel_alias.selected ? sel_item.get() == 1 : 1'b1));
+    sel_woke = 1;
+  end
+
+  // The same, with a queue method of the call emptying the queue the conditional reads
+  class QBox;
+    int q[$];
+  endclass
+  QBox qsel_box = new;
+  QBox qsel_alias;
+  function automatic bit qsel_clear();
+    qsel_box.q.delete();
+    return 1;
+  endfunction
+  bit qsel_woke = 0;
+  initial begin
+    qsel_alias = qsel_box;
+    qsel_box.q.push_back(1);
+    wait (qsel_clear() & (qsel_alias.q.size() != 0 ? sel_item.get() == 1 : 1'b1));
+    qsel_woke = 1;
+  end
+
   initial begin
     #10;
     `checkd(local_woke, 1'b1);
@@ -430,6 +511,8 @@ module t;
     `checkd(touch_woke, 1'b1);
     `checkd(chain_woke, 1'b1);
     `checkd(rewaits, 1);
+    `checkd(woke_waiter_expr.woke_expr, 2);
+    `checkd(woke_waiter_call.woke_call, 2);
     `checkd(zero_time, 3);
     `checkd(changes, 2);
     `checkd(kept_changes, 0);
@@ -447,6 +530,9 @@ module t;
     `checkd(wbr_woke, 1'b1);
     `checkd(static_woke, 1'b1);
     `checkd(lazy_woke, 1'b1);
+    `checkd(sel_woke, 1'b1);
+    `checkd(sel_flag.selected, 1'b0);
+    `checkd(qsel_woke, 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end

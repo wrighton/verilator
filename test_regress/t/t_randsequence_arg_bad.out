@@ -3,6 +3,12 @@
                                                   : ... Suggest use enum's mnemonic, or static cast
    19 |       main: to_enum(raw) to_int(s);
       |                     ^~~
+                  t/t_randsequence_arg_bad.v:14:5: ... Source data type: 'bit[6:0]'
+   14 |     bit [6:0] raw;
+      |     ^~~
+                  t/t_randsequence_arg_bad.v:8:11: ... Target enum data type: 'enum t.e_t'
+    8 |   typedef enum bit [6:0] {
+      |           ^~~~
                   ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
 %Error: t/t_randsequence_arg_bad.v:19:33: Function Argument of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
                                         : ... note: In instance 't'

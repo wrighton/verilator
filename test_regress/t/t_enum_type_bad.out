@@ -15,8 +15,8 @@
                                           : ... Suggest use enum's mnemonic, or static cast
    66 |     e = 1;   
       |         ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:20:11: ... Target enum data type: 'enum t.e_t'
    20 |   typedef enum {
@@ -70,8 +70,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    77 |     e = e + 1;   
       |             ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:20:11: ... Target enum data type: 'enum t.e_t'
    20 |   typedef enum {
@@ -131,8 +131,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    80 |     o = e + 1;   
       |             ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:26:11: ... Target enum data type: 'enum t.o_t'
    26 |   typedef enum {
@@ -164,8 +164,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    82 |     e = e_t'(1) + 1;   
       |                   ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:20:11: ... Target enum data type: 'enum t.e_t'
    20 |   typedef enum {
