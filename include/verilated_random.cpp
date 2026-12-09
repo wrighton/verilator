@@ -2983,6 +2983,71 @@ static void fillRandomBits(VlRNG& rngr, void* datap, int varWidth, int lsb, int 
     }
 }
 
+// Of a solve with no constraint in force, nothing but the values each variable's type allows is
+// asserted (see emitFlat), so the solutions are all combinations of those values and each is
+// drawn alone, uniformly (IEEE 1800-2023 18.5.9): an enum's of its values, else of its bits.
+// A variable of rand_mode off keeps its value. False, writing nothing, where the solver is
+// needed: a constraint, an ordering, a randc or size variable, a function round, or an enum
+// whose values are not known here.
+bool VlRandomizerState::nextFree(VlRNG& rngr) {
+    // Of what the solver asserts besides the domains: the hard and soft constraints, which
+    // every read through a handle, fresh constant, guard of a soft constraint and description
+    // for the fast paths is of; dist picks; uniqueness; pins of elements of rand_mode off,
+    // which isFrozenVar does not see; and what the solver keeps: randc histories, sizes it
+    // solves, solve...before layers, function rounds, and its own sampling if asked. The key
+    // sets of associative arrays, kept from one setup to the next, assert nothing of the
+    // variables but as a constraint reads them.
+    if (m_vars.empty() || solverSamples() || !m_constraints.empty() || !m_softConstraints.empty()
+        || !m_distPicks.empty() || !m_uniqueArrays.empty() || !m_frozenPins.empty()
+        || !m_randcVarNames.empty() || !m_sizeVars.empty() || !m_resized.empty()
+        || !m_solveBefore.empty() || !m_funcArgRounds.empty() || m_funcRoundLast) {
+        return false;
+    }
+    // The storage of each element drawn, with its width and its enum's values, if any
+    struct FreeDraw final {
+        void* datap;
+        int width;
+        const FastRanges* enump;
+    };
+    std::vector<FreeDraw> draws;
+    draws.reserve(m_vars.size());
+    std::shared_ptr<const ArrayInfoMap> arrVarsp;  // One copy, which all the arrays read
+    for (const auto& var : m_vars) {
+        const VlRandomVar& varr = *var.second;
+        if (isFrozenVar(var.first, varr)) continue;
+        const FastRanges* enump = nullptr;
+        if (m_enumDomains.count(var.first)) {
+            const auto it = m_enumRanges.find(var.first);
+            if (it == m_enumRanges.end()) return false;
+            enump = &it->second;
+        }
+        if (varr.dimension() > 0) {
+            if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+            varr.setArrayInfo(arrVarsp);
+        }
+        for (int j = 0; j < varr.elementCount(); ++j) {
+            draws.push_back(FreeDraw{varr.datap(j), varr.width(), enump});
+        }
+    }
+    for (const FreeDraw& draw : draws) {
+        if (!draw.enump) {
+            fillRandomBits(rngr, draw.datap, draw.width, 0, draw.width);
+            continue;
+        }
+        // Of an enum of at most 32 bits, as only such have their values (see enum_range)
+        QData value = 0;
+        fastSample(rngr, *draw.enump, nullptr, value);
+        if (draw.width <= VL_BYTESIZE) {
+            *static_cast<CData*>(draw.datap) = static_cast<CData>(value);
+        } else if (draw.width <= VL_SHORTSIZE) {
+            *static_cast<SData*>(draw.datap) = static_cast<SData>(value);
+        } else {
+            *static_cast<IData*>(draw.datap) = static_cast<IData>(value);
+        }
+    }
+    return true;
+}
+
 // The bits no constraint reads are in no solver assertion, so any value of them is a
 // solution's whatever the values of the others: they are given uniform random values (IEEE
 // 1800-2023 18.5.9), as the spreading of the solution's values may not reach them within its
@@ -3190,6 +3255,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     // excludes randc.
     // The original setup and callbacks have already run.
     if (!checkOnly && !sizeSolve && !m_sizeSolved) {
+        if (nextFree(rngr)) return true;
         const int fastResult = nextFast(rngr);
         if (fastResult >= 0) return fastResult != 0;
     }
