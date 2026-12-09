@@ -17529,6 +17529,7 @@ public:
             }
             visitedPinps.push_back(cellPin);
             if (pinp->modVarp()->direction() != VDirection::INPUT) continue;  // Coerced
+            bool returnLocally = false;
             if (m_valueSyntaxPinps.count(pinp)) {
                 AstVar* const varp = pinp->modVarp();
                 if (m_coercedPortps.count(varp) && !m_procWrittenps.count(varp)
@@ -17537,8 +17538,10 @@ public:
                     varp->setResolveWrittenInput();
                 }
                 // A proven net pattern matches the formal's width and state type, so connects
-                // its nets as a concatenation of them does.
+                // its nets as a concatenation of them does, where the connection cannot return
+                // the drive itself, as through a net port of the parent
                 if (!valuePinCoercible(pinp)) continue;
+                returnLocally = returnsWrittenInput(pinp);
             } else if (!sourceNetPinMatches(pinp, NetProjection::ANY)) {
                 continue;
             }
@@ -17553,7 +17556,7 @@ public:
                 const size_t i = conns.size();
                 conn.chain = i;
                 // A net with another driver drives the chain
-                conn.keep = ctx.drivenps.count(conn.netp) != 0;
+                conn.keep = returnLocally || ctx.drivenps.count(conn.netp) != 0;
                 // Quadratic only in the ports written on one net, which are few
                 for (const size_t j : netConns[conn.netp]) {
                     if (rangesOverlap(conns[j].ranges, conn.ranges)) {
@@ -17602,28 +17605,9 @@ public:
         // carry the local continuous drive back even if a different pin is value-only.
         for (const auto& cellPin : visitedPinps) {
             AstPin* const pinp = cellPin.second;
-            AstVar* const formalp = pinp->modVarp();
-            if (!formalp->resolveWrittenInput() || formalp->isWiredNet() || formalp->delayp()) {
-                continue;
-            }
-            // An instance array element of a net is a net destination too, but not an input
-            // assignment conversion
-            if (m_valueSyntaxPinps.count(pinp)) {
-                if (!valuePinCoercible(pinp)) continue;
-            } else if (!sourceNetPinMatches(pinp, NetProjection::INSTANCE)) {
-                continue;
-            }
-            AstNodeExpr* const actualp = VN_AS(pinp->exprp(), NodeExpr);
-            std::vector<AstVar*> netps;
-            if (actualp->exists([](const AstVarXRef*) { return true; })
-                || !coercibleConn(actualp, netps)
-                || std::any_of(netps.begin(), netps.end(), [&](AstVar* const netp) {
-                       return netp->isWiredNet() || netp->delayp() || netp->isIO()
-                              || m_aliasedVars.count(netp);
-                   }))
-                continue;
+            if (!returnsWrittenInput(pinp)) continue;
             pinp->setReturnWrittenInput();
-            linkCollapsedWrite(actualp);
+            linkCollapsedWrite(VN_AS(pinp->exprp(), NodeExpr));
         }
         for (size_t i = 0; i < visitedPinps.size(); ++i) {
             AstPin* const pinp = visitedPinps[i].second;
@@ -17633,6 +17617,29 @@ public:
                 V3Inst::pinReconnectSimple(pinp, visitedPinps[i].first, false, true);
             }
         }
+    }
+    // Whether a connection of a written input port carries the local drive back to its local nets
+    // itself
+    bool returnsWrittenInput(const AstPin* pinp) const {
+        const AstVar* const formalp = pinp->modVarp();
+        if (!formalp->resolveWrittenInput() || formalp->isWiredNet() || formalp->delayp()) {
+            return false;
+        }
+        // An instance array element of a net is a net destination too, but not an input
+        // assignment conversion
+        if (m_valueSyntaxPinps.count(pinp)) {
+            if (!valuePinCoercible(pinp)) return false;
+        } else if (!sourceNetPinMatches(pinp, NetProjection::INSTANCE)) {
+            return false;
+        }
+        AstNodeExpr* const actualp = VN_AS(pinp->exprp(), NodeExpr);
+        std::vector<AstVar*> netps;
+        return !actualp->exists([](const AstVarXRef*) { return true; })
+               && coercibleConn(actualp, netps)
+               && std::none_of(netps.begin(), netps.end(), [&](AstVar* const netp) {
+                      return netp->isWiredNet() || netp->delayp() || netp->isIO()
+                             || m_aliasedVars.count(netp);
+                  });
     }
     // Add to connsr the connections exprp makes, connected to the port bits from lsb, if it
     // is a net or a constant select of one, or a concatenation of those
