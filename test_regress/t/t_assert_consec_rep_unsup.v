@@ -12,7 +12,4 @@ module t (
   // Unsupported: multi-cycle sequence expression inside unbounded repetition
   assert property (@(posedge clk) (a ##1 b) [* 2:$] |-> a);
 
-  // Unsupported: the same operand restriction applies after a cycle delay
-  assert property (@(posedge clk) a ##1 (a ##1 b) [* 2]);
-
 endmodule

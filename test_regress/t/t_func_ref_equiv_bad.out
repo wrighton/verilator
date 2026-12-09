@@ -24,6 +24,12 @@
                                                : ... Suggest use enum's mnemonic, or static cast
    66 |     f(e);   
       |       ^
+                  t/t_func_ref_equiv_bad.v:10:11: ... Source data type: 'struct t.a_t'
+   10 |   typedef struct packed {
+      |           ^~~~~~
+                  t/t_func_ref_equiv_bad.v:30:11: ... Target enum data type: 'enum t.e_t'
+   30 |   typedef enum logic [11:0] {E0} e_t;
+      |           ^~~~
                   ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
 %Error: t/t_func_ref_equiv_bad.v:67:9: Ref argument requires matching types; port 'a' requires 'struct t.a_t[1:0]' but connection is 'bit[23:0]'.
                                      : ... note: In instance 't'

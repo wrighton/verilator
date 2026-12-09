@@ -1818,7 +1818,7 @@ module t;
         begin
             fork
             begin
-                begin : unnamedblk6
+                begin : unnamedblk7
                     int snapshot;
                     snapshot = 32'sh1;
                     #1;
@@ -1852,7 +1852,7 @@ module t;
                                                                  32'h1);
     end
     initial begin
-        begin : unnamedblk7
+        begin : unnamedblk8
             string repl;
             repl = /*CRESET*/;
             repl = {sum{"x"}};
