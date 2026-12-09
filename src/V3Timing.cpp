@@ -660,6 +660,7 @@ class TimingHandleVisitor final : public VNVisitorConst {
     // TYPES
     struct Writer final {  // A function, or all trigger expressions
         std::vector<const AstVar*> m_handleps;  // Handle variables it writes
+        std::vector<const AstVar*> m_writtenps;  // Variables it writes
         std::vector<const AstCFunc*> m_calleeps;  // Functions it calls
         bool m_procControl = false;  // Starts or ends processes
         bool m_fires = false;  // Fires events
@@ -672,6 +673,8 @@ class TimingHandleVisitor final : public VNVisitorConst {
     std::unordered_map<const AstCFunc*, Writer> m_funcWriters;  // Writes of each function
     std::unordered_map<std::string, std::vector<const AstCFunc*>> m_virtualps;  // By name
     Writer m_triggerWriter;  // Writes of the trigger expressions
+    // Variables written while evaluating triggers, through any function they call
+    std::unordered_set<const AstVar*> m_triggerWrittenps;
     Writer* m_writerp = nullptr;  // The writer of the code being visited, if any
     const AstClass* m_classp = nullptr;  // The class being visited, if any
     bool m_inFire = false;  // Under firing an event, which does not assign it
@@ -705,6 +708,7 @@ class TimingHandleVisitor final : public VNVisitorConst {
         return isHandle(varp) || isHandleArray(varp) || isIndex(varp);
     }
     void noteWrite(const AstNodeExpr* const refp, const AstVar* const varp) {
+        if (m_writerp) m_writerp->m_writtenps.push_back(varp);
         if (isTrackable(varp)) {
             // The reason is kept as text, as the write may be deleted before it is used
             const auto pair = m_untracked.emplace(varp, "");
@@ -756,6 +760,7 @@ class TimingHandleVisitor final : public VNVisitorConst {
             for (const AstVar* const varp : writer.m_handleps) {
                 m_untracked[varp] = "written while evaluating a trigger";
             }
+            m_triggerWrittenps.insert(writer.m_writtenps.begin(), writer.m_writtenps.end());
             if (m_orderReason.empty() && writer.m_procControl) {
                 m_orderReason = "evaluating a trigger may start or end a process";
             }
@@ -816,7 +821,10 @@ class TimingHandleVisitor final : public VNVisitorConst {
             nodep, [](AstCFunc* const funcp) { return callSuspends(funcp); },
             [&](const AstNodeExpr* refp, const AstVar* varp) {
                 if (!isTrackable(varp)) return;
-                if (m_writerp) m_writerp->m_handleps.push_back(varp);
+                if (m_writerp) {
+                    m_writerp->m_handleps.push_back(varp);
+                    m_writerp->m_writtenps.push_back(varp);
+                }
                 if (m_trackedRefps.emplace(refp).second) refps.push_back(refp);
             });
         return refps;
@@ -1035,6 +1043,10 @@ public:
     }
     // Whether the event may be assigned another event
     bool isAssignedEvent(const AstVar* const varp) const { return m_assignedEvents.count(varp); }
+    // Whether the variable may be written while evaluating a trigger
+    bool writtenByTriggers(const AstVar* const varp) const {
+        return m_triggerWrittenps.count(varp);
+    }
     // Why no wait may be listed, as evaluating a trigger may change the order of evaluation, or
     // empty if none
     const std::string& orderReason() const { return m_orderReason; }
@@ -1142,21 +1154,6 @@ class TimingSkippableTriggerVisitor final : public VNVisitorConst {
     bool m_skippable = true;  // Whether the trigger only reads such variables
 
     // METHODS
-    // Whether a variable of the type keeps its storage, and copying and comparing its value is
-    // cheap: a scalar or packed value of at most MAX_LINK_BYTES
-    static bool isValueType(const AstNodeDType* const dtypep) {
-        const AstNodeDType* const skipp = dtypep->skipRefp();
-        if (skipp->widthTotalBytes() > MAX_LINK_BYTES) return false;
-        if (const AstBasicDType* const basicp = VN_CAST(skipp, BasicDType)) {
-            return !basicp->isString() && !basicp->isEvent() && !basicp->isOpaque();
-        }
-        return VN_IS(skipp, PackArrayDType) || VN_IS(skipp, EnumDType)
-               || (VN_IS(skipp, StructDType) && VN_AS(skipp, StructDType)->packed());
-    }
-    static bool isHandleType(const AstNodeDType* const dtypep) {
-        const AstNodeDType* const skipp = dtypep->skipRefp();
-        return VN_IS(skipp, ClassRefDType) || VN_IS(skipp, IfaceRefDType);
-    }
     // Add a variable unless already added, giving up past MAX_LINKS, so the scan is bounded
     void addOnce(std::vector<AstNodeExpr*>& linkps, AstNodeExpr* const exprp) {
         for (const AstNodeExpr* const linkp : linkps) {
@@ -1209,6 +1206,22 @@ class TimingSkippableTriggerVisitor final : public VNVisitorConst {
     }
 
 public:
+    static bool isHandleType(const AstNodeDType* const dtypep) {
+        const AstNodeDType* const skipp = dtypep->skipRefp();
+        return VN_IS(skipp, ClassRefDType) || VN_IS(skipp, IfaceRefDType);
+    }
+    // Whether a variable of the type keeps its storage, and copying and comparing its value is
+    // cheap: a scalar or packed value of at most MAX_LINK_BYTES
+    static bool isValueType(const AstNodeDType* const dtypep) {
+        const AstNodeDType* const skipp = dtypep->skipRefp();
+        if (skipp->widthTotalBytes() > MAX_LINK_BYTES) return false;
+        if (const AstBasicDType* const basicp = VN_CAST(skipp, BasicDType)) {
+            return !basicp->isString() && !basicp->isEvent() && !basicp->isOpaque();
+        }
+        return VN_IS(skipp, PackArrayDType) || VN_IS(skipp, EnumDType)
+               || (VN_IS(skipp, StructDType) && VN_AS(skipp, StructDType)->packed());
+    }
+
     // CONSTRUCTORS
     explicit TimingSkippableTriggerVisitor(const AstSenTree* const sentreep) {
         for (const AstSenItem* itemp = sentreep->sensesp(); itemp && m_skippable;
@@ -1231,6 +1244,159 @@ public:
     }
     // How many of the variables are handles read through
     size_t handles() const { return m_handleps.size(); }
+};
+
+// ######################################################################
+//  Find the one value a dynamic trigger reads that stays in place, if it otherwise only reads
+//  tracked variables (see TimingHandleVisitor), so its evaluation may wait until the value
+//  changed or a tracked variable was written (see VlDynamicTriggerScheduler::evaluationWatched)
+
+class TimingWatchedTriggerVisitor final : public VNVisitorConst {
+    // CONSTANTS
+    // Most members and elements selected on the way, as the null check clones each prefix
+    static constexpr int MAX_SELECTS = 16;
+    // Most tracked variables a write compares (see VlSkippableLinks)
+    static constexpr size_t MAX_LINKS = 8;
+
+    // STATE
+    const TimingHandleVisitor& m_handles;  // The tracked variables
+    AstNodeExpr* m_valuep = nullptr;  // The value read, an element of an unpacked array
+    std::vector<AstNodeExpr*> m_linkps;  // The tracked variables read, outermost handles first
+    std::unordered_set<const AstVar*> m_readVarps;  // Their variables
+    int m_selects = 0;  // Members and elements selected on the way to the variables read
+    bool m_watchable = true;  // Whether the trigger only reads the value and tracked variables
+    string m_reason;  // Why it does not, for debug
+
+    // METHODS
+    void notWatchable(const AstNode* const nodep, const string& why) {
+        if (m_watchable) m_reason = why + " " + nodep->prettyTypeNameQ();
+        m_watchable = false;
+    }
+    // Whether the variable holds values in place, which nothing else may write unseen: not a
+    // variable of a task or function, whose storage another process may outlive, nor one written
+    // while evaluating triggers, as the value is compared between trigger evaluations
+    bool holdsValues(const AstVar* const varp) const {
+        return !varp->isFuncLocal() && !m_handles.writtenByTriggers(varp);
+    }
+    // Whether the expression reads a fixed unpacked array of values that stays in place
+    bool isValueArray(const AstNodeExpr* const exprp) const {
+        const AstUnpackArrayDType* const arrayp
+            = VN_CAST(exprp->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayp || !TimingSkippableTriggerVisitor::isValueType(arrayp->subDTypep())) {
+            return false;
+        }
+        if (const AstMemberRef* const memberp = VN_CAST(exprp, MemberRef)) {
+            return holdsValues(memberp->varp());
+        }
+        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        return refp && holdsValues(refp->varp());
+    }
+    // Note the value read, which must be the only one
+    void setValue(AstNodeExpr* const nodep) {
+        if (m_valuep && !m_valuep->sameTree(nodep)) notWatchable(nodep, "reads another value");
+        m_valuep = nodep;
+    }
+    // Note a tracked variable read, once. A write of a tracked variable only resumes the wait
+    // to evaluate its trigger if one of them changed (see VlSkippableLinks), so they are few,
+    // and handles or small values, as each waiter keeps a copy of each, not arrays of handles,
+    // nor reached through an element of one, whose storage may move.
+    void addRead(AstNodeExpr* const nodep, const AstVar* const varp) {
+        if (TimingHandleVisitor::isHandleArrayDType(nodep->dtypep())) {
+            notWatchable(nodep, "reads an array of handles");
+            return;
+        }
+        if (!TimingSkippableTriggerVisitor::isHandleType(nodep->dtypep())
+            && !TimingSkippableTriggerVisitor::isValueType(nodep->dtypep())) {
+            notWatchable(nodep, "reads a tracked variable too large to copy");
+            return;
+        }
+        for (const AstNodeExpr* const linkp : m_linkps) {
+            if (linkp->sameTree(nodep)) return;
+        }
+        if (m_linkps.size() >= MAX_LINKS) {
+            notWatchable(nodep, "reads too many tracked variables up to");
+            return;
+        }
+        m_readVarps.emplace(varp);
+        m_linkps.push_back(nodep);
+    }
+    // Iterate a handle selected from, on the way to the value or a tracked variable
+    void iterateFrom(AstNodeExpr* const fromp) {
+        if (++m_selects > MAX_SELECTS) notWatchable(fromp, "selects too many from");
+        if (m_watchable) iterateConst(fromp);
+    }
+
+    // VISITORS
+    void visit(AstArraySel* nodep) override {
+        if (isValueArray(nodep->fromp())) {
+            // The element is the value read, selected by tracked variables, of an array reached
+            // through tracked handles if a member
+            setValue(nodep);
+            if (const AstMemberRef* const memberp = VN_CAST(nodep->fromp(), MemberRef)) {
+                iterateFrom(memberp->fromp());
+            }
+            if (m_watchable) iterateConst(nodep->bitp());
+            return;
+        }
+        notWatchable(nodep, "selects an element not watched of");
+    }
+    void visit(AstMemberRef* nodep) override {
+        // A pure expression may still write, as the handle a cycle delay drives through
+        if (!nodep->access().isReadOnly() || !m_handles.isTracked(nodep->varp())) {
+            notWatchable(nodep, nodep->access().isReadOnly() ? "reads untracked" : "writes");
+            return;
+        }
+        // The handles reaching it come first
+        iterateFrom(nodep->fromp());
+        addRead(nodep, nodep->varp());
+    }
+    void visit(AstVarRef* nodep) override {
+        if (!nodep->access().isReadOnly() || !m_handles.isTracked(nodep->varp())) {
+            notWatchable(nodep, nodep->access().isReadOnly() ? "reads untracked" : "writes");
+            return;
+        }
+        addRead(nodep, nodep->varp());
+    }
+    void visit(AstConst*) override {}
+    void visit(AstNodeUniop* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstNodeBiop* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstNodeTriop* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstNode* nodep) override { notWatchable(nodep, "reads"); }
+
+public:
+    // CONSTRUCTORS
+    TimingWatchedTriggerVisitor(const AstSenTree* const sentreep,
+                                const TimingHandleVisitor& handles)
+        : m_handles{handles} {
+        for (const AstSenItem* itemp = sentreep->sensesp(); itemp && m_watchable;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            // The trigger of an edge or a level only changes when what it reads does, as
+            // evaluating it as when polling would find
+            const VEdgeType edge = itemp->edgeType();
+            const bool edgeOrLevel = edge == VEdgeType::ET_TRUE || edge == VEdgeType::ET_CHANGED
+                                     || edge == VEdgeType::ET_BOTHEDGE
+                                     || edge == VEdgeType::ET_POSEDGE
+                                     || edge == VEdgeType::ET_NEGEDGE;
+            if (!edgeOrLevel || !itemp->sensp() || !itemp->sensp()->isPure()) {
+                notWatchable(itemp, edgeOrLevel ? "has effects in" : "is not an edge or level");
+                break;
+            }
+            iterateConst(itemp->sensp());
+            if (AstNodeExpr* const condp = itemp->condp()) {
+                if (!condp->isPure()) notWatchable(itemp, "has effects in");
+                if (m_watchable) iterateConst(condp);
+            }
+        }
+        if (!m_valuep) notWatchable(sentreep, "reads no value in");
+    }
+    // The value read, or nullptr if the trigger does not only read it and tracked variables
+    AstNodeExpr* valuep() const { return m_watchable ? m_valuep : nullptr; }
+    // The tracked variables read
+    const std::unordered_set<const AstVar*>& readVarps() const { return m_readVarps; }
+    // The references to them, outermost handles first
+    const std::vector<AstNodeExpr*>& linkps() const { return m_linkps; }
+    // Why the trigger may not watch a value, for debug
+    const string& reason() const { return m_reason; }
 };
 
 // ######################################################################
@@ -1323,6 +1489,7 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statHandleEventWaits = 0;  // Number of event controls on an interface event's list
     size_t m_statClassEventWaits = 0;  // Number of event controls on a class object event's list
     size_t m_statSkippableWaits = 0;  // Number of event controls that may skip trigger evaluation
+    size_t m_statWatchedWaits = 0;  // Number of event controls evaluated on value changes
     // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
     size_t m_statInPlaceEvents = 0;
     // Number of functions scanned for writes of what such events are selected by
@@ -1667,6 +1834,23 @@ class TimingControlVisitor final : public VNVisitor {
             return refp && isHandleEvent(refp);
         });
     }
+    // Whether a wait may watch a value of an unpacked array or reached through handles (see
+    // TimingWatchedTriggerVisitor), so the tracked variables are needed
+    static bool hasWatchableWaits(AstNetlist* const netlistp) {
+        const auto reads = [](AstNode* const exprp) {
+            return exprp && exprp->exists([](const AstNode* const np) {
+                const AstArraySel* const selp = VN_CAST(np, ArraySel);
+                return VN_IS(np, MemberRef) || (selp && !VN_IS(selp->bitp(), Const));
+            });
+        };
+        return netlistp->exists([&](AstNode* const np) {
+            if (AstSenItem* const itemp = VN_CAST(np, SenItem)) {
+                return reads(itemp->sensp()) || reads(itemp->condp());
+            }
+            AstWait* const waitp = VN_CAST(np, Wait);
+            return waitp && reads(waitp->condp());
+        });
+    }
     // Return the event if the sentree only waits on a clocking block event of a virtual
     // interface, or an event of a class object, through a chain of tracked handles (see
     // TimingHandleVisitor), with an 'iff' without effects if any, else nullptr. Then the trigger
@@ -1701,6 +1885,78 @@ class TimingControlVisitor final : public VNVisitor {
         }
         return new AstIf{flp, setp, new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()},
                          evalAwaitp};
+    }
+    // Whether waits may watch values, as waits on events through handles may be listed (see
+    // notListedReason)
+    bool watchesAllowed() const {
+        return m_handlesp && m_handlesp->userCReason().empty()
+               && !v3Global.usesTimingControlExports() && m_handlesp->orderReason().empty();
+    }
+    // Create the await of the trigger evaluation of an event control whose trigger only reads the
+    // value 'watched' found (see TimingWatchedTriggerVisitor), and tracked variables: once the
+    // trigger was evaluated, and while the handles reaching what it reads are set, await an
+    // evaluation once the value changed or a tracked variable was written, else 'evalAwaitp'
+    AstIf* createWatchedWait(AstSenTree* const sentreep,
+                             const TimingWatchedTriggerVisitor& watched,
+                             AstVarScope* const pollsVscp, AstVarScope* const siteVscp,
+                             AstCAwait* const evalAwaitp) {
+        FileLine* const flp = sentreep->fileline();
+        ++m_statWatchedWaits;
+        AstNodeExpr* const valuep = watched.valuep();
+        AstArraySel* const elementp = VN_AS(valuep, ArraySel);
+        // A class object holding the value is reached only through tracked handles (see
+        // TimingWatchedTriggerVisitor), which are links, so the links the waiter keeps keep it
+        // alive
+        AstNodeExpr* const storagep = elementp->fromp();
+        AstNodeExpr* const indexp = elementp->bitp()->cloneTreePure(false);
+        AstCMethodHard* const methodp = new AstCMethodHard{
+            flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
+            VCMethod::SCHED_EVALUATION_WATCHED};
+        methodp->dtypeSetVoid();
+        addProcessInfo(methodp);
+        addEventDebugInfo(methodp, sentreep);
+        methodp->addPinsp(new AstVarRef{flp, pollsVscp, VAccess::READWRITE});
+        methodp->addPinsp(new AstVarRef{flp, siteVscp, VAccess::READWRITE});
+        methodp->addPinsp(storagep->cloneTreePure(false));
+        methodp->addPinsp(indexp);
+        // The handles read through, and any variable reached through them, set, so the pins
+        // may be read
+        // Polled for its first evaluation, and while the scheduler found its value changing too
+        // often to be worth watching: until 'polls' counts down to 1 (see watchPolls)
+        AstNodeExpr* setp = new AstEq{flp, new AstVarRef{flp, pollsVscp, VAccess::READ},
+                                      new AstConst{flp, AstConst::WidthedValue{}, 32, 1}};
+        const auto addGuard = [&](AstNodeExpr* const exprp) {
+            if (AstNodeExpr* const guardp = SenExprBuilder::newNullGuard(exprp)) {
+                setp = new AstLogAnd{flp, setp, guardp};
+            }
+        };
+        addGuard(valuep);
+        for (const AstVar* const varp : watched.readVarps()) m_waitedHandles.emplace(varp);
+        for (AstNodeExpr* const linkp : watched.linkps()) {
+            addGuard(linkp);
+            methodp->addPinsp(linkp->cloneTreePure(false));
+        }
+        AstIf* const countp = new AstIf{
+            flp,
+            new AstNeq{flp, new AstVarRef{flp, pollsVscp, VAccess::READ},
+                       new AstConst{flp, AstConst::WidthedValue{}, 32, 1}},
+            new AstAssign{flp, new AstVarRef{flp, pollsVscp, VAccess::WRITE},
+                          new AstSub{flp, new AstVarRef{flp, pollsVscp, VAccess::READ},
+                                     new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}}};
+        // Either evaluation is staged, then awaited at one suspension point, so the frame of the
+        // coroutine grows little
+        AstCMethodHard* const unwatchedp = VN_AS(evalAwaitp->exprp()->unlinkFrBack(), CMethodHard);
+        VL_DO_DANGLING(pushDeletep(evalAwaitp), evalAwaitp);
+        unwatchedp->method(VCMethod::SCHED_EVALUATION_UNWATCHED);
+        AstNode::addNext<AstNode, AstNode>(countp, unwatchedp->makeStmt());
+        AstCMethodHard* const stagedp = new AstCMethodHard{
+            flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
+            VCMethod::SCHED_STAGED_AWAIT};
+        stagedp->dtypeSetVoid();
+        AstIf* const ifp = new AstIf{flp, setp, methodp->makeStmt(), countp};
+        AstNode::addNext<AstNode, AstNode>(
+            ifp, new AstCAwait{flp, stagedp, getCreateDynamicTriggerSenTree()});
+        return ifp;
     }
     AstMemberRef* handleEventp(const AstSenTree* const sentreep) {
         if (!m_handlesp) return nullptr;
@@ -2460,6 +2716,14 @@ class TimingControlVisitor final : public VNVisitor {
             const std::vector<AstNodeExpr*> linkps
                 = mayBeSkippable ? skippable.linkps() : std::vector<AstNodeExpr*>{};
             AstVarScope* evaluatedVscp = nullptr;  // Set once the trigger was evaluated
+            AstVarScope* pollsVscp = nullptr;  // Evaluations left to poll a watched wait
+            // The trigger evaluation until which the waits here evaluate their triggers
+            AstVarScope* siteVscp = nullptr;
+            // A trigger not skippable may still wait for the one value it reads to change, if
+            // it otherwise only reads tracked variables
+            const bool mayBeWatched = mayBeSkippable && linkps.empty() && watchesAllowed();
+            const std::unique_ptr<const TimingWatchedTriggerVisitor> watchedp{
+                mayBeWatched ? new TimingWatchedTriggerVisitor{sentreep, *m_handlesp} : nullptr};
             if (handleEventRefp) {
                 loopp->addStmtsp(createHandleEventWait(sentreep, handleEventRefp, awaitEvalp));
             } else if (!linkps.empty()) {
@@ -2467,7 +2731,19 @@ class TimingControlVisitor final : public VNVisitor {
                 localizeVars(m_procp, {evaluatedVscp->varp()});
                 loopp->addStmtsp(createSkippableWait(sentreep, linkps, skippable.handles(),
                                                      evaluatedVscp, awaitEvalp->cloneTree(false)));
+            } else if (watchedp && watchedp->valuep()) {
+                pollsVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findUInt32DType());
+                localizeVars(m_procp, {pollsVscp->varp()});
+                // Shared by the processes waiting here, as each may wait here once
+                siteVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findUInt64DType(),
+                                      nullptr, v3Global.rootp()->topScopep()->scopep());
+                loopp->addStmtsp(createWatchedWait(sentreep, *watchedp, pollsVscp, siteVscp,
+                                                   awaitEvalp->cloneTree(false)));
             } else {
+                if (watchedp) {
+                    UINFO(4, "Not watched, " << watchedp->reason() << ", wait at "
+                                             << sentreep->fileline());
+                }
                 loopp->addStmtsp(awaitEvalp);
             }
             // Put pre updates before the trigger check and assignment
@@ -2514,6 +2790,25 @@ class TimingControlVisitor final : public VNVisitor {
                 chainp = AstNode::addNextNull(
                     chainp, new AstAssign{flp, new AstVarRef{flp, evaluatedVscp, VAccess::WRITE},
                                           new AstConst{flp, AstConst::BitFalse{}}});
+            }
+            if (pollsVscp) {
+                // The trigger evaluations left to poll carry over to the next wait here of the
+                // process, or start from those of the site at its first wait here, so waits
+                // ending as often as their values change keep evaluating their triggers, also
+                // in processes started for each wait. Each evaluates its trigger at least once
+                // before watching its value.
+                AstCMethodHard* const sitePollsp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::READ},
+                    VCMethod::SCHED_WATCH_POLLS, new AstVarRef{flp, siteVscp, VAccess::READ}};
+                sitePollsp->addPinsp(new AstVarRef{flp, pollsVscp, VAccess::READ});
+                sitePollsp->dtypeSetUInt32();
+                chainp = AstNode::addNextNull(
+                    chainp,
+                    new AstIf{flp,
+                              new AstGt{flp, new AstConst{flp, AstConst::WidthedValue{}, 32, 2},
+                                        new AstVarRef{flp, pollsVscp, VAccess::READ}},
+                              new AstAssign{flp, new AstVarRef{flp, pollsVscp, VAccess::WRITE},
+                                            sitePollsp}});
             }
             for (AstNodeStmt* const stmtp : senResults.m_inits) {
                 chainp = AstNode::addNextNull(chainp, stmtp);
@@ -2834,11 +3129,14 @@ public:
     // CONSTRUCTORS
     explicit TimingControlVisitor(AstNetlist* nodep)
         : m_netlistp{nodep}
-        , m_handlesp{hasHandleEventWaits(nodep) ? new TimingHandleVisitor{nodep} : nullptr} {
+        , m_handlesp{hasHandleEventWaits(nodep) || hasWatchableWaits(nodep)
+                         ? new TimingHandleVisitor{nodep}
+                         : nullptr} {
         iterate(nodep);
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
-        const bool keyed = m_statHandleEventWaits || m_statClassEventWaits || m_statForkWaits;
+        const bool keyed = m_statHandleEventWaits || m_statClassEventWaits || m_statForkWaits
+                           || m_statWatchedWaits;
         if (keyed || !m_waitedHandles.empty()) {
             const TimingFinishVisitor finish{nodep, m_waitedHandles, keyed};
             notifyHandleWrites(finish.writeps());
@@ -2871,6 +3169,7 @@ public:
         UASSERT(m_forkWaitSenTreeps.empty(), "'wait fork' control not lowered");
         V3Stats::addStat("Timing, event controls skipping unchanged trigger evaluations",
                          m_statSkippableWaits);
+        V3Stats::addStat("Timing, event controls evaluated on value changes", m_statWatchedWaits);
         V3Stats::addStat("Timing, event controls on events of array elements read in place",
                          m_statInPlaceEvents);
         V3Stats::addStat("Timing, functions scanned for writes of event selectors",
