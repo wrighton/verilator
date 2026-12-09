@@ -1005,6 +1005,16 @@ public:
 
             const std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>>
                 usedTrigsToUsingTrees = getUsedTriggersToTrees(usedTriggers);
+            // The triggers sharing a previous value updated here in each word with no awaited
+            // trigger, but not those with an 'iff' condition, as it may have changed since the
+            // edge
+            std::map<size_t, uint64_t> otherWordBits;
+            for (const size_t idx : usedTriggers) {
+                const size_t word = idx / TriggerKit::WORD_SIZE;
+                if (usedTrigsToUsingTrees.count(word)) continue;
+                if (m_trigKit.trigIdx2SenItem()[idx]->condp()) continue;
+                otherWordBits[word] |= uint64_t{1} << (idx % TriggerKit::WORD_SIZE);
+            }
             usedTriggers.clear();
 
             // Helper returning expression getting array index `idx` from `scocep` with access
@@ -1053,6 +1063,15 @@ public:
                 funcp->addStmtsp(new AstAssign{flp, getIdx(vscAccp, VAccess::WRITE, word),
                                                new AstOr{flp, getIdx(vscAccp, VAccess::READ, word),
                                                          getIdx(vscp, VAccess::READ, word)}});
+            }
+            for (const auto& wordAndBits : otherWordBits) {
+                const size_t word = wordAndBits.first;
+                AstConst* const maskp
+                    = new AstConst{flp, AstConst::Unsized64{}, wordAndBits.second};
+                funcp->addStmtsp(new AstAssign{
+                    flp, getIdx(vscAccp, VAccess::WRITE, word),
+                    new AstOr{flp, getIdx(vscAccp, VAccess::READ, word),
+                              new AstAnd{flp, getIdx(vscp, VAccess::READ, word), maskp}}});
             }
         }
     }
