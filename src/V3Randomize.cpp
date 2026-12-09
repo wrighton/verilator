@@ -548,7 +548,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
         m_handleHolders;  // Classes holding a rand class handle of each class
     bool m_handleHoldersBuilt = false;  // m_handleHolders is complete
     std::vector<AstClass*> m_classps;  // All classes, in tree order
-    std::unordered_set<const AstConstraint*> m_cloneps;  // Constraints made by cloning
     // The classes randomize() is called on, as declared: their objects, and those of the classes
     // derived from them, solve their own constraints (see solvesOwnClasses)
     std::unordered_set<const AstClass*> m_randomizedClassps;
@@ -3634,7 +3633,6 @@ class RandomizeVisitor final : public VNVisitor {
 
     // STATE
     V3UniqueNames m_inlineUniqueNames;  // For generating unique function names
-    std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
     V3UniqueNames m_randArrayUniqueNames{"__Vrandarr"};  // Random array loop indices
     V3UniqueNames m_modeUniqueNames{"__Vmode"};  // For generating unique rand/constraint
                                                  // mode state var names
@@ -3741,6 +3739,7 @@ class RandomizeVisitor final : public VNVisitor {
     // non-rand member named in randomize() arguments, which rand_mode() must not enable
     std::unordered_map<const AstClass*, AstVar*> m_randModeMaskVars;
     ElemRandModes m_elemModes;  // Per-element rand_mode() state
+    std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
     std::vector<AstClass*> m_derivedClassps;  // The classes extending a class
     // Whether a class implements an interface class, by interface class, see implementsIface
     std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
@@ -8142,7 +8141,8 @@ class RandomizeVisitor final : public VNVisitor {
                     return;
                 AstVarRef* const refp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ};
                 // The selected leaf's null and cycle flag are checked in newRandStmtsp.
-                AstNodeStmt* const stmtp = newRandStmtsp(fl, refp, nullptr, fvarp);
+                AstNodeStmt* const stmtp
+                    = newMemberRandStmtsp(fl, memberVarp, refp, nullptr, fvarp);
                 funcp->addStmtsp(wrapIfRandMode(
                     classp, memberVarp,
                     new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false}));
@@ -9557,7 +9557,38 @@ static void addEnumDomains(AstNetlist* nodep) {
             VN_AS(namep, NodeExpr)->cloneTreePure(false)};
         domainp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + domain + "\""});
         domainp->dtypeSetVoid();
-        VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainp->makeStmt());
+        AstNode* const domainStmtp = domainp->makeStmt();
+        VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainStmtp);
+        // The values of an enum of each element, as ranges, for the runtime to sample within
+        // without parsing the domain
+        const AstEnumDType* const enumDtp = VN_CAST(
+            RandomizeUtil::arrayElementDTypep(writeVarp->pinsp()->dtypep())->skipRefToEnump(),
+            EnumDType);
+        if (!enumDtp || enumDtp->width() > VL_IDATASIZE) continue;
+        std::vector<uint32_t> values;
+        for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
+            const V3Number& num = VN_AS(itemp->valuep(), Const)->num();
+            if (!num.isFourState()) values.push_back(num.toUInt());
+        }
+        std::sort(values.begin(), values.end());
+        // Runs ascending and maximal, each starting above the end of the last plus one, as the
+        // runtime keeps them as they come (see VlRandomizerState::enum_range)
+        AstNode* lastp = domainStmtp;
+        for (size_t i = 0; i < values.size();) {
+            size_t end = i + 1;
+            while (end < values.size() && values[end] <= values[end - 1] + 1) ++end;
+            AstCMethodHard* const rangep = new AstCMethodHard{
+                fl, writeVarp->fromp()->cloneTreePure(false), VCMethod::RANDOMIZER_ENUM_RANGE,
+                VN_AS(namep, NodeExpr)->cloneTreePure(false)};
+            rangep->addPinsp(new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, values[i]});
+            rangep->addPinsp(
+                new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, values[end - 1]});
+            rangep->dtypeSetVoid();
+            AstNode* const rangeStmtp = rangep->makeStmt();
+            lastp->addNextHere(rangeStmtp);
+            lastp = rangeStmtp;
+            i = end;
+        }
     }
 }
 
