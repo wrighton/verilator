@@ -4832,6 +4832,21 @@ VlRandomizerState::FastRanges VlRandomizerState::fastRecoded(const FastTarget& t
     return fastUnion(recoded);
 }
 
+// Whether ranges and others are the same
+bool VlRandomizerState::fastSameRanges(const FastRanges& ranges, const FastRanges& others) {
+    if (&ranges == &others) return true;
+    if (ranges.size() != others.size()) return false;
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        const FastRange& range = ranges[i];
+        const FastRange& other = others[i];
+        if (range.lo != other.lo || range.hi != other.hi || range.weight != other.weight
+            || range.scale != other.scale) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Into targetsr, each scalar's values by its range constraints, as nextFast reads them, where
 // they narrow it: those of its whole width, but soft ones, which may be dropped, and dist
 // ones, whose weights a uniform value would not follow. Variables with rand_mode off are not
@@ -4854,11 +4869,12 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
         const auto it = targetsr.find(constraint.datap);
         if (it == targetsr.end()) {
             targetsr.emplace(constraint.datap,
-                             FastTarget{fastUnion(constraint.ranges), constraint.width,
-                                        constraint.isSigned, 0});
+                             FastTarget{FastSharedRanges{fastUnion(constraint.ranges)},
+                                        constraint.width, constraint.isSigned, 0});
         } else if (it->second.isSigned == constraint.isSigned) {
             // The views of the whole of one variable have its signedness (see fastDomains)
-            it->second.ranges = fastIntersect(it->second.ranges, fastUnion(constraint.ranges));
+            it->second.ranges
+                = FastSharedRanges{fastIntersect(it->second.ranges, fastUnion(constraint.ranges))};
         }
     };
     for (const FastConstraint& constraint : m_fastConstraints) add(constraint);
@@ -4867,8 +4883,23 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
     }
     // While the layers of an order are solved, a variable one constrained equal to another
     // ranged takes its range, as their intersection if both are ranged, in the ordered
-    // coordinates of the one narrowed
+    // coordinates of the one narrowed. Ranges a variable or its partner already has are
+    // shared rather than made again, as are those recoded for the other signedness (see
+    // fastRecoded, which is its own inverse), so many variables equal to one hold its ranges
+    // once.
     if (m_aliasesOn) {
+        // Of ranges held, those recoded for the other signedness, keeping both alive
+        std::unordered_map<const FastRanges*, std::pair<FastSharedRanges, FastSharedRanges>>
+            recodings;
+        const auto recodedShared = [&](const FastTarget& target, bool isSigned) {
+            if (target.isSigned == isSigned) return target.ranges;
+            const auto it = recodings.find(&target.ranges.get());
+            if (it != recodings.end()) return it->second.second;
+            const FastSharedRanges recoded{fastRecoded(target, isSigned)};
+            recodings.emplace(&target.ranges.get(), std::make_pair(target.ranges, recoded));
+            recodings.emplace(&recoded.get(), std::make_pair(recoded, target.ranges));
+            return recoded;
+        };
         for (const std::pair<const void*, const void*>& alias : m_spreadAliases) {
             const auto firstIt = targetsr.find(alias.first);
             const auto secondIt = targetsr.find(alias.second);
@@ -4880,20 +4911,34 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
             } else {
                 FastTarget& firstr = firstIt->second;
                 FastTarget& secondr = secondIt->second;
-                firstr.ranges
-                    = fastIntersect(firstr.ranges, fastRecoded(secondr, firstr.isSigned));
-                secondr.ranges = fastRecoded(firstr, secondr.isSigned);
+                const FastSharedRanges partner = recodedShared(secondr, firstr.isSigned);
+                FastRanges narrowed = fastIntersect(firstr.ranges, partner);
+                if (fastSameRanges(narrowed, partner)) {
+                    firstr.ranges = partner;
+                } else if (!fastSameRanges(narrowed, firstr.ranges)) {
+                    firstr.ranges = FastSharedRanges{std::move(narrowed)};
+                }
+                secondr.ranges = recodedShared(firstr, secondr.isSigned);
             }
         }
     }
+    // Of each ranges held, shared by aliases, their count of values and whether it is exact,
+    // counted once
+    std::unordered_map<const FastRanges*, std::pair<QData, bool>> counts;
     for (auto it = targetsr.begin(); it != targetsr.end();) {
         FastTarget& target = it->second;
-        bool narrows = !target.ranges.empty();
-        for (const FastRange& range : target.ranges) {
-            const QData size = range.hi - range.lo + 1;  // 0 for all 2^64 values
-            narrows = narrows && size && target.count + size > target.count;
-            target.count += size;
+        const auto emplaced = counts.emplace(&target.ranges.get(),
+                                             std::make_pair(QData{0}, !target.ranges.empty()));
+        std::pair<QData, bool>& countr = emplaced.first->second;
+        if (emplaced.second) {
+            for (const FastRange& range : target.ranges) {
+                const QData size = range.hi - range.lo + 1;  // 0 for all 2^64 values
+                countr.second = countr.second && size && countr.first + size > countr.first;
+                countr.first += size;
+            }
         }
+        target.count = countr.first;
+        bool narrows = countr.second;
         if (target.width < 64) narrows = narrows && target.count < (QData{1} << target.width);
         it = narrows ? std::next(it) : targetsr.erase(it);
     }
@@ -5106,8 +5151,8 @@ void VlRandomizerState::drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& t
                 continue;
             }
             const FastRanges& taking = branchValues[branch];
-            value = fastTargetValue(
-                rngr, FastTarget{taking, sel.width, sel.isSigned, rangesCount(taking)});
+            value = fastTargetValue(rngr, FastTarget{FastSharedRanges{taking}, sel.width,
+                                                     sel.isSigned, rangesCount(taking)});
         }
         // A selector its dist draws may select the rows of several chains, each by the value
         // drawn, which the dist's pick holds: its tie is of the last of them, so dropping it
@@ -5122,11 +5167,12 @@ void VlRandomizerState::drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& t
             for (int k = 0; k < target.count; ++k) {
                 const ElemKey key{target.base, target.ordinal + k};
                 const auto pair = tiesr.targets.emplace(
-                    key, RowTarget{FastTarget{ranges, target.width, target.isSigned, 0}, chain,
-                                   target.isDist});
+                    key, RowTarget{FastTarget{FastSharedRanges{ranges}, target.width,
+                                              target.isSigned, 0},
+                                   chain, target.isDist});
                 if (!pair.second) {
-                    pair.first->second.target.ranges
-                        = fastIntersect(pair.first->second.target.ranges, ranges);
+                    pair.first->second.target.ranges = FastSharedRanges{
+                        fastIntersect(pair.first->second.target.ranges, ranges)};
                     pair.first->second.dist |= target.isDist;
                 }
             }
@@ -5167,7 +5213,7 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
     // 64 bits leaves uncounted
     const auto domainOf = [&](const void* datap, int width) {
         const auto it = unguarded.find(datap);
-        if (it != unguarded.end() && it->second.width == width) return it->second.ranges;
+        if (it != unguarded.end() && it->second.width == width) return it->second.ranges.get();
         return FastRanges{{0, VL_MASK_Q(width), 1, 1}};
     };
     // The scalars of rand_mode off
@@ -5335,8 +5381,9 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         }
         while (logs[branch] <= 0) --branch;  // Past the last branch with solutions by rounding
         const FastRanges& taking = branchValues[branch];
-        tiedr[selp->datap] = fastTargetValue(
-            rngr, FastTarget{taking, selp->width, selp->isSigned, fastCount(taking)});
+        tiedr[selp->datap]
+            = fastTargetValue(rngr, FastTarget{FastSharedRanges{taking}, selp->width,
+                                               selp->isSigned, fastCount(taking)});
         begin = end;
     }
 }
@@ -5903,7 +5950,7 @@ QData VlRandomizerState::drawTotal(VlRNG& rngr, const TotalDraw& draw, int width
         }
     }
     FastTarget total{{FastRange{draw.lo, draw.hi, 1, 1}}, width, false, 0};
-    if (ownp) total.ranges = fastIntersect(total.ranges, ownp->ranges);
+    if (ownp) total.ranges = FastSharedRanges{fastIntersect(total.ranges, ownp->ranges)};
     total.count = rangesCount(total.ranges);
     return fastTargetValue(rngr, total);
 }
@@ -6083,7 +6130,7 @@ bool VlRandomizerState::sumTargets(VlRNG& rngr, VlSolverSession& sess,
         const bool ranged = targetIt != targets.end() && targetIt->second.width == width;
         const bool isSigned = ranged && targetIt->second.isSigned;
         const FastRanges whole{{0, VL_MASK_Q(width), 1, 1}};
-        const FastRanges& ranges = ranged ? targetIt->second.ranges : whole;
+        const FastRanges& ranges = ranged ? targetIt->second.ranges.get() : whole;
         const QData flip = isSigned ? QData{1} << (width - 1) : 0;
         QData total = 0;
         bool read = true;
