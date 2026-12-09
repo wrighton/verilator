@@ -1258,6 +1258,8 @@ class VlRandomizerState VL_NOT_FINAL {
     bool fastDomains(std::vector<FastDomain>& domains, std::unordered_map<void*, size_t>& indices);
     // Return -1 for fallback, 0 for an empty domain, 1 for a sampled solution.
     int nextFast(VlRNG& rngr);
+    // Draw the values of a solve with no constraint in force, see nextSolve; false if not such
+    bool nextFree(VlRNG& rngr);
     static FastRanges fastIntersect(const FastRanges& a, const FastRanges& b);
     // The values of a not in b, both sorted and disjoint
     static FastRanges fastSubtract(const FastRanges& a, const FastRanges& b);
