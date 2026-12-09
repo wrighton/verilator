@@ -1250,8 +1250,14 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r") \
-    macro(RANDOMIZER_SPREAD_ALIAS,            "spread_alias",           false,  CLEAN,  false,      "mm")
+    macro(RANDOMIZER_SPREAD_ALIAS,            "spread_alias",           false,  CLEAN,  false,      "mm") \
+    macro(SCHED_EVALUATION_WATCHED,           "evaluationWatched",      false,  CLEAN,  false,      "rrrrmmrr+") \
+    macro(SCHED_EVALUATION_UNWATCHED,         "evaluationUnwatched",    false,  CLEAN,  false,      "rrrr") \
+    macro(SCHED_STAGED_AWAIT,                 "stagedAwait",            false,  CLEAN,  AWAITABLE,  "") \
+    macro(SCHED_WATCH_POLLS,                  "watchPolls",             false,  CLEAN,  false,      "rr")
 // clang-format on
+// The methods of the dynamic trigger scheduler for watched waits are listed last, not sorted, so
+// the names generated for other waits, which hash the method enumerators, do not change
 
 class VCMethod final {
 public:
