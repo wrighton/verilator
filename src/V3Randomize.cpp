@@ -9401,7 +9401,38 @@ static void addEnumDomains(AstNetlist* nodep) {
             VN_AS(namep, NodeExpr)->cloneTreePure(false)};
         domainp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + domain + "\""});
         domainp->dtypeSetVoid();
-        VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainp->makeStmt());
+        AstNode* const domainStmtp = domainp->makeStmt();
+        VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainStmtp);
+        // The values of an enum of each element, as ranges, for the runtime to sample within
+        // without parsing the domain
+        const AstEnumDType* const enumDtp = VN_CAST(
+            RandomizeUtil::arrayElementDTypep(writeVarp->pinsp()->dtypep())->skipRefToEnump(),
+            EnumDType);
+        if (!enumDtp || enumDtp->width() > VL_IDATASIZE) continue;
+        std::vector<uint32_t> values;
+        for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
+            const V3Number& num = VN_AS(itemp->valuep(), Const)->num();
+            if (!num.isFourState()) values.push_back(num.toUInt());
+        }
+        std::sort(values.begin(), values.end());
+        // Runs ascending and maximal, each starting above the end of the last plus one, as the
+        // runtime keeps them as they come (see VlRandomizerState::enum_range)
+        AstNode* lastp = domainStmtp;
+        for (size_t i = 0; i < values.size();) {
+            size_t end = i + 1;
+            while (end < values.size() && values[end] <= values[end - 1] + 1) ++end;
+            AstCMethodHard* const rangep = new AstCMethodHard{
+                fl, writeVarp->fromp()->cloneTreePure(false), VCMethod::RANDOMIZER_ENUM_RANGE,
+                VN_AS(namep, NodeExpr)->cloneTreePure(false)};
+            rangep->addPinsp(new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, values[i]});
+            rangep->addPinsp(
+                new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, values[end - 1]});
+            rangep->dtypeSetVoid();
+            AstNode* const rangeStmtp = rangep->makeStmt();
+            lastp->addNextHere(rangeStmtp);
+            lastp = rangeStmtp;
+            i = end;
+        }
     }
 }
 
