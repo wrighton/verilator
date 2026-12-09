@@ -1120,8 +1120,6 @@ class VlRandomizerState VL_NOT_FINAL {
         std::shared_ptr<const FastRanges> m_rangesp;
 
     public:
-        FastSharedRanges()
-            : m_rangesp{std::make_shared<const FastRanges>()} {}
         explicit FastSharedRanges(FastRanges ranges)
             : m_rangesp{std::make_shared<const FastRanges>(std::move(ranges))} {}
         FastSharedRanges(std::initializer_list<FastRange> ranges)

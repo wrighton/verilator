@@ -5544,9 +5544,10 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
             continue;
             // LCOV_EXCL_STOP
         }
-        FastTarget& targetr = targets[it->second->datap(0)];
-        targetr = FastTarget{{sizeRange.second}, it->second->width(), false, 0};
-        targetr.count = rangesCount(targetr.ranges);
+        FastTarget target{{sizeRange.second}, it->second->width(), false, 0};
+        target.count = rangesCount(target.ranges);
+        const auto pair = targets.emplace(it->second->datap(0), target);
+        if (!pair.second) pair.first->second = target;
     }
     // The terms of each row chain's selector and targets; a selector's tie dropped drops
     // them all, its chain then in droppedRows, and they are tied as others are
