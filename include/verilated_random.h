@@ -1202,6 +1202,9 @@ class VlRandomizerState VL_NOT_FINAL {
     static FastRanges fastRecoded(const FastTarget& target, bool isSigned);
     static bool fastSameRanges(const FastRanges& ranges, const FastRanges& others);
     std::vector<FastConstraint> m_fastConstraints;
+    // Of a variable of m_enumDomains whose elements are enums of at most 32 bits, their
+    // values, see enum_range()
+    std::unordered_map<std::string, FastRanges> m_enumRanges;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
     std::vector<std::pair<const void*, const void*>> m_spreadAliases;  // See spread_alias
     bool m_aliasesOn = false;  // Solving the layers of an order, which m_spreadAliases narrow
@@ -3007,6 +3010,12 @@ public:
     bool unsat() const { return m_unsat; }
     /// Restrict variable name to its enum values: domain is a Bool term over '__Ve'
     void enum_domain(const std::string& name, const char* domain) { m_enumDomains[name] = domain; }
+    /// Add to the values of the enum of variable name's elements those from lo to hi, a run
+    /// above those added before; the runs of a registration repeated on a later call are held
+    void enum_range(const std::string& name, IData lo, IData hi) {
+        FastRanges& rangesr = m_enumRanges[name];
+        if (rangesr.empty() || rangesr.back().hi < lo) rangesr.push_back({lo, hi, 1, 1});
+    }
     /// Register solve-before ordering of bits [lsb, lsb + width) of variables or array
     /// elements, all bits if width is 0
     void solveBefore(const std::string& beforeName, IData beforeLsb, IData beforeWidth,
@@ -3053,8 +3062,8 @@ class VlRandomizer VL_NOT_FINAL {
         void* m_varp;  // The variable, of write_var(); the rand_mode state, of set_randmode()
         std::string m_name;  // Of the variable
         const char* m_textp;  // The domain, of enum_domain()
-        int m_width;  // Of write_var(); the lsb, of freeBits()
-        int m_dimension;  // Of write_var(); the width, of freeBits()
+        int m_width;  // Of write_var(); the lsb, of freeBits(); the lowest value, of enum_range()
+        int m_dimension;  // Of write_var(); the width, of freeBits(); the highest, of enum_range()
         std::uint32_t m_randmodeIdx;  // Of write_var()
         std::uint32_t m_memberId = 0;  // Of name_member()
     };
@@ -3252,6 +3261,23 @@ public:
         pend([](VlRandomizerState& state,
                 const Pending& p) { state.enum_domain(p.m_name, p.m_textp); },
              name, domain);
+    }
+    void enum_range(const std::string& name, IData lo, IData hi) {
+        const Pending pending{[](VlRandomizerState& state, const Pending& p) {
+                                  state.enum_range(p.m_name, static_cast<IData>(p.m_width),
+                                                   static_cast<IData>(p.m_dimension));
+                              },
+                              nullptr,
+                              name,
+                              nullptr,
+                              static_cast<int>(lo),
+                              static_cast<int>(hi),
+                              0};
+        if (m_statep) {
+            pending.m_makep(*m_statep, pending);
+        } else {
+            addPending(Pending{pending});
+        }
     }
     void mark_var_static(const char* const name) {
         pend([](VlRandomizerState& state,
