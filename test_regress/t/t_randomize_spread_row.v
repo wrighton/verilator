@@ -48,6 +48,31 @@ class TwoInBranch;
   }
 endclass
 
+// The same with the selector declared in a base class, and the array of the rows in another
+class RowSel;
+  rand bit [1:0] sel[8];
+  constraint c_dom {
+    foreach (sel[i]) {
+      sel[i] inside {[0 : 2]};
+    }
+  }
+endclass
+
+class RowArr extends RowSel;
+  rand bit [15:0] arr[8];
+endclass
+
+class RowsOfBase extends RowArr;
+  constraint c_row {
+    foreach (arr[i]) {
+      if (sel[i] == 0) {
+        arr[i] inside {[0 : 9]};
+      } else
+      if (sel[i] == 1) {arr[i] inside {[10 : 29]};} else {arr[i] inside {[100 : 139]};}
+    }
+  }
+endclass
+
 module t;
   localparam int N = 300;
   // Shares of each branch, in 70ths
@@ -58,6 +83,35 @@ module t;
     int pair0[3][3];
     int pairNext[3][3];
     real chi;
+    // The arrays declared in base classes, alone
+    if ($test$plusargs("base")) begin
+      automatic RowsOfBase b = new;
+      int based[3];
+      for (int n = 0; n < N; ++n) begin
+        if (b.randomize() != 1) `stop;
+        foreach (b.sel[i]) begin
+          `check_le(b.sel[i], 2);
+          case (b.sel[i])
+            0: `check_le(b.arr[i], 9)
+            1: `check_range(b.arr[i], 10, 29)
+            default: `check_range(b.arr[i], 100, 139)
+          endcase
+          ++based[b.sel[i]];
+        end
+      end
+      // Chi-square against 10, 20 and 40 of 70, 2 degrees of freedom: p = 0.001 at 13.82
+      chi = 0;
+      foreach (based[k]) begin
+        automatic real e = real'(N) * 8 * share[k] / 70.0;
+        chi += (based[k] - e) * (based[k] - e) / e;
+      end
+      if (chi > 13.82) begin
+        $write("%%Error: base-class row chain branch counts %p, chi-square %0.2f\n", based, chi);
+        `stop;
+      end
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
     // The second class alone, so its solver checks are counted apart
     if ($test$plusargs("two")) begin
       automatic TwoInBranch t = new;
