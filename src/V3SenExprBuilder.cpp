@@ -41,6 +41,9 @@
 class SenStmtWritesVisitor final : public VNVisitorConst {
     // STATE
     std::unordered_set<const AstVar*> m_writtenps;  // Written
+    // A statement writes through a reference or calls a function, so it may change what any
+    // read through a reference, also one aliasing another, gives
+    bool m_opaque = false;
     bool m_inStmt = false;  // Under a statement of an AstExprStmt
 
     // VISITORS
@@ -55,13 +58,36 @@ class SenStmtWritesVisitor final : public VNVisitorConst {
     void visit(AstNodeVarRef* nodep) override {
         if (m_inStmt && nodep->access().isWriteOrRW()) m_writtenps.emplace(nodep->varp());
     }
+    void visit(AstNodeAssign* nodep) override {
+        if (m_inStmt && !VN_IS(nodep->lhsp(), NodeVarRef)) m_opaque = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        if (m_inStmt) m_opaque = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCMethodCall* nodep) override {
+        if (m_inStmt) m_opaque = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        // E.g. a queue's delete() through a reference
+        if (m_inStmt) m_opaque = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        if (m_inStmt) m_opaque = true;
+        iterateChildrenConst(nodep);
+    }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     explicit SenStmtWritesVisitor(AstNode* nodep) { iterateConst(nodep); }
 
 public:
-    static std::unordered_set<const AstVar*> apply(const AstNode* nodep) {
-        return SenStmtWritesVisitor{const_cast<AstNode*>(nodep)}.m_writtenps;
+    // Returns the variables the statements of 'nodep' write, and whether they may write more
+    static std::pair<std::unordered_set<const AstVar*>, bool> apply(const AstNode* nodep) {
+        SenStmtWritesVisitor visitor{const_cast<AstNode*>(nodep)};
+        return {std::move(visitor.m_writtenps), visitor.m_opaque};
     }
 };
 
@@ -73,7 +99,11 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
     // Variables a statement within the expression writes, e.g. the result of a lowered call.
     // A guard is evaluated before the expression, so it cannot read them.
     std::unordered_set<const AstVar*> m_stmtWrittenps;
+    // A statement may write more than m_stmtWrittenps (see SenStmtWritesVisitor::m_opaque), and
+    // every read through a reference is checked where it executes
+    bool m_stmtsOpaque = false;
     bool readsStmtWritten(const AstNodeExpr* nodep) const {
+        if (m_stmtsOpaque) return true;
         return !m_stmtWrittenps.empty() && nodep->exists([&](const AstVarRef* refp) {
             return m_stmtWrittenps.count(refp->varp()) != 0;
         });
@@ -83,11 +113,11 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         if (!condp) return;
         m_guardp = m_guardp ? new AstLogAnd{condp->fileline(), m_guardp, condp} : condp;
     }
-    // Returns the checks of a subexpression, or nullptr if there are none
+    // Returns the checks of a subexpression or statement list, or nullptr if there are none
     AstNodeExpr* newSubGuard(AstNode* const nodep) {
         AstNodeExpr* const outerp = m_guardp;
         m_guardp = nullptr;
-        iterateConst(nodep);
+        iterateAndNextConstNull(nodep);
         AstNodeExpr* const guardp = m_guardp;
         m_guardp = outerp;
         return guardp;
@@ -151,18 +181,28 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
     }
     void visit(AstLogAnd* nodep) override { visitChain(nodep); }
     void visit(AstLogOr* nodep) override { visitChain(nodep); }
-    void visit(AstCond* nodep) override {
-        addCheck(newSubGuard(nodep->condp()));
-        AstNodeExpr* const thenGuardp = newSubGuard(nodep->thenp());
-        AstNodeExpr* const elseGuardp = newSubGuard(nodep->elsep());
+    // The checks of a branch apply only if it is selected. A condition a statement sets cannot
+    // be read before the expression, so then the branches are checked only where they execute.
+    void visitBranches(AstNodeExpr* const condp, AstNode* const thensp, AstNode* const elsesp) {
+        addCheck(newSubGuard(condp));
+        if (readsStmtWritten(condp)) return;
+        AstNodeExpr* const thenGuardp = newSubGuard(thensp);
+        AstNodeExpr* const elseGuardp = newSubGuard(elsesp);
         if (!thenGuardp && !elseGuardp) return;
-        FileLine* const flp = nodep->fileline();
-        AstNodeExpr* const condp
-            = new AstCond{flp, nodep->condp()->cloneTree(false),
+        FileLine* const flp = condp->fileline();
+        AstNodeExpr* const selectp
+            = new AstCond{flp, condp->cloneTree(false),
                           thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
                           elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
-        condp->dtypeSetBit();
-        addCheck(condp);
+        selectp->dtypeSetBit();
+        addCheck(selectp);
+    }
+    void visit(AstCond* nodep) override {
+        visitBranches(nodep->condp(), nodep->thenp(), nodep->elsep());
+    }
+    // An 'if' is a statement of an expression, as a lowered call or conditional
+    void visit(AstIf* nodep) override {
+        visitBranches(nodep->condp(), nodep->thensp(), nodep->elsesp());
     }
     void visit(AstMemberRef* nodep) override {
         iterateChildrenConst(nodep);
@@ -182,10 +222,14 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
-    // Returns the checks of 'exprp', or nullptr if there are none
-    static AstNodeExpr* newGuard(AstNodeExpr* const exprp) {
+    // Returns the checks of 'exprp', or nullptr if there are none. If 'inPlaceChecked', the
+    // expression is evaluated with a check at each read through a reference
+    // (NullSafeVisitor), so no check is needed where its statements may change the reference.
+    static AstNodeExpr* newGuard(AstNodeExpr* const exprp, bool inPlaceChecked = false) {
         NullGuardVisitor visitor;
-        visitor.m_stmtWrittenps = SenStmtWritesVisitor::apply(exprp);
+        bool stmtsOpaque;
+        std::tie(visitor.m_stmtWrittenps, stmtsOpaque) = SenStmtWritesVisitor::apply(exprp);
+        visitor.m_stmtsOpaque = inPlaceChecked && stmtsOpaque;
         visitor.iterateConst(exprp);
         return visitor.m_guardp;
     }
@@ -420,7 +464,7 @@ AstNodeStmt* SenExprBuilder::newNullSafeCapturep(AstNodeExpr* exprp, AstVarScope
     FileLine* const flp = exprp->fileline();
     // The references no statement changes are checked before the expression, so a capture
     // reading through them while null runs no statement, as the flag skips them
-    AstNodeExpr* const guardp = NullGuardVisitor::newGuard(exprp);
+    AstNodeExpr* const guardp = NullGuardVisitor::newGuard(exprp, true);
     AstNodeStmt* const stmtsp
         = new AstAssign{flp, new AstVarRef{flp, nullHitp, VAccess::WRITE},
                         guardp ? static_cast<AstNodeExpr*>(new AstLogNot{flp, guardp})
@@ -738,8 +782,13 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                            1};
         return {new AstLogAnd{flp, notFinishp, firedp}, false};
     }
-    case VEdgeType::ET_TRUE:  //
-        return {currp(), false};
+    case VEdgeType::ET_TRUE: {
+        // A level read through a null reference is false, not the value of an earlier capture
+        AstNodeExpr* const levelp = currp();
+        if (!hasStmts(senp)) return {wrapExprWithNullCheck(flp, levelp, senp), false};
+        AstVarRef* const nullHitp = new AstVarRef{flp, getCreateNullHit(senp), VAccess::READ};
+        return {new AstLogAnd{flp, new AstLogNot{flp, nullHitp}, levelp}, false};
+    }
     default:  // LCOV_EXCL_START
         senItemp->v3fatalSrc("Unknown edge type");
         return {nullptr, false};
