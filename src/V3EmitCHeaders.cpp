@@ -19,7 +19,6 @@
 #include "V3EmitC.h"
 #include "V3EmitCBase.h"
 #include "V3File.h"
-#include "V3MemberMap.h"
 #include "V3Randomize.h"
 #include "V3SolverBackend.h"
 #include "V3UniqueNames.h"

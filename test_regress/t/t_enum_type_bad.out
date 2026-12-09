@@ -3,8 +3,8 @@
                                           : ... Suggest use enum's mnemonic, or static cast
    55 |     e = 1;   
       |         ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:9:11: ... Target enum data type: 'enum t.e_t'
     9 |   typedef enum {
@@ -59,8 +59,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    66 |     e = e + 1;   
       |             ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:9:11: ... Target enum data type: 'enum t.e_t'
     9 |   typedef enum {
@@ -81,8 +81,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    68 |     e = (e == ONE);   
       |            ^~
-                  verilated_std.sv:122:16: ... Source data type: 'bit'
-  122 |       if (p == null) begin
+                  verilated_std.sv:206:16: ... Source data type: 'bit'
+  206 |       if (p == null) begin
       |                ^~~~
                   t/t_enum_type_bad.v:9:11: ... Target enum data type: 'enum t.e_t'
     9 |   typedef enum {
@@ -120,8 +120,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    69 |     o = e + 1;   
       |             ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:15:11: ... Target enum data type: 'enum t.o_t'
    15 |   typedef enum {
@@ -153,8 +153,8 @@
                                            : ... Suggest use enum's mnemonic, or static cast
    71 |     e = e_t'(1) + 1;   
       |                   ^
-                  verilated_std.sv:45:30: ... Source data type: 'bit[31:0]'
-   45 |     function new(int bound = 0);
+                  verilated_std.sv:57:30: ... Source data type: 'bit[31:0]'
+   57 |     function new(int bound = 0);
       |                              ^
                   t/t_enum_type_bad.v:9:11: ... Target enum data type: 'enum t.e_t'
     9 |   typedef enum {

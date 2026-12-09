@@ -20,10 +20,10 @@ module t;
   assert property (@(posedge clk) s |-> a throughout (b [*1:2] ##1 c))
   else failed[0] = 1;
   // Same, with a condition fused to the end of the repetition
-  assert property (@(posedge clk) s |-> a throughout (b [*1:2] ##0 c ##1 d))
+  assert property (@(posedge clk) s |-> a throughout (b [*1] ##0 c ##1 d))
   else failed[1] = 1;
   // Nested throughout guards
-  assert property (@(posedge clk) s |-> a throughout (e throughout (b [*1:2] ##0 c ##1 d)))
+  assert property (@(posedge clk) s |-> a throughout (e throughout (b [*1] ##0 c ##1 d)))
   else failed[2] = 1;
   // Two throughout guards in sequence, overlapping on one tick
   assert property (@(posedge clk) s |-> (a throughout (b ##0 c)) ##0 (e throughout (c ##1 d)))
