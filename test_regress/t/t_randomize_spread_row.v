@@ -27,6 +27,27 @@ class Rows;
   }
 endclass
 
+// The same with two constraints on the row in a branch, which take the values of both, here
+// 5, 20 and 40 of 65
+class TwoInBranch;
+  rand bit [1:0] sel[20];
+  rand bit [15:0] arr[20];
+  constraint c_dom {
+    foreach (sel[i]) {
+      sel[i] inside {[0 : 2]};
+    }
+  }
+  constraint c_row {
+    foreach (arr[i]) {
+      if (sel[i] == 0) {
+        arr[i] inside {[0 : 9]};
+        arr[i] inside {[5 : 20]};
+      } else
+      if (sel[i] == 1) {arr[i] inside {[10 : 29]};} else {arr[i] inside {[100 : 139]};}
+    }
+  }
+endclass
+
 module t;
   localparam int N = 300;
   // Shares of each branch, in 70ths
@@ -37,6 +58,35 @@ module t;
     int pair0[3][3];
     int pairNext[3][3];
     real chi;
+    // The second class alone, so its solver checks are counted apart
+    if ($test$plusargs("two")) begin
+      automatic TwoInBranch t = new;
+      int two[3];
+      for (int n = 0; n < N; ++n) begin
+        if (t.randomize() != 1) `stop;
+        foreach (t.sel[i]) begin
+          `check_le(t.sel[i], 2);
+          case (t.sel[i])
+            0: `check_range(t.arr[i], 5, 9)
+            1: `check_range(t.arr[i], 10, 29)
+            default: `check_range(t.arr[i], 100, 139)
+          endcase
+          ++two[t.sel[i]];
+        end
+      end
+      // Chi-square against 5, 20 and 40 of 65, 2 degrees of freedom: p = 0.001 at 13.82
+      chi = 0;
+      foreach (two[k]) begin
+        automatic real e = real'(N) * 20 * (k == 0 ? 5 : k == 1 ? 20 : 40) / 65.0;
+        chi += (two[k] - e) * (two[k] - e) / e;
+      end
+      if (chi > 13.82) begin
+        $write("%%Error: two-constraint branch counts %p, chi-square %0.2f\n", two, chi);
+        `stop;
+      end
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
     for (int n = 0; n < N; ++n) begin
       if (o.randomize() != 1) `stop;
       foreach (o.sel[i]) begin
