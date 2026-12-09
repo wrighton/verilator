@@ -391,7 +391,9 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
     VlEventWaitLink* m_waitListp = nullptr;  // Event wait list it waits on, if any
     VlProcess* m_nextKilledp = nullptr;  // Next process on the killed chain of that list
-    size_t m_waitIndex = 0;  // Slot of its handle on that list
+    // Slot of its handle on that list, or where its waiter of a watched value is (see
+    // VlDynamicTriggerScheduler::watchSlotIndex), which needs 64 bits
+    uint64_t m_waitIndex = 0;
     bool m_waitEvaluates = false;  // Waits on that list to evaluate its trigger
     std::unique_ptr<VlEvent> m_forkDonep;  // Fired as a child completes, if 'wait fork' waited
 
@@ -493,8 +495,8 @@ public:
     /// Whether it waits on the event wait list to evaluate its trigger, not to resume
     void waitEvaluates(bool flag) { m_waitEvaluates = flag; }
     /// Slot of its handle on the event wait list it waits on
-    size_t waitIndex() const { return m_waitIndex; }
-    void waitIndex(const size_t index) { m_waitIndex = index; }
+    uint64_t waitIndex() const { return m_waitIndex; }
+    void waitIndex(const uint64_t index) { m_waitIndex = index; }
     /// Next process on the killed chain of the event wait list it waits on
     VlProcess* nextKilledp() const { return m_nextKilledp; }
     void nextKilledp(VlProcess* const processp) { m_nextKilledp = processp; }
