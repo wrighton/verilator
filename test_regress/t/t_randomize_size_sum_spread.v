@@ -17,6 +17,18 @@ class Sizes;
   constraint c {q.size() + r.size() + w.size() == 7;}
 endclass
 
+// The same with q ranged to all its positive values, of which a solve keeping sizes takes the
+// range its sum leaves, 0 to 7
+class SizesRanged;
+  rand int q[$];
+  rand int r[$];
+  rand int w[$];
+  constraint c {
+    q.size() + r.size() + w.size() == 7;
+    q.size() inside {[0 : 32'h7fff_ffff]};
+  }
+endclass
+
 module t;
   initial begin
     // Test: the sizes are spread over their range, not each the least the others leave
@@ -25,6 +37,17 @@ module t;
     automatic int triples[string];
     automatic int counts[0:7];
     automatic string key;
+    // The ranged class alone, so its solver checks are counted apart
+    if ($test$plusargs("ranged")) begin
+      automatic SizesRanged sr = new;
+      repeat (100) begin
+        randomize_result = sr.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(sr.q.size() + sr.r.size() + sr.w.size(), 7);
+      end
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
     repeat (100) begin
       randomize_result = s.randomize();
       `checkd(randomize_result, 1);
