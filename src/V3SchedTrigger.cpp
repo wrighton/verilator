@@ -1087,6 +1087,8 @@ public:
 
             const std::map<size_t, std::vector<size_t>> usedTrigsByWord
                 = getUsedTriggersByWord(usedTriggers);
+            std::set<size_t> usedWords;
+            for (const size_t idx : usedTriggers) usedWords.insert(idx / TriggerKit::WORD_SIZE);
             usedTriggers.clear();
 
             // Helper returning expression getting array index `idx` from `scocep` with access
@@ -1119,9 +1121,9 @@ public:
             }
 
             AstVarScope* const vscAccp = m_trigKit.vscAccp();
-            // Add touched values to accumulator
-            for (const auto& wordAndTrigs : usedTrigsByWord) {
-                const size_t word = wordAndTrigs.first;
+            // Add touched values to accumulator, also of the triggers sharing a previous value,
+            // as it is updated here
+            for (const size_t word : usedWords) {
                 funcp->addStmtsp(new AstAssign{flp, getIdx(vscAccp, VAccess::WRITE, word),
                                                new AstOr{flp, getIdx(vscAccp, VAccess::READ, word),
                                                          getIdx(vscp, VAccess::READ, word)}});
