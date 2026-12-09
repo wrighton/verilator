@@ -5790,6 +5790,9 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
 // ranges, from fastUnion and fastIntersect, are sorted and disjoint, so a uniform rank among
 // their values names one value
 QData VlRandomizerState::fastTargetValue(VlRNG& rngr, const FastTarget& target) {
+    // A target of no values, as of the values of an enum that no total a sum reaches unwrapped
+    // holds, ties as an untargeted term does
+    if (!target.count) return VL_RANDOM_RNG_Q(rngr) & VL_MASK_Q(target.width);
     QData pick = vl_fastBelow(rngr, target.count);
     QData value = 0;
     for (const FastRange& range : target.ranges) {
@@ -5945,6 +5948,19 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         target.count = rangesCount(target.ranges);
         const auto pair = targets.emplace(it->second->datap(0), target);
         if (!pair.second) pair.first->second = target;
+    }
+    // An enum variable, and each element of an array of enums, to one of the enum's values
+    // (IEEE 1800-2023 18.3); a target fastTargets found stays, as the domain of a constrained
+    // enum is among its constraints (see FastConstraintBuilder)
+    if (!m_enumRanges.empty()) {
+        for (const auto& namedVar : m_vars) {
+            const auto rangesIt = m_enumRanges.find(namedVar.first);
+            if (rangesIt == m_enumRanges.end()) continue;
+            const VlRandomVar& var = *namedVar.second;
+            targets.emplace(var.VlRandomVar::datap(0),
+                            FastTarget{FastSharedRanges{rangesIt->second}, var.width(), false,
+                                       rangesCount(rangesIt->second)});
+        }
     }
     // The terms of each row chain's selector and targets; a selector's tie dropped drops
     // them all, its chain then in droppedRows, and they are tied as others are
@@ -9868,6 +9884,8 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         const std::string name = mergeVar(from, pair.first, path, nested.first);
         const auto domainIt = from.m_enumDomains.find(pair.first);
         if (domainIt != from.m_enumDomains.end()) m_enumDomains.emplace(name, domainIt->second);
+        const auto rangesIt = from.m_enumRanges.find(pair.first);
+        if (rangesIt != from.m_enumRanges.end()) m_enumRanges.emplace(name, rangesIt->second);
         if (from.isFrozenVar(pair.first, var) && m_disabledVars.insert(name).second) {
             nested.second.push_back(name);
         }
@@ -10119,6 +10137,7 @@ void VlRandomizerState::clear_nested(const std::string& path) {
         m_vars.erase(name);
         m_randcVarNames.erase(name);
         m_enumDomains.erase(name);
+        m_enumRanges.erase(name);
     }
     for (const std::string& name : it->second.second) m_disabledVars.erase(name);
     // Before the erase, as 'path' may be the key erased (see clearConstraints)
@@ -10444,6 +10463,7 @@ void VlRandomizerState::clearAll() {
     m_namedMemberIds.clear();
     m_unnamedMembers.clear();
     m_enumDomains.clear();
+    m_enumRanges.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHashes.clear();
