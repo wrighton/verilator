@@ -52,6 +52,15 @@ module t;
     return fa[k];
   endfunction
 
+  // Members whose initializer gives an associative array keep the type default
+  typedef logic [7:0] lassoc_t[int];
+  typedef struct {lassoc_t values;} inner_t;
+  typedef struct {
+    inner_t payload = '{values: '{3: 8'h44}};
+    lassoc_t given = '{3: 8'h55, default: 8'h66};
+  } outer_t;
+  outer_t so;
+
   initial begin
     la[1] = 8'h11;
     ba[1] = 8'h22;
@@ -73,6 +82,11 @@ module t;
     `checkh(ea[2], {2{XB}});
     `checkh(a15[2], {15{XB}});
     `checkh(w15[2], {15{XB}});
+    `checkh(so.payload.values[3], 8'h44);
+    `checkh(so.payload.values[9], {8{XB}});
+    `checkh(so.given[9], 8'h66);
+    so.given = '{4: 8'h77};
+    `checkh(so.given[9], {8{XB}});
     la.delete();
     `checkh(la[1], {8{XB}});
     `checkh(la.num(), 0);
