@@ -48,6 +48,16 @@ module t (
     cover #0 (c) count_def();
   end
 
+  // The pass statement of a deferred cover runs after the nonblocking assignments of its tick,
+  // with its arguments as they were when the cover passed
+  int v_nba = 0;
+  int n_after_nba = 0;
+  always @(posedge clk) v_nba <= v_nba + 1;
+  function void count_after_nba(int was);
+    n_after_nba += int'(v_nba == was + 1);
+  endfunction
+  always @(posedge clk) cover #0 (c) count_after_nba(v_nba);
+
   // The pass statement runs in the Reactive region, after the NBA updates of its tick
   int q = 0, n_late = 0, n_late_seq = 0;
   always @(posedge clk) q <= q + 1;
@@ -73,6 +83,7 @@ module t (
       `checkd(n_ev, ref_ev);
       `checkd(n_imm, ref_bool);
       `checkd(n_def, ref_bool);
+      `checkd(n_after_nba, ref_bool);
       `checkd(n_marker, 40);
       `checkd(n_late, 40);
       `checkd(n_late_seq, 39);
