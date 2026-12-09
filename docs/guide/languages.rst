@@ -389,16 +389,19 @@ values, not coercion destinations.
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
-no other driver, as the port and the net collapse into one net (IEEE
-1800-2023 23.3.3.7). A port written only by continuous assignments of a
-constant z is not so written, and a variable never written, other than by a
-declaration initializer of all z bits, is that constant z as a whole
-continuous assignment value or port connection. The connection may be a
-hierarchical reference, and a constant bit, part, or element select of the
-net. This fallback requires no other driver. A net has another driver if
-anything other than force, release, a continuous assignment of a constant
-z, or an output port connection writes any bit of it, if it is connected to
-an output port that has another driver, if it is declared tri0 or tri1 or
+no other driver, as the port and the net collapse into one net
+(IEEE 1800-2023 23.3.3.7). A port so collapsed with the nets of a
+concatenation, or of a supported pattern that connects a net port of the
+instantiating module, drives them but does not observe a force of any of
+them. A port written only by continuous assignments of a constant z is not
+so written, and a variable never written, other than by a declaration
+initializer of all z bits, is that constant z as a whole continuous
+assignment value or port connection. The connection may be a hierarchical
+reference, and a constant bit, part, or element select of the net. This
+fallback requires no other driver. A net has another driver if anything
+other than force, release, a continuous assignment of a constant z, or an
+output port connection writes any bit of it, if it is connected to an
+output port that has another driver, if it is declared tri0 or tri1 or
 connected to a pullup or pulldown, if it is an input port connected in any
 instance to a value other than a net, or to a net that has another driver,
 or set by ```unconnected_drive``, if it is a port of the top-level module,

@@ -1141,13 +1141,221 @@ module frame_cases(output bit done);
                   var_done};
 endmodule
 
+// A sink driving its input port and reading it back sees a force of a net of the pattern it
+// connects
+interface force_pattern_driver (
+    output wire [1:0] p,
+    input wire en
+);
+  assign p = en ? 2'b10 : 2'bzz;
+endinterface
+module force_pattern_sink (
+    input wire [1:0] p,
+    input wire en,
+    output wire [1:0] seen
+);
+  assign seen = p;
+endmodule
+bind force_pattern_sink force_pattern_driver driver (
+    .p(p),
+    .en(en)
+);
+
+// A pattern of a net port of the parent and a local net drives both nets through the collapse
+// of the port with them, so the port does not see a force of either net
+module force_mixed_wrap (
+    input wire parent_p,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+module force_cases(output bit done);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  logic en = 1;
+  wire a, b;
+  wire [1:0] seen;
+  wire [1:0] value_seen;
+  force_pattern_sink sink (
+      .p(ab_t'{a, b}),
+      .en(en),
+      .seen(seen)
+  );
+  // Members backed by elements of a packed-array net
+  wire [1:0][0:0] lanes;
+  wire [1:0] lanes_seen;
+  force_pattern_sink lanes_sink (
+      .p(ab_t'{lanes[1], lanes[0]}),
+      .en(en),
+      .seen(lanes_seen)
+  );
+  // A value connection keeps the port an input
+  force_pattern_sink value_only (
+      .p(2'b00),
+      .en(en),
+      .seen(value_seen)
+  );
+  wire mixed_parent;
+  wire [1:0] mixed_seen;
+  force_mixed_wrap mixed (
+      .parent_p(mixed_parent),
+      .en(en),
+      .seen(mixed_seen)
+  );
+  initial begin
+    #1;
+    `checkh({mixed_parent, mixed.n}, 2'b10);
+    `checkh(mixed_seen, 2'b10);
+    force mixed.n = 1'b1;
+    #1;
+    `checkh({mixed_parent, mixed.n}, 2'b11);
+    `checkh(mixed_seen, 2'b10);
+    release mixed.n;
+  end
+  initial begin
+    #1;
+    `checkh({a, b}, 2'b10);
+    `checkh(seen, 2'b10);
+    `checkh(lanes, 2'b10);
+    `checkh(lanes_seen, 2'b10);
+    force b = 1'b1;
+    force lanes[0] = 1'b1;
+    #1;
+    `checkh({a, b}, 2'b11);
+    `checkh(seen, 2'b11);
+    `checkh(lanes, 2'b11);
+    `checkh(lanes_seen, 2'b11);
+    release b;
+    release lanes[0];
+    #1;
+    `checkh({a, b}, 2'b10);
+    `checkh(seen, 2'b10);
+    `checkh(lanes, 2'b10);
+    `checkh(lanes_seen, 2'b10);
+    done = 1;
+  end
+endmodule
+
+// A local pattern returning the drive itself keeps its connection where it shares a net with a
+// pattern of a net port of the parent, so both sinks see a force of the shared net. The pattern
+// of the net port, sharing the net with another written connection, keeps its connection too,
+// and drives neither net.
+interface overlap_pattern_driver (
+    output wire [1:0] p,
+    input wire [1:0] value,
+    input bit en
+);
+  assign p = en ? value : 'z;
+endinterface
+module overlap_pattern_sink (
+    input wire [1:0] p,
+    input wire [1:0] value,
+    input bit en,
+    output wire [1:0] seen
+);
+  assign seen = p;
+endmodule
+bind overlap_pattern_sink overlap_pattern_driver driver (
+    .p(p),
+    .value(value),
+    .en(en)
+);
+
+module overlap_pattern_wrap (
+    input wire parent_p,
+    input bit en_a,
+    input bit en_b,
+    input wire [1:0] value_a,
+    input wire [1:0] value_b,
+    output wire [1:0] seen_a,
+    output wire [1:0] seen_b
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n, out_b;
+  wire [1:0] value_seen;
+  overlap_pattern_sink x (
+      .p(ab_t'{parent_p, n}),
+      .value(value_a),
+      .en(en_a),
+      .seen(seen_a)
+  );
+  overlap_pattern_sink y (
+      .p(ab_t'{out_b, n}),
+      .value(value_b),
+      .en(en_b),
+      .seen(seen_b)
+  );
+  // A value connection keeps the port an input
+  overlap_pattern_sink value_only (
+      .p(2'b00),
+      .value(2'b00),
+      .en(1'b0),
+      .seen(value_seen)
+  );
+endmodule
+
+module overlap_cases(output bit done);
+  wire parent_p;
+  wire [1:0] seen_a, seen_b;
+  bit en_a = 0, en_b = 1;
+  logic [1:0] value_a = 2'b11, value_b = 2'b10;
+  overlap_pattern_wrap wrap (
+      .parent_p(parent_p),
+      .en_a(en_a),
+      .en_b(en_b),
+      .value_a(value_a),
+      .value_b(value_b),
+      .seen_a(seen_a),
+      .seen_b(seen_b)
+  );
+  initial begin
+    #1;
+    `checkh(seen_a, 2'b00);
+    `checkh(seen_b, 2'b10);
+    force wrap.n = 1'b1;
+    #1;
+    `checkh(seen_a, 2'b01);
+    `checkh(seen_b, 2'b11);
+    release wrap.n;
+    #1;
+    `checkh(seen_a, 2'b00);
+    `checkh(seen_b, 2'b10);
+    en_a = 1;
+    en_b = 0;
+    #1;
+    `checkh(seen_a, 2'b11);
+    `checkh(seen_b, 2'b00);
+    `checkh(parent_p, 1'b0);
+    `checkh(wrap.n, 1'b0);
+    done = 1;
+  end
+endmodule
+
 module t;
-  wire [4:0] done;
+  wire [6:0] done;
   pattern_cases patterns (.done(done[0]));
   bound_cases bounds (.done(done[1]));
   leaf_cases leaves (.done(done[2]));
   member_cases members (.done(done[3]));
   frame_cases frames (.done(done[4]));
+  force_cases forces (.done(done[5]));
+  overlap_cases overlaps (.done(done[6]));
   initial begin
     wait (&done);
     $write("*-* All Finished *-*\n");
