@@ -22,10 +22,9 @@ test.file_grep(test.stats, r'Randomize, natively sampled arrays\s+(\d+)', 6)
 log = test.obj_dir + "/solver.log"
 test.execute(all_run_flags=['+check_spread', '+verilator+solver+file+' + log])
 
-# The sampled arrays and their 20000 constraints never reach the solver, but s once its
-# constraints are off
-test.file_grep_not(log, r'\b(q|d|w|t)__V[sg]|\(select (q|d|w|t) ')
-test.file_grep(log, r'\(declare-fun s__Vs00000013 ')
+# The sampled arrays and their 20000 constraints never reach the solver, nor s once its
+# constraints are off, drawn with nothing in force
+test.file_grep_not(log, r'\b(q|d|w|t|s)__V[sg]|\(select (q|d|w|t|s) ')
 test.file_grep(log, r'\(declare-fun up__Vs00000005 ')
 
 test.passes()
