@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 // clang-format off
@@ -272,7 +273,7 @@ public:
         return procp && procp->state() == VlProcess::KILLED;
     }
     /// Set the slot of the handle on the event wait list the coroutine waits on
-    void waitIndex(const size_t index) {
+    void waitIndex(const uint64_t index) {
         if (VlProcess* const procp = liveProcessp()) procp->waitIndex(index);
     }
     /// Where to resume when this named event's wait list fires.
@@ -680,6 +681,12 @@ public:
 // usual, among the coroutines awaiting evaluation() in the order it would have been resumed in had
 // it awaited evaluation() (see startWait), so all triggers are evaluated, and all coroutines
 // resumed, in the same order.
+// A coroutine whose trigger reads one value that stays in place, an element of an unpacked array
+// or a variable, and otherwise only tracked variables, calls __VdynSched.evaluationWatched(...)
+// instead once it evaluated its trigger, then awaits co_await __VdynSched.stagedAwait(). Its
+// trigger can only be set after the value changed, or after a tracked variable it reads changed.
+// So only the next evaluate() after either, which compares the value with its copy (see
+// compareWatches), resumes it to evaluate its trigger, as above.
 
 class VlDynamicTriggerScheduler;
 class VlWaitQueue;
@@ -715,6 +722,69 @@ struct VlEventWaitList final : public VlEventWaitLink {
     std::vector<uint64_t> m_enrolledAt;
     uint64_t m_availTag = 0;  // Trigger evaluation that 'm_availAtEval' is for
     bool m_availAtEval = false;  // If something was available at that trigger evaluation
+};
+
+/// The tracked variables a waiter of a watched value read (see VlSkippableLinks), kept out of
+/// its frame while it waits
+struct VlWatchLinksBase VL_NOT_FINAL : public VlSkippableWait {
+    virtual ~VlWatchLinksBase() = default;
+    virtual size_t bytes() const = 0;  // Size of the object
+};
+template <typename... T_Links>
+struct VlWatchLinks final : public VlWatchLinksBase {
+    const VlSkippableLinks<T_Links...> m_links;  // The tracked variables read
+    explicit VlWatchLinks(const T_Links&... links)
+        : m_links{links...} {}
+    bool unchanged() const override { return m_links.unchanged(); }
+    size_t bytes() const override { return sizeof(VlWatchLinks); }
+};
+
+/// A waiter of a watched value
+struct VlWatchWaiter final {
+    VlCoroutineHandle m_coro{VlProcessRef{}};  // The coroutine, whose skipWaitp() is its links
+    uint64_t m_key = 0;  // Its wait key (see startWait), so waking it does not read its frame
+    IData* m_pollsp = nullptr;  // Its evaluations left to poll plus one, in its frame
+    QData* m_sitep = nullptr;  // The evaluation the waits of its site poll until (see watchPolls)
+};
+
+/// A waiter taken from a watched value
+struct VlWatchWoken final {
+    VlCoroutineHandle m_coro;  // The coroutine
+    uint64_t m_key;  // Its wait key
+    size_t m_from;  // The index of the watch it was taken from
+};
+
+/// A value waited on through evaluationWatched(): an element of an unpacked array, or a
+/// variable, which stays in place while watched. At each trigger evaluation it is compared with
+/// the value its waiters read, so they only evaluate their triggers once it changed (see
+/// VlDynamicTriggerScheduler::compareWatches). Its waiters are kept in it, the first in place.
+struct VlValueWatch final {
+    const void* m_valuep = nullptr;  // The value
+    uint64_t m_copy = 0;  // The value its waiters read
+    uint8_t m_bytes = 0;  // Bytes of the value: 1, 2, 4 or 8
+    uint32_t m_count = 0;  // Waiters
+    uint64_t m_waitedAt = 0;  // The last trigger evaluation a waiter started waiting on it
+    VlWatchWaiter m_first;  // The first waiter
+    std::vector<VlWatchWaiter> m_more;  // The others
+    // A value changed within POLL_AGE trigger evaluations after a waiter started waiting on it
+    // changes too often for watching to cost less than evaluating the trigger at each one, so
+    // its waiters evaluate their triggers at the next POLL_EVALS trigger evaluations
+    static constexpr uint64_t POLL_AGE = 4;
+    // As POLL_AGE, for waiters whose links changed: they wait on another value next, which
+    // costs more than waiting on the same one again
+    static constexpr uint64_t POLL_AGE_LINKS = 16;
+    static constexpr IData POLL_EVALS = 4096;
+
+    VlWatchWaiter& waiter(size_t slot) { return slot ? m_more[slot - 1] : m_first; }
+    // The value at 'valuep' of 'bytes' bytes, of the integral type of that size
+    static uint64_t valueOf(const void* valuep, uint8_t bytes) {
+        switch (bytes) {
+        case 1: return *static_cast<const CData*>(valuep);
+        case 2: return *static_cast<const SData*>(valuep);
+        case 4: return *static_cast<const IData*>(valuep);
+        default: return *static_cast<const QData*>(valuep);
+        }
+    }
 };
 
 /// A waiting queue of a std::mailbox, internal to the std package (see verilated_std.sv). Its
@@ -814,9 +884,37 @@ class VlDynamicTriggerScheduler final {
     // A tracked handle was written, or the process of a waiter to evaluate changed state, since
     // the last evaluate(). Written by logic in any MTask.
     mutable std::atomic<bool> m_handlesWritten{false};
+    // Wait list the processes waiting on watched values are linked to, to relay their kills
+    // and state changes (see VlProcess::state), taken when the first waiting process is linked,
+    // until shutdown
+    VlEventWaitList* m_watchRelayp = nullptr;
+    // The functions for waits watching values, which verilated_timing.cpp calls once a wait
+    // watched a value (see suspendStaged). Defined in this header and reached only through this
+    // table, so models without such waits build none of them.
+    struct WatchOps final {
+        // Returns whether any waiter of a watched value was woken since the last evaluate()
+        bool (*m_compare)(VlDynamicTriggerScheduler&);
+        void (*m_takeHandleWaiters)(VlDynamicTriggerScheduler&);
+        // As evaluateWithListWoken(), also resuming the waiters of watched values woken
+        void (*m_evaluateWoken)(VlDynamicTriggerScheduler&);
+        void (*m_takeKilled)(VlDynamicTriggerScheduler&);
+        void (*m_destroyKilled)(VlDynamicTriggerScheduler&);
+        void (*m_shutdown)(VlDynamicTriggerScheduler&);
+    };
+    static const WatchOps& watchOps();
+    // Storage of the links of waiters of watched values, by size in LINKS_GRAIN bytes
+    static constexpr size_t LINKS_GRAIN = 16;
+    static constexpr size_t LINKS_CHUNK = 16384;
+    // Marks the slots of the woken waiters of watched values in 'm_listOrder'
+    static constexpr size_t WATCH_WOKEN = static_cast<size_t>(1) << (sizeof(size_t) * 8 - 1);
+    struct Watching;
+    // The state of the waits watching values, from the first staged to shutdown (see
+    // takeLinksStorage)
+    std::unique_ptr<Watching> m_watchingp;
 
 #ifdef VL_DEBUG
     static std::atomic<size_t> s_evaluatedForTest;  // See evaluatedForTest()
+    static std::atomic<size_t> s_watchedForTest;  // See watchedForTest()
 #endif
 
     // CONSTANTS
@@ -880,6 +978,97 @@ class VlDynamicTriggerScheduler final {
                    std::coroutine_handle<VlPromise> coro, VlProcess* processp,
                    VlFileLineDebug fileline,
                    VlSkippableWait* skipWaitp = nullptr) VL_MT_UNSAFE_ONE;
+    // A value a wait may watch, nullptr if out of range, and its size
+    struct WatchedValue final {
+        const void* m_valuep;  // The value
+        uint8_t m_bytes;  // Its size
+    };
+    // A wait that may watch its value, being suspended (see evaluationWatched)
+    struct WatchedStage final {
+        VlProcess* m_processp = nullptr;  // Data of the suspended process, null if not needed
+        VlFileLineDebug m_fileline;  // Location of the wait
+        IData* m_pollsp = nullptr;  // The evaluations left to poll plus one, if watching
+        QData* m_sitep = nullptr;  // The evaluation the waits of its site poll until
+        WatchedValue m_value{};  // The value read, if watching
+        VlWatchLinksBase* m_linksp = nullptr;  // Its links, if watching
+    } m_stage;
+    // The state of the waits watching values, so a scheduler without such waits holds little
+    struct Watching final {
+        const WatchOps* const m_opsp;  // The functions verilated_timing.cpp calls
+        // Watches of the values waited on, compared at each trigger evaluation (see
+        // evaluationWatched), and the index of the watch of each value
+        std::vector<VlValueWatch> m_watches;
+        std::unordered_map<const void*, size_t> m_watchOf;
+        // Waiters of watched values woken to evaluate their triggers. Not a VlCoroutineVec,
+        // so verilated_timing.cpp moves no more handles into those, which it inlines on hot
+        // paths.
+        std::vector<VlWatchWoken> m_watchWoken;
+        std::vector<VlWatchWoken> m_watchKilled;  // Killed waiters of watched values to destroy
+        // Storage of the links of waiters, by size in LINKS_GRAIN bytes: those released, for
+        // the next ones, as each wake of a waiter releases its links and its next wait takes the
+        // same size again, else the rest of the last chunk of LINKS_CHUNK bytes. The chunks keep
+        // the links apart from the frames of the coroutines, which they would otherwise
+        // interleave with.
+        struct LinksStorage final {
+            std::vector<void*> m_freeps;  // Released
+            char* m_nextp = nullptr;  // Next not taken yet, in the last chunk
+            char* m_endp = nullptr;  // End of the last chunk
+        };
+        std::vector<LinksStorage> m_links;
+        std::vector<std::unique_ptr<char[]>> m_linksChunks;  // The chunks
+        // The watch the coroutine resuming was woken from, so it finds it if it waits on it
+        // again
+        size_t m_resumingWatch = ~static_cast<size_t>(0);
+
+        explicit Watching(const WatchOps* opsp)
+            : m_opsp{opsp} {}
+        VL_UNCOPYABLE(Watching);
+    };
+    // Element 'index' of the unpacked array
+    template <typename T_Value, std::size_t N_Depth>
+    static WatchedValue watchedValue(const VlUnpacked<T_Value, N_Depth>& storage, QData index) {
+        static_assert(std::is_integral<T_Value>::value && sizeof(T_Value) <= sizeof(QData),
+                      "Watched values are integral");
+        return {index < N_Depth ? &storage[static_cast<size_t>(index)] : nullptr, sizeof(T_Value)};
+    }
+    // Suspends the coroutine of the wait staged in 'm_stage': as a waiter of its value if
+    // watching, else to evaluate its trigger at the next evaluate()
+    inline void suspendStaged(std::coroutine_handle<VlPromise> coro) VL_MT_UNSAFE_ONE;
+    // Releases the watch at 'index' left without waiters, moving the last watch into its place
+    inline void releaseWatch(size_t index);
+    // Takes the waiter in 'slot' of the watch at 'index', moving its last waiter into its place,
+    // and releasing its links
+    inline VlCoroutineHandle takeWatchWaiter(size_t index, size_t slot);
+    // Moves a waiter taken from a watch to the coroutines to evaluate their triggers
+    inline void wakeWatchWaiter(VlCoroutineHandle&& coro, uint64_t key, size_t index);
+    // Moves the waiters of the watched values changed since their waiters read them to
+    // 'm_watchWoken', releasing the watches left without waiters since the last time
+    inline bool compareWatches();
+    // Moves the waiters of watched values whose links changed, or whose processes do not wait,
+    // to 'm_watchWoken' (see takeHandleWaiters)
+    inline void takeWatchHandleWaiters();
+    // As evaluateWithListWoken(), also resuming the woken waiters of watched values
+    inline void evaluateWatchWoken();
+    // Takes the killed waiters of watched values to 'm_watchKilled' (see wakePending)
+    inline void takeWatchKilled();
+    // Destroys the killed waiters of watched values taken, once every wait list is drained
+    inline void destroyWatchKilled();
+    // Takes and destroys the waiters of watched values, releasing the watches (see shutdown)
+    inline void shutdownWatches();
+    // Storage for links of 'bytes' bytes (see Watching::m_links)
+    inline void* takeLinksStorage(size_t bytes);
+    // Destroys links, keeping their storage
+    inline void releaseLinks(VlWatchLinksBase* linksp);
+    // A waiter found waiting on a value changing too often evaluates its trigger at the next
+    // POLL_EVALS trigger evaluations, as do the next waits at its site (see watchPolls)
+    void pollWaits(const VlWatchWaiter& waiter) {
+        *waiter.m_pollsp = VlValueWatch::POLL_EVALS + 1;
+        *waiter.m_sitep = m_evals + VlValueWatch::POLL_EVALS;
+    }
+    // Links processes waiting on watched values to the watch of their waiter
+    static uint64_t watchSlotIndex(size_t index, size_t slot) {
+        return (static_cast<uint64_t>(index) << 32) | slot;
+    }
     // Removes the empty slots of a wait list, keeping the order and slots of its waiters
     void compact(VlEventWaitList& list);
     // Detaches a wait list from its event or wait queue, while its storage is still alive
@@ -922,9 +1111,12 @@ class VlDynamicTriggerScheduler final {
             promise.m_waitKey = WAIT_KEY_STARTED | ++m_lastWaitSeq;
             return;
         }
-        promise.m_waitKey
+        const uint64_t key
             = (promise.m_waitKey & WAIT_KEY_SEQ)
               | (m_step == Step::EVALUATE ? WAIT_KEY_EVALUATED : WAIT_KEY_POST_UPDATED);
+        // Unchanged when awaiting trigger evaluation again, so the frame is not written then
+        const bool changed = promise.m_waitKey != key;
+        if (changed) promise.m_waitKey = key;
     }
     // Releases all wait lists, unlinking their events and processes before destroying the
     // coroutines waiting on them. Called once the model finished, and again when the scheduler
@@ -1035,6 +1227,8 @@ public:
 #ifdef VL_DEBUG
     // Coroutines resumed to evaluate their triggers, in any model of the process. For tests only.
     static size_t evaluatedForTest() { return s_evaluatedForTest.load(std::memory_order_relaxed); }
+    // Times a waiter started watching a value (see suspendStaged), for tests
+    static size_t watchedForTest() { return s_watchedForTest.load(std::memory_order_relaxed); }
 #endif
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
@@ -1105,6 +1299,72 @@ public:
             void await_resume() const {}
         };
         return Awaitable{*this, process.get(), VlFileLineDebug{filename, lineno}, links...};
+    }
+    /// Used by coroutines for co_awaiting the wait staged by evaluationWatched() or
+    /// evaluationUnwatched()
+    auto stagedAwait() { return StagedAwaitable{*this}; }
+    // Awaits the wait staged in the scheduler (see evaluationWatched)
+    struct StagedAwaitable final {
+        VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
+        bool await_ready() const { return false; }  // Always suspend
+        void await_suspend(std::coroutine_handle<VlPromise> coro) VL_MT_UNSAFE_ONE {
+            // Not watching, or an element out of range, which is not read: evaluated every time
+            const WatchedStage& stage = m_sched.m_stage;
+            if (!stage.m_value.m_valuep) {
+                m_sched.startWait(coro);
+                m_sched.m_suspended.emplace_back(coro, stage.m_processp, stage.m_fileline);
+                return;
+            }
+            m_sched.suspendStaged(coro);
+        }
+        void await_resume() const {}
+    };
+    /// Used by coroutines for co_awaiting trigger evaluation for a trigger that reads one value,
+    /// element 'index' of the unpacked array 'storage', and otherwise only tracked variables,
+    /// whose writes call handlesWritten(): the trigger is only evaluated after the value changed,
+    /// or one of the tracked variables, which are 'links' (see VlSkippableLinks), changed. The
+    /// handles reaching the value are links, whose copies the waiter keeps, so they keep the
+    /// objects holding the value alive while it is watched.
+    template <typename T_Storage, typename... T_Links>
+    auto evaluationWatched(const VlProcessRef& process, const char* eventDescription,
+                           const char* filename, int lineno, IData& polls, QData& site,
+                           const T_Storage& storage, QData index, const T_Links&... links) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        // Nothing stays in the frame while it waits, the rest is staged in the scheduler until
+        // the coroutine suspends, right after
+        WatchedStage& stage = m_stage;
+        stage.m_processp = process.get();
+        stage.m_fileline = VlFileLineDebug{filename, lineno};
+        stage.m_value = watchedValue(storage, index);
+        if (VL_LIKELY(stage.m_value.m_valuep)) {
+            stage.m_pollsp = &polls;
+            stage.m_sitep = &site;
+            static_assert(alignof(VlWatchLinks<T_Links...>) <= LINKS_GRAIN,
+                          "Links are stored at multiples of LINKS_GRAIN");
+            stage.m_linksp = new (takeLinksStorage(sizeof(VlWatchLinks<T_Links...>)))
+                VlWatchLinks<T_Links...>{links...};
+        }
+        return StagedAwaitable{*this};
+    }
+    /// The trigger evaluations left to poll, plus one, a wait that may watch its value starts
+    /// with when its process has none left there ('polls' at most 1): its first evaluation, and
+    /// at the first wait there of its process ('polls' 0), those its site has left (see
+    /// pollWaits)
+    IData watchPolls(QData site, IData polls) const {
+        return 1 + (polls || site <= m_evals ? 1 : static_cast<IData>(site - m_evals));
+    }
+    /// Used by coroutines for co_awaiting trigger evaluation for a trigger that may watch its
+    /// value (see evaluationWatched), while it evaluates its trigger at every trigger evaluation
+    auto evaluationUnwatched(const VlProcessRef& process, const char* eventDescription,
+                             const char* filename, int lineno) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        WatchedStage& stage = m_stage;
+        stage.m_processp = process.get();
+        stage.m_fileline = VlFileLineDebug{filename, lineno};
+        stage.m_value.m_valuep = nullptr;
+        return StagedAwaitable{*this};
     }
     // Used by coroutines for co_awaiting the trigger post update step
     auto postUpdate(const VlProcessRef& process, const char* eventDescription,
@@ -1340,6 +1600,264 @@ public:
     }
     void await_resume() const noexcept {}
 };
+
+//=============================================================================
+// VlDynamicTriggerScheduler methods for waits watching values. Defined here, so only models
+// with such waits build them, and verilated_timing.cpp only calls them through 'watchOps()'.
+
+void VlDynamicTriggerScheduler::suspendStaged(std::coroutine_handle<VlPromise> coro)
+    VL_MT_UNSAFE_ONE {
+    Watching& w = *m_watchingp;  // Allocated by takeLinksStorage()
+    startWait(coro);
+    WatchedStage& stage = m_stage;
+    VlProcess* const processp = stage.m_processp;
+    // The watches do not move while the coroutines woken resume (see compareWatches)
+    size_t index = w.m_resumingWatch;
+    if (index >= w.m_watches.size() || w.m_watches[index].m_valuep != stage.m_value.m_valuep) {
+        const auto pair = w.m_watchOf.insert({stage.m_value.m_valuep, w.m_watches.size()});
+        index = pair.first->second;
+    }
+    if (index == w.m_watches.size()) {
+        // Its waiter evaluated its trigger at this trigger evaluation, which writes no watched
+        // value (see V3Timing), so it has the value the waiter read
+        w.m_watches.emplace_back();
+        VlValueWatch& watch = w.m_watches.back();
+        watch.m_valuep = stage.m_value.m_valuep;
+        watch.m_bytes = stage.m_value.m_bytes;
+        watch.m_copy = VlValueWatch::valueOf(watch.m_valuep, watch.m_bytes);
+    }
+    VlValueWatch& watch = w.m_watches[index];
+#ifdef VL_DEBUG
+    s_watchedForTest.fetch_add(1, std::memory_order_relaxed);
+#endif
+    watch.m_waitedAt = m_evals;
+    const size_t slot = watch.m_count++;
+    if (slot) watch.m_more.emplace_back();
+    VlWatchWaiter& waiter = watch.waiter(slot);
+    waiter.m_coro = VlCoroutineHandle{coro, processp, stage.m_fileline};
+    waiter.m_coro.skipWaitp(stage.m_linksp);
+    waiter.m_pollsp = stage.m_pollsp;
+    waiter.m_sitep = stage.m_sitep;
+    waiter.m_key = coro.promise().m_waitKey;
+    stage.m_linksp = nullptr;
+    if (processp) {
+        // It waits on the value only after evaluating its trigger, which kills no process (see
+        // V3Timing), and a killed process does not evaluate its trigger
+        VL_DEBUG_IFDEF(assert(processp->state() != VlProcess::KILLED););
+        if (!m_watchRelayp) m_watchRelayp = &takeWaitList();
+        processp->waitIndex(watchSlotIndex(index, slot));
+        processp->waitEvaluates(true);
+        processp->waitListp(m_watchRelayp);
+    }
+}
+
+VlCoroutineHandle VlDynamicTriggerScheduler::takeWatchWaiter(size_t index, size_t slot) {
+    Watching& w = *m_watchingp;
+    VlValueWatch& watch = w.m_watches[index];
+    VlWatchWaiter& waiter = watch.waiter(slot);
+    VlCoroutineHandle coro = std::move(waiter.m_coro);
+    releaseLinks(static_cast<VlWatchLinksBase*>(coro.skipWaitp()));
+    coro.skipWaitp(nullptr);
+    coro.waitListp(nullptr);
+    const size_t last = --watch.m_count;
+    if (slot != last) {
+        waiter = std::move(watch.waiter(last));
+        waiter.m_coro.waitIndex(watchSlotIndex(index, slot));
+    }
+    if (last) watch.m_more.pop_back();
+    return coro;
+}
+
+void VlDynamicTriggerScheduler::wakeWatchWaiter(VlCoroutineHandle&& coro, uint64_t key,
+                                                size_t index) {
+    Watching& w = *m_watchingp;
+    w.m_watchWoken.push_back(VlWatchWoken{std::move(coro), key, index});
+}
+
+void* VlDynamicTriggerScheduler::takeLinksStorage(size_t bytes) {
+    // The state of the waits watching values, allocated as the first is staged
+    if (VL_UNLIKELY(!m_watchingp)) m_watchingp.reset(new Watching{&watchOps()});
+    Watching& w = *m_watchingp;
+    const size_t grains = (bytes + LINKS_GRAIN - 1) / LINKS_GRAIN;
+    const size_t size = grains * LINKS_GRAIN;
+    if (grains > w.m_links.size()) w.m_links.resize(grains);
+    Watching::LinksStorage& storage = w.m_links[grains - 1];
+    if (!storage.m_freeps.empty()) {
+        void* const p = storage.m_freeps.back();
+        storage.m_freeps.pop_back();
+        return p;
+    }
+    if (static_cast<size_t>(storage.m_endp - storage.m_nextp) < size) {
+        const size_t chunk = std::max(LINKS_CHUNK, size);
+        w.m_linksChunks.emplace_back(new char[chunk]);
+        storage.m_nextp = w.m_linksChunks.back().get();
+        storage.m_endp = storage.m_nextp + chunk;
+    }
+    void* const p = storage.m_nextp;
+    storage.m_nextp += size;
+    return p;
+}
+
+void VlDynamicTriggerScheduler::releaseLinks(VlWatchLinksBase* linksp) {
+    Watching& w = *m_watchingp;
+    const size_t grains = (linksp->bytes() + LINKS_GRAIN - 1) / LINKS_GRAIN;
+    linksp->~VlWatchLinksBase();
+    w.m_links[grains - 1].m_freeps.push_back(linksp);  // Sized by takeLinksStorage()
+}
+
+void VlDynamicTriggerScheduler::releaseWatch(size_t index) {
+    Watching& w = *m_watchingp;
+    w.m_watchOf.erase(w.m_watches[index].m_valuep);
+    const size_t last = w.m_watches.size() - 1;
+    if (index != last) {
+        VlValueWatch& moved = w.m_watches[index];
+        moved = std::move(w.m_watches[last]);
+        w.m_watchOf[moved.m_valuep] = index;
+        for (size_t slot = 0; slot < moved.m_count; ++slot) {
+            moved.waiter(slot).m_coro.waitIndex(watchSlotIndex(index, slot));
+        }
+    }
+    w.m_watches.pop_back();
+}
+
+bool VlDynamicTriggerScheduler::compareWatches() {
+    Watching& w = *m_watchingp;
+    // The waiters of a value that changed evaluate their triggers, the others could only find
+    // their triggers not set, as their values are the ones they read, and the tracked variables
+    // they read did not change, or a write of one took them (see takeHandleWaiters). Killed
+    // waiters were dropped by wakePending(), and evaluating a trigger kills no process (see
+    // V3Timing).
+    for (size_t index = 0; index < w.m_watches.size();) {
+        VlValueWatch& watch = w.m_watches[index];
+        if (!watch.m_count) {
+            // No waiter waited on it again since it changed. Releasing it moves the last watch
+            // here, which is compared next.
+            releaseWatch(index);
+            continue;
+        }
+        const uint64_t value = VlValueWatch::valueOf(watch.m_valuep, watch.m_bytes);
+        ++index;
+        if (value == watch.m_copy) continue;
+        // The watch stays for the waiters waiting on it again
+        watch.m_copy = value;
+        const bool often = m_evals - watch.m_waitedAt <= VlValueWatch::POLL_AGE;
+        for (size_t slot = 0; slot < watch.m_count; ++slot) {
+            VlWatchWaiter& waiter = watch.waiter(slot);
+            VlCoroutineHandle& coro = waiter.m_coro;
+            if (often) pollWaits(waiter);
+            releaseLinks(static_cast<VlWatchLinksBase*>(coro.skipWaitp()));
+            coro.skipWaitp(nullptr);
+            coro.waitListp(nullptr);
+            wakeWatchWaiter(std::move(coro), waiter.m_key, index - 1);
+        }
+        watch.m_count = 0;
+        watch.m_more.clear();
+    }
+    return !w.m_watchWoken.empty();
+}
+
+void VlDynamicTriggerScheduler::takeWatchHandleWaiters() {
+    Watching& w = *m_watchingp;
+    // As for the waiters to evaluate on wait lists (see takeHandleWaiters). From the last slot,
+    // as taking a waiter moves the last one into its slot.
+    for (size_t index = 0; index < w.m_watches.size(); ++index) {
+        VlValueWatch& watch = w.m_watches[index];
+        for (size_t slot = watch.m_count; slot-- > 0;) {
+            const VlWatchWaiter& waiter = watch.waiter(slot);
+            const VlSkippableWait* const waitp = waiter.m_coro.skipWaitp();
+            if (waitp && waiter.m_coro.waiting() && waitp->unchanged()) continue;
+            // Its links changing as often as a value may (see compareWatches)
+            if (m_evals - watch.m_waitedAt <= VlValueWatch::POLL_AGE_LINKS) pollWaits(waiter);
+            const uint64_t key = waiter.m_key;
+            wakeWatchWaiter(takeWatchWaiter(index, slot), key, index);
+        }
+    }
+}
+
+void VlDynamicTriggerScheduler::evaluateWatchWoken() {
+    // As evaluateWithListWoken(): the waiters of watched values have their keys kept, so their
+    // frames are not read here
+    Watching& w = *m_watchingp;
+    m_listOrder.clear();
+    m_listOrder.reserve(m_listWoken.size() + w.m_watchWoken.size());
+    for (size_t i = 0; i < m_listWoken.size(); ++i) {
+        m_listOrder.emplace_back(listWokenKey(m_listWoken[i]), i);
+    }
+    for (size_t i = 0; i < w.m_watchWoken.size(); ++i) {
+        m_listOrder.emplace_back(w.m_watchWoken[i].m_key, i | WATCH_WOKEN);
+    }
+    if (!std::is_sorted(m_listOrder.begin(), m_listOrder.end())) {
+        std::sort(m_listOrder.begin(), m_listOrder.end());
+    }
+    auto nextIt = m_evaluated.begin();
+    for (const std::pair<uint64_t, size_t>& keySlot : m_listOrder) {
+        const auto endIt = std::upper_bound(
+            nextIt, m_evaluated.end(), keySlot.first,
+            [](uint64_t key, const VlCoroutineHandle& coro) { return key < coro.waitKey(); });
+        for (; nextIt != endIt; ++nextIt) resumeOrSkip(*nextIt);
+        if (keySlot.second & WATCH_WOKEN) {
+            const size_t i = keySlot.second & ~WATCH_WOKEN;
+            w.m_resumingWatch = w.m_watchWoken[i].m_from;
+            w.m_watchWoken[i].m_coro.resume();
+            w.m_resumingWatch = ~static_cast<size_t>(0);
+        } else {
+            m_listWoken[keySlot.second].resume();
+        }
+    }
+    for (; nextIt != m_evaluated.end(); ++nextIt) resumeOrSkip(*nextIt);
+    m_listWoken.clear();
+    w.m_watchWoken.clear();
+}
+
+void VlDynamicTriggerScheduler::takeWatchKilled() {
+    Watching& w = *m_watchingp;
+    // A process on the killed chain has its handle in its slot, as it is noted only while it
+    // waits on a watched value, and never waits again
+    for (VlProcess* processp = m_watchRelayp->takeKilled(); processp;) {
+        VlProcess* const nextp = processp->nextKilledp();
+        const uint64_t code = processp->waitIndex();
+        w.m_watchKilled.push_back(
+            VlWatchWoken{takeWatchWaiter(static_cast<size_t>(code >> 32),
+                                         static_cast<size_t>(code & 0xffffffffULL)),
+                         0, 0});
+        processp = nextp;
+    }
+}
+
+void VlDynamicTriggerScheduler::destroyWatchKilled() {
+    Watching& w = *m_watchingp;
+    for (VlWatchWoken& waiter : w.m_watchKilled) waiter.m_coro.resume();  // Destroys it
+    w.m_watchKilled.clear();
+}
+
+void VlDynamicTriggerScheduler::shutdownWatches() {
+    Watching& w = *m_watchingp;
+    // The waiters are destroyed once taken from every watch, which are released
+    std::vector<VlWatchWoken> waiters{std::move(w.m_watchWoken)};
+    for (size_t index = 0; index < w.m_watches.size(); ++index) {
+        const VlValueWatch& watch = w.m_watches[index];
+        while (watch.m_count) {
+            waiters.push_back(VlWatchWoken{takeWatchWaiter(index, watch.m_count - 1), 0, index});
+        }
+    }
+    // Then the storage of the waits watching values is freed, that of their links included, and
+    // no process is linked to the relay
+    waiters.clear();
+    m_watchingp.reset();
+    m_watchRelayp = nullptr;
+}
+
+inline const VlDynamicTriggerScheduler::WatchOps& VlDynamicTriggerScheduler::watchOps() {
+    static const WatchOps s_ops{
+        [](VlDynamicTriggerScheduler& sched) { return sched.compareWatches(); },
+        [](VlDynamicTriggerScheduler& sched) { sched.takeWatchHandleWaiters(); },
+        [](VlDynamicTriggerScheduler& sched) { sched.evaluateWatchWoken(); },
+        [](VlDynamicTriggerScheduler& sched) { sched.takeWatchKilled(); },
+        [](VlDynamicTriggerScheduler& sched) { sched.destroyWatchKilled(); },
+        [](VlDynamicTriggerScheduler& sched) { sched.shutdownWatches(); },
+    };
+    return s_ops;
+}
 
 //=============================================================================
 // VlNewAwaitable
