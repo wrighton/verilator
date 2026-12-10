@@ -37,7 +37,11 @@ model:
 
 - The root of the design hierarchy (as in SystemVerilog ``$root``) is
   exposed via the ``rootp`` member pointer to allow access to model
-  internals, including ``/* verilator public_flat */`` items.
+  internals, including ``/* verilator public_flat */`` items. Writing a
+  signal through it is supported only if the signal is writable, as with
+  ``/* verilator public_flat_rw */``, as Verilator assumes other signals
+  change only as the design writes them; e.g., it may not schedule a
+  delayed nonblocking update that would not change its target.
 
 
 .. _model header include macros:
