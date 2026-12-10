@@ -50,13 +50,6 @@ private:
     Results m_results;  // The builder result
 
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_prev;  // The 'previous value' signals
-    // The arguments of a function and the variables it writes (see funcVars)
-    struct FuncVars final {
-        std::unordered_set<const AstVar*> m_args;
-        std::unordered_set<const AstVar*> m_written;
-    };
-    std::unordered_map<const AstCFunc*, FuncVars> m_funcVars;
-    const AstCFunc* m_waitFuncp = nullptr;  // The function holding the wait being built, if any
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_curr;  // The 'current value' signals
     // Whether the last capture of a sen expression with statements read through null
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_nullHit;
@@ -74,7 +67,6 @@ private:
     const std::unordered_map<const AstVarScope*, AstNodeExpr*>* const m_keptPortDriversp;
     size_t m_keptPortInits = 0;  // Number of 'previous value' initializers using them
     size_t m_inPlaceEvents = 0;  // Number of events not simple read in place (see getEvent)
-    size_t m_funcScans = 0;  // Number of functions scanned by funcVars
     // Largest initializer read through to the connections, against reconverging paths
     static constexpr int MAX_CONNECTION_NODES = 1000;
 
@@ -114,28 +106,13 @@ private:
     // through to the connections, as the instance would without the copy. Returns the given
     // expression when this does not end in a small expression reading a variable.
     AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
-    // Whether 'exprp' compares simple operands, as V3Unknown's check of an index against the
-    // bound of an array
-    static bool isSimpleCompare(const AstNodeExpr* exprp) VL_MT_DISABLED;
-    // The arguments of the function, and the variables it writes directly, scanned once
-    const FuncVars& funcVars(const AstCFunc* funcp) VL_MT_DISABLED;
-    // Whether the expression keeps its value while the wait lasts, as it only reads constants
-    // and input arguments of the function holding the wait that the function never writes
-    // directly
-    static bool isUnchanging(const AstNodeExpr* exprp, const FuncVars& vars) VL_MT_DISABLED;
-    // Whether the event is a member, as a clocking block event, of an element of a fixed array of
-    // virtual interface or class handles, which V3Unknown reads as '(bound >= i) ? a[i] : null'
-    // to keep the index in range, the only thing making it not simple, selected by an index that
-    // keeps its value while the wait lasts from an array the function holding the wait never
-    // writes directly. Such an event is read as a simple one would be. Were the index to change
-    // while waiting, the event it selects next could have fired before.
-    bool isInRangeMember(const AstNodeExpr* senp) VL_MT_DISABLED;
     // The event an event control waits on, as an expression reading the event itself, not a copy
     // of it: clearing its fired state must clear the event's, and a copy of an event, unless the
-    // design assigns events, so they share their state, has its own (see VlEvent). This holds for
-    // simple expressions, and for a member of an element of a fixed array of handles selected by
-    // a simple index kept in range (see isInRangeMember). Other events are still read through a
-    // copy.
+    // design assigns events, so they share their state, has its own (see VlEvent). So an event
+    // is read in place, also when selected by more than variables and selects, as through the
+    // '?:' keeping an index in range, unless reading it has effects or runs statements, as a call
+    // of a function. Were the index to change while waiting, as for a simple one, the event it
+    // selects next could have fired before.
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getCaptured(AstNodeExpr* exprp) VL_MT_DISABLED;
@@ -178,9 +155,6 @@ public:
 
     size_t keptPortInits() const { return m_keptPortInits; }
     size_t inPlaceEvents() const { return m_inPlaceEvents; }
-    size_t funcScans() const { return m_funcScans; }
-    // Set the function holding the waits built next, so their events may be read in place
-    void waitFunc(const AstCFunc* funcp) { m_waitFuncp = funcp; }
     // Set that the expressions built are for waits that start, as of dynamic triggers, which
     // wait on the events their expressions hold when they start
     void captureEvents(bool flag) { m_captureEvents = flag; }
