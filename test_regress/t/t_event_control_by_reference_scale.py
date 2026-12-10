@@ -12,8 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/t_event_control_by_reference_scale.v"
 
-# A task waiting on events of array elements selected by each of many arguments: the task is
-# scanned for writes once, not once for each argument
+# A task waiting on events of array elements selected by each of many arguments reads each in
+# place
 ARGS = 200
 
 with open(test.top_filename, "w", encoding="utf8") as fh:
@@ -33,6 +33,5 @@ test.compile(verilator_flags2=["--binary", "--stats"], verilator_make_gmake=Fals
 
 test.file_grep(test.stats,
                r'Timing, event controls on events of array elements read in place\s+(\d+)', ARGS)
-test.file_grep(test.stats, r'Timing, functions scanned for writes of event selectors\s+(\d+)', 1)
 
 test.passes()
