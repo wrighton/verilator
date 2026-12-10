@@ -630,8 +630,6 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statQueueWaits = 0;  // Number of event controls on a wait queue
     // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
     size_t m_statInPlaceEvents = 0;
-    // Number of functions scanned for writes of what such events are selected by
-    size_t m_statSelectorFuncScans = 0;
 
     // METHODS
     // Replace valuep of a statement with a temporary assigned just before beforep. A pending
@@ -1052,7 +1050,6 @@ class TimingControlVisitor final : public VNVisitor {
             iterateChildren(nodep);
         }
         m_statInPlaceEvents += senExprBuilder.inPlaceEvents();
-        m_statSelectorFuncScans += senExprBuilder.funcScans();
     }
     void visit(AstActive* nodep) override {
         VL_RESTORER(m_activep);
@@ -1440,10 +1437,8 @@ class TimingControlVisitor final : public VNVisitor {
                 = new AstCAwait{flp, evalMethodp, getCreateDynamicTriggerSenTree()};
             // Construct the sen expression for this sentree
             UASSERT_OBJ(m_senExprBuilderp, nodep, "No SenExprBuilder for this scope");
-            m_senExprBuilderp->waitFunc(m_cfuncp);
             auto* const assignp = new AstAssign{flp, new AstVarRef{flp, trigvscp, VAccess::WRITE},
                                                 m_senExprBuilderp->build(sentreep).first};
-            m_senExprBuilderp->waitFunc(nullptr);
             // Get the SenExprBuilder results
             const SenExprBuilder::Results senResults = m_senExprBuilderp->getAndClearResults();
             localizeVars(m_procp, senResults.m_vars);
@@ -1825,8 +1820,6 @@ public:
         V3Stats::addStat("Timing, event controls on wait queues", m_statQueueWaits);
         V3Stats::addStat("Timing, event controls on events of array elements read in place",
                          m_statInPlaceEvents);
-        V3Stats::addStat("Timing, functions scanned for writes of event selectors",
-                         m_statSelectorFuncScans);
     }
 };
 
