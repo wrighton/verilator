@@ -61,6 +61,7 @@ private:
     // 'previous value' starts from
     const std::unordered_map<const AstVarScope*, AstNodeExpr*>* const m_keptPortDriversp;
     size_t m_keptPortInits = 0;  // Number of 'previous value' initializers using them
+    size_t m_inPlaceEvents = 0;  // Number of events not simple read in place (see getEvent)
     // Largest initializer read through to the connections, against reconverging paths
     static constexpr int MAX_CONNECTION_NODES = 1000;
 
@@ -86,6 +87,14 @@ private:
 
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // The event an event control waits on, as an expression reading the event itself, not a copy
+    // of it: clearing its fired state must clear the event's, and a copy of an event, unless the
+    // design assigns events, so they share their state, has its own (see VlEvent). So an event
+    // is read in place, also when selected by more than variables and selects, as through the
+    // '?:' keeping an index in range, unless reading it has effects or runs statements, as a call
+    // of a function. Were the index to change while waiting, as for a simple one, the event it
+    // selects next could have fired before.
+    AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
@@ -138,6 +147,7 @@ public:
     Results getAndClearResults() VL_MT_DISABLED;
 
     size_t keptPortInits() const { return m_keptPortInits; }
+    size_t inPlaceEvents() const { return m_inPlaceEvents; }
 
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module

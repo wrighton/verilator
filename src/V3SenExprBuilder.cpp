@@ -249,6 +249,12 @@ AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
     return exprp;
 }
 
+AstNodeExpr* SenExprBuilder::getEvent(AstNodeExpr* senp) {
+    if (isSimpleExpr(senp) || !senp->isPure()) return getCurr(senp);
+    ++m_inPlaceEvents;
+    return senp->cloneTree(false);
+}
+
 AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     FileLine* const flp = exprp->fileline();
     const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
@@ -333,7 +339,8 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
 
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
-        AstNodeExpr* const clearFromp = currp();
+        AstNodeExpr* const clearFromp = getEvent(senp);
+        AstNodeExpr* const firedFromp = clearFromp->cloneTree(false);
         AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
         if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
             refp->access(VAccess::WRITE);
@@ -349,7 +356,8 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         m_results.m_destructivePostUpdates.push_back(clearStmtp);
 
         // Get 'fired' state
-        AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, firedFromp, VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
         AstNodeExpr* const firedp = guardExpr(callp);
         // Do not trigger user named-event processes after $finish.

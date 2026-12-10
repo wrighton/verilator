@@ -627,6 +627,8 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statSuspendableProcs = 0;  // Number of suspendable processes
     size_t m_statEventListWaits = 0;  // Number of event controls on an event's wait list
     size_t m_statQueueWaits = 0;  // Number of event controls on a wait queue
+    // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
+    size_t m_statInPlaceEvents = 0;
 
     // METHODS
     // Replace valuep of a statement with a temporary assigned just before beforep. A pending
@@ -1045,6 +1047,7 @@ class TimingControlVisitor final : public VNVisitor {
             m_senExprBuilderp = &senExprBuilder;
             iterateChildren(nodep);
         }
+        m_statInPlaceEvents += senExprBuilder.inPlaceEvents();
     }
     void visit(AstActive* nodep) override {
         VL_RESTORER(m_activep);
@@ -1811,6 +1814,8 @@ public:
         V3Stats::addStat("Timing, suspendable processes", m_statSuspendableProcs);
         V3Stats::addStat("Timing, event controls on event wait lists", m_statEventListWaits);
         V3Stats::addStat("Timing, event controls on wait queues", m_statQueueWaits);
+        V3Stats::addStat("Timing, event controls on events of array elements read in place",
+                         m_statInPlaceEvents);
     }
 };
 
