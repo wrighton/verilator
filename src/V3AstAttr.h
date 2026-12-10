@@ -1206,6 +1206,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_EVALUATION_KEYED,             "evaluationKeyed",        false,  CLEAN,  AWAITABLE,  "rrrr") \
+    macro(SCHED_EVALUATION_SELECTS,           "evaluationSelects",      false,  CLEAN,  AWAITABLE,  "rrrrmr+") \
     macro(SCHED_EVALUATION_SKIPPABLE,         "evaluationSkippable",    false,  CLEAN,  AWAITABLE,  "rrrrr+") \
     macro(SCHED_EVENT_EVALUATION,             "eventEvaluation",        false,  CLEAN,  AWAITABLE,  "rrrrr+") \
     macro(SCHED_EVENT_TRIGGER,                "eventTrigger",           false,  CLEAN,  AWAITABLE,  "rrrrr") \
@@ -1254,6 +1255,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_EVALUATION_WATCHED,           "evaluationWatched",      false,  CLEAN,  false,      "rrrrmmrr+") \
     macro(SCHED_EVALUATION_UNWATCHED,         "evaluationUnwatched",    false,  CLEAN,  false,      "rrrr") \
     macro(SCHED_STAGED_AWAIT,                 "stagedAwait",            false,  CLEAN,  AWAITABLE,  "") \
+    macro(SCHED_SELECTS_SKIP,                 "selectsSkip",            false,  CLEAN,  false,      "m") \
     macro(SCHED_WATCH_POLLS,                  "watchPolls",             false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr")
 // clang-format on

@@ -31,6 +31,7 @@
 #include <functional>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // clang-format off
@@ -138,6 +139,33 @@ struct VlSkippableLinks<T_Link, T_Links...> final {
         , m_value{link}
         , m_rest{links...} {}
     bool unchanged() const { return *m_linkp == m_value && m_rest.unchanged(); }
+};
+
+// An element, bits or the size selected from variables a trigger reads (see V3Timing), read
+// again by 'm_func' rather than through a reference, as its storage may move, or it is not
+// stored. Its function is only called while the links before it are unchanged, so it reads
+// through the same handles, with the same indices, as when the trigger was last evaluated.
+template <typename T_Func>
+struct VlComputedLink final {
+    const T_Func m_func;  // Reads the value, capturing the frame of the coroutine waiting
+    explicit VlComputedLink(const T_Func& func)
+        : m_func{func} {}
+};
+// The link reading the value 'func' returns
+template <typename T_Func>
+VlComputedLink<T_Func> vl_computed_link(const T_Func& func) {
+    return VlComputedLink<T_Func>{func};
+}
+template <typename T_Func, typename... T_Links>
+struct VlSkippableLinks<VlComputedLink<T_Func>, T_Links...> final {
+    const T_Func m_func;  // Reads the value
+    const decltype(std::declval<const T_Func&>()()) m_value;  // When last evaluated
+    const VlSkippableLinks<T_Links...> m_rest;  // The links after it
+    explicit VlSkippableLinks(const VlComputedLink<T_Func>& link, const T_Links&... links)
+        : m_func{link.m_func}
+        , m_value{m_func()}
+        , m_rest{links...} {}
+    bool unchanged() const { return m_func() == m_value && m_rest.unchanged(); }
 };
 
 class VlCoroutineHandle final {
@@ -1300,6 +1328,84 @@ public:
         };
         return Awaitable{*this, process.get(), VlFileLineDebug{filename, lineno}, links...};
     }
+    // A wait reading elements, bits or sizes again (see evaluationSelects) stops skipping once
+    // SELECT_MISSES of its evaluations in a row, at its site in its process, found its links
+    // changed within VlValueWatch::POLL_AGE evaluations of copying them, as what it reads changes
+    // about as often as it is evaluated. Its trigger is then evaluated at each of the next
+    // SELECT_POLLS evaluations before it skips again. So a wait whose links change at each
+    // evaluation copies them at most SELECT_MISSES times more per SELECT_POLLS evaluations than
+    // when evaluating at each step, and one whose links rarely change keeps skipping.
+    static constexpr IData SELECT_MISSES = 4;
+    static constexpr IData SELECT_POLLS = 256;
+
+    /// Whether a wait reading elements, bits or sizes again may skip its trigger evaluations
+    /// (see evaluationSelects), else its trigger is evaluated at each step: while 'misses'
+    /// counts the evaluations at each step it takes, which it counts here
+    static bool selectsSkip(IData& misses) {
+        if (VL_LIKELY(misses < SELECT_MISSES)) return true;
+        if (++misses == SELECT_MISSES + SELECT_POLLS) {
+            misses = 0;
+            VL_DEBUG_IF(VL_DBG_MSGF("         Skipping trigger evaluations again\n"););
+        }
+        return false;
+    }
+
+    /// Used by coroutines for co_awaiting trigger evaluation for a trigger that reads elements,
+    /// bits or sizes again (see VlComputedLink), as evaluationSkippable(), while selectsSkip()
+    /// lets it. The links are kept out of the frame of the coroutine, in the storage of the links
+    /// of watched values, so the frame stays small however many such waits it has. 'misses'
+    /// counts the evaluations in a row that found the links of the waits here of the process
+    /// changed soon after copying them, up to SELECT_MISSES.
+    template <typename... T_Links>
+    auto evaluationSelects(const VlProcessRef& process, const char* eventDescription,
+                           const char* filename, int lineno, IData& misses,
+                           const T_Links&... links) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        using Links = VlWatchLinks<T_Links...>;
+        static_assert(alignof(Links) <= LINKS_GRAIN,
+                      "Links are stored at multiples of LINKS_GRAIN");
+        struct Awaitable final {
+            VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
+            VlProcess* const m_processp;  // Data of the suspended process, null if not needed
+            const VlFileLineDebug m_fileline;  // Location of the wait
+            IData& m_misses;  // See evaluationSelects
+            const uint64_t m_waitedAt;  // The trigger evaluation it started waiting after
+            Links* const m_linksp;  // The variables the trigger reads (see takeLinksStorage)
+
+            Awaitable(VlDynamicTriggerScheduler& sched, VlProcess* processp,
+                      VlFileLineDebug fileline, IData& misses, const T_Links&... links)
+                : m_sched{sched}
+                , m_processp{processp}
+                , m_fileline{fileline}
+                , m_misses{misses}
+                , m_waitedAt{sched.m_evals}
+                , m_linksp{new (sched.takeLinksStorage(sizeof(Links))) Links{links...}} {}
+            VL_UNCOPYABLE(Awaitable);
+            // Once the coroutine resumes, or is destroyed waiting (see shutdown)
+            ~Awaitable() { m_sched.releaseLinks(m_linksp); }
+            bool await_ready() const { return false; }  // Always suspend
+            void await_suspend(std::coroutine_handle<VlPromise> coro) VL_MT_UNSAFE_ONE {
+                m_sched.startWait(coro);
+                m_sched.m_skippable = true;
+                m_sched.m_suspended.emplace_back(coro, m_processp, m_fileline);
+                m_sched.m_suspended.back().skipWaitp(m_linksp);
+            }
+            void await_resume() const {
+                if (m_sched.m_evals - m_waitedAt > VlValueWatch::POLL_AGE) {
+                    m_misses = 0;
+                } else if (++m_misses == SELECT_MISSES) {
+                    VL_DEBUG_IF(
+                        VL_DBG_MSGF("         Evaluating trigger at each step at %s:%d, as "
+                                    "what it reads changes as often\n",
+                                    m_fileline.filename(), m_fileline.lineno()););
+                }
+            }
+        };
+        return Awaitable{*this, process.get(), VlFileLineDebug{filename, lineno}, misses,
+                         links...};
+    }
+
     /// Used by coroutines for co_awaiting the wait staged by evaluationWatched() or
     /// evaluationUnwatched()
     auto stagedAwait() { return StagedAwaitable{*this}; }
