@@ -1172,6 +1172,15 @@ class VlRandomizerState VL_NOT_FINAL {
     static QData fastTargetValue(VlRNG& rngr, const FastTarget& target);
     std::vector<FastConstraint> m_fastConstraints;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
+    struct Defined final {
+        const void* varp;  // The variable marked
+        std::vector<const void*> readps;  // The random variables it is a function of
+        bool alias;  // It equals readps' only variable
+    };
+    std::vector<Defined> m_defined;  // See spread_defined
+    mutable std::unordered_set<const void*> m_definedCache;  // See definedVars
+    mutable bool m_definedValid = false;  // m_definedCache is of m_defined as it is
+    const std::unordered_set<const void*>& definedVars() const;
     std::vector<FastConstraint> m_spreadGuards;  // See spread_guard
     std::vector<FastConstraint> m_rowGuards;  // See spread_row_guard
     std::vector<std::string> m_rowGuardNames;  // Of the selector array of each of m_rowGuards
@@ -1843,6 +1852,14 @@ public:
     /// Mark the last spreading target started as of a dist, whose kept pick holds its
     /// variable: under its guard taken, spreading many terms does not tie the variable
     void spread_held() { m_spreadConstraints.back().held = true; }
+    /// Mark var, a random variable a hard constraint equates to a function of random values
+    /// that the random variables reads are among, or if alias, to the variable reads is: then
+    /// spreading may leave it to follow them (see definedVars)
+    template <typename T, typename... T_Reads>
+    void spread_defined(bool alias, const T& var, const T_Reads&... reads) {
+        // Of a setup, after clearConstraints() made the cache invalid
+        m_defined.push_back({&var, {static_cast<const void*>(&reads)...}, alias});
+    }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
     /// the branch taken when no branch before it is, as an 'else', if otherwise. Spreading of
@@ -3346,6 +3363,7 @@ public:
     VL_RANDOMIZER_FORWARD(set_var_disabled)
     VL_RANDOMIZER_FORWARD(solveBefore)
     VL_RANDOMIZER_FORWARD(spread_begin)
+    VL_RANDOMIZER_FORWARD(spread_defined)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
     VL_RANDOMIZER_FORWARD(spread_row_begin)
