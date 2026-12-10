@@ -5135,8 +5135,7 @@ class ConstVisitor final : public VNVisitor {
                 } else if (const AstConst* const itemp = VN_CAST(selItemp, Const)) {
                     VL_DO_DANGLING(replaceNum(nodep, itemp->num()), nodep);
                     did = true;
-                } else if (m_params && VN_IS(valuep, NodeCons)
-                           && VN_AS(valuep, NodeCons)->isConstantTree()) {
+                } else if (m_params && VN_IS(valuep, NodeCons)) {
                     // Allow parameters to pass aggregates
                     AstNode* const newp = valuep->cloneTree(false);
                     nodep->replaceWithKeepDType(newp);
@@ -6126,13 +6125,13 @@ class ConstVisitor final : public VNVisitor {
     TREE_SKIP_VISIT("ArraySel");
     TREE_SKIP_VISIT("AssocSel");
     TREE_SKIP_VISIT("CAwait");
-    TREE_SKIP_VISIT("DynArraySel");
-    TREE_SKIP_VISIT("QueueSel");
     TREE_SKIP_VISIT("Cond");
-    TREE_SKIP_VISIT("Or");
+    TREE_SKIP_VISIT("DynArraySel");
     TREE_SKIP_VISIT("Extend");
     TREE_SKIP_VISIT("ExtendS");
     TREE_SKIP_VISIT("Not");
+    TREE_SKIP_VISIT("Or");
+    TREE_SKIP_VISIT("QueueSel");
     TREE_SKIP_VISIT("ResizeLValue");
     TREE_SKIP_VISIT("WildcardSel");
 
@@ -6641,7 +6640,7 @@ AstNodeExpr* V3Const::newDTypeDefaultp(AstNode* const nodep, AstNodeDType* dtype
         }
         return newp;
     }
-    // An event has no value to read instead.
+    // An event read out of range reads what 'otherDefaultp' gives
     if (!(dtypep->isIntegralOrPacked() || VN_IS(dtypep, BasicDType)) || dtypep->isEvent()) {
         return otherDefaultp ? otherDefaultp(dtypep) : nullptr;
     }
