@@ -566,7 +566,7 @@ AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
 }
 
 AstNodeExpr* SenExprBuilder::getEvent(AstNodeExpr* senp) {
-    if (isSimpleExpr(senp) || !senp->isPure()) return getCurr(senp);
+    if (isSimpleExpr(senp) || v3Global.assignsEvents() || !senp->isPure()) return getCurr(senp);
     ++m_inPlaceEvents;
     return senp->cloneTree(false);
 }
