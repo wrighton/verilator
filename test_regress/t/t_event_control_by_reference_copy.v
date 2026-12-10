@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // Waits on the clocking block event of an interface selected from a fixed array of virtual
-// interface handles, read through '?:' to keep the index in range: the event is read in place
-// only while neither its index nor the array can change during the wait
+// interface handles, read through '?:' to keep the index in range, and on an event of an array:
+// the event is read in place also where its index or the array can change during the wait
 
 interface bus_if (
     input logic clk
@@ -26,39 +26,39 @@ class Waiter;
   int m_n;
   task wait_argument(int k);
     forever begin
-      @(m_vifs[k].cb);  // Read in place
+      @(m_vifs[k].cb);
       ++m_n;
     end
   endtask
   task wait_written(int k);
     k = k ^ 1;
     forever begin
-      @(m_vifs[k].cb);  // Read through a copy: the argument is written
+      @(m_vifs[k].cb);  // The argument is written
       ++m_n;
     end
   endtask
   task wait_array_written(int k);
     m_vifs[1] = m_vifs[0];
     forever begin
-      @(m_vifs[k].cb);  // Read through a copy: the array is written
+      @(m_vifs[k].cb);  // The array is written
       ++m_n;
     end
   endtask
   task wait_argument_member(Cfg c);
     forever begin
-      @(m_vifs[c.m_k].cb);  // Read through a copy: the member may change while waiting
+      @(m_vifs[c.m_k].cb);  // The member may change while waiting
       ++m_n;
     end
   endtask
   task wait_event_element(int k);
     forever begin
-      @(m_evs[k]);  // Read through a copy: an event of an array, not of an interface
+      @(m_evs[k]);  // An event of an array, not of an interface
       ++m_n;
     end
   endtask
   task wait_member();
     forever begin
-      @(m_vifs[m_k].cb);  // Read through a copy: a member may change while waiting
+      @(m_vifs[m_k].cb);  // A member may change while waiting
       ++m_n;
     end
   endtask

@@ -10,11 +10,11 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-# Only the wait whose index is an argument never written reads its event in place
+# Every wait reads its event in place, whatever may change its index or array while waiting
 
 test.compile(verilator_flags2=["--binary", "--stats"])
 
 test.file_grep(test.stats,
-               r'Timing, event controls on events of array elements read in place\s+(\d+)', 1)
+               r'Timing, event controls on events of array elements read in place\s+(\d+)', 6)
 
 test.passes()
