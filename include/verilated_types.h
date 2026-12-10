@@ -3963,6 +3963,9 @@ class VlDeletable VL_NOT_FINAL {
 public:
     VlDeletable() = default;
     virtual ~VlDeletable() = default;
+    // Whether its deletion requested is to happen, so not if referenced again since, nor twice
+    // (see VlDeleter::deleteAll)
+    virtual bool claimDeletion() VL_MT_SAFE_PRETEND = 0;
 };
 
 //===================================================================
@@ -4022,9 +4025,11 @@ class VlClass VL_NOT_FINAL : public VlDeletable {
     VlDeleter* m_deleterp = nullptr;  // The deleter that will delete this object
 
     // METHODS
-    // Atomically increments the reference counter
+    // Atomically increments the reference counter. From zero, as when a method references 'this'
+    // after dropping the last reference, the object lives on (see VlDeleter::deleteAll).
     void refCountInc() VL_MT_SAFE {
-        VL_DEBUG_IFDEF(assert(m_counter););  // If zero, we might have already deleted
+        // Not once claimed for deletion
+        VL_DEBUG_IFDEF(assert(m_counter != std::numeric_limits<size_t>::max()););
         ++m_counter;
     }
     // Atomically decrements the reference counter. Assuming VlClassRef semantics are sound, it
@@ -4042,6 +4047,13 @@ public:
     virtual VlClass* clone() const { return nullptr; }
     // METHODS
     size_t refCount() const VL_MT_SAFE { return m_counter; }
+    // Called by VlDeleter::deleteAll, between iterations of the scheduling loops, so while no
+    // thread of the model runs
+    bool claimDeletion() override VL_MT_SAFE_PRETEND {
+        if (m_counter.load(std::memory_order_relaxed)) return false;
+        m_counter.store(std::numeric_limits<size_t>::max(), std::memory_order_relaxed);
+        return true;
+    }
     virtual const char* typeName() const { return "VlClass"; }
     virtual std::string to_string() const { return ""; }
 };
@@ -4324,8 +4336,19 @@ public:
 #define VL_KEEP_THIS \
     VlClassRef<std::remove_pointer<decltype(this)>::type> __Vthisref { this }
 
+// Returns the reference itself, as a copy costs two atomic reference count updates. Deleting an
+// object whose last reference is dropped waits until the next iteration of the model's scheduling
+// loops begins (see VlDeleter), so the object stays alive while an expression not awaiting reads
+// through it.
 template <typename T>  // T typically of type VlClassRef<x>
-inline T VL_NULL_CHECK(T t, const char* filename, int linenum) {
+inline const T& VL_NULL_CHECK(const T& t, const char* filename, int linenum) {
+    if (VL_UNLIKELY(!t)) Verilated::nullPointerError(filename, linenum);
+    return t;
+}
+// Returns a copy, which keeps the object alive while a call awaited reads through the reference,
+// as through an argument bound to a property of the object
+template <typename T>  // T typically of type VlClassRef<x>
+inline T VL_NULL_CHECK_OWNED(const T& t, const char* filename, int linenum) {
     if (VL_UNLIKELY(!t)) Verilated::nullPointerError(filename, linenum);
     return t;
 }
