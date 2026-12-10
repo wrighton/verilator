@@ -234,6 +234,15 @@ std::vector<VlDelayScheduler::NbaUpdate>& VlDelayScheduler::newNbaRest(NbaUpdate
     return *updates.m_restp;
 }
 
+void VlDelayScheduler::keepNbaTimeSlots() {
+    for (uint32_t index = 0; index < m_keptNbaTicks.size(); ++index) {
+        if (!(m_keptNbaSlots & (uint32_t{1} << index))) continue;
+        uint64_t time;
+        if (delayPhase(m_keptNbaTicks[index], 1, time) == VlDelayPhase::ACTIVE) nbaUpdatesAt(time);
+    }
+    m_keptNbaSlots = 0;
+}
+
 void VlDelayScheduler::dropNbaUpdates() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
