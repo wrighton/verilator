@@ -332,7 +332,7 @@ public:
                 for (int idx = startIdx; idx <= endIdx; idx++) {
                     const std::size_t uidx = static_cast<std::size_t>(idx);
                     Elem& dst = VlForceArrayIndexer<T>::elem(result, uidx);
-                    if (entry.m_elemWidth == 0) {
+                    if (entry.m_elemWidth <= 0) {
                         const Elem* const rhsBasep = static_cast<const Elem*>(entry.m_rhsDatap);
                         const int rhsIndex = idx - entry.m_rhsLsb;
                         dst = rhsBasep[rhsIndex];
