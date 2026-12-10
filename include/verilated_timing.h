@@ -326,6 +326,17 @@ static_assert(sizeof(VlCoroutineHandle) == 5 * sizeof(void*),
 // maximum simulation time, or for a program thread, the Reactive or the Re-Inactive region queue
 enum class VlDelayPhase : uint8_t { ACTIVE, INACTIVE, NEVER, FORK_START, REACTIVE, RE_INACTIVE };
 
+#ifdef VL_DEBUG
+// Drained vectors of pending updates every VlDelayScheduler keeps to reuse, for tests
+class VlDelaySchedulerForTest final {
+    friend class VlDelayScheduler;
+    static std::atomic<size_t> s_nbaFree;
+
+public:
+    static size_t nbaFree() { return s_nbaFree.load(std::memory_order_relaxed); }
+};
+#endif
+
 //=============================================================================
 // VlDelayScheduler stores coroutines to be resumed at a certain simulation time. If the current
 // time is equal to a coroutine's resume time, the coroutine gets resumed.
@@ -376,6 +387,12 @@ class VlDelayScheduler final {
         void* m_poolp;  // The pool the closure was taken from
         void* m_closurep;  // The closure, or the VlCoroutineHandle of the coroutine
     };
+    // The pending updates due at a time, in the order they were scheduled: the first held here,
+    // as many times have just one, then the rest
+    struct NbaUpdates final {
+        NbaUpdate m_first{};  // The first, if m_funcp is set
+        std::unique_ptr<std::vector<NbaUpdate>> m_restp;  // The rest, if any
+    };
     // Awaitable of delayNba()
     struct NbaDelayAwaitable final {
         VlDelayScheduler& sched;  // Scheduler to suspend in
@@ -395,7 +412,7 @@ class VlDelayScheduler final {
                 return;
             }
             VlCoroutineHandle* const handlep = new VlCoroutineHandle{coro, processp, fileline};
-            sched.m_nbaQueue.emplace(time, NbaUpdate{&coroutineNba, nullptr, nullptr, handlep});
+            sched.scheduleNba(time, NbaUpdate{&coroutineNba, nullptr, nullptr, handlep});
         }
         void await_resume() const {}
     };
@@ -405,7 +422,12 @@ class VlDelayScheduler final {
     VlDelayedCoroutineQueue m_queue;  // Coroutines to be restored at a certain simulation time
     // Pending updates of nonblocking assignments by the time they are due, each time in the order
     // they were scheduled, also those keeping a coroutine
-    std::multimap<uint64_t, NbaUpdate> m_nbaQueue;
+    std::map<uint64_t, NbaUpdates> m_nbaQueue;
+    // The updates of m_nbaQueue due at m_nbaLastTime, where most are scheduled, or nullptr
+    NbaUpdates* m_nbaLastp = nullptr;
+    uint64_t m_nbaLastTime = 0;
+    // A few drained vectors of m_nbaQueue, to reuse their storage (see enqueueDueNbaUpdates)
+    std::vector<std::unique_ptr<std::vector<NbaUpdate>>> m_nbaFree;
     std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
     // Forked processes queued to start when the process forking them returns
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStarts;
@@ -466,7 +488,9 @@ public:
     // Free the coroutines that never resume, and once $finish was called, the pending NBA updates
     void cleanupForevered() {
         m_forevered.clear();
-        if (VL_UNLIKELY(m_context.gotFinish()) && !m_nbaQueue.empty()) dropNbaUpdates();
+        if (VL_UNLIKELY(m_context.gotFinish()) && (!m_nbaQueue.empty() || !m_nbaFree.empty())) {
+            dropNbaUpdates();
+        }
     };
 #ifdef VL_DEBUG
     void dump() const;
@@ -507,6 +531,24 @@ private:
         }
     }
     static void coroutineNba(const NbaUpdate& update, NbaAction action);
+    // The updates due at 'time', created empty if none
+    NbaUpdates& nbaUpdatesAt(uint64_t time) {
+        if (VL_LIKELY(m_nbaLastp && m_nbaLastTime == time)) return *m_nbaLastp;
+        return newNbaUpdatesAt(time);
+    }
+    NbaUpdates& newNbaUpdatesAt(uint64_t time);
+    void scheduleNba(uint64_t time, const NbaUpdate& update) {
+        NbaUpdates& updates = nbaUpdatesAt(time);
+        if (VL_LIKELY(updates.m_restp)) {
+            updates.m_restp->push_back(update);
+        } else if (!updates.m_first.m_funcp) {
+            updates.m_first = update;
+        } else {
+            newNbaRest(updates).push_back(update);
+        }
+    }
+    // The vector holding the rest of 'updates', after the first
+    std::vector<NbaUpdate>& newNbaRest(NbaUpdates& updates);
 
 public:
     // Used by coroutines for co_awaiting a delay of 'value' units of 'ticksPerUnit' ticks each
@@ -541,8 +583,8 @@ public:
             queue.enqueue(&closure);
             return;
         }
-        m_nbaQueue.emplace(
-            time, NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
+        scheduleNba(time,
+                    NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
     }
     // Used by the coroutine of the update of a nonblocking assignment for co_awaiting its delay
     // of 'value' units of 'ticksPerUnit' ticks each, ordered with the other updates as by
