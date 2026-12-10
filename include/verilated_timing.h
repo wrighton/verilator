@@ -421,13 +421,19 @@ class VlDelayScheduler final {
     VerilatedContext& m_context;  // Context to get current time from
     VlDelayedCoroutineQueue m_queue;  // Coroutines to be restored at a certain simulation time
     // Pending updates of nonblocking assignments by the time they are due, each time in the order
-    // they were scheduled, also those keeping a coroutine
+    // they were scheduled, also those keeping a coroutine. A time with none keeps its time slot
+    // (see keepNbaTimeSlot).
     std::map<uint64_t, NbaUpdates> m_nbaQueue;
     // The updates of m_nbaQueue due at m_nbaLastTime, where most are scheduled, or nullptr
     NbaUpdates* m_nbaLastp = nullptr;
     uint64_t m_nbaLastTime = 0;
     // A few drained vectors of m_nbaQueue, to reuse their storage (see enqueueDueNbaUpdates)
     std::vector<std::unique_ptr<std::vector<NbaUpdate>>> m_nbaFree;
+    // The delays in ticks, by their index, of the time slots to keep at the end of this evaluation
+    // (see keepNbaTimeSlot), the bits of their indices set in m_keptNbaSlots
+    uint32_t m_keptNbaSlots = 0;
+    static_assert(VL_NBA_KEPT_DELAYS <= 32, "A bit of m_keptNbaSlots for each kept delay");
+    std::array<uint64_t, VL_NBA_KEPT_DELAYS> m_keptNbaTicks;
     std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
     // Forked processes queued to start when the process forking them returns
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStarts;
@@ -488,6 +494,7 @@ public:
     // Free the coroutines that never resume, and once $finish was called, the pending NBA updates
     void cleanupForevered() {
         m_forevered.clear();
+        if (m_keptNbaSlots) keepNbaTimeSlots();
         if (VL_UNLIKELY(m_context.gotFinish()) && (!m_nbaQueue.empty() || !m_nbaFree.empty())) {
             dropNbaUpdates();
         }
@@ -537,6 +544,8 @@ private:
         return newNbaUpdatesAt(time);
     }
     NbaUpdates& newNbaUpdatesAt(uint64_t time);
+    // Keep the time slots of keepNbaTimeSlot in this evaluation
+    void keepNbaTimeSlots();
     void scheduleNba(uint64_t time, const NbaUpdate& update) {
         NbaUpdates& updates = nbaUpdatesAt(time);
         if (VL_LIKELY(updates.m_restp)) {
@@ -585,6 +594,15 @@ public:
         }
         scheduleNba(time,
                     NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
+    }
+    // An update of a nonblocking assignment with an intra-assignment delay of 'ticks' ticks, the
+    // delay of index 'index' (see V3Timing), is due later, but may not be scheduled, as it would
+    // not change the value of its target. The time slot it is due in is kept at the end of the
+    // evaluation, as the update may be all that makes that time slot, which is observable, e.g.
+    // as the time simulation ends.
+    void keepNbaTimeSlot(uint32_t index, uint64_t ticks) VL_MT_UNSAFE_ONE {
+        m_keptNbaTicks[index] = ticks;
+        m_keptNbaSlots |= uint32_t{1} << index;
     }
     // Used by the coroutine of the update of a nonblocking assignment for co_awaiting its delay
     // of 'value' units of 'ticksPerUnit' ticks each, ordered with the other updates as by
