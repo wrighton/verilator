@@ -528,6 +528,10 @@ using ssize_t = uint32_t;  ///< signed size_t; returned from read()
 #define VL_EDATASIZE_LOG2 5  ///< log2(VL_EDATASIZE)
 #define VL_CACHE_LINE_BYTES 64  ///< Bytes in a cache line (for alignment)
 
+// Different delays of nonblocking assignments skipping unchanged updates, whose time slots a
+// VlDelayScheduler keeps (see V3Timing, VlDelayScheduler::keepNbaTimeSlot)
+#define VL_NBA_KEPT_DELAYS 8
+
 #ifndef VL_NO_LEGACY
 # define VL_WORDSIZE VL_IDATASIZE  // Legacy define
 #endif

@@ -234,6 +234,15 @@ std::vector<VlDelayScheduler::NbaUpdate>& VlDelayScheduler::newNbaRest(NbaUpdate
     return *updates.m_restp;
 }
 
+void VlDelayScheduler::keepNbaTimeSlots() {
+    for (uint32_t index = 0; index < m_keptNbaTicks.size(); ++index) {
+        if (!(m_keptNbaSlots & (uint32_t{1} << index))) continue;
+        uint64_t time;
+        if (delayPhase(m_keptNbaTicks[index], 1, time) == VlDelayPhase::ACTIVE) nbaUpdatesAt(time);
+    }
+    m_keptNbaSlots = 0;
+}
+
 void VlDelayScheduler::dropNbaUpdates() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
@@ -1338,11 +1347,9 @@ void VlProcess::state(int s) {
     }
     if (s == KILLED && m_forkSyncOnKillp && !m_forkSyncOnKillDone) {
         m_forkSyncOnKillDone = true;
-        m_state = s;
         m_forkSyncOnKillp->done();
         m_forkSyncOnKillp = nullptr;
     }
-    m_state = s;
 }
 
 void VlForkSync::onKill(const VlProcessRef& process) {
