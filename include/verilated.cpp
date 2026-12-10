@@ -6075,6 +6075,12 @@ void VlDeleter::deleteQueued() VL_EXCLUDES(m_mutex) VL_EXCLUDES(m_deleteMutex) V
             m_hasNewGarbage.store(false, std::memory_order_relaxed);
             // m_mutex is unlocked here, so destructors can enqueue new objects
         }
+        // Claim all before deleting any: an object referenced again since its deletion was
+        // requested lives on, and its deletion is requested again once it is no longer referenced,
+        // so it may be queued more than once
+        for (VlDeletable*& objp : m_deleteNow) {
+            if (!objp->claimDeletion()) objp = nullptr;
+        }
         for (VlDeletable* const objp : m_deleteNow) delete objp;
         m_deleteNow.clear();
         m_deleteMutex.unlock();
