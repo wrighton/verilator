@@ -1511,6 +1511,233 @@ public:
 };
 
 // ######################################################################
+//  Targets of delayed nonblocking assignments whose unchanged updates need not be scheduled
+
+// The state of such a target (see TimingControlVisitor::skipUnchangedUpdate)
+struct TimingUnchangedNbaTarget final {
+    // The value it holds once its pending updates are made, with a set bit above it, zero until an
+    // update is scheduled
+    AstVarScope* lastVscp = nullptr;
+    // The delay of its updates in ticks, and the index of that delay among those of all such
+    // targets
+    uint64_t ticks = 0;
+    uint32_t delayIndex = 0;
+};
+
+// Find the targets of nonblocking assignments with an intra-assignment delay that need not
+// schedule an update not changing the value the target will hold. The value a variable holds
+// once its pending updates are made is the value of the last one scheduled when they are made
+// in the order they were scheduled, and nothing else writes it meanwhile. The updates of such
+// assignments due at the same time are made in the order they were scheduled (IEEE 1800-2023
+// 4.6, 10.4.2), so with the same constant nonzero delay, all are made in that order. An update
+// to the value the variable will hold then changes nothing, so makes no update event (IEEE
+// 1800-2023 4.3), so no process waits on it, and is not observable, but for its time slot,
+// which is kept (see VlDelayScheduler::keepNbaTimeSlot). So a target qualifies if every write of
+// it is the whole variable written by such an assignment, all with the same delay, all in one
+// process sensitive to edges only, in the active region set, and nothing else may write it: no
+// force, VPI, DPI, user C++ (but the std package's), SystemC or C++ harness, and its type is
+// integral or packed. A static initializer of the target runs before any process, so may write it
+// too.
+class TimingUnchangedNbaVisitor final : public VNVisitorConst {
+    // TYPES
+    struct Candidate final {
+        const AstAlways* alwaysp = nullptr;  // The process of its assignments
+        uint64_t ticks = 0;  // Their delay in ticks
+        std::vector<const AstAssignDly*> sitesp;  // Its assignments
+        bool rejected = false;  // Does not qualify
+    };
+
+    // STATE
+    std::unordered_map<const AstVarScope*, size_t> m_indices;  // Index in m_candidates
+    // Each variable written, in order of the first write, for deterministic temporaries
+    std::vector<std::pair<AstVarScope*, Candidate>> m_candidates;
+    const AstScope* m_scopep = nullptr;  // Current scope
+    const AstActive* m_activep = nullptr;  // Current active
+    const AstNode* m_procp = nullptr;  // NodeProcedure/NodeFTask/CFunc we are under
+    bool m_underFork = false;  // Under a fork
+    bool m_userCode = false;  // Has user C++ code, which may write any variable
+    const AstAssignDly* m_sitep = nullptr;  // Qualifying assignment whose target is visited
+    uint64_t m_siteTicks = 0;  // The delay of m_sitep in ticks
+
+    // Result
+    std::unordered_map<const AstAssignDly*, TimingUnchangedNbaTarget> m_sites;
+    size_t m_statTargets = 0;  // Number of qualifying targets
+    size_t m_statLastVars = 0;  // Number of variables keeping their values
+
+    // METHODS
+    Candidate& candidate(AstVarScope* vscp) {
+        const auto pair = m_indices.emplace(vscp, m_candidates.size());
+        if (pair.second) m_candidates.emplace_back(vscp, Candidate{});
+        return m_candidates[pair.first->second].second;
+    }
+    // Whether a write of 'vscp' by an assignment as below may be the only kind of write of it
+    static bool targetQualifies(const AstVarScope* vscp) {
+        const AstVar* const varp = vscp->varp();
+        if (varp->isSigPublic() || varp->isSigUserRdPublic() || varp->isSigUserRWPublic()
+            || varp->isForced() || varp->isWrittenByDpi() || varp->isSc() || varp->isPrimaryIO()) {
+            return false;
+        }
+        const AstModule* const modp = VN_CAST(vscp->scopep()->modp(), Module);
+        return modp && !modp->isProgram() && varp->dtypep()->skipRefp()->isIntegralOrPacked();
+    }
+    // Whether 'nodep' may be an assignment as above, so set its delay in m_site*
+    bool siteQualifies(const AstAssignDly* nodep) {
+        if (!m_scopep || !m_activep || m_underFork || !VN_IS(m_procp, Always)) return false;
+        const AstSenTree* const sentreep = m_activep->sentreep();
+        if (!sentreep || !sentreep->sensesp() || !sentreep->hasOnlyEdges()) return false;
+        const AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!lhsp || !lhsp->varScopep() || lhsp->varScopep()->scopep() != m_scopep) return false;
+        if (nodep->rhsp()->width() != lhsp->width()) return false;
+        const AstDelay* const delayp = VN_CAST(nodep->timingControlp(), Delay);
+        if (!delayp || delayp->isCycleDelay() || delayp->rhsp() || delayp->stmtsp()) return false;
+        if (!VN_IS(delayp->lhsp(), Const)) return false;
+        uint64_t ticksPerUnit = 1;
+        AstNodeExpr* const ticksp = V3Timing::delayToTicks(delayp->lhsp()->cloneTree(false),
+                                                           delayp->timeunit(), &ticksPerUnit);
+        const AstConst* const constp = VN_CAST(ticksp, Const);
+        // A delay in ticks representable in 64 bits, as scheduled (see delayPhase)
+        const bool qualifies
+            = constp && !constp->isZero() && constp->width() <= 64
+              && constp->toUQuad() <= std::numeric_limits<uint64_t>::max() / ticksPerUnit;
+        if (qualifies) m_siteTicks = constp->toUQuad() * ticksPerUnit;
+        VL_DO_DANGLING(ticksp->deleteTree(), ticksp);
+        return qualifies;
+    }
+    void addSite(AstVarScope* vscp) {
+        Candidate& cand = candidate(vscp);
+        if (cand.rejected) return;
+        if (cand.sitesp.empty()) {
+            if (!targetQualifies(vscp)) {
+                cand.rejected = true;
+                return;
+            }
+            cand.alwaysp = VN_AS(m_procp, Always);
+            cand.ticks = m_siteTicks;
+        } else if (cand.alwaysp != m_procp || cand.ticks != m_siteTicks) {
+            cand.rejected = true;
+            return;
+        }
+        cand.sitesp.push_back(m_sitep);
+    }
+
+    // VISITORS
+    void visit(AstScope* nodep) override {
+        VL_RESTORER(m_scopep);
+        m_scopep = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstActive* nodep) override {
+        VL_RESTORER(m_activep);
+        m_activep = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_procp);
+        VL_RESTORER(m_underFork);
+        m_procp = nodep;
+        m_underFork = false;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_procp);
+        m_procp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCFunc* nodep) override {
+        VL_RESTORER(m_procp);
+        m_procp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstFork* nodep) override {
+        VL_RESTORER(m_underFork);
+        m_underFork = true;
+        iterateChildrenConst(nodep);
+    }
+    // User C++ code may write any variable, but that of the std package (see V3Class naming its
+    // classes), which writes none
+    void userCode() {
+        const AstNodeModule* modp = m_scopep ? m_scopep->modp() : nullptr;
+        if (const AstClassPackage* const packagep = VN_CAST(modp, ClassPackage)) {
+            modp = packagep->classp();
+        }
+        const AstPackage* const stdp = v3Global.rootp()->stdPackagep();
+        if (modp && stdp
+            && (modp == stdp || VString::startsWith(modp->name(), stdp->name() + "__03A__03A"))) {
+            return;
+        }
+        m_userCode = true;
+    }
+    void visit(AstCStmtUser* nodep) override {
+        userCode();
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCExprUser* nodep) override {
+        userCode();
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAssignDly* nodep) override {
+        if (!siteQualifies(nodep)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        {
+            VL_RESTORER(m_sitep);
+            m_sitep = nodep;
+            iterateConst(nodep->lhsp());
+        }
+        iterateConst(nodep->rhsp());
+        iterateAndNextConstNull(nodep->timingControlp());
+    }
+    void visit(AstVarRef* nodep) override {
+        AstVarScope* const vscp = nodep->varScopep();
+        if (!vscp || !nodep->access().isWriteOrRW()) return;
+        if (m_sitep && m_sitep->lhsp() == nodep) {
+            addSite(vscp);
+        } else if (!VN_IS(m_procp, InitialStatic)) {
+            candidate(vscp).rejected = true;
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit TimingUnchangedNbaVisitor(AstNetlist* nodep) {
+        iterateConst(nodep);
+        if (m_userCode) return;
+        // The values kept beside the targets, shared by the scopes of a module
+        V3SharedTmps lastTmps{"__VnbaLast", VVarType::MODULETEMP};
+        std::unordered_set<const AstVar*> lastVarps;
+        std::map<uint64_t, uint32_t> delayIndices;
+        for (const auto& pair : m_candidates) {
+            AstVarScope* const vscp = pair.first;
+            const Candidate& cand = pair.second;
+            if (cand.rejected || cand.sitesp.empty()) continue;
+            const auto indexPair = delayIndices.emplace(cand.ticks, delayIndices.size());
+            if (indexPair.first->second >= VL_NBA_KEPT_DELAYS) {
+                delayIndices.erase(indexPair.first);
+                continue;
+            }
+            ++m_statTargets;
+            TimingUnchangedNbaTarget target;
+            // A temporary, so zero initially
+            target.lastVscp = lastTmps.make(vscp->fileline(), vscp->scopep(), vscp->width() + 1,
+                                            vscp->varp()->name());
+            lastVarps.insert(target.lastVscp->varp());
+            target.ticks = cand.ticks;
+            target.delayIndex = indexPair.first->second;
+            for (const AstAssignDly* const sitep : cand.sitesp) m_sites.emplace(sitep, target);
+        }
+        m_statLastVars = lastVarps.size();
+    }
+    ~TimingUnchangedNbaVisitor() override {
+        V3Stats::addStat("Timing, delayed NBA targets skipping unchanged updates", m_statTargets);
+        V3Stats::addStat("Timing, delayed NBA target value variables", m_statLastVars);
+    }
+    // The qualifying assignments, and the state of their targets
+    std::unordered_map<const AstAssignDly*, TimingUnchangedNbaTarget>& sites() { return m_sites; }
+};
+
+// ######################################################################
 //  Transform nodes affected by timing
 
 class TimingControlVisitor final : public VNVisitor {
@@ -1546,6 +1773,9 @@ class TimingControlVisitor final : public VNVisitor {
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_hasStaticZeroDelay = false;  // True if we have a static #0 delay
     std::vector<FileLine*> m_unknownDelayFlps;  // Locations of AstDelay with non-constant value
+    // Delayed nonblocking assignments skipping unchanged updates, and the state of their targets
+    std::unordered_map<const AstAssignDly*, TimingUnchangedNbaTarget> m_unchangedNbas;
+    size_t m_statUnchangedNbaSites = 0;  // Number of those assignments
 
     // Unique names
     V3UniqueNames m_dlyforkNames{"__Vdlyfork"};  // Names for temp AssignW vars
@@ -1659,6 +1889,40 @@ class TimingControlVisitor final : public VNVisitor {
                 }
             }
         }
+    }
+    // A delayed nonblocking assignment found by TimingUnchangedNbaVisitor schedules its update
+    // only if it may change the value its target will hold, as 'if ({1, value} != last) { last =
+    // {1, value}; <the fork scheduling the update> }', and has the delay scheduler keep the time
+    // slot the update is due in either way, as branching on it costs more. 'forkp' holds the
+    // update, and the value is the intermediate the update makes.
+    void skipUnchangedUpdate(AstAssignDly* nodep, AstNodeStmt* forkp) {
+        const auto it = m_unchangedNbas.find(nodep);
+        if (it == m_unchangedNbas.end()) return;
+        const TimingUnchangedNbaTarget& target = it->second;
+        FileLine* const flp = nodep->fileline();
+        AstVarScope* const valueVscp = VN_AS(nodep->rhsp(), VarRef)->varScopep();
+        const auto newMarkedp = [&]() {
+            AstConcat* const concatp = new AstConcat{flp, new AstConst{flp, AstConst::BitTrue{}},
+                                                     new AstVarRef{flp, valueVscp, VAccess::READ}};
+            concatp->dtypeFrom(target.lastVscp);
+            return concatp;
+        };
+        AstNodeExpr* const condp
+            = new AstNeq{flp, newMarkedp(), new AstVarRef{flp, target.lastVscp, VAccess::READ}};
+        condp->dtypeSetBit();
+        // With the delay the update is scheduled with (see scheduledDelayp)
+        AstCMethodHard* const keepp = new AstCMethodHard{
+            flp, new AstVarRef{flp, getCreateDelayScheduler(), VAccess::WRITE},
+            VCMethod::SCHED_KEEP_NBA_TIME_SLOT, new AstConst{flp, target.delayIndex}};
+        keepp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, target.ticks});
+        keepp->dtypeSetVoid();
+        AstIf* const ifp = new AstIf{flp, condp};
+        forkp->replaceWith(ifp);
+        ifp->addHereThisAsNext(keepp->makeStmt());
+        ifp->addThensp(
+            new AstAssign{flp, new AstVarRef{flp, target.lastVscp, VAccess::WRITE}, newMarkedp()});
+        ifp->addThensp(forkp);
+        ++m_statUnchangedNbaSites;
     }
     // The process executing a pending update evaluates its delay (IEEE 1800-2023 4.9.4), not the
     // forked process, if it has side effects, e.g. calling a function that checks its process. A
@@ -3018,7 +3282,10 @@ class TimingControlVisitor final : public VNVisitor {
         // Replace the RHS with an intermediate value var
         replaceWithIntermediate(nodep, controlp, nodep->rhsp(), m_intraValueNames.get(nodep),
                                 inAssignDly);
-        if (inAssignDly) evaluateImpureDelayNow(nodep, controlp, timingp);
+        if (inAssignDly) {
+            evaluateImpureDelayNow(nodep, controlp, timingp);
+            skipUnchangedUpdate(VN_AS(nodep, AssignDly), controlp);
+        }
     }
     void visit(AstFireEvent* nodep) override {
         AstNodeStmt* const controlp
@@ -3277,6 +3544,7 @@ public:
         , m_handlesp{hasHandleEventWaits(nodep) || hasWatchableWaits(nodep)
                          ? new TimingHandleVisitor{nodep}
                          : nullptr} {
+        m_unchangedNbas = std::move(TimingUnchangedNbaVisitor{nodep}.sites());
         iterate(nodep);
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
@@ -3306,6 +3574,8 @@ public:
     ~TimingControlVisitor() override {
         V3Stats::addStat("Timing, known #0 delays", m_statZeroDelays);
         V3Stats::addStat("Timing, known #const delays", m_statConstDelays);
+        V3Stats::addStat("Timing, delayed NBAs skipping unchanged updates",
+                         m_statUnchangedNbaSites);
         V3Stats::addStat("Timing, unknown #variable delays", m_statVariableDelays);
         V3Stats::addStat("Timing, suspendable processes", m_statSuspendableProcs);
         V3Stats::addStat("Timing, event controls on event wait lists", m_statEventListWaits);
@@ -4034,6 +4304,7 @@ bool V3Timing::delaysReachable(AstNetlist* nodep) {
                 if (refp && refp->varp() == schedVarp
                     && (methodp->method() == VCMethod::SCHED_DELAY
                         || methodp->method() == VCMethod::SCHED_DELAYED_NBA
+                        || methodp->method() == VCMethod::SCHED_KEEP_NBA_TIME_SLOT
                         || methodp->method() == VCMethod::SCHED_DELAY_NBA
                         || methodp->method() == VCMethod::SCHED_FORK_START)) {
                     found = true;
