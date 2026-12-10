@@ -4819,6 +4819,50 @@ public:
     ~GuardModeReadsVisitor() override = default;
 };
 
+//######################################################################
+// The reads of the expression a hard constraint equates a random variable to (see
+// spread_defined)
+
+// exprp if a random integral variable of the class, which spreading may leave to follow others:
+// not randc, which is drawn apart, nor a member through a handle, which may be null, nor of a
+// struct, nor an element, nor a size; else nullptr
+static AstVarRef* definableVarRef(AstNodeExpr* exprp) {
+    AstVarRef* const refp = VN_CAST(exprp, VarRef);
+    const bool definable = refp && refp->user1() && refp->varp()->rand().isRandomizable()
+                           && !refp->varp()->rand().isRandC()
+                           && refp->varp()->dtypep()->skipRefp()->isIntegralOrPacked();
+    return definable ? refp : nullptr;
+}
+
+class DefinitionReadsVisitor final : public VNVisitorConst {
+    // STATE
+    const AstVar* const m_varp;  // The variable defined
+    // Whether the expression may read m_varp: directly, through a handle, which may hold this
+    // object, or a call, which may read it
+    bool m_rejected = false;
+    std::vector<AstVarRef*> m_readps;  // The variables definableVarRef() takes it reads
+
+    // VISITORS
+    void visit(AstVarRef* nodep) override {
+        m_rejected |= nodep->varp() == m_varp;
+        if (AstVarRef* const readp = definableVarRef(nodep)) m_readps.push_back(readp);
+    }
+    void visit(AstMemberRef*) override { m_rejected = true; }
+    void visit(AstNodeFTaskRef*) override { m_rejected = true; }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    DefinitionReadsVisitor(AstNodeExpr* exprp, const AstVar* varp)
+        : m_varp{varp} {
+        iterateConst(exprp);
+    }
+    bool rejected() const { return m_rejected; }
+    const std::vector<AstVarRef*>& readps() const { return m_readps; }
+};
+
+//######################################################################
+
 class ConstraintExprVisitor final : public VNVisitor {
 public:
     // The array of arrays an element sizes variable is of
@@ -4960,6 +5004,7 @@ private:
     VDouble0 m_statStateMembersAtIndex;  // See editStateMemberAtIndex
     VDouble0 m_statKeySetReads;  // See newKeySetReadp
     VDouble0 m_statUpperBounds;  // See newUpperBoundsp
+    VDouble0 m_statDefined;  // Variables marked as defined by others, see newSpreadDefinedp
     VDouble0 m_statBoundGuardTerms;  // Guards copied to the calls newUpperBoundsp makes
     VDouble0 m_statModeGuardLeaves;  // See newModesOffp
     // Guards around the item being lowered that no upper bound can be taken under: reading
@@ -13514,6 +13559,53 @@ private:
         }
         return false;
     }
+    // Of a hard constraint, the calls telling, of each 'x == e' it is or is a conjunction of, x
+    // a variable definableVarRef() takes and e reading random values but not x, that x is a
+    // function of the variables definableVarRef() takes e reads, or equals the one e is; else
+    // nullptr
+    AstNodeStmt* newSpreadDefinedp(const AstConstraintExpr* nodep) const {
+        if (nodep->isSoft() || m_wantSingle || nodep == m_foldTakerp) return nullptr;
+        AstNodeStmt* stmtsp = nullptr;
+        std::vector<AstNodeExpr*> conjuncts{nodep->exprp()};
+        while (!conjuncts.empty()) {
+            AstNodeExpr* const exprp = conjuncts.back();
+            conjuncts.pop_back();
+            if (AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
+                conjuncts.push_back(andp->rhsp());
+                conjuncts.push_back(andp->lhsp());
+                continue;
+            }
+            AstEq* const eqp = VN_CAST(exprp, Eq);
+            if (!eqp) continue;
+            for (AstNodeExpr* const sidep : {eqp->lhsp(), eqp->rhsp()}) {
+                AstNodeExpr* const otherp = sidep == eqp->lhsp() ? eqp->rhsp() : eqp->lhsp();
+                AstVarRef* const refp = definableVarRef(sidep);
+                if (!refp || !otherp->user1()) continue;
+                const DefinitionReadsVisitor reads{otherp, refp->varp()};
+                if (reads.rejected()) continue;
+                FileLine* const fl = nodep->fileline();
+                AstCMethodHard* const callp = new AstCMethodHard{
+                    fl,
+                    new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                  VAccess::READWRITE},
+                    VCMethod::RANDOMIZER_SPREAD_DEFINED,
+                    new AstConst{fl, AstConst::BitTrue{},
+                                 !reads.readps().empty() && reads.readps().front() == otherp}};
+                const std::vector<AstVarRef*>& otherReadps = reads.readps();
+                std::vector<AstVarRef*> readps{refp};
+                readps.insert(readps.end(), otherReadps.begin(), otherReadps.end());
+                for (AstVarRef* const readp : readps) {
+                    AstVarRef* const newp = readp->cloneTreePure(false);
+                    newp->access(VAccess::READ);
+                    callp->addPinsp(newp);
+                }
+                callp->dtypeSetVoid();
+                stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+                break;
+            }
+        }
+        return stmtsp;
+    }
     // The hint for spreading (see spread_sum) of a sum constraint spreadSumShape finds, of the
     // row of each iteration of a foreach, or of the whole array, with the total the sum equals
     // if an unsigned rand variable or its element of the row's index; if a sum method, one the
@@ -14700,6 +14792,7 @@ private:
         }
         // Taken before the constraint is formatted, placed if it is kept
         AstNodeStmt* const sumHintp = newSpreadSump(nodep);
+        AstNodeStmt* const definedp = newSpreadDefinedp(nodep);
         AstNodeStmt* boundsp = nullptr;
         if (foldTaker) std::swap(boundsp, m_foldBoundsp);
         if (!nodep->isSoft() && !m_unboundGuards) {
@@ -14738,6 +14831,7 @@ private:
             }
             if (sumHintp) VL_DO_DANGLING(pushDeletep(sumHintp), sumHintp);
             if (boundsp) VL_DO_DANGLING(boundsp->deleteTree(), boundsp);
+            if (definedp) VL_DO_DANGLING(definedp->deleteTree(), definedp);
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
         }
@@ -14762,19 +14856,26 @@ private:
             iterate(gatedp);
         }
         vars.insert(sizeGuardVars.begin(), sizeGuardVars.end());
-        // A constraint failing randomize(), gated, or added later bounds nothing in this solve;
-        // those of an item of a fold are placed with the constraint replacing it
-        const bool boundsKept
+        // A constraint failing randomize(), gated, or added later holds in no solve of its own,
+        // so the hints taken of it (bounds, definitions) are dropped; those of an item of a
+        // fold are placed with the constraint replacing it
+        const bool hintsKept
             = !m_sizeGatep
               && (m_wantSingle
                   || (!m_unsupRuntimeFlp && m_funcArgNames.empty()
                       && m_disableCarriers.find(nodep) == m_disableCarriers.end()));
-        if (boundsp && !boundsKept) {
+        if (boundsp && !hintsKept) {
             VL_DO_DANGLING(boundsp->deleteTree(), boundsp);
         } else if (boundsp && m_wantSingle) {
             m_foldBoundsp = AstNode::addNextNull(m_foldBoundsp, boundsp);
         } else if (boundsp) {
             nodep->addHereThisAsNext(boundsp);
+        }
+        if (definedp && !hintsKept) {
+            VL_DO_DANGLING(definedp->deleteTree(), definedp);
+        } else if (definedp) {
+            for (const AstNode* stmtp = definedp; stmtp; stmtp = stmtp->nextp()) ++m_statDefined;
+            nodep->addHereThisAsNext(definedp);
         }
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
@@ -15624,6 +15725,7 @@ public:
     }
     ~ConstraintExprVisitor() override {
         V3Stats::addStatSum("Optimizations, Randomize upper bounds", m_statUpperBounds);
+        V3Stats::addStatSum("Optimizations, Randomize variables defined by others", m_statDefined);
         V3Stats::addStatSum("Optimizations, Randomize upper bound guard terms",
                             m_statBoundGuardTerms);
         V3Stats::addStatSum("Randomize, Null read name nodes cloned", m_statNameCloneNodes);
