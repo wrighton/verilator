@@ -3833,25 +3833,8 @@ class ConstVisitor final : public VNVisitor {
                 }
                 srcp = new AstCvtPackedToArray{nodep->fileline(), srcp, dstDTypep};
             } else {
-                const AstNodeDType* const srcDTypep = srcp->dtypep()->skipRefp();
                 if (dWidth == 0) {
                     srcp = new AstCvtPackedToArray{nodep->fileline(), srcp, dstDTypep};
-                } else if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType))
-                           && srcDTypep->subDTypep()->skipRefp()->isIntegralOrPacked()) {
-                    // Pack only the first elements covering the target, as the bits of a
-                    // longer source beyond the target are ignored (IEEE 1800-2023 11.4.14.3)
-                    FileLine* const flp = srcp->fileline();
-                    const AstNodeDType* const elemDTypep = srcDTypep->subDTypep();
-                    const int elems = (dWidth + elemDTypep->width() - 1) / elemDTypep->width();
-                    const int packedWidth = elems * elemDTypep->width();
-                    AstCMethodHard* const slicep
-                        = new AstCMethodHard{flp, srcp, VCMethod::DYN_SLICE, new AstConst{flp, 0}};
-                    slicep->addPinsp(new AstConst{flp, static_cast<uint32_t>(elems - 1)});
-                    slicep->dtypeFrom(srcp);
-                    AstNodeDType* const packedDTypep = srcp->findBitOrLogicDType(
-                        packedWidth, packedWidth, VSigning::UNSIGNED, elemDTypep->isFourstate());
-                    srcp = new AstSel{flp, new AstCvtArrayToPacked{flp, slicep, packedDTypep},
-                                      packedWidth - dWidth, dWidth};
                 } else if (sWidth >= dWidth) {
                     srcp = new AstSel{streamp->fileline(), srcp, sWidth - dWidth, dWidth};
                 } else {
@@ -5074,13 +5057,6 @@ class ConstVisitor final : public VNVisitor {
         }
     }
 
-    void visit(AstCond* nodep) override {
-        // The iterator revisits a Cond made by ifSameAssign next, with its statement. Its
-        // operands are already simplified, and walking them again on every level of an if/else
-        // chain would be quadratic.
-        visitGen(nodep, nodep != m_ifSameAssignCondp);
-    }
-
     // Iterate the operands of an And/Or/Not, unless it was just converted from a
     // LogAnd/LogOr/LogNot
     void iterateBitwiseOperands(AstNodeExpr* nodep) {
@@ -5104,6 +5080,12 @@ class ConstVisitor final : public VNVisitor {
     void visit(AstNot* nodep) override {
         iterateBitwiseOperands(nodep);
         visitGen(nodep);
+    }
+    void visit(AstCond* nodep) override {
+        // The iterator revisits a Cond made by ifSameAssign next, with its statement. Its
+        // operands are already simplified, and walking them again on every level of an if/else
+        // chain would be quadratic.
+        visitGen(nodep, nodep != m_ifSameAssignCondp);
     }
 
     void visit(AstCAwait* nodep) override {
@@ -5153,8 +5135,7 @@ class ConstVisitor final : public VNVisitor {
                 } else if (const AstConst* const itemp = VN_CAST(selItemp, Const)) {
                     VL_DO_DANGLING(replaceNum(nodep, itemp->num()), nodep);
                     did = true;
-                } else if (m_params && VN_IS(valuep, NodeCons)
-                           && VN_AS(valuep, NodeCons)->isConstantTree()) {
+                } else if (m_params && VN_IS(valuep, NodeCons)) {
                     // Allow parameters to pass aggregates
                     AstNode* const newp = valuep->cloneTree(false);
                     nodep->replaceWithKeepDType(newp);
@@ -6144,13 +6125,13 @@ class ConstVisitor final : public VNVisitor {
     TREE_SKIP_VISIT("ArraySel");
     TREE_SKIP_VISIT("AssocSel");
     TREE_SKIP_VISIT("CAwait");
-    TREE_SKIP_VISIT("DynArraySel");
-    TREE_SKIP_VISIT("QueueSel");
     TREE_SKIP_VISIT("Cond");
-    TREE_SKIP_VISIT("Or");
+    TREE_SKIP_VISIT("DynArraySel");
     TREE_SKIP_VISIT("Extend");
     TREE_SKIP_VISIT("ExtendS");
     TREE_SKIP_VISIT("Not");
+    TREE_SKIP_VISIT("Or");
+    TREE_SKIP_VISIT("QueueSel");
     TREE_SKIP_VISIT("ResizeLValue");
     TREE_SKIP_VISIT("WildcardSel");
 
@@ -6347,6 +6328,7 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstShiftL{operandShiftShift(nodep)}",      "replaceShiftShift(nodep)");
     TREEOP ("AstShiftR{operandShiftShift(nodep)}",      "replaceShiftShift(nodep)");
     TREEOP ("AstWordSel{operandWordOOB(nodep)}",        "replaceZero(nodep)");
+    TREEOPV("AstCvtPackString{$lhsp.castNodeStream, packStreamOperand(VN_AS(nodep->lhsp(),, NodeStream))}", "DONE");
     TREEOPV("AstNodeStream{m_params, packStreamOperand(nodep)}", "DONE");
     // Compress out EXTENDs to appease loop unroller
     TREEOPV("AstEq    {$rhsp.castExtend,operandBiExtendConstShrink(nodep)}",    "DONE");
@@ -6658,7 +6640,7 @@ AstNodeExpr* V3Const::newDTypeDefaultp(AstNode* const nodep, AstNodeDType* dtype
         }
         return newp;
     }
-    // An event has no value to read instead.
+    // An event read out of range reads what 'otherDefaultp' gives
     if (!(dtypep->isIntegralOrPacked() || VN_IS(dtypep, BasicDType)) || dtypep->isEvent()) {
         return otherDefaultp ? otherDefaultp(dtypep) : nullptr;
     }
