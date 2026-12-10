@@ -1728,8 +1728,13 @@ class ForceConvertVisitor final : public VNVisitor {
         // Verilog pseudocode:
         //   forceVec.addForce(range_lsb, range_msb, &forceRHS[id], rhs_lsb);
         const AstSel* const selLhsp = VN_CAST(lhsp, Sel);
+        // A whole element of a bitwise array is forced as the bit range of all its bits, so a
+        // release of some of its bits frees them
+        const bool wholeElem = !nodep->user2() && info.m_hasArraySel && VN_IS(lhsp, ArraySel)
+                               && ForceState::isBitwiseDType(forcedVarp)
+                               && info.m_padMsb - info.m_padLsb + 1 == lhsp->width();
         const bool arrayBitSel
-            = info.m_partWidth > 0
+            = info.m_partWidth > 0 || wholeElem
               || (info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
                   && ForceState::isBitwiseDType(selLhsp->fromp())
                   && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width());
@@ -1743,8 +1748,10 @@ class ForceConvertVisitor final : public VNVisitor {
         if (arrayBitSel) {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padLsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
-            addForceCallp->addPinsp(ForceState::makeConst32(
-                flp, info.m_partWidth ? info.m_partWidth : selLhsp->fromp()->width()));
+            addForceCallp->addPinsp(
+                ForceState::makeConst32(flp, info.m_partWidth ? info.m_partWidth
+                                             : wholeElem      ? lhsp->width()
+                                                              : selLhsp->fromp()->width()));
         }
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_forceId));
         addForceCallp->dtypeSetVoid();
