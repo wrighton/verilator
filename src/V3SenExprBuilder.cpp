@@ -565,60 +565,10 @@ AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
     return exprp;
 }
 
-bool SenExprBuilder::isSimpleCompare(const AstNodeExpr* const exprp) {
-    const AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop);
-    return biopp
-           && (VN_IS(exprp, Gte) || VN_IS(exprp, GteS) || VN_IS(exprp, Lte) || VN_IS(exprp, LteS)
-               || VN_IS(exprp, Gt) || VN_IS(exprp, GtS) || VN_IS(exprp, Lt) || VN_IS(exprp, LtS))
-           && isSimpleExpr(biopp->lhsp()) && isSimpleExpr(biopp->rhsp());
-}
-
-const SenExprBuilder::FuncVars& SenExprBuilder::funcVars(const AstCFunc* const funcp) {
-    const auto pair = m_funcVars.emplace(funcp, FuncVars{});
-    FuncVars& vars = pair.first->second;
-    if (pair.second) {
-        ++m_funcScans;
-        for (const AstNode* argp = funcp->argsp(); argp; argp = argp->nextp()) {
-            if (const AstVar* const varp = VN_CAST(argp, Var)) vars.m_args.emplace(varp);
-        }
-        funcp->foreach([&vars](const AstNodeVarRef* const refp) {
-            if (refp->access().isWriteOrRW()) vars.m_written.emplace(refp->varp());
-        });
-    }
-    return vars;
-}
-
-bool SenExprBuilder::isUnchanging(const AstNodeExpr* const exprp, const FuncVars& vars) {
-    return !exprp->exists([](const AstMemberRef*) { return true; })
-           && exprp->forall([&vars](const AstNodeVarRef* const refp) {
-                  const AstVar* const varp = refp->varp();
-                  return varp->isInput() && vars.m_args.count(varp) && !vars.m_written.count(varp);
-              });
-}
-
-bool SenExprBuilder::isInRangeMember(const AstNodeExpr* const senp) {
-    if (!m_waitFuncp) return false;
-    const AstMemberRef* const memberp = VN_CAST(senp, MemberRef);
-    const AstCond* const condp = memberp ? VN_CAST(memberp->fromp(), Cond) : nullptr;
-    if (!condp || !isSimpleCompare(condp->condp()) || !VN_IS(condp->elsep(), Const)
-        || !VN_AS(condp->elsep(), Const)->num().isNull()) {
-        return false;
-    }
-    const AstArraySel* const selp = VN_CAST(condp->thenp(), ArraySel);
-    if (!selp || !isSimpleExpr(selp)) return false;
-    const AstNodeVarRef* const arrayRefp = VN_CAST(selp->fromp(), NodeVarRef);
-    if (!arrayRefp) return false;
-    const FuncVars& vars = funcVars(m_waitFuncp);
-    return !vars.m_written.count(arrayRefp->varp()) && isUnchanging(condp->condp(), vars)
-           && isUnchanging(selp->bitp(), vars);
-}
-
 AstNodeExpr* SenExprBuilder::getEvent(AstNodeExpr* senp) {
-    if (!isSimpleExpr(senp) && !v3Global.assignsEvents() && isInRangeMember(senp)) {
-        ++m_inPlaceEvents;
-        return senp->cloneTree(false);
-    }
-    return getCurr(senp);
+    if (isSimpleExpr(senp) || !senp->isPure()) return getCurr(senp);
+    ++m_inPlaceEvents;
+    return senp->cloneTree(false);
 }
 
 AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
