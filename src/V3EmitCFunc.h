@@ -136,6 +136,8 @@ protected:
 
     EmitCLazyDecls m_lazyDecls{*this};  // Visitor for emitting lazy declarations
     bool m_useSelfForThis = false;  // Replace "this" with "vlSelf"
+    bool m_inAwait = false;  // Under a co_await, whose call may read through references after
+                             // other processes ran
     bool m_renewEvents = false;  // The reset emitted makes events new events
     bool m_usevlSelfRef = false;  // Use vlSelfRef reference instead of vlSelf pointer
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
@@ -1053,6 +1055,8 @@ public:
             puts(" = ");
         }
         putns(nodep, "co_await ");
+        VL_RESTORER(m_inAwait);
+        m_inAwait = true;
         iterateConst(nodep->exprp());
         puts(";\n");
     }
@@ -1949,7 +1953,8 @@ public:
         puts(nodep->nameProtect());
     }
     void visit(AstNullCheck* nodep) override {
-        putns(nodep, "VL_NULL_CHECK(");
+        // A call awaited may read through the reference after other processes ran
+        putns(nodep, m_inAwait ? "VL_NULL_CHECK_OWNED(" : "VL_NULL_CHECK(");
         iterateAndNextConstNull(nodep->lhsp());
         puts(", ");
         putsQuoted(protect(nodep->fileline()->filename()));
