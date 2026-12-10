@@ -12,8 +12,11 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = "t/t_event_control_by_reference.v"
 
-test.compile(verilator_flags2=['--binary', '-DASSIGN'])
+test.compile(verilator_flags2=['--binary', '--stats', '-DASSIGN'])
 
 test.execute()
+
+test.file_grep(test.stats,
+               r'Timing, event controls on events of array elements read in place\s+(\d+)', 0)
 
 test.passes()
