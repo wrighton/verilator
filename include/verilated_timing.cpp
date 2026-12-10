@@ -589,6 +589,11 @@ void VlDynamicTriggerScheduler::shutdown() {
     m_evaluatorLists.clear();
     m_firedEventps.clear();
     m_firedKeepps.clear();
+    // The coroutines awaiting trigger evaluation are destroyed once every list is released, and
+    // before the waits watching values, whose storage holds the links of the waits reading
+    // elements or sizes (see evaluationSelects)
+    m_suspended.clear();
+    m_evaluated.clear();
     // The waiters of watched values are destroyed once every list is released
     if (VL_UNLIKELY(m_watchingp)) m_watchingp->m_opsp->m_shutdown(*this);
 }
