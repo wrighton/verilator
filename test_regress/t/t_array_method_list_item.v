@@ -26,7 +26,10 @@ module t;
       `checks($sformatf("%0d %p", 0, q.find(x) with (x > 1)), "0 '{'h64, 'h64}");
       `checks($sformatf("%0d %p", 0, q.find_index(x) with (x > 1)), "0 '{'h0, 'h1}");
       `checks($sformatf("%0d %p", 0, q.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checks($sformatf("%0d %p", 0, q.unique()), {"0 ", $sformatf("%p", q.unique())});
       `checks($sformatf("%0d %0d", 0, d.sum()), "0 72");
+      `checks($sformatf("%0d %0d %p", d.size(), d.sum(), d.unique()), {
+              "2 72 ", $sformatf("%p", d.unique())});
       `checks($sformatf("%0d %0d", 0, f.sum() with (item)), "0 72");
       `checkh(7'd72 inside {7'd0, q.sum()}, 1'b1);
       case (7'd72)
@@ -45,6 +48,7 @@ module t;
       `checks($sformatf("%0d %p", 0, a.find(x) with (x > 1)), "0 '{'h64, 'h64}");
       `checks($sformatf("%0d %p", 0, a.find_index(x) with (x > 1)), "0 '{'h1, 'h2}");
       `checks($sformatf("%0d %p", 0, a.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checks($sformatf("%0d %p", 0, a.unique()), {"0 ", $sformatf("%p", a.unique())});
     end
     begin
       bit [6:0] w[*];
