@@ -110,9 +110,10 @@ private:
     // of it: clearing its fired state must clear the event's, and a copy of an event, unless the
     // design assigns events, so they share their state, has its own (see VlEvent). So an event
     // is read in place, also when selected by more than variables and selects, as through the
-    // '?:' keeping an index in range, unless reading it has effects or runs statements, as a call
-    // of a function. Were the index to change while waiting, as for a simple one, the event it
-    // selects next could have fired before.
+    // '?:' keeping an index in range. A copy is read where the design assigns events, as it then
+    // shares the state and reads the expression once, and where reading the event has effects or
+    // runs statements, as a call of a function. Were the index to change while waiting, as for a
+    // simple one, the event it selects next could have fired before.
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getCaptured(AstNodeExpr* exprp) VL_MT_DISABLED;
