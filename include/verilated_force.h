@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 #include <vector>
@@ -373,10 +374,12 @@ public:
     }
 
     QData readSelQ(int lbits, WDataInP valp, int lsb, int width) const {
+        // Copy the words, as writing a QData through EData pointers breaks strict aliasing
+        EData words[VL_WQ_WORDS_E];
+        readSel(lbits, valp, WDataOutP::external(words), lsb, width);
         QData result;
-        readSel(lbits, valp, WDataOutP::external(reinterpret_cast<EData*>(&result)), lsb, width);
-        result &= VL_MASK_Q(width);
-        return result;
+        std::memcpy(&result, words, sizeof(result));
+        return result & VL_MASK_Q(width);
     }
 
     template <std::size_t N_Words>
