@@ -161,8 +161,12 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <array>
+#include <functional>
+#include <map>
 #include <optional>
 #include <queue>
+#include <set>
 #include <tuple>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -655,6 +659,20 @@ static constexpr int DESIGN_TOP_LEVEL = 2;
 static bool forceIsNet(const AstVar* varp) {
     return varp->isNetOrNetPort()
            && (varp->isNet() || !varp->fileline()->warnIsOff(V3ErrorCode::I_DEF_NETTYPE_WIRE));
+}
+
+// Whether the check of the force values of portp, which relied on the variables of queriedps,
+// relied on one of affectedps
+static bool
+dependsOn(const std::unordered_map<const AstVar*, std::unordered_set<const AstVar*>>& queriedps,
+          const AstVar* portp, const std::unordered_set<const AstVar*>& affectedps) {
+    if (affectedps.empty()) return false;
+    const auto it = queriedps.find(portp);
+    if (it == queriedps.end()) return true;
+    for (const AstVar* const varp : it->second) {
+        if (affectedps.count(varp)) return true;
+    }
+    return false;
 }
 
 // Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
@@ -1209,6 +1227,1090 @@ public:
 };
 
 //######################################################################
+// Writers of force values of input ports, for when they may be one net with their connections
+
+class TristateForceWritersVisitor final : public VNVisitorConst {
+    // How code writes a variable: a continuous assignment or a process, see Code; a clocking
+    // block item; an initial block; a static initializer; a function or task, or class code; as
+    // an input port, by its connection; by an output or inout port connection; by a force or a
+    // procedural continuous assignment, live; or otherwise
+    enum class Kind : uint8_t { CODE, CLOCKING, INITIAL, STATIC, TASK, IN, OUT, LIVE, OTHER };
+    struct Write final {
+        Kind kind;
+        // The assignment, process, clocking item, function, task, pin or reference
+        const AstNode* nodep;
+        const AstNodeModule* modp;  // Of the code
+    };
+    struct Read final {
+        const AstVar* varp;
+        bool local;  // By a reference that is not hierarchical
+    };
+    // A call: of its target, and for a virtual method called not through super, its overrides
+    struct Call final {
+        const AstNodeFTask* taskp;
+        bool dispatch;
+    };
+    // Of a continuous assignment or a process
+    struct Code final {
+        std::vector<Read> reads;  // What it reads
+        std::vector<Call> calls;  // What it calls
+        bool cycles = false;  // Has a cycle delay
+    };
+    // What the code of a write depends on within a time step, or why it is not followed
+    struct Dep final {
+        std::vector<const AstVar*> varps;
+        std::string why;  // Empty if followed
+        const Write* causep = nullptr;  // The code not followed
+    };
+    // A variable depending on the domain: the variable it depends on through, else the code
+    // not followed writing it, else none as it may be written by unknown code
+    struct Bad final {
+        const AstVar* nextp;
+        const Dep* depp;
+    };
+    // A randomization: the class of the object it randomizes, if any, the code calling it, and
+    // whether it randomizes the random variables of the object, with no list of variables
+    struct RandCall final {
+        const AstClass* classp;
+        Write caller;
+        bool members;
+    };
+    using VarSet = std::unordered_set<const AstVar*>;
+    const VarSet& m_domainps;  // Forced input ports and the nets they may be one net with
+    std::unordered_map<const AstVar*, std::vector<Write>> m_writes;  // Of each variable
+    // Of each written variable, the constant every write assigns, else nullptr
+    std::unordered_map<const AstVar*, const AstConst*> m_constps;
+    // Of each variable with a static initializer, its constant value, else nullptr
+    std::unordered_map<const AstVar*, const AstConst*> m_initps;
+    std::unordered_map<const AstNode*, Code> m_codes;  // Of each continuous assignment, process
+    std::unordered_map<const AstNode*, const AstClocking*> m_clockings;  // Of each clocking item
+    // Of each force and procedural continuous assignment, the code installing it
+    std::unordered_map<const AstNode*, Write> m_installers;
+    // Of each variable, the code forcing or releasing it whole, and in part
+    std::unordered_map<const AstVar*, std::vector<Write>> m_forcerps;
+    std::unordered_map<const AstVar*, std::vector<Write>> m_partForcerps;
+    std::unordered_set<const AstVar*> m_xrefForcedps;  // Forced or released by reference
+    // Variables connected through ports, each to another of them, all to one
+    std::unordered_map<const AstVar*, const AstVar*> m_connectps;
+    // Up to two variables forced or released that each group may be one net with, reached going
+    // up, and going only down, once found
+    struct Forced final {
+        std::array<const AstVar*, 2> varps{};
+        // Add varp, unless present or full; whether added
+        bool add(const AstVar* varp) {
+            for (const AstVar*& slotp : varps) {
+                if (slotp == varp) return false;
+                if (!slotp) {
+                    slotp = varp;
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+    std::unordered_map<const AstVar*, Forced> m_upForcedps;
+    std::unordered_map<const AstVar*, Forced> m_downForcedps;
+    bool m_grouped = false;
+    // Instances of each module: the module and the multiplicity of each, by their parent
+    std::unordered_map<const AstNodeModule*, std::vector<std::pair<const AstNodeModule*, int>>>
+        m_parentps;
+    std::unordered_map<const AstNodeModule*, int> m_instances;  // Of each module, up to two
+    // Ports connected to a whole variable of the same width: the port, the variable and the
+    // module of the port
+    struct PortJoin final {
+        const AstVar* portp;
+        const AstVar* actualp;
+        const AstNodeModule* modp;
+        int count;  // Instances of the cell: two for an instance array
+    };
+    std::vector<PortJoin> m_joins;
+    // Of each port of a module of more instances than one, the variables it is joined with, by
+    // cells of how many instances, and the reverse: these join no two of those variables
+    std::unordered_map<const AstVar*, std::vector<std::pair<const AstVar*, int>>> m_upCountps;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_downps;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_memberps;  // Of each group
+    const AstNodeModule* m_cellModp = nullptr;  // Module of the cell the visit is in
+    int m_cellCount = 0;  // Instances of the cell the visit is in
+    std::vector<RandCall> m_randCalls;  // Randomizations
+    // Variables of each class, and the classes derived from each class
+    std::unordered_map<const AstClass*, std::vector<const AstVar*>> m_classVarps;
+    std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_derivedps;
+    // Of each function, the variables other than its own it reads; functions with side effects
+    std::unordered_map<const AstNodeFTask*, std::vector<Read>> m_funcReads;
+    std::unordered_set<const AstNodeFTask*> m_impureps;
+    // Constraints of each class, run by its randomizations
+    std::unordered_map<const AstClass*, std::vector<const AstNode*>> m_constraintps;
+    // Methods each method immediately overrides, and those immediately overriding it
+    std::unordered_map<const AstNodeFTask*, const AstNodeFTask*> m_overriddenps;
+    std::unordered_map<const AstNodeFTask*, std::vector<const AstNodeFTask*>> m_overrides;
+    std::vector<std::pair<Write, Call>> m_siteCalls;  // Calls of functions and tasks
+    // Code that may run, keyed by a function or task, a class for its initialization, or
+    // m_exportps for the DPI exports; what each may call, a method also its overrides; those
+    // code of a module other than initial blocks reaches, each with the code reaching it, and
+    // the design code reaching the first ones
+    std::unordered_map<const void*, std::vector<const void*>> m_callees;
+    std::unordered_map<const void*, const void*> m_designps;
+    std::unordered_map<const void*, const AstNode*> m_rootps;
+    std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_basesps;  // Of each class
+    std::unordered_map<const AstClass*, std::unordered_map<std::string, const AstNodeFTask*>>
+        m_methodps;
+    std::unordered_map<const void*, const AstNodeFTask*> m_functionps;  // Functions, by key
+    std::vector<const AstNodeFTask*> m_exportps;  // DPI exports
+    std::vector<const AstNodeFTask*> m_importps;  // DPI imports
+    // Of the code of each write: by its node, or by the write if not followed
+    std::unordered_map<const void*, Dep> m_deps;
+    std::unordered_map<const AstVar*, Bad> m_badps;  // Variables depending on the domain
+    struct Items final {
+        std::unordered_map<std::string, const AstNode*> cellps;  // Cells, by name
+        std::unordered_map<std::string, const AstNode*> blockps;  // Generate blocks, by name
+    };
+    std::unordered_map<const AstNode*, Items> m_itemps;  // Of each list of items, once found
+    // The code reading each variable, and the variables each code writes
+    std::unordered_map<const AstVar*, std::vector<const void*>> m_readersps;
+    std::unordered_map<const void*, std::vector<const AstVar*>> m_writtenps;
+    std::unordered_set<const AstVar*>* m_queriedp = nullptr;  // Where checks record, if anywhere
+    bool m_userCode = false;  // $c code may write any variable
+    bool m_inStd = false;  // In the standard package, whose $c code writes no design variable
+    std::string m_why;  // Why the last check failed
+    Write m_where{Kind::OTHER, nullptr, nullptr};  // Of writes where the visit is
+    const AstNodeAssign* m_assignp = nullptr;  // Assignment whose target the visit is in
+    Code* m_codep = nullptr;  // Of the continuous assignment or process the visit is in
+    const AstNodeFTask* m_funcp = nullptr;  // Function the visit is in
+    const AstClocking* m_clockingp = nullptr;  // Clocking block the visit is in
+    bool m_randomArgs = false;  // In the arguments of a randomization, which it writes
+    bool m_handle = false;  // At the handle a member is selected through
+
+    // The value of a constant without x or z bits, a parameter or an enumeration item
+    static const AstConst* constantOf(const AstNode* exprp) {
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (refp->varp()->isParam()) exprp = refp->varp()->valuep();
+        } else if (const AstEnumItemRef* const refp = VN_CAST(exprp, EnumItemRef)) {
+            exprp = refp->itemp()->valuep();
+        }
+        const AstConst* const constp = VN_CAST(exprp, Const);
+        return constp && !constp->num().isFourState() ? constp : nullptr;
+    }
+    void addWrite(const AstNodeExpr* refp, const AstVar* varp, Kind kind) {
+        const AstConst* const constp
+            = m_assignp && m_assignp->lhsp() == refp ? constantOf(m_assignp->rhsp()) : nullptr;
+        if (kind == Kind::STATIC) {
+            m_initps[varp] = constp;
+            return;
+        }
+        // A function keeps no state but in its own automatic variables, arguments and result
+        if (m_funcp
+            && (!varp->isFuncLocal()
+                || (varp->lifetime().isStatic() && !varp->isIO() && !varp->isFuncReturn()))) {
+            m_impureps.emplace(m_funcp);
+        }
+        m_writes[varp].push_back({kind, m_where.nodep ? m_where.nodep : refp, m_where.modp});
+        const AstConst*& valuepr = m_constps.emplace(varp, constp).first->second;
+        if (valuepr && (!constp || !constp->num().isCaseEq(valuepr->num()))) valuepr = nullptr;
+    }
+    void addRead(const AstVar* varp, bool local) {
+        if (m_funcp && !varp->isFuncLocal()) m_funcReads[m_funcp].push_back({varp, local});
+        if (!m_codep) return;
+        m_codep->reads.push_back({varp, local});
+    }
+    void visitAs(AstNode* nodep, Kind kind, Code* codep) {
+        VL_RESTORER(m_where);
+        VL_RESTORER(m_codep);
+        m_where = {kind, nodep, m_where.modp};
+        m_codep = codep;
+        iterateChildrenConst(nodep);
+    }
+    // The key of the code of a write or call: its function or task, or class initialization
+    static const void* keyOf(const Write& write) {
+        if (VN_IS(write.nodep, NodeFTask) || VN_IS(write.nodep, Constraint)) return write.nodep;
+        return write.modp;
+    }
+    void addDesign(const void* keyp, const AstNode* rootp) {
+        if (m_designps.emplace(keyp, nullptr).second) m_rootps[keyp] = rootp;
+    }
+    void addCall(const Write& caller, const void* keyp) {
+        if (caller.kind == Kind::TASK) {
+            m_callees[keyOf(caller)].push_back(keyp);
+        } else if (caller.kind != Kind::INITIAL && caller.kind != Kind::STATIC) {
+            addDesign(keyp, caller.nodep ? caller.nodep : caller.modp);
+        }
+    }
+    // How code writes what it randomizes: as testbench code writes, else not followed
+    static Kind randomKind(Kind kind) {
+        return kind == Kind::INITIAL || kind == Kind::STATIC || kind == Kind::TASK ? kind
+                                                                                   : Kind::OTHER;
+    }
+
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_where);
+        VL_RESTORER(m_inStd);
+        m_where = {VN_IS(nodep, Class) ? Kind::TASK : Kind::OTHER, nullptr, nodep};
+        m_inStd |= nodep == v3Global.rootp()->stdPackagep();
+        if (const AstClass* const classp = VN_CAST(nodep, Class)) {
+            for (const AstClassExtends* extp = classp->extendsp(); extp;
+                 extp = VN_AS(extp->nextp(), ClassExtends)) {
+                if (!extp->classp()) continue;
+                m_basesps[classp].push_back(extp->classp());
+                // Initializing an object initializes its base class
+                if (!extp->isImplements()) m_callees[classp].push_back(extp->classp());
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_funcp);
+        m_funcp = VN_IS(nodep, Func) ? nodep : nullptr;
+        if (VN_IS(nodep, Func)) m_functionps.emplace(nodep, nodep);
+        if (nodep->dpiExport()) m_exportps.push_back(nodep);
+        if (nodep->dpiImport()) {
+            m_impureps.emplace(nodep);
+            m_importps.push_back(nodep);
+        }
+        const AstClass* const classp = VN_CAST(m_where.modp, Class);
+        // A covergroup samples on its event
+        if (classp && classp->isCovergroup()) addDesign(nodep, classp);
+        if (classp && !nodep->isStatic() && !nodep->isConstructor()) {
+            m_methodps[classp][nodep->name()] = nodep;
+        }
+        visitAs(nodep, Kind::TASK, nullptr);
+    }
+    // An event assigned to another triggers with it: whoever triggers either, untraced
+    static bool isEvent(const AstNodeDType* dtypep) {
+        const AstBasicDType* const basicp = dtypep ? dtypep->skipRefp()->basicp() : nullptr;
+        return basicp && basicp->isEvent();
+    }
+    void untraced(const AstVar* varp, const AstNode* nodep) {
+        m_writes[varp].push_back({Kind::OTHER, nodep, m_where.modp});
+    }
+    void visit(AstNodeAssign* nodep) override {
+        if (isEvent(nodep->lhsp()->dtypep())) {
+            nodep->foreach([&](const AstNodeVarRef* refp) { untraced(refp->varp(), nodep); });
+            nodep->foreach([&](const AstMemberRef* refp) {
+                if (refp->varp()) untraced(refp->varp(), nodep);
+            });
+        }
+        iterateAndNextConstNull(nodep->rhsp());
+        VL_RESTORER(m_assignp);
+        m_assignp = nodep;
+        iterateAndNextConstNull(nodep->lhsp());
+        iterateAndNextConstNull(nodep->timingControlp());
+    }
+    void visit(AstAssignW* nodep) override {
+        VL_RESTORER(m_where);
+        VL_RESTORER(m_codep);
+        m_where = {Kind::CODE, nodep, m_where.modp};
+        m_codep = &m_codes[nodep];
+        visit(static_cast<AstNodeAssign*>(nodep));
+    }
+    // Record the code forcing or releasing a variable whole, or in part, and whether any does
+    // so through a hierarchical reference, perhaps of another instance
+    void addForcer(const AstNode* lhsp) {
+        if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
+            m_forcerps[refp->varp()].push_back(m_where);
+            if (VN_IS(refp, VarXRef)) m_xrefForcedps.emplace(refp->varp());
+        } else {
+            lhsp->foreach([&](const AstNodeVarRef* refp) {
+                m_partForcerps[refp->varp()].push_back(m_where);
+            });
+        }
+    }
+    // A force or a procedural continuous assignment, once installed, writes live
+    void visitLive(AstNodeAssign* nodep) {
+        VL_RESTORER(m_where);
+        VL_RESTORER(m_codep);
+        m_installers.emplace(nodep, m_where);
+        if (VN_IS(nodep, AssignForce)) addForcer(nodep->lhsp());
+        m_where = {Kind::LIVE, nodep, m_where.modp};
+        m_codep = &m_codes[nodep];
+        visit(nodep);
+    }
+    void visit(AstAssignForce* nodep) override { visitLive(nodep); }
+    void visit(AstAssignCont* nodep) override { visitLive(nodep); }
+    void visit(AstRelease* nodep) override {
+        addForcer(nodep->lhsp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConstraint* nodep) override {
+        m_constraintps[VN_AS(m_where.modp, Class)].push_back(nodep);
+        visitAs(nodep, Kind::TASK, nullptr);
+    }
+    // The event of a clocking block follows its clock
+    void visit(AstClocking* nodep) override {
+        VL_RESTORER(m_clockingp);
+        m_clockingp = nodep;
+        visitAs(nodep, Kind::CODE, &m_codes[nodep]);
+    }
+    void visit(AstClockingItem* nodep) override {
+        m_clockings[nodep] = m_clockingp;
+        // An input samples into its clocking variable
+        if (!nodep->direction().isWritable() && nodep->varp()) {
+            m_writes[nodep->varp()].push_back({Kind::CLOCKING, nodep, m_where.modp});
+        }
+        visitAs(nodep, Kind::CLOCKING, nullptr);
+    }
+    void visit(AstAlways* nodep) override { visitAs(nodep, Kind::CODE, &m_codes[nodep]); }
+    void visit(AstAlwaysObserved* nodep) override { visitAs(nodep, Kind::CODE, &m_codes[nodep]); }
+    void visit(AstAlwaysReactive* nodep) override { visitAs(nodep, Kind::CODE, &m_codes[nodep]); }
+    void visit(AstNodeProcedure* nodep) override { visitAs(nodep, Kind::OTHER, nullptr); }
+    // Initializers of automatic variables run where they are declared
+    void visit(AstInitialAutomatic* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstInitial* nodep) override { visitAs(nodep, Kind::INITIAL, nullptr); }
+    void visit(AstInitialStatic* nodep) override { visitAs(nodep, Kind::STATIC, nullptr); }
+    void visit(AstDelay* nodep) override {
+        if (m_codep && nodep->isCycleDelay()) m_codep->cycles = true;
+        iterateChildrenConst(nodep);
+    }
+    // The representative of the variables a variable is connected with through ports
+    const AstVar* netOf(const AstVar* varp) {
+        const AstVar*& parentpr = m_connectps.emplace(varp, varp).first->second;
+        if (parentpr != varp) parentpr = netOf(parentpr);
+        return parentpr;
+    }
+    void visit(AstCell* nodep) override {
+        m_parentps[nodep->modp()].emplace_back(m_where.modp, nodep->rangep() ? 2 : 1);
+        VL_RESTORER(m_cellModp);
+        VL_RESTORER(m_cellCount);
+        m_cellModp = nodep->modp();
+        m_cellCount = nodep->rangep() ? 2 : 1;
+        iterateChildrenConst(nodep);
+    }
+    // The elaborated instances of a module, up to two
+    int instances(const AstNodeModule* modp) {
+        const auto it = m_instances.find(modp);
+        if (it != m_instances.end()) return it->second;
+        const auto parentsIt = m_parentps.find(modp);
+        int count = parentsIt == m_parentps.end() ? 1 : 0;
+        if (parentsIt != m_parentps.end()) {
+            for (const auto& pair : parentsIt->second) {
+                count = std::min(2, count + pair.second * instances(pair.first));
+            }
+        }
+        return m_instances[modp] = count;
+    }
+    void visit(AstPin* nodep) override {
+        // An input or inout port is written by its connection, an output or inout connection
+        // by its port
+        if (nodep->modVarp() && nodep->modVarp()->isNonOutput() && nodep->exprp()) {
+            m_writes[nodep->modVarp()].push_back({Kind::IN, nodep->exprp(), m_where.modp});
+        }
+        // A connection of a variable of its module may make one net of both
+        const AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+        const AstVar* const actualp = refp ? refp->varp() : nullptr;
+        if (nodep->modVarp() && actualp && m_cellModp
+            && actualp->dtypep()->skipRefp()->isIntegralOrPacked()
+            && actualp->dtypep()->width() == nodep->modVarp()->dtypep()->width()) {
+            m_joins.push_back({nodep->modVarp(), actualp, m_cellModp, m_cellCount});
+        }
+        visitAs(nodep, Kind::OUT, nodep->exprp() ? &m_codes[nodep->exprp()] : nullptr);
+        // The value of an inout port comes from its connection, which it also writes
+        if (nodep->modVarp() && nodep->modVarp()->isInout() && nodep->exprp()) {
+            Code& code = m_codes[nodep->exprp()];
+            nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                code.reads.push_back({refp->varp(), VN_IS(refp, VarRef)});
+            });
+        }
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        // An event passed to a task or function may be triggered there
+        for (const AstNode* argp = nodep->argsp(); argp; argp = argp->nextp()) {
+            const AstArg* const pinp = VN_CAST(argp, Arg);
+            if (!pinp || !pinp->exprp() || !isEvent(pinp->exprp()->dtypep())) continue;
+            if (const AstNodeVarRef* const refp = VN_CAST(pinp->exprp(), NodeVarRef)) {
+                untraced(refp->varp(), nodep);
+            } else if (const AstMemberRef* const refp = VN_CAST(pinp->exprp(), MemberRef)) {
+                if (refp->varp()) untraced(refp->varp(), nodep);
+            } else {
+                pinp->exprp()->foreach(
+                    [&](const AstNodeVarRef* refp) { untraced(refp->varp(), nodep); });
+                pinp->exprp()->foreach([&](const AstMemberRef* refp) {
+                    if (refp->varp()) untraced(refp->varp(), nodep);
+                });
+            }
+        }
+        const AstNodeFTask* const taskp = nodep->taskp();
+        const Call call{taskp, dispatches(nodep)};
+        if (m_codep) m_codep->calls.push_back(call);
+        if (taskp) m_siteCalls.emplace_back(m_where, call);
+        // A constructor runs the initializers of its class
+        const AstClassRefDType* const classDtp
+            = VN_IS(nodep, New) && nodep->dtypep()
+                  ? VN_CAST(nodep->dtypep()->skipRefp(), ClassRefDType)
+                  : nullptr;
+        if (classDtp) addCall(m_where, classDtp->classp());
+        // The built-in randomize, of the standard package or with no code: of an object, or of
+        // variables
+        const AstNodeModule* const pkgp = nodep->classOrPackagep();
+        const bool stdPkg = pkgp && pkgp == v3Global.rootp()->stdPackagep();
+        if (nodep->name() == "randomize" && (stdPkg || !taskp || !taskp->stmtsp())) {
+            const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+            const AstClassRefDType* const fromDtp
+                = callp ? VN_CAST(callp->fromp()->dtypep()->skipRefp(), ClassRefDType) : nullptr;
+            const AstClass* classp = fromDtp ? fromDtp->classp() : nullptr;
+            if (!callp && !stdPkg) classp = VN_CAST(pkgp ? pkgp : m_where.modp, Class);
+            m_randCalls.push_back({classp, m_where, !nodep->argsp()});
+            VL_RESTORER(m_randomArgs);
+            m_randomArgs = true;
+            iterateAndNextConstNull(nodep->argsp());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstVar* nodep) override {
+        const AstClass* const classp = VN_CAST(m_where.modp, Class);
+        if (classp && !nodep->isFuncLocal()) m_classVarps[classp].push_back(nodep);
+        // An event of a class, or initialized from another, is triggered by untraced code
+        if (isEvent(nodep->dtypep()) && (classp || nodep->valuep())) untraced(nodep, nodep);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        // The handle selecting a member is read only
+        if (m_handle) return addRead(nodep->varp(), VN_IS(nodep, VarRef));
+        if (m_randomArgs) addWrite(nodep, nodep->varp(), randomKind(m_where.kind));
+        if (nodep->access().isWriteOrRW()) addWrite(nodep, nodep->varp(), m_where.kind);
+        if (nodep->access().isReadOrRW()) addRead(nodep->varp(), VN_IS(nodep, VarRef));
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (nodep->varp() && m_randomArgs)
+            addWrite(nodep, nodep->varp(), randomKind(m_where.kind));
+        if (nodep->varp() && nodep->access().isWriteOrRW()) {
+            addWrite(nodep, nodep->varp(), m_where.kind);
+        }
+        if (nodep->varp() && nodep->access().isReadOrRW()) addRead(nodep->varp(), false);
+        VL_RESTORER(m_randomArgs);
+        VL_RESTORER(m_handle);
+        m_randomArgs = false;
+        m_handle = VN_IS(nodep->fromp(), NodeVarRef);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if ((VN_IS(nodep, CExprUser) || VN_IS(nodep, CStmtUser)) && !m_inStd) m_userCode = true;
+        iterateChildrenConst(nodep);
+    }
+
+    // Whether a call may run the overrides of its target: of a virtual method, not through super
+    static bool dispatches(const AstNodeFTaskRef* refp) {
+        const AstNodeFTask* const taskp = refp->taskp();
+        return taskp && taskp->classMethod() && !taskp->isStatic() && !taskp->isConstructor()
+               && !refp->superReference();
+    }
+    // Whether a method is virtual: declared so, or overriding a virtual method
+    bool isVirtual(const AstNodeFTask* taskp) const {
+        for (; taskp; taskp = overridden(taskp)) {
+            if (taskp->isVirtual()) return true;
+        }
+        return false;
+    }
+    const AstNodeFTask* overridden(const AstNodeFTask* taskp) const {
+        const auto it = m_overriddenps.find(taskp);
+        return it == m_overriddenps.end() ? nullptr : it->second;
+    }
+    // The functions and tasks a call may run
+    void targetsOf(const Call& call, std::vector<const AstNodeFTask*>& targetps) const {
+        if (!call.taskp) return;
+        targetps.push_back(call.taskp);
+        if (!call.dispatch || !isVirtual(call.taskp)) return;
+        for (size_t index = targetps.size() - 1; index < targetps.size(); ++index) {
+            const auto it = m_overrides.find(targetps[index]);
+            if (it != m_overrides.end()) {
+                targetps.insert(targetps.end(), it->second.begin(), it->second.end());
+            }
+        }
+    }
+    // Add the variables other than their own functions read, false if one has side effects
+    // and its overrides
+    bool funcReads(const std::vector<Call>& callps, std::vector<const AstVar*>& varps,
+                   std::unordered_set<const void*>& seenr) {
+        for (const Call& call : callps) {
+            if (!call.taskp) return false;
+            std::vector<const AstNodeFTask*> targetps;
+            targetsOf(call, targetps);
+            for (const AstNodeFTask* const taskp : targetps) {
+                if (!funcReads(taskp, varps, seenr)) return false;
+            }
+        }
+        return true;
+    }
+    // Add what code a call may run reads, false unless it is functions without side effects
+    bool funcReads(const void* keyp, std::vector<const AstVar*>& varps,
+                   std::unordered_set<const void*>& seenr) {
+        const auto it = m_functionps.find(keyp);
+        if (it == m_functionps.end() || m_impureps.count(it->second)) return false;
+        if (!seenr.emplace(keyp).second) return true;
+        for (const Read& read : m_funcReads[it->second]) varps.push_back(read.varp);
+        for (const void* const calleep : m_callees[keyp]) {
+            if (!funcReads(calleep, varps, seenr)) return false;
+        }
+        return true;
+    }
+    // Whether the code of a write is testbench code: an initial block, a static initializer, or
+    // class code, a function or a task no code of a module other than initial blocks reaches
+    bool testbench(const Write& write) const {
+        return write.kind == Kind::INITIAL || write.kind == Kind::STATIC
+               || (write.kind == Kind::TASK && !m_designps.count(keyOf(write)));
+    }
+    static std::string nameOf(const AstNode* nodep) {
+        return nodep->prettyTypeNameQ() + " at " + nodep->fileline()->ascii();
+    }
+    static std::string at(const Write& write) {
+        return " in " + write.modp->prettyNameQ() + " at " + write.nodep->fileline()->ascii();
+    }
+    // Why code is not followed, with what reaches a function or task from design code
+    std::string describe(const Dep& dep) {
+        const Write& write = *dep.causep;
+        std::string why = dep.why + at(write);
+        if (write.kind != Kind::TASK) return why;
+        why += ", reached from ";
+        for (const void* keyp = keyOf(write); keyp; keyp = m_designps.at(keyp)) {
+            if (keyp == &m_exportps) {
+                why += "DPI exports <- ";
+            } else if (keyp != keyOf(write)) {
+                why += nameOf(static_cast<const AstNode*>(keyp)) + " <- ";
+            }
+            const auto it = m_rootps.find(keyp);
+            if (it != m_rootps.end()) return why + nameOf(it->second);
+        }
+        return why;
+    }
+    // What the code of a write depends on within a time step: what a continuous assignment or
+    // process reads, and the functions without side effects it calls read; for a clocking block
+    // item, its clocking event and, for an output, what the processes driving it depend on
+    static const void* depKey(const Write& write) {
+        return write.kind == Kind::OTHER ? static_cast<const void*>(&write) : write.nodep;
+    }
+    const Dep& depOf(const Write& write) {
+        const auto pair = m_deps.emplace(depKey(write), Dep{});
+        Dep& dep = pair.first->second;
+        if (!pair.second) return dep;
+        dep.causep = &write;
+        if (write.kind == Kind::CODE) {
+            // All it reads, wherever
+            const Code& code = m_codes[write.nodep];
+            std::unordered_set<const void*> seen;
+            for (const Read& read : code.reads) dep.varps.push_back(read.varp);
+            if (code.cycles) dep.why = "written by a process with a cycle delay";
+            if (!funcReads(code.calls, dep.varps, seen)) {
+                dep.why = "written by code calling a task or a function with side effects";
+            }
+        } else if (write.kind == Kind::LIVE) {
+            // What it reads, and what the code installing it depends on
+            const Code& code = m_codes[write.nodep];
+            std::unordered_set<const void*> seen;
+            for (const Read& read : code.reads) dep.varps.push_back(read.varp);
+            if (!funcReads(code.calls, dep.varps, seen)) {
+                dep.why = "written by a force calling a task or a function with side effects";
+            }
+            const Write& installer = m_installers.at(write.nodep);
+            if (installer.kind == Kind::CODE) {
+                const Dep& installDep = depOf(installer);
+                dep.varps.insert(dep.varps.end(), installDep.varps.begin(),
+                                 installDep.varps.end());
+                if (!installDep.why.empty()) {
+                    dep.why = installDep.why;
+                    dep.causep = installDep.causep;
+                }
+            } else if (!testbench(installer)) {
+                dep.why = "written by a force installed by untraced code";
+                dep.causep = &installer;
+            }
+        } else if (write.kind == Kind::CLOCKING) {
+            const AstClockingItem* const itemp = VN_AS(write.nodep, ClockingItem);
+            const AstClocking* const clockingp = m_clockings[itemp];
+            const Code& code = m_codes[clockingp];
+            std::unordered_set<const void*> seen;
+            for (const Read& read : code.reads) dep.varps.push_back(read.varp);
+            for (const AstSenItem* senp = clockingp->sentreep()->sensesp(); senp;
+                 senp = VN_AS(senp->nextp(), SenItem)) {
+                if (!senp->edgeType().anEdge()
+                    || !(VN_IS(senp->sensp(), NodeVarRef) || VN_IS(senp->sensp(), MemberRef))) {
+                    dep.why = "written by a clocking block on an event not on edges of a variable";
+                }
+            }
+            if (!funcReads(code.calls, dep.varps, seen)) {
+                dep.why = "written by a clocking block on an event calling a task or a function"
+                          " with side effects";
+            }
+            const AstConst* const skewp = VN_CAST(itemp->skewp(), Const);
+            if (!itemp->direction().isWritable()
+                && (!skewp || (!skewp->num().is1Step() && skewp->num().isEqZero()))) {
+                dep.why = "written by a clocking input sampled within the time step";
+            }
+            const auto drivesIt = m_writes.find(itemp->varp());
+            if (!itemp->direction().isWritable() || drivesIt == m_writes.end()) return dep;
+            for (const Write& drive : drivesIt->second) {
+                if (drive.kind == Kind::CODE) {
+                    // As any process: on all it reads
+                    const Dep& driveDep = depOf(drive);
+                    dep.varps.insert(dep.varps.end(), driveDep.varps.begin(),
+                                     driveDep.varps.end());
+                    if (!driveDep.why.empty()) {
+                        dep.why = driveDep.why;
+                        dep.causep = driveDep.causep;
+                    }
+                } else if (!testbench(drive)) {
+                    dep.why = "written by a clocking block driven by untraced code";
+                    dep.causep = &drive;
+                }
+            }
+        } else if (write.kind == Kind::IN) {
+            const Code& code = m_codes[write.nodep];
+            std::unordered_set<const void*> seen;
+            for (const Read& read : code.reads) dep.varps.push_back(read.varp);
+            if (!funcReads(code.calls, dep.varps, seen)) {
+                dep.why
+                    = "connected to an expression calling a task or a function with side effects";
+            }
+        } else if (write.kind == Kind::OUT) {
+            dep.varps.push_back(VN_AS(write.nodep, Pin)->modVarp());
+        } else if (!testbench(write)) {
+            dep.why = "written by untraced code";
+        }
+        return dep;
+    }
+    bool fail(const std::string& why) {
+        m_why = why;
+        return false;
+    }
+    bool known(const AstVar* varp) const {
+        return !m_userCode && !varp->isSigPublic() && !varp->isForceable()
+               && !m_domainps.count(varp);
+    }
+    std::string whyNot(const AstVar* varp) const {
+        return varp->prettyNameQ()
+               + (m_domainps.count(varp) ? ", a forced net or its connection"
+                                         : ", which unknown code may write");
+    }
+    // The variables depending on the domain within a time step: reaching, through what the code
+    // writing them depends on, a variable of the domain, written by unknown code, or written by
+    // code not followed
+    void findBad() {
+        // The code reading each variable, and the variables each code writes
+        std::unordered_map<const AstVar*, std::vector<const void*>>& readersps = m_readersps;
+        std::unordered_map<const void*, std::vector<const AstVar*>>& writtenps = m_writtenps;
+        std::vector<const AstVar*> pendingps;
+        for (const auto& pair : m_writes) {
+            for (const Write& write : pair.second) {
+                const auto it = writtenps.find(depKey(write));
+                const Dep& dep = depOf(write);
+                if (it == writtenps.end()) {
+                    for (const AstVar* const varp : dep.varps) {
+                        readersps[varp].push_back(depKey(write));
+                    }
+                }
+                writtenps[depKey(write)].push_back(pair.first);
+                if (!dep.why.empty() && m_badps.emplace(pair.first, Bad{nullptr, &dep}).second) {
+                    pendingps.push_back(pair.first);
+                }
+            }
+        }
+        for (const auto& pair : readersps) {
+            if (!known(pair.first) && m_badps.emplace(pair.first, Bad{nullptr, nullptr}).second) {
+                pendingps.push_back(pair.first);
+            }
+        }
+        std::unordered_set<const void*> badCodeps;
+        while (!pendingps.empty()) {
+            const AstVar* const varp = pendingps.back();
+            pendingps.pop_back();
+            for (const void* const codep : readersps[varp]) {
+                if (!badCodeps.emplace(codep).second) continue;
+                for (const AstVar* const writtenp : writtenps[codep]) {
+                    if (m_badps.emplace(writtenp, Bad{varp, nullptr}).second) {
+                        pendingps.push_back(writtenp);
+                    }
+                }
+            }
+        }
+    }
+    // Record a variable a check of force values relies on not depending on the domain
+    void note(const AstVar* varp) {
+        if (m_queriedp) m_queriedp->emplace(varp);
+    }
+    // Whether a variable does not depend on the domain within a time step
+    bool independent(const AstVar* varp) {
+        note(varp);
+        if (!m_badps.count(varp)) return known(varp) || fail(whyNot(varp));
+        std::string chain;
+        for (; m_badps.at(varp).nextp; varp = m_badps.at(varp).nextp) {
+            chain += varp->prettyNameQ() + " <- ";
+        }
+        const Dep* const depp = m_badps.at(varp).depp;
+        return fail(chain + (depp ? varp->prettyNameQ() + ", " + describe(*depp) : whyNot(varp)));
+    }
+    // Whether a variable keeps the constant every write assigns, its initial value or a value
+    // written independently of the domain
+    bool fixedValue(const AstVar* varp) {
+        note(varp);
+        if (varp->isIO()) return fail(varp->prettyNameQ() + ", a port");
+        const auto it = m_constps.find(varp);
+        if (it != m_constps.end() && !it->second) {
+            return fail(varp->prettyNameQ() + ", written other than with one constant");
+        }
+        const auto initIt = m_initps.find(varp);
+        const bool initial
+            = it == m_constps.end()
+              || (initIt == m_initps.end()
+                      ? !varp->dtypep()->skipRefp()->isFourstate() && it->second->num().isEqZero()
+                      : initIt->second && initIt->second->num().isCaseEq(it->second->num()));
+        return (initial && known(varp)) || independent(varp);
+    }
+    // A class and its base classes, and if derived, the classes derived from it
+    std::vector<const AstClass*> family(const AstClass* classp, bool derived) const {
+        std::vector<const AstClass*> classps{classp};
+        std::unordered_set<const AstClass*> seenps{classp};
+        for (const auto* linksp : {&m_basesps, derived ? &m_derivedps : nullptr}) {
+            if (!linksp) break;
+            std::vector<const AstClass*> pendingps{classp};
+            while (!pendingps.empty()) {
+                const auto it = linksp->find(pendingps.back());
+                pendingps.pop_back();
+                if (it == linksp->end()) continue;
+                for (const AstClass* const linkp : it->second) {
+                    if (!seenps.emplace(linkp).second) continue;
+                    classps.push_back(linkp);
+                    pendingps.push_back(linkp);
+                }
+            }
+        }
+        return classps;
+    }
+    // Whether a write is by a clocking block item depending only on independent variables
+    bool clockedWrite(const Write& write) {
+        if (write.kind != Kind::CLOCKING) return fail("written other than by clocking blocks");
+        const Dep& dep = depOf(write);
+        if (!dep.why.empty()) return fail(describe(dep));
+        for (const AstVar* const varp : dep.varps) {
+            if (!independent(varp)) return fail("clocking block" + at(write) + ": " + m_why);
+        }
+        return true;
+    }
+
+public:
+    TristateForceWritersVisitor(AstNetlist* netlistp, const VarSet& domainps)
+        : m_domainps{domainps} {
+        iterateConst(netlistp);
+        // A call of a method may reach its overrides
+        for (const auto& basesPair : m_basesps) {
+            for (const AstClass* const basep : basesPair.second) {
+                m_derivedps[basep].push_back(basesPair.first);
+            }
+        }
+        // The method of each name a method immediately overrides: of the nearest base class
+        for (const auto& classPair : m_methodps) {
+            for (const auto& methodPair : classPair.second) {
+                std::vector<const AstClass*> pendingps{classPair.first};
+                std::unordered_set<const AstClass*> seenps{classPair.first};
+                while (!pendingps.empty()) {
+                    const auto basesIt = m_basesps.find(pendingps.back());
+                    pendingps.pop_back();
+                    if (basesIt == m_basesps.end()) continue;
+                    for (const AstClass* const basep : basesIt->second) {
+                        if (!seenps.emplace(basep).second) continue;
+                        const auto methodsIt = m_methodps.find(basep);
+                        const auto it = methodsIt == m_methodps.end()
+                                            ? classPair.second.end()
+                                            : methodsIt->second.find(methodPair.first);
+                        if (methodsIt == m_methodps.end() || it == methodsIt->second.end()) {
+                            pendingps.push_back(basep);
+                            continue;
+                        }
+                        m_overriddenps.emplace(methodPair.second, it->second);
+                        m_overrides[it->second].push_back(methodPair.second);
+                    }
+                }
+            }
+        }
+        for (const auto& pair : m_siteCalls) {
+            std::vector<const AstNodeFTask*> targetps;
+            targetsOf(pair.second, targetps);
+            for (const AstNodeFTask* const taskp : targetps) addCall(pair.first, taskp);
+        }
+        // A randomization of an object writes its random variables, and those of its random
+        // objects, and calls their pre_randomize and post_randomize (IEEE 1800-2023 18.6.2)
+        for (const RandCall& call : m_randCalls) {
+            std::vector<const AstClass*> classps;
+            std::unordered_set<const AstClass*> seenps;
+            if (call.classp) classps.push_back(call.classp);
+            for (size_t index = 0; index < classps.size(); ++index) {
+                for (const AstClass* const classp : family(classps[index], true)) {
+                    if (!seenps.emplace(classp).second) continue;
+                    for (const AstNode* const constraintp : m_constraintps[classp]) {
+                        addCall(call.caller, constraintp);
+                    }
+                    const auto methodsIt = m_methodps.find(classp);
+                    for (const char* const namep : {"pre_randomize", "post_randomize"}) {
+                        if (methodsIt == m_methodps.end()) break;
+                        const auto it = methodsIt->second.find(namep);
+                        if (it != methodsIt->second.end()) addCall(call.caller, it->second);
+                    }
+                    for (const AstVar* const varp : m_classVarps[classp]) {
+                        if (!call.members || !varp->isRand()) continue;
+                        m_writes[varp].push_back({randomKind(call.caller.kind),
+                                                  call.caller.nodep ? call.caller.nodep : varp,
+                                                  call.caller.modp});
+                        m_constps[varp] = nullptr;
+                        // A random object, or an array of them
+                        const AstNodeDType* dtp = varp->dtypep()->skipRefp();
+                        while (dtp && !VN_IS(dtp, ClassRefDType) && dtp->subDTypep()) {
+                            dtp = dtp->subDTypep()->skipRefp();
+                        }
+                        if (VN_IS(dtp, ClassRefDType)) {
+                            classps.push_back(VN_AS(dtp, ClassRefDType)->classp());
+                        }
+                    }
+                }
+            }
+        }
+        m_callees[&m_exportps].assign(m_exportps.begin(), m_exportps.end());
+        // A DPI import may call any DPI export
+        for (const AstNodeFTask* const importp : m_importps) {
+            m_callees[importp].push_back(&m_exportps);
+        }
+        // Also what those code other than testbench code reaches call
+        std::vector<const void*> pendingps;
+        for (const auto& pair : m_designps) pendingps.push_back(pair.first);
+        while (!pendingps.empty()) {
+            const void* const keyp = pendingps.back();
+            pendingps.pop_back();
+            for (const void* const calleep : m_callees[keyp]) {
+                if (m_designps.emplace(calleep, keyp).second) pendingps.push_back(calleep);
+            }
+        }
+        findBad();
+    }
+    const std::vector<Write>& writesOf(const AstVar* varp) const {
+        static const std::vector<Write> s_none;
+        const auto it = m_writes.find(varp);
+        return it == m_writes.end() ? s_none : it->second;
+    }
+    // The cell or generate block of a name among items, in unnamed generate blocks included
+    const AstNode* findItem(const AstNode* itemsp, const std::string& name, bool cell) {
+        // The cells and named generate blocks of each list of items, indexed once
+        auto pair = m_itemps.emplace(itemsp, Items{});
+        if (pair.second) indexItems(itemsp, pair.first->second);
+        const auto& namesp = cell ? pair.first->second.cellps : pair.first->second.blockps;
+        const auto it = namesp.find(name);
+        return it == namesp.end() ? nullptr : it->second;
+    }
+    // Index the cells and named generate blocks of itemsp, and of its unnamed generate blocks,
+    // the first of each name
+    static void indexItems(const AstNode* itemsp, Items& items) {
+        for (const AstNode* nodep = itemsp; nodep; nodep = nodep->nextp()) {
+            const AstGenBlock* const blockp = VN_CAST(nodep, GenBlock);
+            if (VN_IS(nodep, Cell)) items.cellps.emplace(nodep->name(), nodep);
+            if (blockp) items.blockps.emplace(nodep->name(), nodep);
+            if (blockp && blockp->name().empty()) indexItems(blockp->itemsp(), items);
+        }
+    }
+    // Whether varp, read through the hierarchical path dotted in the generate blocks inlined of
+    // modp, is a variable of each instance of modp alone: a local variable, or a variable other
+    // than a port of an instance modp declares, named directly
+    bool ownPath(const AstVar* varp, const std::string& dotted, const std::string& inlined,
+                 const AstNodeModule* modp) {
+        if (!modp) return false;
+        if (dotted.empty()) return true;
+        if (varp->isIO() || dotted.find('.') != std::string::npos) return false;
+        const AstNode* itemsp = modp->stmtsp();
+        const std::string path = inlined.empty() ? dotted : inlined + "." + dotted;
+        for (size_t pos = 0;;) {
+            const size_t dot = path.find('.', pos);
+            const AstNode* const foundp
+                = findItem(itemsp, path.substr(pos, dot - pos), dot == std::string::npos);
+            if (!foundp) return false;
+            if (dot == std::string::npos) {
+                const AstNodeModule* const cellModp = VN_AS(foundp, Cell)->modp();
+                for (const AstNode* nodep = cellModp->stmtsp(); nodep; nodep = nodep->nextp()) {
+                    if (nodep == varp) return true;
+                }
+                return false;
+            }
+            itemsp = VN_AS(foundp, GenBlock)->itemsp();
+            pos = dot + 1;
+        }
+    }
+    // Whether a force value of portp, varp, read through the hierarchical path dotted, may be
+    // one net with the domain: written only by clocking blocks on independent clocks, and by
+    // continuous assignments to the same reference reading only fixed variables, variables
+    // written only by clocking blocks, and portp when the force is in modp, the module of portp
+    // if it has the force, through a reference to a variable of the same instance alone
+    bool forceValueOk(const AstVar* varp, const AstVar* portp, const std::string& dotted,
+                      const std::string& inlined, const AstNodeModule* modp) {
+        note(varp);
+        if (!known(varp)) return fail("value " + whyNot(varp));
+        for (const Write& write : writesOf(varp)) {
+            if (write.kind == Kind::CLOCKING) {
+                if (!clockedWrite(write)) return false;
+                continue;
+            }
+            std::vector<const AstVar*> readps;
+            std::unordered_set<const void*> seen;
+            if (write.kind != Kind::CODE || !VN_IS(write.nodep, AssignW)
+                || !funcReads(m_codes.at(write.nodep).calls, readps, seen)) {
+                return fail("value written by unsupported code" + at(write));
+            }
+            const AstNodeExpr* lhsp = VN_AS(write.nodep, AssignW)->lhsp();
+            while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+            const AstVarXRef* const xrefp = VN_CAST(lhsp, VarXRef);
+            const bool same = ownPath(varp, dotted, inlined, modp)
+                              && (xrefp ? xrefp->dotted() : "") == dotted
+                              && (xrefp ? xrefp->inlinedDots() : "") == inlined;
+            for (const Read& read : m_codes.at(write.nodep).reads) {
+                if (read.varp != portp || !read.local || !same) readps.push_back(read.varp);
+            }
+            for (const AstVar* const readp : readps) {
+                // An operand written by clocking blocks, else a fixed variable
+                const std::vector<Write>& writes = writesOf(readp);
+                const bool clocked
+                    = !writes.empty()
+                      && std::all_of(writes.begin(), writes.end(),
+                                     [](const Write& w) { return w.kind == Kind::CLOCKING; });
+                if (clocked) note(readp);
+                bool ok = clocked ? known(readp) || fail(whyNot(readp)) : fixedValue(readp);
+                for (size_t index = 0; ok && clocked && index < writes.size(); ++index) {
+                    ok = clockedWrite(writes[index]);
+                }
+                if (!ok) return fail("operand" + at(write) + ": " + m_why);
+            }
+        }
+        return true;
+    }
+    // Join the ports of modules of one instance with their connections; collect the variables
+    // forced or released that each group may be one net with, through ports of modules of more
+    // instances than one up and down, but not from one connection of such a port to another
+    void groupForced() {
+        m_grouped = true;
+        for (const PortJoin& join : m_joins) {
+            if (instances(join.modp) > 1) {
+                m_downps[join.actualp].push_back(join.portp);
+                m_upCountps[join.portp].emplace_back(join.actualp, join.count);
+            } else {
+                m_connectps[netOf(join.actualp)] = netOf(join.portp);
+            }
+        }
+        std::unordered_set<const AstVar*> varps;
+        for (const auto& pair : m_connectps) varps.emplace(pair.first);
+        for (const auto& pair : m_upCountps) varps.emplace(pair.first);
+        for (const auto& pair : m_downps) varps.emplace(pair.first);
+        for (const AstVar* const varp : varps) m_memberps[netOf(varp)].push_back(varp);
+        // Through nets up and down, entering a port of a module of more instances than one from
+        // one of its connections without leaving it up to the others. Each group takes at most
+        // two variables, so each is visited at most twice for each direction.
+        std::vector<std::tuple<const AstVar*, bool, const AstVar*>> pendingps;
+        for (const auto* forcersp : {&m_forcerps, &m_partForcerps}) {
+            for (const auto& pair : *forcersp) {
+                if (m_upForcedps[netOf(pair.first)].add(pair.first)) {
+                    pendingps.emplace_back(netOf(pair.first), true, pair.first);
+                }
+            }
+        }
+        while (!pendingps.empty()) {
+            const AstVar* const groupp = std::get<0>(pendingps.back());
+            const bool up = std::get<1>(pendingps.back());
+            const AstVar* const forcedp = std::get<2>(pendingps.back());
+            pendingps.pop_back();
+            const auto membersIt = m_memberps.find(groupp);
+            if (membersIt == m_memberps.end()) continue;
+            for (const AstVar* const memberp : membersIt->second) {
+                const auto downIt = m_downps.find(memberp);
+                if (downIt != m_downps.end()) {
+                    for (const AstVar* const portp : downIt->second) {
+                        if (m_downForcedps[netOf(portp)].add(forcedp)) {
+                            pendingps.emplace_back(netOf(portp), false, forcedp);
+                        }
+                    }
+                }
+                const auto upIt = m_upCountps.find(memberp);
+                if (!up || upIt == m_upCountps.end()) continue;
+                for (const auto& actualPair : upIt->second) {
+                    if (m_upForcedps[netOf(actualPair.first)].add(forcedp)) {
+                        pendingps.emplace_back(netOf(actualPair.first), true, forcedp);
+                    }
+                }
+            }
+        }
+    }
+    // Count the instances of a port of a module of more instances than one, varp, each of count
+    // instances, joined with each group; false once two are joined with one
+    bool sharedNet(const AstVar* varp, int count,
+                   std::unordered_map<const AstVar*, int>& countps) {
+        const auto it = m_upCountps.find(varp);
+        if (it == m_upCountps.end()) return true;
+        for (const auto& pair : it->second) {
+            const int instances = std::min(2, count * pair.second);
+            int& countr = countps[netOf(pair.first)];
+            countr = std::min(2, countr + instances);
+            if (countr > 1) return false;
+            if (!sharedNet(pair.first, instances, countps)) return false;
+        }
+        return true;
+    }
+    // Whether the code forcing or releasing portp, only whole, is testbench code or depends only
+    // on variables not depending on the domain, and nothing forces or releases another variable
+    // connected with portp through ports
+    bool forcersOk(const AstVar* portp, const AstNodeModule* modp) {
+        if (m_partForcerps.count(portp)) return fail("forced or released in part");
+        // A reference may name the port of another instance of its module
+        if (m_xrefForcedps.count(portp) && instances(modp) > 1) {
+            return fail("forced or released through a hierarchical reference, of a module with"
+                        " more than one instance");
+        }
+        if (!m_grouped) groupForced();
+        // Instances of the port joined with one net share its force and release
+        if (instances(modp) > 1) {
+            std::unordered_map<const AstVar*, int> countps;
+            if (!sharedNet(portp, 1, countps)) {
+                return fail("forced or released in instances of the module joined with one net");
+            }
+        }
+        std::vector<const AstVar*> forcedps;
+        for (const auto* forcedMapp : {&m_upForcedps, &m_downForcedps}) {
+            const auto forcedIt = forcedMapp->find(netOf(portp));
+            if (forcedIt == forcedMapp->end()) continue;
+            for (const AstVar* const forcedp : forcedIt->second.varps) {
+                if (forcedp) forcedps.push_back(forcedp);
+            }
+        }
+        for (const AstVar* const forcedp : forcedps) {
+            if (forcedp == portp) continue;
+            const auto it = m_forcerps.find(forcedp);
+            const Write& write
+                = it != m_forcerps.end() ? it->second.front() : m_partForcerps.at(forcedp).front();
+            return fail("connected " + forcedp->prettyNameQ() + " forced or released" + at(write));
+        }
+        const auto it = m_forcerps.find(portp);
+        if (it == m_forcerps.end()) return true;
+        for (const Write& write : it->second) {
+            if (testbench(write)) continue;
+            if (write.kind != Kind::CODE) return fail("forced or released by untraced code");
+            const Dep& dep = depOf(write);
+            if (!dep.why.empty()) return fail("forced or released by " + describe(dep));
+            for (const AstVar* const varp : dep.varps) {
+                if (!independent(varp)) {
+                    return fail("forced or released" + at(write) + ": " + m_why);
+                }
+            }
+        }
+        return true;
+    }
+    const std::string& why() const { return m_why; }
+    // Record in queriedp the variables the checks that follow rely on, until nullptr
+    void queried(std::unordered_set<const AstVar*>* queriedp) { m_queriedp = queriedp; }
+    // Of each variable, the code depending on it, by number, and of each code, what it writes
+    void dependents(std::unordered_map<const AstVar*, std::vector<size_t>>& readersps,
+                    std::vector<std::vector<const AstVar*>>& writtenps) const {
+        std::unordered_map<const void*, size_t> numberps;
+        for (const auto& pair : m_writtenps) {
+            numberps.emplace(pair.first, writtenps.size());
+            writtenps.push_back(pair.second);
+        }
+        for (const auto& pair : m_readersps) {
+            std::vector<size_t>& codeps = readersps[pair.first];
+            for (const void* const codep : pair.second) {
+                const auto it = numberps.find(codep);
+                if (it != numberps.end()) codeps.push_back(it->second);
+            }
+        }
+    }
+};
+
+//######################################################################
 // Sets of variables merged when connected
 
 class TristateNetSets final {
@@ -1252,9 +2354,21 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     // Forced input net port, and whether each connection of it is a plain wire.
     std::unordered_map<const AstVar*, bool> m_plainps;
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_netps;  // Its connections
+    // Ports of plain connections of input and inout ports, and their nets
+    std::vector<std::pair<const AstVar*, const AstVar*>> m_pinNetps;
+    // Input ports connected plainly to a net that cannot be one net with them, and why
+    std::unordered_map<const AstVar*, const char*> m_blockedps;
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_rhsInputps;  // Force RHS ports
-    std::unordered_map<const AstVar*, std::vector<const AstVar*>>
-        m_rhsVarps;  // RHS variables, read here or through a hierarchical reference
+    struct ForceValue final {
+        const AstVar* varp;
+        std::string dotted;  // Path of the hierarchical reference reading it, empty if local
+        std::string inlined;  // Generate blocks of the reference
+        const AstNodeModule* modp;  // Of the force
+        std::string site;  // Where the force is
+    };
+    // RHS variables, read here or through a hierarchical reference
+    std::unordered_map<const AstVar*, std::vector<ForceValue>> m_rhsVarps;
+    std::unordered_set<const AstVar*> m_forcedps;  // Forced variables
     std::unordered_set<const AstVar*> m_cellOutputps;  // Variables written by instance outputs
     // Variables a continuous assignment drives with a z constant, by declaration: a variable
     // qualifies for every instance of its module when any assignment of it does
@@ -1492,9 +2606,15 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         const bool known = constantSelect
                            && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || rhsVar);
         if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
+            m_forcedps.emplace(refp->varp());
             if (!known) m_writtenps.emplace(refp->varp());
             if (inputRhsp) m_rhsInputps[refp->varp()].push_back(inputRhsp);
-            if (rhsVar) m_rhsVarps[refp->varp()].push_back(rhsRefp->varp());
+            if (rhsVar) {
+                const AstVarXRef* const xrefp = VN_CAST(rhsRefp, VarXRef);
+                m_rhsVarps[refp->varp()].push_back({rhsRefp->varp(), xrefp ? xrefp->dotted() : "",
+                                                    xrefp ? xrefp->inlinedDots() : "", m_modp,
+                                                    nodep->fileline()->ascii()});
+            }
         }
         iterateAndNextConstNull(nodep->rhsp());
     }
@@ -1654,11 +2774,22 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
                 });
             }
         }
-        if (portp && portp->isInput() && forceIsNet(portp) && !portp->isForceable()) {
+        if (portp && portp->isNonOutput() && forceIsNet(portp) && !portp->isForceable()) {
             const AstVar* const netp = forceNetp(nodep, m_modp);
-            const auto pair = m_plainps.emplace(portp, true);
-            pair.first->second &= netp != nullptr;
-            if (netp) m_netps[portp].push_back(netp);
+            if (netp) m_pinNetps.emplace_back(portp, netp);
+            if (portp->isInput()) {
+                const auto pair = m_plainps.emplace(portp, true);
+                pair.first->second &= netp != nullptr;
+                if (netp) m_netps[portp].push_back(netp);
+                // A plain connection to a net code outside the design may write
+                const AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+                if (!netp && refp
+                    && (refp->varp()->isSigPublic() || refp->varp()->isForceable())) {
+                    m_blockedps.emplace(portp, refp->varp()->isForceable()
+                                                   ? "connected to a forceable net"
+                                                   : "connected to a public net");
+                }
+            }
         }
         VL_RESTORER(m_inoutPinp);
         VL_RESTORER(m_inoutPinTarget);
@@ -2025,6 +3156,57 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         }
     }
 
+    // The number of plain connections of each port to each net
+    std::map<std::pair<const AstVar*, const AstVar*>, size_t> plainPins() const {
+        std::map<std::pair<const AstVar*, const AstVar*>, size_t> countps;
+        for (const auto& pair : m_pinNetps) ++countps[pair];
+        return countps;
+    }
+    // The input ports one net, through plain connections, with a plain connection more than
+    // countps counted
+    std::unordered_set<const AstVar*>
+    foldedPorts(const std::map<std::pair<const AstVar*, const AstVar*>, size_t>& countps) const {
+        std::unordered_map<const AstVar*, const AstVar*> parentps;
+        const std::function<const AstVar*(const AstVar*)> find = [&](const AstVar* varp) {
+            const AstVar*& parentpr = parentps.emplace(varp, varp).first->second;
+            if (parentpr != varp) parentpr = find(parentpr);
+            return parentpr;
+        };
+        for (const auto& pair : m_pinNetps) parentps[find(pair.first)] = find(pair.second);
+        std::unordered_set<const AstVar*> rootps;
+        for (const auto& pair : plainPins()) {
+            const auto it = countps.find(pair.first);
+            if (pair.second > (it == countps.end() ? 0 : it->second)) {
+                rootps.emplace(find(pair.first.first));
+            }
+        }
+        std::unordered_set<const AstVar*> portps;
+        for (const auto& pair : m_plainps) {
+            if (parentps.count(pair.first) && rootps.count(find(pair.first))) {
+                portps.emplace(pair.first);
+            }
+        }
+        return portps;
+    }
+    // The forced input ports and the nets they may be one net with, by declaration
+    std::unordered_set<const AstVar*> forceDomain() const {
+        std::unordered_set<const AstVar*> domainps;
+        std::vector<const AstVar*> orderps;
+        for (const auto& pair : m_plainps) {
+            if (m_forcedps.count(pair.first) && domainps.emplace(pair.first).second) {
+                orderps.push_back(pair.first);
+            }
+        }
+        for (size_t index = 0; index < orderps.size(); ++index) {
+            const auto it = m_netps.find(orderps[index]);
+            if (it == m_netps.end()) continue;
+            for (const AstVar* const netp : it->second) {
+                if (domainps.emplace(netp).second) orderps.push_back(netp);
+            }
+        }
+        return domainps;
+    }
+
 public:
     struct Eligible final {
         // Input net ports nothing but a force writes, each connection of which is a plain wire
@@ -2043,6 +3225,12 @@ public:
         std::unordered_set<const AstVar*> xrefWrittenps;  // Written through a hierarchical ref
         V3TristateForcePorts remote;  // Ports fed from inout ports
     };
+    // The key of a force value of portp: variable, hierarchical path and place of the force
+    static std::tuple<const AstVar*, const AstVar*, std::string>
+    forceValueKey(const AstVar* portp, const ForceValue& value) {
+        return std::make_tuple(portp, value.varp,
+                               value.dotted + "|" + value.inlined + "|" + value.site);
+    }
     static Eligible eligible(AstNetlist* netlistp, const V3TristateForcePorts* knownp = nullptr) {
         TristateForcedInputVisitor visitor;
         visitor.m_findRemote = !knownp;
@@ -2069,7 +3257,31 @@ public:
                 if (unsafeReadps.emplace(portp).second) pulledps.push_back(portp);
             }
         }
-        V3TristateForcePorts remote = knownp ? *knownp : visitor.findRemote(nodes);
+        // Input ports connected to each other, or to the same net, which only a force to a net
+        // needs
+        TristateNetSets connectedNets;
+        const bool netValue = std::any_of(
+            visitor.m_rhsVarps.begin(), visitor.m_rhsVarps.end(), [](const auto& rhsPair) {
+                return std::any_of(rhsPair.second.begin(), rhsPair.second.end(),
+                                   [](const auto& value) { return value.varp->isNet(); });
+            });
+        if (netValue) {
+            for (const auto& netsPair : visitor.m_netps) {
+                for (const AstVar* const netp : netsPair.second) {
+                    connectedNets.unite(netp, netsPair.first);
+                }
+            }
+        }
+        // After constant folding, the ports found before it, not what their check recorded
+        V3TristateForcePorts remote;
+        if (knownp) {
+            remote.inputps = knownp->inputps;
+            remote.inoutps = knownp->inoutps;
+            remote.sideps = knownp->sideps;
+            remote.feedbackps = knownp->feedbackps;
+        } else {
+            remote = visitor.findRemote(nodes);
+        }
         if (!knownp) TristateForceUnmodeledVisitor::apply(netlistp, remote);
         Eligible result;
         for (const auto& pair : visitor.m_rhsInputps) {
@@ -2079,49 +3291,215 @@ public:
                 }
             }
         }
-        // Input ports connected to each other, or to the same net, which only a force to a net
-        // needs
-        TristateNetSets connectedNets;
-        const bool netValue = std::any_of(
-            visitor.m_rhsVarps.begin(), visitor.m_rhsVarps.end(), [](const auto& rhsPair) {
-                return std::any_of(rhsPair.second.begin(), rhsPair.second.end(),
-                                   [](const AstVar* rhsp) { return rhsp->isNet(); });
-            });
-        if (netValue) {
-            for (const auto& netsPair : visitor.m_netps) {
-                for (const AstVar* const netp : netsPair.second) {
-                    connectedNets.unite(netp, netsPair.first);
+        // Decided before clocking blocks are lowered, then kept
+        const std::unordered_set<const AstVar*> domainps
+            = knownp ? std::unordered_set<const AstVar*>{} : visitor.forceDomain();
+        // The force values are checked before constant folding, and the merge is decided after it,
+        // with clocking blocks, randomization and forks lowered in between. Folding only replaces
+        // expressions with simpler ones: it may make a connection or a force value a variable
+        // reference, adding a join or a force value the check never saw, or make a reference a
+        // constant, removing one; other code it only reads less. So the check records the plain
+        // connections, the force values, the forced nets and their connections, the variables each
+        // check relied on and what depends on each variable. After folding, a port with a net or
+        // hierarchical force value collapses only if every plain connection one net with it and
+        // each of its force values were recorded, and no variable its check relied on depends on a
+        // net that is one net with a forced port only after folding.
+        std::unordered_set<const AstVar*> foldedps;
+        // After it, the variables depending on a net of the domain only after it
+        std::unordered_set<const AstVar*> affectedps;
+        if (!knownp) {
+            remote.plainPins = visitor.plainPins();
+            remote.forcedNets = domainps;
+            for (const auto& pair : visitor.m_rhsVarps) {
+                for (const auto& value : pair.second) {
+                    ++remote.forceValues[forceValueKey(pair.first, value)];
+                }
+            }
+        } else {
+            foldedps = visitor.foldedPorts(knownp->plainPins);
+            std::vector<const AstVar*> pendingps;
+            for (const AstVar* const netp : visitor.forceDomain()) {
+                if (!knownp->forcedNets.count(netp) && affectedps.emplace(netp).second) {
+                    pendingps.push_back(netp);
+                }
+            }
+            std::vector<bool> doneCodes(knownp->codeWrites.size());
+            while (!pendingps.empty()) {
+                const auto it = knownp->readerCodes.find(pendingps.back());
+                pendingps.pop_back();
+                if (it == knownp->readerCodes.end()) continue;
+                for (const size_t code : it->second) {
+                    if (doneCodes[code]) continue;
+                    doneCodes[code] = true;
+                    for (const AstVar* const varp : knownp->codeWrites[code]) {
+                        if (affectedps.emplace(varp).second) pendingps.push_back(varp);
+                    }
                 }
             }
         }
+        std::optional<TristateForceWritersVisitor> writers;  // Built when a force value needs it
+        size_t valueSeparate = 0;  // Ports only their force values keep separate
         for (const auto& pair : visitor.m_plainps) {
             bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
                       && !visitor.m_pulledps.count(pair.first)
                       && !visitor.m_aliasedps.count(pair.first)
                       && !remote.inputps.count(pair.first);
             for (const AstVar* const netp : visitor.m_netps[pair.first]) {
-                if (visitor.m_pulledps.count(netp) || visitor.m_aliasedps.count(netp)
-                    || visitor.m_xrefWrittenps.count(netp)) {
+                const char* const whyp
+                    = visitor.m_pulledps.count(netp)    ? "connected to a pulled net"
+                      : visitor.m_aliasedps.count(netp) ? "connected to an aliased net"
+                      : visitor.m_xrefWrittenps.count(netp)
+                          ? "connected to a net written through a hierarchical"
+                            " reference"
+                          : nullptr;
+                if (whyp) {
                     ok = false;
+                    visitor.m_blockedps.emplace(pair.first, whyp);
                 }
             }
             for (const AstVar* const rhsp : visitor.m_rhsInputps[pair.first]) {
                 if (!result.rhsInputps.count(rhsp)) ok = false;
             }
-            for (const AstVar* const rhsp : visitor.m_rhsVarps[pair.first]) {
+            bool valueOk = true;
+            // After constant folding, whether the check relied on a net joined only after it
+            const bool relied = knownp && dependsOn(knownp->queried, pair.first, affectedps);
+            // After constant folding, the number of forces of the port at each place, to each
+            // value; before it, the values checked
+            std::map<std::tuple<const AstVar*, const AstVar*, std::string>, size_t> siteCounts;
+            std::set<std::tuple<const AstVar*, std::string, const AstNodeModule*>> checkedps;
+            if (knownp) {
+                for (const auto& value : visitor.m_rhsVarps[pair.first]) {
+                    ++siteCounts[forceValueKey(pair.first, value)];
+                }
+            }
+            for (const auto& value : visitor.m_rhsVarps[pair.first]) {
+                const AstVar* const rhsp = value.varp;
                 if (rhsp->dtypep()->skipRefp()->isFourstate()
                     && visitor.m_cellOutputps.count(rhsp)) {
                     ok = false;
                 }
                 // A net has the enable of its drivers when one of them is tristate and it has
                 // no pull, and is not connected to the port through input ports
-                if (!rhsp->isNet()) continue;
-                if (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp)
-                    || connectedNets.find(rhsp) == connectedNets.find(pair.first)) {
+                if (rhsp->isNet()
+                    && (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp)
+                        || connectedNets.find(rhsp) == connectedNets.find(pair.first))) {
                     ok = false;
                 }
+                if (!rhsp->isNet() && value.dotted.empty()) continue;
+                // After constant folding, what the check saw must be unchanged
+                if (knownp) {
+                    // No more forces of the port at the place of this one, to the same value
+                    const auto key = forceValueKey(pair.first, value);
+                    const auto recordedIt = knownp->forceValues.find(key);
+                    const bool valuesSame = recordedIt != knownp->forceValues.end()
+                                            && siteCounts[key] <= recordedIt->second;
+                    const char* const whyp
+                        = foldedps.count(pair.first)
+                              ? "one net through a connection that was not a variable when its"
+                                " force values were checked"
+                          : !valuesSame
+                              ? "forced to a value that was not a variable when its force values"
+                                " were checked"
+                          : relied
+                              ? "its force value depends on a net one net with a forced port only"
+                                " after constant folding"
+                              : nullptr;
+                    if (whyp) {
+                        UINFO(4, "Forced input '" << visitor.m_portModps[pair.first]->prettyName()
+                                                  << "." << pair.first->prettyName()
+                                                  << "' kept separate: " << whyp);
+                        ok = false;
+                    }
+                }
+                if (knownp || !valueOk) continue;
+                if (!writers) {
+                    writers.emplace(netlistp, domainps);
+                    writers->dependents(remote.readerCodes, remote.codeWrites);
+                }
+                const AstNodeModule* const portModp = visitor.m_portModps[pair.first];
+                const AstNodeModule* const ownModp = value.modp == portModp ? portModp : nullptr;
+                // Each value is checked once, and the forces of the port once
+                if (!checkedps.emplace(rhsp, value.dotted + "|" + value.inlined, ownModp).second) {
+                    continue;
+                }
+                writers->queried(&remote.queried[pair.first]);
+                if (!writers->forceValueOk(rhsp, pair.first, value.dotted, value.inlined, ownModp)
+                    || (checkedps.size() == 1 && !writers->forcersOk(pair.first, portModp))) {
+                    UINFO(4, "Force value " << rhsp->prettyNameQ() << " keeps '"
+                                            << visitor.m_portModps[pair.first]->prettyName() << "."
+                                            << pair.first->prettyName()
+                                            << "' separate: " << writers->why());
+                    remote.feedbackps.emplace(pair.first);
+                    valueOk = false;
+                    if (ok) ++valueSeparate;
+                }
+                writers->queried(nullptr);
             }
+            if (remote.feedbackps.count(pair.first)) ok = false;
             if (ok) result.inputps.emplace(pair.first);
+        }
+        // A port forced to a net or through a hierarchical reference takes the enable of its
+        // value from the port it is one net with, as do the eligible ports above it. Under a
+        // wrapper port kept separate as its plain connection is a net that cannot be one net with
+        // it, the wrapper port would be left with no enable from its connection: such a port and
+        // the eligible ports below it on that chain stay separate.
+        std::unordered_set<const AstVar*> enabledps;
+        std::vector<const AstVar*> upps;
+        for (const AstVar* const portp : result.inputps) {
+            for (const auto& value : visitor.m_rhsVarps[portp]) {
+                if ((value.varp->isNet() || !value.dotted.empty())
+                    && enabledps.emplace(portp).second) {
+                    upps.push_back(portp);
+                }
+            }
+        }
+        while (!upps.empty()) {
+            const AstVar* const portp = upps.back();
+            upps.pop_back();
+            for (const AstVar* const netp : visitor.m_netps[portp]) {
+                if (result.inputps.count(netp) && enabledps.emplace(netp).second) {
+                    upps.push_back(netp);
+                }
+            }
+        }
+        std::unordered_map<const AstVar*, std::vector<const AstVar*>> belowps;
+        for (const AstVar* const portp : enabledps) {
+            for (const AstVar* const netp : visitor.m_netps[portp]) {
+                belowps[netp].push_back(portp);
+            }
+        }
+        size_t wrapperSeparate = 0;
+        for (const auto& seed : visitor.m_blockedps) {
+            if (!belowps.count(seed.first)) continue;
+            UINFO(4, "Input '" << visitor.m_portModps[seed.first]->prettyName() << "."
+                               << seed.first->prettyName() << "' separate from its connection: "
+                               << seed.second << ", over forced input ports");
+            ++wrapperSeparate;
+            std::vector<const AstVar*> separateps{seed.first};
+            while (!separateps.empty()) {
+                const auto it = belowps.find(separateps.back());
+                separateps.pop_back();
+                if (it == belowps.end()) continue;
+                for (const AstVar* const portp : it->second) {
+                    if (!result.inputps.erase(portp)) continue;
+                    ++wrapperSeparate;
+                    UINFO(4, "Forced input '" << visitor.m_portModps[portp]->prettyName() << "."
+                                              << portp->prettyName() << "' kept separate: under '"
+                                              << visitor.m_portModps[seed.first]->prettyName()
+                                              << "." << seed.first->prettyName() << "', "
+                                              << seed.second);
+                    separateps.push_back(portp);
+                }
+            }
+        }
+        // Counted in both passes, as folding may make a connection plain and seed another
+        if (wrapperSeparate) {
+            V3Stats::addStatSum("Tristate, Forced input ports kept separate under a wrapper port",
+                                wrapperSeparate);
+        }
+        if (!knownp) {
+            V3Stats::addStat("Tristate, Forced input ports kept separate for their force values",
+                             valueSeparate);
         }
         result.remote = std::move(remote);
         result.aliasps = std::move(visitor.m_aliasedps);
@@ -2135,10 +3513,12 @@ public:
 //######################################################################
 // Preserve typed force-domain connections before constants erase net identities.
 class TristatePrepareForceVisitor final : public VNVisitor {
-    const TristateForcedInputVisitor::Eligible m_eligible;  // INPUT eligibility and INOUT pulls
+    const TristateForcedInputVisitor::Eligible& m_eligible;  // INPUT eligibility, INOUT pulls
+    const std::unordered_set<AstVar*>& m_markedps;  // Marked forced only by an earlier marking
     const AstNodeModule* m_modp = nullptr;  // Current module
     std::unordered_map<AstVar*, std::vector<AstVar*>> m_actualps;  // Typed port-to-actual edges
     std::vector<AstVar*> m_pendingps;  // Force propagation worklist
+    std::unordered_set<AstVar*> m_forcedps;  // Connections a force reaches
 
     // A class has no instance
     void visit(AstClass*) override {}
@@ -2150,7 +3530,9 @@ class TristatePrepareForceVisitor final : public VNVisitor {
             if (AstVar* const actualp = forceNetp(nodep, m_modp)) {
                 if (!portp->isInout() || !m_eligible.pulledps.count(actualp)) {
                     m_actualps[portp].push_back(actualp);
-                    if (portp->isForced()) m_pendingps.push_back(portp);
+                    if (portp->isForced() && !m_markedps.count(portp)) {
+                        m_pendingps.push_back(portp);
+                    }
                 }
             }
         }
@@ -2163,24 +3545,54 @@ class TristatePrepareForceVisitor final : public VNVisitor {
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
-    TristatePrepareForceVisitor(AstNetlist* nodep, V3TristateForcePorts& forcePorts)
-        : m_eligible{TristateForcedInputVisitor::eligible(nodep)} {
-        forcePorts = m_eligible.remote;
+    TristatePrepareForceVisitor(AstNetlist* nodep,
+                                const TristateForcedInputVisitor::Eligible& eligible,
+                                const std::unordered_set<AstVar*>& markedps)
+        : m_eligible{eligible}
+        , m_markedps{markedps} {
         iterate(nodep);
         std::unordered_set<AstVar*> expandedps;
         for (size_t index = 0; index < m_pendingps.size(); ++index) {
             AstVar* const portp = m_pendingps[index];
             if (!expandedps.emplace(portp).second) continue;
             for (AstVar* const actualp : m_actualps[portp]) {
-                actualp->setForcedByCode();
+                m_forcedps.emplace(actualp);
                 m_pendingps.push_back(actualp);
             }
         }
     }
 
 public:
+    // Before constant folding, mark forced the connections the forces of eligible ports reach
     static void apply(AstNetlist* nodep, V3TristateForcePorts& forcePorts) {
-        TristatePrepareForceVisitor{nodep, forcePorts};
+        const TristateForcedInputVisitor::Eligible eligible
+            = TristateForcedInputVisitor::eligible(nodep);
+        forcePorts = eligible.remote;
+        const TristatePrepareForceVisitor visitor{nodep, eligible, {}};
+        for (AstVar* const varp : visitor.m_forcedps) {
+            if (!varp->isForced()) forcePorts.markedps.emplace(varp);
+            varp->setForcedByCode();
+        }
+    }
+    // After it, mark exactly the connections the forces of the ports eligible then reach, of
+    // those not forced by code, recorded in markedps; whether any mark changed
+    static bool remark(AstNetlist* nodep, const TristateForcedInputVisitor::Eligible& eligible,
+                       std::unordered_set<AstVar*>& markedps) {
+        const TristatePrepareForceVisitor visitor{nodep, eligible, markedps};
+        bool changed = false;
+        for (AstVar* const varp : markedps) {
+            if (varp->isForced() && !visitor.m_forcedps.count(varp)) {
+                varp->clearForcedByCode();
+                changed = true;
+            }
+        }
+        for (AstVar* const varp : visitor.m_forcedps) {
+            if (varp->isForced()) continue;
+            varp->setForcedByCode();
+            markedps.emplace(varp);
+            changed = true;
+        }
+        return changed;
     }
 };
 
@@ -9536,6 +10948,29 @@ public:
         TristateForcedInputVisitor::Eligible eligible
             = haveForce ? TristateForcedInputVisitor::eligible(netlistp, &forcePorts)
                         : TristateForcedInputVisitor::Eligible{};
+        // The connections marked forced before constant folding are marked again for the ports
+        // eligible after it, and eligibility decided again with those marks, until they agree
+        std::unordered_set<AstVar*> markedps = forcePorts.markedps;
+        if (haveForce) {
+            // Marks disable merges and clearing them enables merges again, so the two may keep
+            // changing each other; then every port the marks disagree on keeps the mark the
+            // check of force values made, and stays separate as it was then
+            constexpr int ROUNDS = 4;
+            int round = 0;
+            for (; round < ROUNDS; ++round) {
+                if (!TristatePrepareForceVisitor::remark(netlistp, eligible, markedps)) break;
+                eligible = TristateForcedInputVisitor::eligible(netlistp, &forcePorts);
+            }
+            if (round == ROUNDS) {
+                UINFO(4, "Forced input ports: marks and eligibility disagree, keeping the marks"
+                         " of their check");
+                for (AstVar* const varp : forcePorts.markedps) varp->setForcedByCode();
+                for (AstVar* const varp : markedps) {
+                    if (!forcePorts.markedps.count(varp)) varp->clearForcedByCode();
+                }
+                eligible = TristateForcedInputVisitor::eligible(netlistp, &forcePorts);
+            }
+        }
         m_inoutPulledps = std::move(eligible.pulledps);
         m_remoteInoutps = std::move(eligible.remote.inoutps);
         m_sideBlockedps = std::move(eligible.remote.sideps);

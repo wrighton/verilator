@@ -495,10 +495,121 @@ ports. Such a net qualifies in every instance of its module. An input port
 declared without a port kind is a net of the default net type
 (IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
 wire or tri. An input port of a design top, driven from outside the design,
-does not collapse with the ports it connects to. When the force is
-released, the shared net immediately takes the value of its drivers again,
-or high impedance if it has none (IEEE 1800-2023 10.6.2). Otherwise, the
-input remains a separate port.
+does not collapse with the ports it connects to. While the force is active,
+every reader of the shared net sees the forced value, with its drive state,
+a clocking block input when it samples. When the force is released, the
+shared net immediately takes the value of its drivers again, or high
+impedance if it has none (IEEE 1800-2023 10.6.2). Otherwise, the input
+remains a separate port.
+
+When the force value is a net, or a variable read through a hierarchical
+reference, the input also requires that the value cannot depend within a
+time step on any forced input port or a net joined with one, that each
+force and release of the port names the whole port and is in testbench code
+or in code that does not depend on those nets, and that nothing forces or
+releases another net or port joined with the port, nor through a
+hierarchical reference the port of another instance of its module. A
+connection of an input or inout port that is a reference, not hierarchical,
+to a packed variable of the module of the instance, of the width of the
+port, joins the variable with the port, at any depth; a port of a module
+with more than one instance, counting instances of the modules around it,
+instance arrays and bound instances, joins each connection with itself, not
+the connections with each other. Nets joined only by continuous
+assignments, or by any other connection, including a hierarchical name of a
+variable of the same module, are not joined, and a connection that becomes
+a variable only through constant folding, such as a parameter-selected or
+shifted expression, or a select or concatenation of all of a variable,
+keeps the input a separate port, as does a force value that becomes a net
+or a hierarchical reference only through constant folding, or a value that
+depends on a net that becomes joined with a forced port only through
+constant folding. The value may be written only by:
+
+* clocking blocks whose events are on edges of variables that, like any
+  ``iff`` expression, do not depend on those nets within the time step,
+  whose outputs are driven by testbench code or by processes that do not
+  depend on them, and whose inputs are sampled before the time step, as
+  with the default input skew;
+
+* continuous assignments to the same reference reading only: the forced
+  port of the same instance, when the module of the port forces it through
+  a local net or a net of an instance the module declares, named directly;
+  variables written only by clocking blocks; and variables written only
+  with one constant without x or z bits, starting with it or changing only
+  through testbench code or code that does not depend on those nets.
+
+A process depends on everything it reads, waits on or delays by; a force or
+procedural continuous assignment depends on its expression and on the code
+installing it. Otherwise the input remains a separate port. A force value
+that is an input port, or a variable of the forcing module, a package or a
+class read without a hierarchical reference, is an earlier form this rule
+does not check. A force from outside the module of the port, through a
+hierarchical reference, with a value that is a net, also leaves the input a
+separate port.
+
+Verilator assumes, for this rule:
+
+* testbench code does not respond within a time step to changes of the
+  forced nets: it does not write variables, trigger events, drive clocking
+  block outputs, or force or release nets in response to them. Testbench
+  code is initial blocks, static initializers, and the class code,
+  functions and tasks no other code of a module reaches through calls,
+  where a call of a virtual method other than through ``super`` may reach
+  its overrides, a randomization the pre_randomize and post_randomize
+  methods and the constraints of the objects randomized, and a DPI import
+  any DPI export;
+
+* code outside the design writes only public or forceable variables, and
+  through DPI exports, unless the design has ``$c`` code outside the
+  standard package, which may write any variable.
+
+A collapsed port and the ports it is one net with carry the forced value,
+but not always a drive state, which only ``===``, ``case`` and the
+resolution of a net with more than one driver or a driver of ``z`` read;
+``==`` and ordinary reads take the value. Two shapes read such a port as
+all ``z`` bits:
+
+* a port kept separate whose connection is not a net, such as a variable,
+  an expression or a constant, while a port below it collapsed with it,
+  outside the force; and every instance of its module, when another
+  instance has such a connection;
+
+* an instance below a collapsed port, reading it into a net of more than
+  one driver, at every time, inside the force as well as outside it.
+
+Both also happen without the collapse of this section, of a port forced to
+a constant.
+
+Limitations: these cases keep the input a separate port even where the
+force could not loop:
+
+* writes are collected by declaration: a write in any instance of a module,
+  or to a class member through any object, counts for every instance and
+  object, and a port kept separate in one instance of its module, including
+  one connected to a port kept separate, is kept separate in all of them;
+
+* a process that reads a variable depending on those nets anywhere, even
+  after a delay, calls a task or a function with side effects, or has a
+  cycle delay;
+
+* clocking events on any change or on expressions, and clocking block
+  inputs sampled within the time step, such as with a zero input skew;
+
+* a force or release of part of the port, a force or release of the port
+  through a hierarchical reference when its module has more than one
+  instance, a force value reading the port through a net other instances
+  may reach, such as through an upward or absolute reference, an interface
+  port or a nested instance, and a force value reading another input port,
+  even one every instance ties to a constant;
+
+* a port forced to a net or through a hierarchical reference under a
+  wrapper port whose plain connection is a public, forceable, pulled or
+  aliased net or variable, or one written through a hierarchical reference,
+  and the ports between them;
+
+* randomization by code other than testbench code, variables code outside
+  the design may write, and events of a class, assigned from another event,
+  or passed as an argument to a task, function or constructor, which count
+  as triggered by any code.
 
 A continuously written net input that any instance connects to a value,
 such as a variable, a hierarchical reference to a variable, a select by a

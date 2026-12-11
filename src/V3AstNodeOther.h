@@ -2993,6 +2993,7 @@ public:
     void forceVpiVarp(AstVar* const nodep) { m_forceVpiVarp = nodep; }
     void setForceable() { m_isForceable = true; }
     void setForcedByCode() { m_isForcedByCode = true; }
+    void clearForcedByCode() { m_isForcedByCode = false; }
     bool isForced() const { return m_isForceable || m_isForcedByCode; }
     bool isReadByDpi() const { return m_isReadByDpi; }
     void setReadByDpi() { m_isReadByDpi = true; }
