@@ -1246,8 +1246,9 @@ class VlDynamicTriggerScheduler final {
                              VlPromise::ListWait kind) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return eventAwaitable(*event, std::shared_ptr<VlEvent>{event}, kind, process, filename,
-                              lineno);
+        std::shared_ptr<VlEvent> keepp = event.waited();
+        VlEvent& waitedr = *keepp;
+        return eventAwaitable(waitedr, std::move(keepp), kind, process, filename, lineno);
     }
     // Awaitable of trigger evaluation on the wait list of 'event', reached through the handles
     // 'links' (see VlSkippableLinks), which a handle write only wakes if one of them changed
@@ -1591,7 +1592,9 @@ public:
                          const T_Link& link, const T_Links&... links) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return linkedEventAwaitable(*event, std::shared_ptr<VlEvent>{event}, process,
+        std::shared_ptr<VlEvent> keepp = event.waited();
+        VlEvent& waitedr = *keepp;
+        return linkedEventAwaitable(waitedr, std::move(keepp), process,
                                     VlFileLineDebug{filename, lineno}, link, links...);
     }
     /// Used by coroutines in 'wait fork' for co_awaiting trigger evaluation after a child of
