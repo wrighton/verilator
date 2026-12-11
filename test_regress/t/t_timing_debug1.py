@@ -12,7 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = "t/t_timing_sched.v"
 
-test.compile(verilator_flags2=["--binary", "-fno-inline-cfuncs", "-CFLAGS", "-DVL_DEBUG"])
+# Without trigger gating, which changes the trigger computation traced
+test.compile(verilator_flags2=[
+    "--binary", "-fno-inline-cfuncs", "-fno-trigger-gating", "-CFLAGS", "-DVL_DEBUG"
+])
 
 test.execute(all_run_flags=["+verilator+debug"])
 
