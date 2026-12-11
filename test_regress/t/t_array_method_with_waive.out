@@ -1,0 +1,8 @@
+%Warning-ARRAYWITH: t/t_array_method_with_waive.v:29:13: Missing 'with' clause on array method 'sort' for element type 'struct t.first_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                       : ... note: In instance 't.u_first'
+                                                       : ... Suggest a 'with' clause that selects a comparable key.
+   29 |     entries.sort();
+      |             ^~~~
+                    ... For warning description see https://verilator.org/warn/ARRAYWITH?v=latest
+                    ... Use "/* verilator lint_off ARRAYWITH */" and lint_on around source to disable this message.
+%Error: Exiting due to
