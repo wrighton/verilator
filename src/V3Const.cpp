@@ -4908,11 +4908,42 @@ class ConstVisitor final : public VNVisitor {
         VL_DO_DANGLING(replaceNum(nodep, num), nodep);
         return true;
     }
+    // A null event, as folded into a read of the event, is null, never triggered, and the same
+    // as another event if that is null
+    static bool isNullConst(const AstNode* nodep) {
+        const AstConst* const constp = VN_CAST(nodep, Const);
+        return constp && constp->num().isNull();
+    }
+    bool foldNullEventMethod(AstCMethodHard* nodep) {
+        if (nodep->method() == VCMethod::EVENT_IS_SAME && isNullConst(nodep->pinsp())) {
+            // Compare the event with null
+            pushDeletep(nodep->pinsp()->unlinkFrBack());
+            nodep->method(VCMethod::EVENT_IS_NULL);
+        }
+        if (!isNullConst(nodep->fromp())) return false;
+        switch (nodep->method()) {
+        case VCMethod::EVENT_IS_NULL: VL_DO_DANGLING(replaceNum(nodep, 1), nodep); return true;
+        case VCMethod::EVENT_IS_SAME: {
+            // Compare the other event with null
+            AstNodeExpr* const otherp = nodep->pinsp()->unlinkFrBack();
+            AstCMethodHard* const newp
+                = new AstCMethodHard{nodep->fileline(), otherp, VCMethod::EVENT_IS_NULL};
+            newp->dtypeSetBit();
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return true;
+        }
+        case VCMethod::EVENT_IS_FIRED:
+        case VCMethod::EVENT_IS_TRIGGERED: VL_DO_DANGLING(replaceZero(nodep), nodep); return true;
+        default: return false;
+        }
+    }
     void visit(AstCMethodHard* nodep) override {
         if (nodep->method() == VCMethod::ARRAY_INSIDE) {
             iterateChildren(nodep);
             if (foldArrayInside(nodep) || !m_required) return;
         }
+        if (m_doNConst && foldNullEventMethod(nodep)) return;
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstResizeLValue* nodep) override {
