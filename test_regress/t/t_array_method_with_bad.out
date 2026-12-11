@@ -1,0 +1,97 @@
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:100:13: Missing 'with' clause on array method 'sort' for element type 'union t.shared_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                      : ... note: In instance 't.u_shared'
+                                                      : ... Suggest a 'with' clause that selects a comparable key.
+  100 |     entries.sort();
+      |             ^~~~
+                    ... For warning description see https://verilator.org/warn/ARRAYWITH?v=latest
+                    ... Use "/* verilator lint_off ARRAYWITH */" and lint_on around source to disable this message.
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:33:19: Missing 'with' clause on array method 'sort' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   33 |     fixed_entries.sort();
+      |                   ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:34:17: Missing 'with' clause on array method 'rsort' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   34 |     dyn_entries.rsort();
+      |                 ^~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:35:31: Missing 'with' clause on array method 'min' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   35 |     selected = queued_entries.min();
+      |                               ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:36:30: Missing 'with' clause on array method 'max' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   36 |     selected = fixed_entries.max();
+      |                              ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:37:31: Missing 'with' clause on array method 'unique' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   37 |     selected = queued_entries.unique();
+      |                               ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:38:27: Missing 'with' clause on array method 'unique_index' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   38 |     indices = dyn_entries.unique_index ();
+      |                           ^~~~~~~~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:39:30: Missing 'with' clause on array method 'min' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   39 |     selected = assoc_entries.min();
+      |                              ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:40:30: Missing 'with' clause on array method 'unique' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   40 |     selected = assoc_entries.unique();
+      |                              ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:41:29: Missing 'with' clause on array method 'unique_index' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   41 |     indices = assoc_entries.unique_index ();
+      |                             ^~~~~~~~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:42:33: Missing 'with' clause on array method 'max' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   42 |     selected = wildcard_entries.max();
+      |                                 ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:43:33: Missing 'with' clause on array method 'unique' for element type 'struct t.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   43 |     selected = wildcard_entries.unique();
+      |                                 ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:54:20: Missing 'with' clause on array method 'sort' for element type 'union t.shared_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   54 |     shared_entries.sort();
+      |                    ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:55:11: Missing 'with' clause on array method 'rsort' for element type 'class Item', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   55 |     items.rsort();
+      |           ^~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:56:11: Missing 'with' clause on array method 'sort' for element type 'int$[0:1]', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   56 |     pairs.sort();
+      |           ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:57:13: Missing 'with' clause on array method 'sort' for element type 'chandle', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   57 |     handles.sort();
+      |             ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:58:12: Missing 'with' clause on array method 'rsort' for element type 'event', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   58 |     events.rsort();
+      |            ^~~~~
+%Error: Exiting due to
