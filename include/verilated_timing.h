@@ -181,16 +181,16 @@ class VlCoroutineHandle final {
 #ifdef VL_DEBUG
     std::weak_ptr<VlProcess> m_processCheck;  // Checks that 'm_processp' is still owned
 #endif
-    // Scheduler holding the Reactive region queue if a program thread, else nullptr. With it, the
-    // handle is five pointers, so a node of the time queue of VlDelayScheduler, a std::multimap
-    // node of four pointers, the 8-byte time and the handle, stays in glibc's 96-byte allocation
-    // class on 64-bit hosts
-    VlDelayScheduler* m_reactivep = nullptr;
     VlFileLineDebug m_fileline;  // Source location, for debug
     // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr.
     // Kept here rather than in the frame of every coroutine, as only handles awaiting trigger
     // evaluation have one, and the scheduler checks it without touching the frame.
     VlSkippableWait* m_skipWaitp = nullptr;
+    // Scheduler holding the Reactive region queue if a program thread, else nullptr. With it, the
+    // handle is five pointers, so a node of the time queue of VlDelayScheduler, a std::multimap
+    // node of four pointers, the 8-byte time and the handle, stays in glibc's 96-byte allocation
+    // class on 64-bit hosts
+    VlDelayScheduler* m_reactivep = nullptr;
 
     // m_reactivep of the running coroutine, inherited by the handles it suspends with
     static thread_local VlDelayScheduler* t_reactivep;
@@ -217,8 +217,8 @@ public:
                       VlFileLineDebug fileline, VlDelayScheduler* reactivep = t_reactivep)
         : m_coro{coro}
         , m_processp{processp}
-        , m_reactivep{reactivep}
-        , m_fileline{fileline} {
+        , m_fileline{fileline}
+        , m_reactivep{reactivep} {
         if (m_processp) {
             VL_DEBUG_IFDEF(m_processCheck = m_processp->shared_from_this(););
             m_processp->state(VlProcess::WAITING);
@@ -236,9 +236,9 @@ public:
 #ifdef VL_DEBUG
         , m_processCheck{std::move(moved.m_processCheck)}
 #endif
-        , m_reactivep{moved.m_reactivep}
         , m_fileline{moved.m_fileline}
-        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {
+        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)}
+        , m_reactivep{moved.m_reactivep} {
     }
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
@@ -249,9 +249,9 @@ public:
         m_coro = std::exchange(moved.m_coro, nullptr);
         m_processp = std::exchange(moved.m_processp, nullptr);
         VL_DEBUG_IFDEF(m_processCheck = std::exchange(moved.m_processCheck, {}););
-        m_reactivep = moved.m_reactivep;
         m_fileline = moved.m_fileline;
         m_skipWaitp = std::exchange(moved.m_skipWaitp, nullptr);
+        m_reactivep = moved.m_reactivep;
         return *this;
     }
     // Destroy the coroutine, if any, as one suspended forever, keeping its process state
@@ -625,11 +625,6 @@ public:
         return DelayAwaitable{*this, process.get(), m_context.time(), phase,
                               VlFileLineDebug{filename, lineno}};
     }
-    // Make the processes forked from now on start when the forking process returns, which
-    // calls resumeForkStarts
-    void collectForkStarts() { m_collectForkStarts = true; }
-    // Start the processes forked since collectForkStarts, and those they fork before suspending
-    void resumeForkStarts();
 
     // Used by program threads for starting in the Reactive region, which they inherit from then
     auto reactive(const VlProcessRef& process, const char* filename = VL_UNKNOWN_FILENAME,
@@ -647,6 +642,11 @@ public:
         };
         return Awaitable{process.get(), *this, VlFileLineDebug{filename, lineno}};
     }
+    // Make the processes forked from now on start when the forking process returns, which
+    // calls resumeForkStarts
+    void collectForkStarts() { m_collectForkStarts = true; }
+    // Start the processes forked since collectForkStarts, and those they fork before suspending
+    void resumeForkStarts();
 
     // Helper awaitable func for suspending coroutines forever.
     // Used for constant wait statements.
@@ -966,6 +966,7 @@ class VlDynamicTriggerScheduler final {
     std::vector<std::pair<uint64_t, size_t>> m_listOrder;  // Their wait keys and slots, sorted
     uint64_t m_lastWaitSeq = 0;  // Order of the last dynamic trigger wait that started
     uint64_t m_seqAtEvaluate = 0;  // 'm_lastWaitSeq' at the end of the last evaluate()
+    QData m_evaluateWaitSeq = 0;  // Wait sequence taken by the last evaluate(), see VlEvent
     // Steps resuming coroutines that may await trigger evaluation again (see startWait)
     enum class Step : uint8_t { OTHER, EVALUATE, POST_UPDATE };
     Step m_step = Step::OTHER;  // Step resuming coroutines now
@@ -1321,6 +1322,13 @@ public:
 #endif
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
+    // As evaluate(), taking the wait sequence first, and making the one taken by the evaluation
+    // before the trigger evaluations compare with (see VlEvent::firedSince)
+    bool evaluate(QData& waitSeq, QData& evaluatedSeq) {
+        evaluatedSeq = m_evaluateWaitSeq;
+        m_evaluateWaitSeq = waitSeq++;
+        return evaluate();
+    }
     // Called by coroutines that evaluate triggers to notify the scheduler if any triggers were set
     void anyTriggered(bool triggered) { m_anyTriggered = m_anyTriggered || triggered; }
     // Runs post updates for all dynamic triggers (resumes coroutines that co_await postUpdate())
@@ -1722,7 +1730,6 @@ public:
 // Return value of a coroutine. Used for chaining coroutine suspension/resumption.
 
 class VlCoroutine final {
-public:
     // MEMBERS
     // The coroutine may make its own process current, so make the caller's current again when
     // the call returns to the caller (IEEE 1800-2023 18.14.1). Not owned, see

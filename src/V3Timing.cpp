@@ -1061,6 +1061,81 @@ public:
 };
 
 // ######################################################################
+//  Finish the transformation in one traversal: key the trigger evaluations of waits, and find the
+//  writes of tracked handles waited through, which TimingControlVisitor notifies
+
+class TimingFinishVisitor final : public VNVisitor {
+    // STATE
+    const std::unordered_set<const AstVar*>& m_waitedHandles;  // Tracked handles waited through
+    const bool m_keyed;  // Key the trigger evaluations (see SCHED_EVALUATION_KEYED)
+    // Writes of waited handles, in the order notified: under each scope its blocking
+    // assignments, then its other statements; then those under no scope
+    std::vector<std::pair<AstNodeStmt*, AstScope*>> m_writeps;
+    std::vector<AstNodeStmt*> m_assignps;  // Assignments writing them, of the current scope
+    std::vector<AstNodeStmt*> m_stmtps;  // Statement expressions writing them, likewise
+
+    // METHODS
+    bool writesWaited(AstNodeStmt* const stmtp) const {
+        bool writes = false;
+        TimingHandleVisitor::foreachTrackedWrite(
+            stmtp,
+            [](AstCFunc* const funcp) {
+                UDEBUGONLY(UASSERT_OBJ(callSuspends(funcp) == funcp->isCoroutine(), funcp,
+                                       "Suspending call not a coroutine, or the reverse"););
+                return callSuspends(funcp);
+            },
+            [&](const AstNodeExpr*, const AstVar* varp) {
+                // Also for an automatic variable of a task, which the branches of a fork
+                // within it may share, so another process may wait through it
+                writes = writes || m_waitedHandles.count(varp);
+            });
+        return writes;
+    }
+    void addWrites(AstScope* const scopep) {
+        for (AstNodeStmt* const stmtp : m_assignps) m_writeps.emplace_back(stmtp, scopep);
+        for (AstNodeStmt* const stmtp : m_stmtps) m_writeps.emplace_back(stmtp, scopep);
+        m_assignps.clear();
+        m_stmtps.clear();
+    }
+
+    // VISITORS
+    void visit(AstScope* nodep) override {
+        // Those found before under no scope are added at the end
+        VL_RESTORER_CLEAR(m_assignps);
+        VL_RESTORER_CLEAR(m_stmtps);
+        iterateChildren(nodep);
+        addWrites(nodep);
+    }
+    void visit(AstAssign* nodep) override {
+        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_assignps.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstStmtExpr* nodep) override {
+        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_stmtps.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        if (m_keyed && nodep->method() == VCMethod::SCHED_EVALUATION) {
+            nodep->method(VCMethod::SCHED_EVALUATION_KEYED);
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    TimingFinishVisitor(AstNetlist* nodep, const std::unordered_set<const AstVar*>& waitedHandles,
+                        bool keyed)
+        : m_waitedHandles{waitedHandles}
+        , m_keyed{keyed} {
+        iterate(nodep);
+        addWrites(nullptr);
+    }
+    ~TimingFinishVisitor() override = default;
+    const std::vector<std::pair<AstNodeStmt*, AstScope*>>& writeps() const { return m_writeps; }
+};
+
+// ######################################################################
 //  Find the variables a dynamic trigger reads, and the elements, bits and sizes it selects from
 //  them, if it only reads those, so its evaluation may be skipped while they keep their values
 //  (see VlDynamicTriggerScheduler::evaluationSkippable and evaluationSelects)
@@ -1280,81 +1355,6 @@ public:
     size_t handles() const { return m_handleps.size(); }
     // How many of the last ones are elements, bits or sizes selected
     size_t selects() const { return m_selectps.size(); }
-};
-
-// ######################################################################
-//  Finish the transformation in one traversal: key the trigger evaluations of waits, and find the
-//  writes of tracked handles waited through, which TimingControlVisitor notifies
-
-class TimingFinishVisitor final : public VNVisitor {
-    // STATE
-    const std::unordered_set<const AstVar*>& m_waitedHandles;  // Tracked handles waited through
-    const bool m_keyed;  // Key the trigger evaluations (see SCHED_EVALUATION_KEYED)
-    // Writes of waited handles, in the order notified: under each scope its blocking
-    // assignments, then its other statements; then those under no scope
-    std::vector<std::pair<AstNodeStmt*, AstScope*>> m_writeps;
-    std::vector<AstNodeStmt*> m_assignps;  // Assignments writing them, of the current scope
-    std::vector<AstNodeStmt*> m_stmtps;  // Statement expressions writing them, likewise
-
-    // METHODS
-    bool writesWaited(AstNodeStmt* const stmtp) const {
-        bool writes = false;
-        TimingHandleVisitor::foreachTrackedWrite(
-            stmtp,
-            [](AstCFunc* const funcp) {
-                UDEBUGONLY(UASSERT_OBJ(callSuspends(funcp) == funcp->isCoroutine(), funcp,
-                                       "Suspending call not a coroutine, or the reverse"););
-                return callSuspends(funcp);
-            },
-            [&](const AstNodeExpr*, const AstVar* varp) {
-                // Also for an automatic variable of a task, which the branches of a fork
-                // within it may share, so another process may wait through it
-                writes = writes || m_waitedHandles.count(varp);
-            });
-        return writes;
-    }
-    void addWrites(AstScope* const scopep) {
-        for (AstNodeStmt* const stmtp : m_assignps) m_writeps.emplace_back(stmtp, scopep);
-        for (AstNodeStmt* const stmtp : m_stmtps) m_writeps.emplace_back(stmtp, scopep);
-        m_assignps.clear();
-        m_stmtps.clear();
-    }
-
-    // VISITORS
-    void visit(AstScope* nodep) override {
-        // Those found before under no scope are added at the end
-        VL_RESTORER_CLEAR(m_assignps);
-        VL_RESTORER_CLEAR(m_stmtps);
-        iterateChildren(nodep);
-        addWrites(nodep);
-    }
-    void visit(AstAssign* nodep) override {
-        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_assignps.push_back(nodep);
-        iterateChildren(nodep);
-    }
-    void visit(AstStmtExpr* nodep) override {
-        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_stmtps.push_back(nodep);
-        iterateChildren(nodep);
-    }
-    void visit(AstCMethodHard* nodep) override {
-        if (m_keyed && nodep->method() == VCMethod::SCHED_EVALUATION) {
-            nodep->method(VCMethod::SCHED_EVALUATION_KEYED);
-        }
-        iterateChildren(nodep);
-    }
-    void visit(AstNode* nodep) override { iterateChildren(nodep); }
-
-public:
-    // CONSTRUCTORS
-    TimingFinishVisitor(AstNetlist* nodep, const std::unordered_set<const AstVar*>& waitedHandles,
-                        bool keyed)
-        : m_waitedHandles{waitedHandles}
-        , m_keyed{keyed} {
-        iterate(nodep);
-        addWrites(nullptr);
-    }
-    ~TimingFinishVisitor() override = default;
-    const std::vector<std::pair<AstNodeStmt*, AstScope*>>& writeps() const { return m_writeps; }
 };
 
 // ######################################################################
@@ -1762,8 +1762,8 @@ class TimingControlVisitor final : public VNVisitor {
     AstScope* m_scopep = nullptr;  // Current scope
     AstActive* m_activep = nullptr;  // Current active
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
-    bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
     const AstCFunc* m_cfuncp = nullptr;  // CFunc we're under, also in a fork branch
+    bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_hasStaticZeroDelay = false;  // True if we have a static #0 delay
@@ -1774,10 +1774,10 @@ class TimingControlVisitor final : public VNVisitor {
 
     // Unique names
     V3UniqueNames m_dlyforkNames{"__Vdlyfork"};  // Names for temp AssignW vars
-    V3UniqueNames m_intraHandleNames{"__Vintrahnd"};  // Intra assign delay handle var names
     V3UniqueNames m_intraValueNames{"__Vintraval"};  // Intra assign delay value var names
     V3UniqueNames m_intraIndexNames{"__Vintraidx"};  // Intra assign delay index var names
     V3UniqueNames m_intraLsbNames{"__Vintralsb"};  // Intra assign delay LSB var names
+    V3UniqueNames m_intraHandleNames{"__Vintrahnd"};  // Intra assign delay handle var names
     V3UniqueNames m_trigSchedNames{"__VtrigSched"};  // Trigger scheduler name generator
     V3UniqueNames m_dynTrigNames{"__VdynTrigger"};  // Dynamic trigger name generator
     V3UniqueNames m_eventCountNames{"__VeventCount"};  // Event control count var names
@@ -1822,13 +1822,13 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statEventListWaits = 0;  // Number of event controls on an event's wait list
     size_t m_statQueueWaits = 0;  // Number of event controls on a wait queue
     size_t m_statForkWaits = 0;  // Number of 'wait fork' on the fork-done event of the process
-    // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
-    size_t m_statInPlaceEvents = 0;
     size_t m_statHandleEventWaits = 0;  // Number of event controls on an interface event's list
     size_t m_statClassEventWaits = 0;  // Number of event controls on a class object event's list
     size_t m_statSkippableWaits = 0;  // Number of event controls that may skip trigger evaluation
     size_t m_statSelectLinks = 0;  // Elements, bits and sizes such event controls read again
     size_t m_statWatchedWaits = 0;  // Number of event controls evaluated on value changes
+    // Number of event controls on an event of an array element, read in place (see SenExprBuilder)
+    size_t m_statInPlaceEvents = 0;
     size_t m_statHandleWrites = 0;  // Number of writes of tracked handles notifying the scheduler
     size_t m_statHandleChangedWrites = 0;  // Number of those notifying only if the value changed
     size_t m_statHandleEffectWaits = 0;  // Number of those event controls whose 'iff' has effects
@@ -1968,6 +1968,11 @@ class TimingControlVisitor final : public VNVisitor {
             = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, awaitingCurrentTimep}};
         m_netlistp->topScopep()->addSenTreesp(m_delaySensesp);
         return m_delaySensesp;
+    }
+    // Assigns the wait sequence to 'consumedSeqp', and increases it (see VlEvent::firedSince)
+    static AstAssign* newConsumeWaitSeqp(FileLine* flp, AstVarScope* consumedSeqp) {
+        return new AstAssign{flp, new AstVarRef{flp, consumedSeqp, VAccess::WRITE},
+                             new AstCExpr{flp, "vlSymsp->__Vm_waitSeq++", 64}};
     }
     // Creates the global dynamic trigger scheduler variable
     AstVarScope* getCreateDynamicTriggerScheduler() {
@@ -3085,10 +3090,9 @@ class TimingControlVisitor final : public VNVisitor {
             // Get the SenExprBuilder results
             const SenExprBuilder::Results senResults = m_senExprBuilderp->getAndClearResults();
             localizeVars(m_procp, senResults.m_vars);
-            // If post updates are destructive (e.g. clearFired on events), perform a
-            // conservative pre-clear once before entering the wait loop so stale state from a
-            // previous wait does not cause an immediate false-positive trigger.
-            const bool hasDestructivePostUpdates = !senResults.m_destructivePostUpdates.empty();
+            // A wait on events takes the wait sequence when it starts and each time it evaluates
+            // its trigger (see VlEvent::firedSince)
+            AstVarScope* const consumedSeqp = senResults.m_consumedSeqp;
             // Create the trigger eval loop, which will await the evaluation step and check the
             // trigger
             AstNodeExpr* const condp
@@ -3097,11 +3101,11 @@ class TimingControlVisitor final : public VNVisitor {
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             AstMemberRef* const handleEventRefp = handleEventp(sentreep);
             // A trigger only reading variables may skip its evaluation while they keep the values
-            // they had when it was last evaluated, but a 'wait fork' also depends on other state.
-            // An edge from X is emulated only for static triggers (--x-initial-edge), and the
-            // first evaluation of a wait is never skipped anyway.
-            const bool mayBeSkippable = !handleEventRefp && !hasDestructivePostUpdates
-                                        && !m_forkWaitSenTreeps.count(sentreep);
+            // they had when it was last evaluated, but a 'wait fork' also depends on other state,
+            // and an event fires changing no value (see TimingSkippableTriggerVisitor). An edge
+            // from X is emulated only for static triggers (--x-initial-edge), and the first
+            // evaluation of a wait is never skipped anyway.
+            const bool mayBeSkippable = !handleEventRefp && !m_forkWaitSenTreeps.count(sentreep);
             const TimingSkippableTriggerVisitor skippable{sentreep};
             const std::vector<AstNodeExpr*> linkps
                 = mayBeSkippable ? skippable.linkps() : std::vector<AstNodeExpr*>{};
@@ -3166,9 +3170,10 @@ class TimingControlVisitor final : public VNVisitor {
                                                new AstVarRef{flp, evaluatedVscp, VAccess::WRITE},
                                                new AstConst{flp, AstConst::BitTrue{}}});
             }
-            // If the post update is destructive (e.g. event vars are cleared), create an await for
-            // the post update step
-            if (hasDestructivePostUpdates) {
+            if (consumedSeqp) {
+                loopp->addStmtsp(newConsumeWaitSeqp(flp, consumedSeqp));
+                // A wait on events awaits the post update step, so it evaluates its trigger
+                // after the waits on values, seeing the events their conditions fire then
                 AstCAwait* const awaitPostUpdatep = awaitEvalp->cloneTree(false);
                 VN_AS(awaitPostUpdatep->exprp(), CMethodHard)->method(VCMethod::SCHED_POST_UPDATE);
                 loopp->addStmtsp(awaitPostUpdatep);
@@ -3187,7 +3192,7 @@ class TimingControlVisitor final : public VNVisitor {
                     new AstCExpr{flp, "vlProcess->forkDoneEvent()"});
             }
             // Replace the event control with one explicit stmt chain:
-            //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption
+            //   init -> [inits] -> [wait sequence taken] -> loop -> awaitResumption
             AstNodeStmt* chainp = nullptr;
             chainp = AstNode::addNextNull(chainp, initp);
             if (evaluatedVscp) {
@@ -3217,10 +3222,8 @@ class TimingControlVisitor final : public VNVisitor {
             for (AstNodeStmt* const stmtp : senResults.m_inits) {
                 chainp = AstNode::addNextNull(chainp, stmtp);
             }
-            if (hasDestructivePostUpdates) {
-                for (AstNodeStmt* const stmtp : senResults.m_destructivePostUpdates) {
-                    chainp = AstNode::addNextNull(chainp, stmtp->cloneTree(false));
-                }
+            if (consumedSeqp) {
+                chainp = AstNode::addNextNull(chainp, newConsumeWaitSeqp(flp, consumedSeqp));
             }
             chainp = AstNode::addNextNull(chainp, loopp);
             nodep->replaceWith(chainp);
@@ -3541,6 +3544,16 @@ public:
                          : nullptr} {
         m_unchangedNbas = std::move(TimingUnchangedNbaVisitor{nodep}.sites());
         iterate(nodep);
+        // Each trigger evaluation of dynamic waits on events starts taking the wait sequence (see
+        // VlEvent::firedSince)
+        if (v3Global.waitsDynamicEvents()) {
+            AstCMethodHard* const evaluatep
+                = VN_AS(m_dynamicSensesp->sensesp()->sensp(), CMethodHard);
+            FileLine* const flp = evaluatep->fileline();
+            evaluatep->method(VCMethod::SCHED_EVALUATE_WAIT_SEQ);
+            evaluatep->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeq", 64});
+            evaluatep->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeqEvaluated", 64});
+        }
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
         const bool keyed = m_statHandleEventWaits || m_statClassEventWaits || m_statForkWaits
