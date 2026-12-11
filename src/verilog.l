@@ -33,6 +33,9 @@
 
 #define YY_INPUT(buf, result, max_size) \
     do { result = PARSEP->flexPpInputToLex(buf, max_size); } while (false)
+// Read at least as much as the token being matched already holds (Flex's number_to_move):
+// Flex rescans that token after each read, so a fixed read size makes a long token quadratic
+#define YY_READ_BUF_SIZE std::max(YY_BUF_SIZE / 2, number_to_move)
 
 //======================================================================
 
