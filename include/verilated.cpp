@@ -2692,6 +2692,11 @@ std::string VL_PUTC_N(const std::string& lhs, IData rhs, CData ths) VL_PURE {
     return lstring;
 }
 
+void VL_PUTC_INPLACE_N(std::string& lhs, IData rhs, CData ths) VL_MT_SAFE {
+    const int32_t rhs_s = rhs;  // To signed value
+    if (0 <= rhs_s && rhs < lhs.length() && ths != 0) lhs[rhs] = ths;
+}
+
 CData VL_GETC_N(const std::string& lhs, IData rhs) VL_PURE {
     CData v = 0;
     const int32_t rhs_s = rhs;  // To signed value

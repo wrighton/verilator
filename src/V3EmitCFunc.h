@@ -846,9 +846,8 @@ public:
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
-            iterateAndNextConstNull(selp->lhsp());
-            puts(" = ");
-            putnbs(selp, "VL_PUTC_N(");
+            // The string is reached once, as reaching it may insert an element
+            putnbs(selp, "VL_PUTC_INPLACE_N(");
             iterateAndNextConstNull(selp->lhsp());
             puts(", ");
             iterateAndNextConstNull(selp->rhsp());

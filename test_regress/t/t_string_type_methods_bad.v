@@ -18,4 +18,12 @@ module t;
     s.bad_no_such_method();  // BAD
   end
 
+  // A method writing its string does not write a parameter
+  localparam string P = "abc";
+  localparam string PA[2] = '{"abc", "def"};
+  initial begin
+    P.putc(0, "X");  // BAD
+    PA[1].putc(0, "Y");  // BAD
+  end
+
 endmodule
