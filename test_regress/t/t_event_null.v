@@ -136,11 +136,64 @@ class Cls;
   endtask
 endclass
 
+// Events of queues, dynamic arrays and associative arrays read past the end, or at a key not
+// stored, are null (IEEE 1800-2023 7.4.6)
+
+class Containers;
+  event m_q[$];
+  event m_da[];
+  event m_aa[int];
+  event m_qa[$][2];
+  event m_aaa[int][2];
+  event m_f;
+  int m_k = 5;
+
+  task check();
+    m_da = new[2];
+    m_q.push_back(m_f);
+    `checkd(m_q[m_k] == null, 1);
+    `checkd(m_da[m_k] == null, 1);
+    `checkd(m_aa[m_k] == null, 1);
+    `checkd(m_q[m_k].triggered, 0);
+    `checkd(m_da[m_k].triggered, 0);
+    `checkd(m_aa[m_k].triggered, 0);
+    `checkd(m_q[0] == m_f, 1);
+    `checkd(m_da[1] == null, 0);
+    // Such a read assigned and triggered triggers no other read
+    m_aa[7] = m_aa[9];
+    `checkd(m_aa[7] == null, 1);
+    ->m_aa[7];
+    `checkd(m_aa[100].triggered, 0);
+    m_f = m_q[m_k];
+    ->m_f;
+    `checkd(m_q[m_k+1].triggered, 0);
+    // Likewise for each event of an unpacked array read so
+    `checkd(m_qa[m_k][0] == null, 1);
+    `checkd(m_aaa[m_k][1] == null, 1);
+    m_f = m_qa[9][0];
+    ->m_f;
+    `checkd(m_qa[10][0].triggered, 0);
+    m_f = m_aaa[9][1];
+    ->m_f;
+    `checkd(m_aaa[10][1].triggered, 0);
+    // Triggering an element not stored makes a new event
+    ->m_aa[3];
+    `checkd(m_aa[3] == null, 0);
+    `checkd(m_aa[3].triggered, 1);
+    `checkd(m_aa[4].triggered, 0);
+  endtask
+endclass
+
 module t;
   initial begin
     Cls c;
     c = new;
     c.check();
+    begin
+      Containers k;
+      k = new;
+      k.check();
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
