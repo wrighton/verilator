@@ -78,6 +78,8 @@ public:
     static bool wildmatch(const string& s, const string& p) VL_PURE;
     // Return {a}{dot}{b}, omitting dot if a or b are empty
     static string dot(const string& a, const string& dot, const string& b);
+    // Concatenate strings, allocating the result once
+    static string concat(const std::vector<string>& strs) VL_PURE;
     // Convert string to lowercase (tolower)
     static string downcase(const string& str) VL_PURE;
     // Convert string to upper case (toupper)
