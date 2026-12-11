@@ -4972,6 +4972,8 @@ class WidthVisitor final : public VNVisitor {
         nodep->refDTypep(iterateEditMoveDTypep(nodep, nodep->subDTypep()));
         nodep->widthFromSub(nodep->subDTypep());
         nodep->dtypeFrom(nodep->subDTypep());
+        // Copying an aggregate copies its event handles (IEEE 1800-2023 6.17)
+        if (nodep->isEvent()) v3Global.setAssignsEvents();
         if (nodep->valuep()) {
             userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
             iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL, nodep->dtypep());
