@@ -4837,18 +4837,23 @@ static AstVarRef* definableVarRef(AstNodeExpr* exprp) {
 class DefinitionReadsVisitor final : public VNVisitorConst {
     // STATE
     const AstVar* const m_varp;  // The variable defined
-    // Whether the expression may read m_varp: directly, through a handle, which may hold this
-    // object, or a call, which may read it
-    bool m_rejected = false;
+    bool m_readsSelf = false;  // Whether the expression reads m_varp directly
+    // Whether it reads a random member through a handle, which may hold this object, or calls a
+    // function: it may read m_varp, or any other random variable. A member not random keeps
+    // its value in the solve.
+    bool m_opaque = false;
     std::vector<AstVarRef*> m_readps;  // The variables definableVarRef() takes it reads
 
     // VISITORS
     void visit(AstVarRef* nodep) override {
-        m_rejected |= nodep->varp() == m_varp;
+        m_readsSelf |= nodep->varp() == m_varp;
         if (AstVarRef* const readp = definableVarRef(nodep)) m_readps.push_back(readp);
     }
-    void visit(AstMemberRef*) override { m_rejected = true; }
-    void visit(AstNodeFTaskRef*) override { m_rejected = true; }
+    void visit(AstMemberRef* nodep) override {
+        m_opaque |= nodep->varp()->rand().isRandomizable();
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef*) override { m_opaque = true; }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
@@ -4857,7 +4862,8 @@ public:
         : m_varp{varp} {
         iterateConst(exprp);
     }
-    bool rejected() const { return m_rejected; }
+    bool rejected() const { return m_readsSelf || m_opaque; }
+    bool opaque() const { return m_opaque; }
     const std::vector<AstVarRef*>& readps() const { return m_readps; }
 };
 
@@ -13561,8 +13567,9 @@ private:
     }
     // Of a hard constraint, the calls telling, of each 'x == e' it is or is a conjunction of, x
     // a variable definableVarRef() takes and e reading random values but not x, that x is a
-    // function of the variables definableVarRef() takes e reads, or equals the one e is; else
-    // nullptr
+    // function of the variables definableVarRef() takes e reads, or equals the one e is; and of
+    // e reading through a handle or calling a function, that x may be a function of any
+    // variable (see spread_opaque); else nullptr
     AstNodeStmt* newSpreadDefinedp(const AstConstraintExpr* nodep) const {
         if (nodep->isSoft() || m_wantSingle || nodep == m_foldTakerp) return nullptr;
         AstNodeStmt* stmtsp = nullptr;
@@ -13580,10 +13587,23 @@ private:
             for (AstNodeExpr* const sidep : {eqp->lhsp(), eqp->rhsp()}) {
                 AstNodeExpr* const otherp = sidep == eqp->lhsp() ? eqp->rhsp() : eqp->lhsp();
                 AstVarRef* const refp = definableVarRef(sidep);
-                if (!refp || !otherp->user1()) continue;
+                if (!refp) continue;
+                // Also of e reading no random value of this object, as a member through a handle
                 const DefinitionReadsVisitor reads{otherp, refp->varp()};
-                if (reads.rejected()) continue;
+                if (!reads.opaque() && !otherp->user1()) continue;
                 FileLine* const fl = nodep->fileline();
+                if (reads.opaque()) {
+                    AstCMethodHard* const callp = new AstCMethodHard{
+                        fl,
+                        new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                      VAccess::READWRITE},
+                        VCMethod::RANDOMIZER_SPREAD_OPAQUE, refp->cloneTreePure(false)};
+                    VN_AS(callp->pinsp(), VarRef)->access(VAccess::READ);
+                    callp->dtypeSetVoid();
+                    stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+                    break;
+                }
+                if (reads.rejected()) continue;
                 AstCMethodHard* const callp = new AstCMethodHard{
                     fl,
                     new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
@@ -14874,7 +14894,11 @@ private:
         if (definedp && !hintsKept) {
             VL_DO_DANGLING(definedp->deleteTree(), definedp);
         } else if (definedp) {
-            for (const AstNode* stmtp = definedp; stmtp; stmtp = stmtp->nextp()) ++m_statDefined;
+            for (const AstNode* stmtp = definedp; stmtp; stmtp = stmtp->nextp()) {
+                const AstCMethodHard* const callp
+                    = VN_AS(VN_AS(stmtp, StmtExpr)->exprp(), CMethodHard);
+                if (callp->method() == VCMethod::RANDOMIZER_SPREAD_DEFINED) ++m_statDefined;
+            }
             nodep->addHereThisAsNext(definedp);
         }
         if (m_wantSingle) {
