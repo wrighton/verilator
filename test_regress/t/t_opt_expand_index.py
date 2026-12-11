@@ -11,10 +11,13 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
+# Bound the compile, so a slow search of the types sharing member types fails
+test.timeout(60)
+
 test.compile(verilator_flags2=["--binary", "--stats"])
 
 test.execute()
 
-test.file_grep(test.stats, r'Optimizations, Expand, not expanded index reads target\s+(\d+)', 25)
+test.file_grep(test.stats, r'Optimizations, Expand, not expanded index reads target\s+(\d+)', 34)
 
 test.passes()
