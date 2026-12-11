@@ -131,7 +131,11 @@ class VPreStream final {
 public:
     FileLine* m_curFilelinep;  // Current processing point (see also m_tokFilelinep)
     V3PreLex* const m_lexp;  // Lexer, for resource tracking
-    std::deque<string> m_buffers;  // Buffer of characters to process
+    struct Buffer final {
+        string m_text;  // Characters to process
+        size_t m_used = 0;  // Leading characters of m_text already given to the lexer
+    };
+    std::deque<Buffer> m_buffers;  // Buffers of characters to process
     int m_ignNewlines = 0;  // Ignore multiline newlines
     int m_termState = 0;  // Termination fsm
     bool m_eof = false;  // "EOF" buffer
