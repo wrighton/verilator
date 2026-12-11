@@ -434,17 +434,28 @@ void V3PreProcImp::include(const string& filename) {
     V3PreShell::preprocInclude(fileline(), filename);
 }
 
+static void commentRemoveAll(string& str, char first, char second, bool keepFirst) {
+    // Remove every "<first><second>", also one formed by an earlier removal, in one pass;
+    // with keepFirst, replace each by "<first>" instead
+    string::size_type out = 0;
+    for (const char c : str) {
+        str[out++] = c;
+        if (out >= 2 && str[out - 2] == first && str[out - 1] == second) out -= keepFirst ? 1 : 2;
+    }
+    str.resize(out);
+}
+
 string V3PreProcImp::commentCleanup(const string& text) {
     // Cleanup comment for easier parsing (call before commentTokenMatch)
     string cmd = text;
-    string::size_type pos;
-    while ((pos = cmd.find("//")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find("/*")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find("*/")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find('\"')) != string::npos) cmd.replace(pos, 1, " ");
-    while ((pos = cmd.find('\t')) != string::npos) cmd.replace(pos, 1, " ");
-    while ((pos = cmd.find("  ")) != string::npos) cmd.replace(pos, 2, " ");
-    while (!cmd.empty() && std::isspace(cmd[cmd.size() - 1])) cmd.erase(cmd.size() - 1);
+    commentRemoveAll(cmd, '/', '/', false);
+    commentRemoveAll(cmd, '/', '*', false);
+    commentRemoveAll(cmd, '*', '/', false);
+    for (char& c : cmd) {
+        if (c == '\"' || c == '\t') c = ' ';
+    }
+    commentRemoveAll(cmd, ' ', ' ', true);
+    while (!cmd.empty() && std::isspace(static_cast<unsigned char>(cmd.back()))) cmd.pop_back();
     return cmd;
 }
 
