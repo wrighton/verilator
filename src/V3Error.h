@@ -77,6 +77,7 @@ public:
         ALWCOMBORDER,   // Always_comb with unordered statements
         ALWNEVER,       // Always will never execute
         ALWNOWAIT,      // Always @* with a timing control never waits on its inputs
+        ARRAYWITH,      // Missing comparison key in an array method
         ASCRANGE,       // Ascending bit range vector
         ASSIGNDLY,      // Assignment delays
         ASSIGNEQEXPR,   // Assignment equal (=) in expression
@@ -234,8 +235,8 @@ public:
             "CONTASSINIT", "CONSTWRITTEN", "LIFETIME", "NEEDTIMINGOPT", "NOTIMING", "PORTSHORT",
             "TASKNSVAR", "UNSUPPORTED",
             // Warnings
-            " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ASCRANGE", "ASSIGNDLY",
-            "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
+            " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ARRAYWITH", "ASCRANGE",
+            "ASSIGNDLY", "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
             "BLKLOOPINIT", "BLKSEQ", "BSSPACE", "CASEINCOMPLETE", "CASEOVERLAP", "CASEWITHX",
             "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLKDATA", "CMPCONST", "COLONPLUS", "COMBDLY",
             "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
@@ -261,7 +262,8 @@ public:
     }
     // Warnings that default to off
     bool defaultsOff() const VL_MT_SAFE {
-        return (m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING || styleError());
+        return (m_e == ARRAYWITH || m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING
+                || styleError());
     }
     // Insuppressible error codes that should always stop elaboration
     bool hardError() const VL_MT_SAFE {
@@ -295,14 +297,14 @@ public:
     }
     // Warnings that are lint only; includes all style warnings
     bool lintError() const VL_MT_SAFE {
-        return (styleError() || m_e == ALWCOMBORDER || m_e == ASCRANGE || m_e == ASSIGNEQEXPR
-                || m_e == BSSPACE || m_e == CASEINCOMPLETE || m_e == CASEOVERLAP
-                || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST || m_e == CMPCONST
-                || m_e == COLONPLUS || m_e == IMPLICIT || m_e == IMPLICITSTATIC || m_e == LATCH
-                || m_e == MISINDENT || m_e == NEWERSTD || m_e == PREPROCZERO || m_e == PINMISSING
-                || m_e == REALCVT || m_e == STATICVAR || m_e == TIMEPRECTRUNC || m_e == UNSIGNED
-                || m_e == WIDTH || m_e == WIDTHDIGITS || m_e == WIDTHEXPAND || m_e == WIDTHTRUNC
-                || m_e == WIDTHXZEXPAND);
+        return (styleError() || m_e == ALWCOMBORDER || m_e == ARRAYWITH || m_e == ASCRANGE
+                || m_e == ASSIGNEQEXPR || m_e == BSSPACE || m_e == CASEINCOMPLETE
+                || m_e == CASEOVERLAP || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST
+                || m_e == CMPCONST || m_e == COLONPLUS || m_e == IMPLICIT || m_e == IMPLICITSTATIC
+                || m_e == LATCH || m_e == MISINDENT || m_e == NEWERSTD || m_e == PREPROCZERO
+                || m_e == PINMISSING || m_e == REALCVT || m_e == STATICVAR || m_e == TIMEPRECTRUNC
+                || m_e == UNSIGNED || m_e == WIDTH || m_e == WIDTHDIGITS || m_e == WIDTHEXPAND
+                || m_e == WIDTHTRUNC || m_e == WIDTHXZEXPAND);
     }
     // Warnings that are style only
     bool styleError() const VL_MT_SAFE {
