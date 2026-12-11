@@ -80,6 +80,24 @@ int main(int argc, char** argv) {
     const VlWide<3> trimmed = wide.read(zero);
     if (trimmed[0] != wideRhs[0] || trimmed[1] || trimmed[2])
         vl_fatal(__FILE__, __LINE__, "", "Wide trim lost RHS storage width");
+    // Wide storage not aligned to 64 bits, trimmed to more than 32 bits
+    alignas(QData) EData wideWords[4] = {0, 0x89abcdefU, 0x01234567U, 0xfedcba98U};
+    VlForceVec wideMisaligned;
+    wideMisaligned.addForce(0, 95, wideWords + 1, 0, 1);
+    wideMisaligned.release(40, 95);
+    const VlWide<3> kept = wideMisaligned.read(zero);
+    if (kept[0] != 0x89abcdefU || kept[1] != 0x67U || kept[2])
+        vl_fatal(__FILE__, __LINE__, "", "Misaligned wide trim lost RHS storage width");
+    // Bits of a wide element in storage not aligned to 64 bits, trimmed by an overlapping force
+    alignas(QData) EData elemWords[4] = {0, 0x89abcdefU, 0x01234567U, 0x00fedcbaU};
+    const QData upperBits = 0x3333333333333ULL;
+    VlForceVec wideElementBits;
+    wideElementBits.addForce(1, 1, elemWords + 1, 10, 10, 100, 130, 1);
+    wideElementBits.addForce(1, 1, &upperBits, 50, 50, 100, 130, 2);
+    const VlWide<5> elemBits = wideElementBits.readIndex(VlWide<5>{}, 1);
+    if (elemBits[0] != 0xaf37bc00U || elemBits[1] != 0xcccd9e26U || elemBits[2] != 0xccccccccU
+        || elemBits[3] != 0xcU || elemBits[4])
+        vl_fatal(__FILE__, __LINE__, "", "Misaligned element bit trim lost RHS storage width");
     const uint64_t sim_time = 1100;
     const std::unique_ptr<VerilatedContext> contextp{new VerilatedContext};
     contextp->commandArgs(argc, argv);
