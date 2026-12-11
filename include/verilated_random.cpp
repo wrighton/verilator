@@ -4857,8 +4857,8 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     // Each variable and array element, but those in fixedp, already pinned
     std::vector<PinTerm> terms;
-    // The solve of the array sizes spreads as without them, so it costs no more checks than
-    // before; leaving them out there would change no result, only the cost
+    // The solve of the array sizes spreads also the variables that follow others: it keeps no
+    // value of theirs, so leaving them out there would change no result, only the cost
     const std::unordered_set<const void*>* const definedp = m_sizeSolve ? nullptr : &definedVars();
     for (const auto& var : m_vars) {
         if (fixedp && fixedp->count(var.first)) continue;
@@ -4978,7 +4978,7 @@ const std::unordered_set<const void*>& VlRandomizerState::definedVars() const {
         enter(entry.first);
         while (!visiting.empty()) {
             const void* const classp = visiting.back().first;
-            const std::vector<const void*>& reads = readps.at(classp);
+            const std::vector<const void*>& reads = readps.find(classp)->second;
             if (visiting.back().second < reads.size()) {
                 const void* const readp = reads[visiting.back().second++];
                 if (readp == classp) selfRead.insert(classp);
@@ -5004,6 +5004,28 @@ const std::unordered_set<const void*>& VlRandomizerState::definedVars() const {
                 onStack.erase(memberp);
             } while (memberp != classp);
             if (alone && !selfRead.count(classp)) following.insert(classp);
+        }
+    }
+    // Nor does a class reading, directly or through others, one spread_opaque marked, which may
+    // read it back
+    std::unordered_map<const void*, std::vector<const void*>> readers;  // Of each class read
+    for (const auto& entry : readps) {
+        for (const void* const readp : entry.second) readers[readp].push_back(entry.first);
+    }
+    std::vector<const void*> pending;
+    std::unordered_set<const void*> reaching;  // The classes found reading one marked opaque
+    for (const void* const varp : m_opaque) {
+        const void* const classp = classOf(varp);
+        if (reaching.insert(classp).second) pending.push_back(classp);
+    }
+    while (!pending.empty()) {
+        const void* const classp = pending.back();
+        pending.pop_back();
+        following.erase(classp);
+        const auto it = readers.find(classp);
+        if (it == readers.end()) continue;
+        for (const void* const readerp : it->second) {
+            if (reaching.insert(readerp).second) pending.push_back(readerp);
         }
     }
     for (const Defined& defined : m_defined) {
@@ -8998,6 +9020,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     m_fastDisabled = true;  // The merged constraints are solved, not sampled
     // Its variables that may follow others (see definedVars), by their storage, as here
     m_defined.insert(m_defined.end(), from.m_defined.begin(), from.m_defined.end());
+    m_opaque.insert(m_opaque.end(), from.m_opaque.begin(), from.m_opaque.end());
     m_definedValid = false;
     auto& nested = m_nested[path];
     // The constraints of 'from' are kept as they are, in an SMT let binding the names of its
@@ -9524,6 +9547,7 @@ void VlRandomizerState::clearConstraints() {
     m_spreadConstraints.clear();
     m_spreadAliases.clear();
     m_defined.clear();
+    m_opaque.clear();
     m_definedValid = false;
     m_spreadGuards.clear();
     m_rowGuards.clear();
