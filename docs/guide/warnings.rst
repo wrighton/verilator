@@ -160,13 +160,14 @@ List Of Warnings
 
 .. option:: ARRAYWITH
 
-   Warns when ``sort()``, ``rsort()``, ``min()``, ``max()``, ``unique()``, or
-   ``unique_index()`` is called on an array of unpacked structs without a
-   ``with`` clause. IEEE 1800-2023 7.12.1 and 7.12.2 allow the clause to be
-   omitted only when the element type defines the relational operators.
-   Specify a comparable key, for example ``entries.sort() with (item.id)``.
+   Warns when ``sort()``, ``rsort()``, ``min()``, or ``max()`` is called on an
+   array of unpacked structs without a ``with`` clause. These methods need an
+   ordering key (IEEE 1800-2023 7.12.1 and 7.12.2). Supply a ``with`` clause
+   that selects a comparable member of the struct. This warning does not
+   check ``unique()`` or ``unique_index()``.
 
-   This warning is off by default. Enable it with ``-Wwarn-ARRAYWITH``.
+   This warning is off by default and is not enabled by :vlopt:`-Wall`.
+   Enable it with ``-Wwarn-ARRAYWITH``.
 
 
 .. option:: ASCRANGE

@@ -1,31 +1,23 @@
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:21:19: Array method 'sort' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:21:19: Array method 'sort' requires a 'with' clause to order unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
                                                      : ... note: In instance 't'
    21 |     fixed_entries.sort();
       |                   ^~~~
                     ... For warning description see https://verilator.org/warn/ARRAYWITH?v=latest
                     ... Use "/* verilator lint_off ARRAYWITH */" and lint_on around source to disable this message.
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:22:17: Array method 'rsort' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:22:17: Array method 'rsort' requires a 'with' clause to order unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
                                                      : ... note: In instance 't'
    22 |     dyn_entries.rsort();
       |                 ^~~~~
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:23:30: Array method 'min' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:23:30: Array method 'min' requires a 'with' clause to order unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
                                                      : ... note: In instance 't'
    23 |     selected = assoc_entries.min();
       |                              ^~~
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:24:33: Array method 'min' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:24:33: Array method 'min' requires a 'with' clause to order unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
                                                      : ... note: In instance 't'
    24 |     selected = wildcard_entries.min();
       |                                 ^~~
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:25:31: Array method 'max' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:25:31: Array method 'max' requires a 'with' clause to order unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
                                                      : ... note: In instance 't'
    25 |     selected = queued_entries.max();
       |                               ^~~
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:26:31: Array method 'unique' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
-                                                     : ... note: In instance 't'
-   26 |     selected = queued_entries.unique();
-      |                               ^~~~~~
-%Warning-ARRAYWITH: t/t_array_method_with_bad.v:27:29: Array method 'unique_index' requires a 'with' clause for unpacked struct elements (IEEE 1800-2023 7.12.1, 7.12.2).
-                                                     : ... note: In instance 't'
-   27 |     indices = assoc_entries.unique_index();
-      |                             ^~~~~~~~~~~~
 %Error: Exiting due to
