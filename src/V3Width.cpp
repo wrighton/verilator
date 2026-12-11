@@ -476,6 +476,9 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
     V3UniqueNames m_bitstreamTempNames;  // Impure values in bit-stream casts
+    V3UniqueNames m_castTempNames;  // Copies of the values of casts
+    const AstNode* m_receiverCastp = nullptr;  // Cast that is a method call's receiver
+    AstNodeExpr* m_receiverValuep = nullptr;  // Value of that cast, which a method writing copies
     // Variable of the bits of an output stream connected to the instance array whose elements are
     // being connected, by the formal (see pinInstArrayStream)
     std::unordered_map<const AstVar*, AstVar*> m_arrayStreamVarps;
@@ -4394,6 +4397,7 @@ class WidthVisitor final : public VNVisitor {
             refp->unlinkFrBack();
             AstCast* const newp = new AstCast{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                               VFlagChildDType{}, refp};
+            if (nodep == m_receiverCastp) m_receiverCastp = newp;
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             userIterate(newp, m_vup);
@@ -4551,7 +4555,10 @@ class WidthVisitor final : public VNVisitor {
             } else if (isUnpackedArrayOrUOrStruct(toDtp)) {
                 // Assignment compatible, so the value as assigned, in left to right order, but of
                 // the cast type, e.g. with other bounds
-                newp = convertUnpackedOrder(nodep->fromp(), nodep->dtypep())->unlinkFrBack();
+                AstNodeExpr* const fromp = nodep->fromp();
+                newp = convertUnpackedOrder(fromp, nodep->dtypep())->unlinkFrBack();
+                // A method writing the operand writes a copy (see methodCallLValueRecurse)
+                if (newp == fromp && nodep == m_receiverCastp) m_receiverValuep = newp;
                 newp->dtypeFrom(nodep);
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -4644,6 +4651,8 @@ class WidthVisitor final : public VNVisitor {
                 nodep->v3fatalSrc("Unimplemented: Casting non-simple data type "
                                   << toDtp->prettyDTypeNameQ());
             }
+            // A cast left as its operand is the operand
+            const bool isOperand = !newp;
             if (!newp) newp = nodep->fromp()->unlinkFrBack();
             const bool toDynamicFromBits
                 = (VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType))
@@ -4655,6 +4664,8 @@ class WidthVisitor final : public VNVisitor {
                 // select of a queue. A cast to a dynamically sized array from a stream or a
                 // vector is kept for the streaming checks, and one keeping its operand's type,
                 // e.g. a dynamic array from a queue, for its type.
+                // A method writing the operand writes a copy (see methodCallLValueRecurse)
+                if (isOperand && nodep == m_receiverCastp) m_receiverValuep = newp;
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
@@ -7859,10 +7870,16 @@ class WidthVisitor final : public VNVisitor {
         UINFO(5, "   METHODCALL " << nodep);
         if (nodep->didWidth()) return;
         UINFOTREE(9, nodep, "", "mts-in");
+        VL_RESTORER(m_receiverValuep);
+        m_receiverValuep = nullptr;
         // Should check types the method requires, but at present we don't do much
         {
             VL_RESTORER(m_fromParentp);
+            VL_RESTORER(m_receiverCastp);
             m_fromParentp = nodep;
+            m_receiverCastp = VN_IS(nodep->fromp(), Cast) || VN_IS(nodep->fromp(), CastParse)
+                                  ? nodep->fromp()
+                                  : nullptr;
             userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
         }
         // Args are checked within each particular method's decode
@@ -8394,7 +8411,30 @@ class WidthVisitor final : public VNVisitor {
         newp->didWidth(true);
         relinker.relink(newp);
     }
+    // Replace 'valuep', the value of a cast, with a copy, which a variable of the cast type
+    // assigned the operand holds (IEEE 1800-2023 6.24.1), returning the copy's reference
+    AstNodeExpr* copyCastValue(AstNodeExpr* const valuep) {
+        FileLine* const fl = valuep->fileline();
+        AstVar* const varp = makeTempVarp(m_castTempNames.get(valuep), valuep, valuep->dtypep());
+        // Written by the method only
+        varp->fileline(new FileLine{fl});
+        varp->fileline()->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+        VNRelinker relinker;
+        valuep->unlinkFrBack(&relinker);
+        AstExprStmt* const newp = new AstExprStmt{
+            fl, new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, valuep},
+            new AstVarRef{fl, varp, VAccess::READ}};
+        relinker.relink(newp);
+        userIterate(newp, WidthVP{SELF, BOTH}.p());
+        return newp->resultp();
+    }
     void methodCallLValueRecurse(AstMethodCall* nodep, AstNode* childp, const VAccess& access) {
+        // A method writing the value of a cast writes a copy
+        if (childp == m_receiverValuep && access.isWriteOrRW()) {
+            AstNodeExpr* const valuep = m_receiverValuep;
+            m_receiverValuep = nullptr;
+            childp = copyCastValue(valuep);
+        }
         if (AstNodeVarRef* const varrefp = VN_CAST(childp, NodeVarRef)) {
             varrefp->access(access);
         } else if (AstMemberRef* const ichildp = VN_CAST(childp, MemberRef)) {
@@ -13846,6 +13886,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER_COPY(m_enumTempNames);
             VL_RESTORER_COPY(m_insideTempNames);
             VL_RESTORER_COPY(m_bitstreamTempNames);
+            VL_RESTORER_COPY(m_castTempNames);
             VL_RESTORER_COPY(m_streamWarnedNames);
             VL_RESTORER(m_modep);
             m_modep = nodep;
@@ -17672,6 +17713,7 @@ public:
         : m_enumTempNames{"__Venum"}
         , m_insideTempNames{"__VInside"}
         , m_bitstreamTempNames{"__Vbitstream"}
+        , m_castTempNames{"__Vcast"}
         , m_streamWarnedNames{"__VstreamWarned"}
         , m_paramsOnly{paramsOnly}
         , m_doGenerate{doGenerate} {}
