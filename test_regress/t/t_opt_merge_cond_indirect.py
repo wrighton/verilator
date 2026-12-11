@@ -11,7 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=["--binary", "--stats", test.pli_filename])
+# Without trigger gating, whose flag tests may merge too
+test.compile(verilator_flags2=["--binary", "--stats", "-fno-trigger-gating", test.pli_filename])
 
 # The instances of 'sub' must combine through indirect variables
 test.file_grep(test.stats, r'Optimizations, Combine, indirect vars created\s+(\d+)', 2)
