@@ -34,6 +34,8 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -165,6 +167,11 @@ class ExpandVisitor final : public VNVisitor {
     VDouble0 m_statTemps;  // Statistic tracking
     // Number of applications of each expansion pattern for statistics
     std::array<VDouble0, VExpandPattern::_ENUM_END> m_statPatterns;
+    // typeContains results, by (containing type, contained type). Data types are not deleted
+    // here, so the keys stay valid. Each pair is searched once, in time linear in the containing
+    // type, so the cost is bounded by the distinct pairs of a 'ref' argument's type and a type
+    // compared with it, whatever the number of writes.
+    std::map<std::pair<const AstNodeDType*, const AstNodeDType*>, bool> m_typeContains;
 
     // STATE - for current function
     size_t m_nTmps = 0;  // Sequence numbers for temopraries
@@ -218,11 +225,47 @@ class ExpandVisitor final : public VNVisitor {
         return !(isThisMember(ap) && isThisMember(bp));
     }
 
+    // Whether a value of type 'innerp' may be part of a value of type 'outerp': the same type, or
+    // the type of an element or a structure or union member, at any depth
+    bool typeContains(const AstNodeDType* outerp, const AstNodeDType* innerp) {
+        const auto key = std::make_pair(outerp->skipRefp(), innerp->skipRefp());
+        const auto it = m_typeContains.find(key);
+        if (it != m_typeContains.end()) return it->second;
+        std::unordered_set<const AstNodeDType*> visited;  // Types searched, as members may share
+        const bool result = typeContains(key.first, key.second, visited);
+        m_typeContains.emplace(key, result);
+        return result;
+    }
+    static bool typeContains(const AstNodeDType* outerp, const AstNodeDType* innerp,
+                             std::unordered_set<const AstNodeDType*>& visited) {
+        const AstNodeDType* const dtp = outerp->skipRefp();
+        if (!visited.insert(dtp).second) return false;
+        if (dtp->similarDType(innerp)) return true;
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtp, NodeUOrStructDType)) {
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (typeContains(memberp->subDTypep(), innerp, visited)) return true;
+            }
+            return false;
+        }
+        return dtp->subDTypep() && typeContains(dtp->subDTypep(), innerp, visited);
+    }
+
+    // Whether two different variables may have the same storage: a 'ref' argument may be any
+    // variable of its type, or of a type that contains it as an element or member, or a part of
+    // such a variable
+    bool mayAlias(const AstVar* ap, const AstVar* bp) {
+        if (!ap->isRef() && !ap->isConstRef() && !bp->isRef() && !bp->isConstRef()) return false;
+        return typeContains(ap->dtypep(), bp->dtypep())
+               || typeContains(bp->dtypep(), ap->dtypep());
+    }
+
     // True if an index in 'lhsp', the element an assignment writes or writes a part of, reads the
     // variable written, as in 'a[a[0][0]] = ...' or 'a[a[0][1]][94:1] = ...': each word written
     // would select the element again, after earlier words have changed the index. A member is
-    // matched by its variable, as two handles may refer to the same object.
-    static bool indexReadsTarget(const AstNodeExpr* lhsp) {
+    // matched by its variable, as two handles may refer to the same object, and a 'ref' argument
+    // by its type, see mayAlias().
+    bool indexReadsTarget(const AstNodeExpr* lhsp) {
         std::vector<const AstNodeExpr*> targetps;  // References written
         lhsp->foreach([&](const AstNodeExpr* exprp) {
             if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
@@ -232,13 +275,16 @@ class ExpandVisitor final : public VNVisitor {
             }
         });
         // Whether 'readp', reading 'varp', may read the storage of a reference written
-        const auto aliases = [&targetps](const AstNodeExpr* readp, const AstVar* varp) {
+        const auto aliases = [this, &targetps](const AstNodeExpr* readp, const AstVar* varp) {
             const AstVarRef* const readRefp = VN_CAST(readp, VarRef);
             for (const AstNodeExpr* const targetp : targetps) {
                 const AstVarRef* const targetRefp = VN_CAST(targetp, VarRef);
                 const AstVar* const targetVarp
                     = targetRefp ? targetRefp->varp() : VN_AS(targetp, MemberRef)->varp();
-                if (targetVarp != varp) continue;
+                if (targetVarp != varp) {
+                    if (mayAlias(targetVarp, varp)) return true;
+                    continue;
+                }
                 if (!targetRefp || !readRefp || sameStorage(readRefp, targetRefp)) return true;
             }
             return false;
