@@ -162,7 +162,8 @@ class VFileContent final {
     int m_id;  // Content ID number
     // Reference count for sharing (shared_ptr has size overhead that we don't want)
     std::atomic<size_t> m_refCount{0};
-    std::deque<string> m_lines;  // Source text lines
+    std::deque<string> m_lines;  // Source text lines, the last one empty
+    std::vector<string> m_pending;  // Pieces of the text of the last line, which has not ended
     VFileContent() {
         static int s_id = 0;
         m_id = ++s_id;
