@@ -463,17 +463,28 @@ void V3PreProcImp::include(const string& filename) {
     V3PreShell::preprocInclude(fileline(), filename);
 }
 
+static void commentRemoveAll(string& str, char first, char second, bool keepFirst) {
+    // Remove every "<first><second>", also one formed by an earlier removal, in one pass;
+    // with keepFirst, replace each by "<first>" instead
+    string::size_type out = 0;
+    for (const char c : str) {
+        str[out++] = c;
+        if (out >= 2 && str[out - 2] == first && str[out - 1] == second) out -= keepFirst ? 1 : 2;
+    }
+    str.resize(out);
+}
+
 string V3PreProcImp::commentCleanup(const string& text) {
     // Cleanup comment for easier parsing (call before commentTokenMatch)
     string cmd = text;
-    string::size_type pos;
-    while ((pos = cmd.find("//")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find("/*")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find("*/")) != string::npos) cmd.replace(pos, 2, "");
-    while ((pos = cmd.find('\"')) != string::npos) cmd.replace(pos, 1, " ");
-    while ((pos = cmd.find('\t')) != string::npos) cmd.replace(pos, 1, " ");
-    while ((pos = cmd.find("  ")) != string::npos) cmd.replace(pos, 2, " ");
-    while (!cmd.empty() && std::isspace(cmd[cmd.size() - 1])) cmd.erase(cmd.size() - 1);
+    commentRemoveAll(cmd, '/', '/', false);
+    commentRemoveAll(cmd, '/', '*', false);
+    commentRemoveAll(cmd, '*', '/', false);
+    for (char& c : cmd) {
+        if (c == '\"' || c == '\t') c = ' ';
+    }
+    commentRemoveAll(cmd, ' ', ' ', true);
+    while (!cmd.empty() && std::isspace(static_cast<unsigned char>(cmd.back()))) cmd.pop_back();
     return cmd;
 }
 
@@ -535,13 +546,16 @@ void V3PreProcImp::comment(const string& text) {
     } else if (VString::startsWith(cp, "synopsys")) {
         cp += std::strlen("synopsys");
         if (*cp == '_') {
-            // Only a misspelling of a directive obeyed below needs a warning; any other
-            // text, e.g. 'synopsys_translate_off', is ignored either way
-            ++cp;
-            while (std::isspace(*cp)) ++cp;
-            string cmd = commentCleanup(string{cp});
-            if (commentTokenMatch(cmd /*ref*/, "full_case")
-                || commentTokenMatch(cmd /*ref*/, "parallel_case")) {
+            // Warn only if a space instead of the underscores gives a directive obeyed here,
+            // "coverage off/on" above or a case directive below, so check the text as that code
+            // does; other text, e.g. 'synopsys_translate_off', is ignored
+            while (*cp == '_') ++cp;
+            const string coverageCmd = commentCleanup(string{cp});
+            while (std::isspace(static_cast<unsigned char>(*cp))) ++cp;
+            string synthCmd = commentCleanup(string{cp});
+            if (coverageCmd == "coverage off" || coverageCmd == "coverage on"
+                || commentTokenMatch(synthCmd /*ref*/, "full_case")
+                || commentTokenMatch(synthCmd /*ref*/, "parallel_case")) {
                 V3Control::applyIgnores(fileline());
                 fileline()->v3warn(BADVLTPRAGMA,
                                    "Extra underscore in meta-comment, ignoring comment;"
