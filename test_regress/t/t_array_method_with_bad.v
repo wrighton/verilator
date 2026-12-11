@@ -24,6 +24,7 @@ module t;
     selected = wildcard_entries.min();
     selected = queued_entries.max();
     selected = queued_entries.unique();
+    selected = wildcard_entries.unique();
     indices = assoc_entries.unique_index();
 
     fixed_entries.sort() with (item.id);
@@ -33,6 +34,25 @@ module t;
     selected = queued_entries.unique() with (item.id);
     indices = assoc_entries.unique_index() with (item.id);
     queued_entries.reverse();
+
+    // A user can waive the warning at an individual call site.
+    /* verilator lint_off ARRAYWITH */
+    queued_entries.sort();
+    /* verilator lint_on ARRAYWITH */
+  end
+
+  class C;
+  endclass
+
+  initial begin
+    string strings[$];
+    real reals[$];
+    C handles[$];
+    union { int a; int b; } unions[$];
+    strings.sort();
+    reals.rsort();
+    handles.sort();
+    unions.rsort();
   end
 
   initial begin

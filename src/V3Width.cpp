@@ -5518,13 +5518,14 @@ class WidthVisitor final : public VNVisitor {
         return nullptr;
     }
     void warnArrayMethodMissingWith(AstNodeFTaskRef* nodep, const AstNodeDType* valueDtp) {
-        if (nodep->withp()) return;
+        // Leave existing equality-only array locators alone.
+        if (nodep->withp() || nodep->name() == "unique" || nodep->name() == "unique_index") return;
         const AstStructDType* const structp = VN_CAST(valueDtp->skipRefp(), StructDType);
         if (structp && !structp->packed()) {
             nodep->v3warn(ARRAYWITH,
                           "Array method "
                               << nodep->prettyNameQ()
-                              << " requires a 'with' clause for unpacked struct elements"
+                              << " requires a 'with' clause to order unpacked struct elements"
                                  " (IEEE 1800-2023 7.12.1, 7.12.2).");
         }
     }
