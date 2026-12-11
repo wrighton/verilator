@@ -11190,10 +11190,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
 
     void visit(AstAttrOf* nodep) override { iterateChildren(nodep); }
-    void visit(AstCastParse* nodep) override {
+    // A cast may start a dotted expression: HERE type'(expr) . member_or_method, also a cast to
+    // a type reference, type(expr)'(expr), which is parsed as a cast already
+    // (IEEE 1800-2023 A.8.4 footnote 45)
+    void visitCast(AstNodeExpr* nodep) {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
-        // A cast may start a dotted expression: HERE type'(expr) . member_or_method
         const bool dotLhs = m_ds.m_dotPos == DP_FIRST;
         if (!dotLhs) checkNoDot(nodep);
         {
@@ -11203,6 +11205,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         if (dotLhs) m_ds.m_dotPos = DP_MEMBER;
     }
+    void visit(AstCastParse* nodep) override { visitCast(nodep); }
+    void visit(AstCast* nodep) override { visitCast(nodep); }
 
     void visit(AstAssignW* nodep) override {
         LINKDOT_VISIT_START();

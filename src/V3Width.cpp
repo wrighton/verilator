@@ -7866,6 +7866,22 @@ class WidthVisitor final : public VNVisitor {
         UASSERT_OBJ(nodep->dtypep(), nodep, "CFUNCHARDs should have already been sized");
     }
 
+    // The cast a method call's receiver is, or selects a member or an element of, as in
+    // type(s)'(s).a.sort(), whose value a method writing the receiver copies. A cast is a
+    // CastParse until widthed, unless parsed as a Cast already, as one to a type reference is.
+    static const AstNode* receiverCastp(const AstNodeExpr* fromp) {
+        while (!VN_IS(fromp, Cast) && !VN_IS(fromp, CastParse)) {
+            if (const AstMemberRef* const selp = VN_CAST(fromp, MemberRef)) {
+                fromp = selp->fromp();
+            } else if (const AstNodePreSel* const selp = VN_CAST(fromp, NodePreSel)) {
+                fromp = selp->fromp();
+            } else {
+                return nullptr;
+            }
+        }
+        return fromp;
+    }
+
     void visit(AstMethodCall* nodep) override {
         UINFO(5, "   METHODCALL " << nodep);
         if (nodep->didWidth()) return;
@@ -7877,9 +7893,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER(m_fromParentp);
             VL_RESTORER(m_receiverCastp);
             m_fromParentp = nodep;
-            m_receiverCastp = VN_IS(nodep->fromp(), Cast) || VN_IS(nodep->fromp(), CastParse)
-                                  ? nodep->fromp()
-                                  : nullptr;
+            m_receiverCastp = receiverCastp(nodep->fromp());
             userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
         }
         // Args are checked within each particular method's decode
