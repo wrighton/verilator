@@ -158,6 +158,7 @@ class ExpandVisitor final : public VNVisitor {
     AstCFunc* m_funcp = nullptr;  // Current function
     VDouble0 m_statImpure;  // Statistic tracking
     VDouble0 m_statMemberRef;  // Statistic tracking
+    VDouble0 m_statIndexReadsTarget;  // Statistic tracking
     VDouble0 m_statWides;  // Statistic tracking
     VDouble0 m_statWideWords;  // Statistic tracking
     VDouble0 m_statWideLimited;  // Statistic tracking
@@ -201,6 +202,56 @@ class ExpandVisitor final : public VNVisitor {
             ++m_statWideLimited;
             return false;
         }
+    }
+
+    // Whether 'refp' may be to the storage of 'targetp', a reference to the same variable. Two
+    // different paths from the symbol table, or two different submodules of 'this', are different
+    // instances; any other two different paths are conservatively taken as possibly the same.
+    static bool sameStorage(const AstVarRef* refp, const AstVarRef* targetp) {
+        const VSelfPointerText& ap = refp->selfPointer();
+        const VSelfPointerText& bp = targetp->selfPointer();
+        if (ap == bp) return true;
+        if (ap.isVlSym() && bp.isVlSym()) return false;
+        const auto isThisMember = [](const VSelfPointerText& selfp) {
+            return VString::startsWith(selfp.asString(), "this->");
+        };
+        return !(isThisMember(ap) && isThisMember(bp));
+    }
+
+    // True if an index in 'lhsp', the element an assignment writes or writes a part of, reads the
+    // variable written, as in 'a[a[0][0]] = ...' or 'a[a[0][1]][94:1] = ...': each word written
+    // would select the element again, after earlier words have changed the index. A member is
+    // matched by its variable, as two handles may refer to the same object.
+    static bool indexReadsTarget(const AstNodeExpr* lhsp) {
+        std::vector<const AstNodeExpr*> targetps;  // References written
+        lhsp->foreach([&](const AstNodeExpr* exprp) {
+            if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                if (refp->access().isWriteOrRW()) targetps.push_back(refp);
+            } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                if (refp->access().isWriteOrRW()) targetps.push_back(refp);
+            }
+        });
+        // Whether 'readp', reading 'varp', may read the storage of a reference written
+        const auto aliases = [&targetps](const AstNodeExpr* readp, const AstVar* varp) {
+            const AstVarRef* const readRefp = VN_CAST(readp, VarRef);
+            for (const AstNodeExpr* const targetp : targetps) {
+                const AstVarRef* const targetRefp = VN_CAST(targetp, VarRef);
+                const AstVar* const targetVarp
+                    = targetRefp ? targetRefp->varp() : VN_AS(targetp, MemberRef)->varp();
+                if (targetVarp != varp) continue;
+                if (!targetRefp || !readRefp || sameStorage(readRefp, targetRefp)) return true;
+            }
+            return false;
+        };
+        return lhsp->exists([&](const AstNodeExpr* exprp) {
+            if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                return refp->access().isReadOnly() && aliases(refp, refp->varp());
+            }
+            if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                return refp->access().isReadOnly() && aliases(refp, refp->varp());
+            }
+            return false;
+        });
     }
 
     static int longOrQuadWidth(AstNode* nodep) {
@@ -1257,7 +1308,10 @@ class ExpandVisitor final : public VNVisitor {
             && ((VN_IS(nodep->lhsp(), VarRef) || VN_IS(nodep->lhsp(), ArraySel)))
             && !AstVar::scVarRecurse(nodep->lhsp())  // Need special function for SC
             && !AstVar::scVarRecurse(nodep->rhsp())) {
-            if (AstConst* const rhsp = VN_CAST(nodep->rhsp(), Const)) {
+            if (!isImpure(nodep) && indexReadsTarget(nodep->lhsp())) {
+                // The element is selected, and the whole value written, once
+                ++m_statIndexReadsTarget;
+            } else if (AstConst* const rhsp = VN_CAST(nodep->rhsp(), Const)) {
                 did = expandWide(nodep, rhsp);
             } else if (AstVarRef* const rhsp = VN_CAST(nodep->rhsp(), VarRef)) {
                 did = expandWide(nodep, rhsp);
@@ -1287,8 +1341,15 @@ class ExpandVisitor final : public VNVisitor {
                 did = expandWide(nodep, rhsp);
             }
         } else if (AstSel* const lhsp = VN_CAST(nodep->lhsp(), Sel)) {
-            // A write partly out of range is emitted as one call (VL_ASSIGNSEL_PARTIAL_*)
-            if (!lhsp->partialWrite()) did = expandLhs(nodep, lhsp);
+            if (lhsp->partialWrite()) {
+                // A write partly out of range is emitted as one call (VL_ASSIGNSEL_PARTIAL_*)
+            } else if (lhsp->fromp()->isWide() && !isImpure(nodep)
+                       && indexReadsTarget(lhsp->fromp())) {
+                // The element is selected, and the part written, once
+                ++m_statIndexReadsTarget;
+            } else {
+                did = expandLhs(nodep, lhsp);
+            }
         }
         // Cleanup common code
         if (did) VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
@@ -1306,6 +1367,8 @@ public:
         V3Stats::addStat("Optimizations, Expand, expanded wide words", m_statWideWords);
         V3Stats::addStat("Optimizations, Expand, not expanded impure", m_statImpure);
         V3Stats::addStat("Optimizations, Expand, not expanded member access", m_statMemberRef);
+        V3Stats::addStat("Optimizations, Expand, not expanded index reads target",
+                         m_statIndexReadsTarget);
         V3Stats::addStat("Optimizations, Expand, not expanded limit", m_statWideLimited);
         V3Stats::addStat("Optimizations, Expand, temporaries created", m_statTemps);
         const auto emitStat = [this](VExpandPattern pattern) {
