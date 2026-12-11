@@ -1214,6 +1214,7 @@ class VlRandomizerState VL_NOT_FINAL {
         bool alias;  // It equals readps' only variable
     };
     std::vector<Defined> m_defined;  // See spread_defined
+    std::vector<const void*> m_opaque;  // See spread_opaque
     mutable std::unordered_set<const void*> m_definedCache;  // See definedVars
     mutable bool m_definedValid = false;  // m_definedCache is of m_defined as it is
     const std::unordered_set<const void*>& definedVars() const;
@@ -1909,6 +1910,13 @@ public:
     void spread_defined(bool alias, const T& var, const T_Reads&... reads) {
         // Of a setup, after clearConstraints() made the cache invalid
         m_defined.push_back({&var, {static_cast<const void*>(&reads)...}, alias});
+    }
+    /// Mark var, a random variable a hard constraint equates to a value read through a handle or
+    /// a function call, which may read any variable: then spreading leaves no variable reading
+    /// it, directly or through others, to follow (see definedVars)
+    template <typename T>
+    void spread_opaque(const T& var) {
+        m_opaque.push_back(&var);
     }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
@@ -3454,6 +3462,7 @@ public:
     VL_RANDOMIZER_FORWARD(spread_defined)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
+    VL_RANDOMIZER_FORWARD(spread_opaque)
     VL_RANDOMIZER_FORWARD(spread_row_begin)
     VL_RANDOMIZER_FORWARD(spread_row_guard)
     VL_RANDOMIZER_FORWARD(spread_sum)
