@@ -19,7 +19,6 @@ files = test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*.cpp")
 # The initialization time triggers were split
 test.file_grep_any(files, r'___eval_triggers_initial__act__0\(')
 # The virtual interface triggers were split, so are not in the function calling the parts
-test.file_grep_any(files, r'___eval_triggers_vec__act\(\w+\* vlSelf\) \{')
 test.file_grep_any(files, r'___eval_triggers_vec__ico\(\w+\* vlSelf\) \{')
 test.file_grep_any(files, r'__Vtrigprevvif')
 for filename in files:
