@@ -1,0 +1,34 @@
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:20:14: Unsupported: static cast to 'logic[9:3]$[$]' from 'logic[9:3]$[]'
+                                                        : ... note: In instance 't'
+   20 |       q = q_t'(d);
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:33:14: Unsupported: static cast to 'bit[0:4]$[]' from 'bit[0:4]$[$]'
+                                                        : ... note: In instance 't'
+   33 |       d = d_t'(q);
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:44:14: Unsupported: static cast to 'bit[23:0]$[$]' from 'byte$[$]'
+                                                        : ... note: In instance 't'
+   44 |       w = w_t'(bq);
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:54:14: Unsupported: static cast to 'byte$[]' from 'bit[23:0]$[]'
+                                                        : ... note: In instance 't'
+   54 |       b = b_t'(d);
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:68:14: Unsupported: static cast to 'byte$[]' from 'STREAMDTYPE'
+                                                        : ... note: In instance 't'
+   68 |       b = b_t'({<<byte{d}});
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:82:14: Unsupported: static cast to 'bit[9:0]$[]' from 'byte$[]'
+                                                        : ... note: In instance 't'
+   82 |       w = w_t'(b);
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:94:14: Unsupported: static cast to 'logic[44:5]' from 'bit[19:0]$[]'
+                                                        : ... note: In instance 't'
+   94 |       p = p_t'(d);
+      |              ^
+%Error-UNSUPPORTED: t/t_cast_bitstream_dyn_unsup.v:106:16: Unsupported: static cast to 'struct t.s_t$[$]' from 'bit[23:0]$[]'
+                                                         : ... note: In instance 't'
+  106 |       s = s_q_t'(d);
+      |                ^
+%Error: Exiting due to
