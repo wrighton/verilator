@@ -218,33 +218,38 @@ class FuncOptVisitor final : public VNVisitor {
     // STATE
     FuncOptStats& m_stats;  // Statistics
 
-    // True for e.g.: foo = foo >> 1; or foo[foo[0]] = ...;
+    // The variable a reference reads or writes, directly (AstVarRef), or as a member through a
+    // class or interface handle (AstMemberRef); nullptr for other nodes
+    static const AstVar* refVarp(const AstNode* nodep, VAccess& access) {
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            access = refp->access();
+            return refp->varp();
+        }
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            access = refp->access();
+            return refp->varp();
+        }
+        return nullptr;
+    }
+
+    // True for e.g.: foo = foo >> 1; or foo[foo[0]] = ...; A member is matched by its variable,
+    // as two handles may refer to the same object: h.d = {g.d[127:0], g.d[255:128]}
     static bool readsLhs(AstNodeAssign* nodep) {
         // It is expected that the number of vars written on the LHS is very small (should be 1).
         std::unordered_set<const AstVar*> lhsWrVarps;
         std::unordered_set<const AstVar*> lhsRdVarps;
-        nodep->lhsp()->foreach([&](const AstVarRef* refp) {
-            if (refp->access().isWriteOrRW()) lhsWrVarps.emplace(refp->varp());
-            if (refp->access().isReadOrRW()) lhsRdVarps.emplace(refp->varp());
+        nodep->lhsp()->foreach([&](const AstNodeExpr* np) {
+            VAccess access;
+            if (const AstVar* const varp = refVarp(np, access)) {
+                if (access.isWriteOrRW()) lhsWrVarps.emplace(varp);
+                if (access.isReadOrRW()) lhsRdVarps.emplace(varp);
+            }
         });
-
-        // Common case of 1 variable on the LHS - special handling for speed
-        if (lhsWrVarps.size() == 1) {
-            const AstVar* const lhsWrVarp = *lhsWrVarps.begin();
-            // Check Rhs doesn't read the written var
-            const bool rhsReadsWritten = nodep->rhsp()->exists([=](const AstVarRef* refp) {  //
-                return refp->varp() == lhsWrVarp;
-            });
-            if (rhsReadsWritten) return true;
-            // Check Lhs doesn't read the written var
-            return lhsRdVarps.count(lhsWrVarp);
-        }
-
-        // Generic case of multiple vars written on LHS
-        // TODO: this might be impossible due to earlier transforms, not sure
         // Check Rhs doesn't read the written vars
-        const bool rhsReadsWritten = nodep->rhsp()->exists([&](const AstVarRef* refp) {  //
-            return lhsWrVarps.count(refp->varp());
+        const bool rhsReadsWritten = nodep->rhsp()->exists([&](const AstNodeExpr* np) {
+            VAccess access;
+            const AstVar* const varp = refVarp(np, access);
+            return varp && lhsWrVarps.count(varp);
         });
         if (rhsReadsWritten) return true;
         // Check Lhs doesn't read the written vars
