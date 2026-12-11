@@ -665,6 +665,90 @@ AstVarScope* SenExprBuilder::getCaptured(AstNodeExpr* exprp) {
     return pair.first->second;
 }
 
+AstVarScope* SenExprBuilder::getConsumedSeq(const AstSenItem* senItemp) {
+    const auto pair = m_consumedSeqs.emplace(*senItemp, nullptr);
+    if (pair.second) {
+        pair.first->second
+            = createTemp(m_prevNames.get("consumedSeq"), senItemp->findUInt64DType());
+    }
+    return pair.first->second;
+}
+
+AstVarScope* SenExprBuilder::getIffLatchedSeq(const AstSenItem* senItemp) {
+    AstVarScope*& vscpr = m_iffLatchedSeqs.at(*senItemp);
+    if (!vscpr) vscpr = createTemp(m_prevNames.get("iffLatchedSeq"), senItemp->findUInt64DType());
+    return vscpr;
+}
+
+bool SenExprBuilder::isIffLatched(const AstSenItem* senItemp) const {
+    return m_iffLatchedSeqs.count(*senItemp);
+}
+
+bool SenExprBuilder::isPlainEventTrigger(const AstSenItem* senItemp) const {
+    const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef);
+    return refp && !senItemp->condp() && m_plainEvents.count(refp->varScopep());
+}
+
+AstNodeStmt* SenExprBuilder::newClearStmtp(const AstSenItem* senItemp) {
+    if (!m_samplesIff) return nullptr;
+    return newClearFiredStmtp(senItemp, getEvent(senItemp->sensp()));
+}
+
+AstNodeStmt* SenExprBuilder::newClearFiredStmtp(const AstSenItem* senItemp,
+                                                AstNodeExpr* clearFromp) {
+    FileLine* const flp = senItemp->fileline();
+    AstNodeExpr* const senp = senItemp->sensp();
+    // The event is modified, so the select (e.g. assoc array) must be an lvalue
+    AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
+    if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+        refp->access(VAccess::WRITE);
+    } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+        // An event member itself is not written, only the container selected from
+        if (refp != clearFromp) refp->access(VAccess::WRITE);
+    }
+    // Waiting on an event does not create the element of an associative array holding it: the
+    // element whose fired state was read, or the default value read for it, is cleared
+    AstCMethodHard* const clearp
+        = new AstCMethodHard{flp, stateAccessp(clearFromp), VCMethod::EVENT_CLEAR_FIRED};
+    clearp->dtypeSetVoid();
+    return wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
+}
+
+void SenExprBuilder::setIffLatched(const AstSenItem* senItemp) {
+    m_iffLatchedSeqs.emplace(*senItemp, nullptr);
+}
+
+AstNodeStmt* SenExprBuilder::newConsumeStmtp(const AstSenItem* senItemp) {
+    FileLine* const flp = senItemp->fileline();
+    // A trigger reading only the latched occurrences forgets them
+    if (isIffLatched(senItemp)) {
+        return new AstAssign{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::WRITE},
+                             new AstConst{flp, AstConst::Unsized64{}, 0}};
+    }
+    return new AstAssign{flp, new AstVarRef{flp, getConsumedSeq(senItemp), VAccess::WRITE},
+                         new AstCExpr{flp, "vlSymsp->__Vm_waitSeq++", 64}};
+}
+
+// Do not trigger user named-event processes after $finish.
+AstNodeExpr* SenExprBuilder::newNotFinishp(FileLine* flp) {
+    return new AstCExpr{flp,
+                        "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
+                        "!vlSymsp->_vm_contextp__->finishPending())",
+                        1};
+}
+
+AstNodeStmt* SenExprBuilder::newIffLatchStmtsp(const AstSenItem* senItemp) {
+    FileLine* const flp = senItemp->fileline();
+    // The fire stamped the event with the model's wait sequence. Reading it there keeps the
+    // event, which no trigger reads otherwise, a member, rather than a local made on every call.
+    AstCMethodHard* const seqp
+        = new AstCMethodHard{flp, senItemp->sensp()->cloneTree(false), VCMethod::EVENT_WAIT_SEQ};
+    seqp->dtypeSetUInt64();
+    return new AstIf{
+        flp, newIffCondp(senItemp),
+        new AstAssign{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::WRITE}, seqp}};
+}
+
 std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senItemp) {
     FileLine* const flp = senItemp->fileline();
     AstNodeExpr* const senp = senItemp->sensp();
@@ -735,37 +819,37 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                 = new AstCMethodHard{flp, eventp, VCMethod::EVENT_FIRED_SINCE,
                                      new AstVarRef{flp, m_results.m_consumedSeqp, VAccess::READ}};
             callp->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeqEvaluated", 64});
-        } else {
+        } else if (isPlainEventTrigger(senItemp)) {
             // Clear 'fired' state when done (guarded if through a nullable reference)
-            // The event is modified, so the select (e.g. assoc array) must be an lvalue
-            AstNodeExpr* const clearFromp = eventp->cloneTree(false);
-            AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
-            if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
-                refp->access(VAccess::WRITE);
-            } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
-                // An event member itself is not written, only the container selected from
-                if (refp != clearFromp) refp->access(VAccess::WRITE);
-            }
-            // Waiting on an event does not create the element of an associative array holding
-            // it: the element whose fired state was read, or the default value read for it, is
-            // cleared
-            AstCMethodHard* const clearp
-                = new AstCMethodHard{flp, stateAccessp(clearFromp), VCMethod::EVENT_CLEAR_FIRED};
-            clearp->dtypeSetVoid();
             m_results.m_postUpdates.push_back(
-                wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp));
+                newClearFiredStmtp(senItemp, eventp->cloneTree(false)));
             // Get 'fired' state
             callp = new AstCMethodHard{flp, eventp, VCMethod::EVENT_IS_FIRED};
+        } else {
+            // A static trigger is set by the fires the triggers were not computed with yet, and
+            // since a wait starting on it consumed the fires so far (see newConsumeStmtp),
+            // without changing the event, which other triggers also see
+            UASSERT_OBJ(m_eventSeqAfterp, senItemp,
+                        "Static event trigger without a wait sequence");
+            callp
+                = new AstCMethodHard{flp, eventp, VCMethod::EVENT_FIRED_SINCE,
+                                     new AstVarRef{flp, getConsumedSeq(senItemp), VAccess::READ}};
+            callp->addPinsp(new AstVarRef{flp, m_eventSeqAfterp, VAccess::READ});
         }
         callp->dtypeSetBit();
-        AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
-        // Do not trigger user named-event processes after $finish.
-        AstNodeExpr* const notFinishp
-            = new AstCExpr{flp,
-                           "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
-                           "!vlSymsp->_vm_contextp__->finishPending())",
-                           1};
-        return {new AstLogAnd{flp, notFinishp, firedp}, false};
+        AstNodeExpr* firedp = callp;
+        if (!m_captureEvents && senItemp->condp()) {
+            // The condition is sampled with the trigger, on the 'fired' state a wait starting on
+            // the event clears (see newClearStmtp)
+            AstCMethodHard* const isFiredp
+                = new AstCMethodHard{flp, eventp->cloneTree(false), VCMethod::EVENT_IS_FIRED};
+            isFiredp->dtypeSetBit();
+            firedp = new AstLogAnd{flp, isFiredp, firedp};
+            // Qualified by build()
+            return {wrapExprWithNullCheck(flp, firedp, senp), false};
+        }
+        firedp = wrapExprWithNullCheck(flp, firedp, senp);
+        return {new AstLogAnd{flp, newNotFinishp(flp), firedp}, false};
     }
     case VEdgeType::ET_TRUE: {
         // A level read through a null reference is false, not the value of an earlier capture
@@ -790,11 +874,22 @@ AstNodeExpr* SenExprBuilder::newNullGuard(AstNodeExpr* const exprp) {
 }
 
 std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) {
-    auto term = createTerm(senItemp);
-    if (senItemp->condp()) {
-        term.first = new AstAnd{senItemp->fileline(), newIffCondp(senItemp), term.first};
+    if (!senItemp->condp()) return createTerm(senItemp);
+    FileLine* const flp = senItemp->fileline();
+    if (m_captureEvents || senItemp->edgeType() != VEdgeType::ET_EVENT) {
+        auto term = createTerm(senItemp);
+        term.first = new AstAnd{flp, newIffCondp(senItemp), term.first};
+        return term;
     }
-    return term;
+    AstNodeExpr* termp;
+    if (isIffLatched(senItemp)) {
+        // The occurrences a fire latched the condition true of (see newIffLatchStmtsp)
+        termp = new AstGt{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::READ},
+                          new AstVarRef{flp, m_eventSeqAfterp, VAccess::READ}};
+    } else {
+        termp = new AstLogAnd{flp, createTerm(senItemp).first, newIffCondp(senItemp)};
+    }
+    return {new AstLogAnd{flp, newNotFinishp(flp), termp}, false};
 }
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {

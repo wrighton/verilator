@@ -1264,6 +1264,17 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     // We can now construct the trigger kit - this constructs all items that will be kept
     TriggerKit kit{name,      slow,  nSenseWords, nExtraWords, nPreWords, senItem2TrigIdx,
                    senItemps, useAcc};
+    // Static event triggers are set by the fires since the previous computation, so each
+    // computation takes the wait sequence (see VlEvent::firedSince)
+    AstVarScope* eventSeqPrevp = nullptr;
+    if (std::any_of(senItemps.begin(), senItemps.end(), [&](const AstSenItem* const itemp) {
+            return itemp && itemp->edgeType() == VEdgeType::ET_EVENT
+                   && !senExprBuilder.isPlainEventTrigger(itemp);
+        })) {
+        kit.m_eventSeqp = netlistp->topScopep()->createTemp("__V" + name + "EventSeq", 64);
+        eventSeqPrevp = netlistp->topScopep()->createTemp("__V" + name + "EventSeqPrev", 64);
+    }
+    senExprBuilder.eventSeqAfterp(eventSeqPrevp);
     kit.m_gating = gated;
     kit.m_gatingWritesp = gatingWritesp;
 
@@ -1396,6 +1407,11 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     AstTopScope* const topScopep = netlistp->topScopep();
     {
         AstCFunc* const fp = kit.m_compVecp;
+        if (kit.m_eventSeqp) {
+            fp->addStmtsp(new AstAssign{flp, wr(eventSeqPrevp), rd(kit.m_eventSeqp)});
+            fp->addStmtsp(new AstAssign{flp, wr(kit.m_eventSeqp),
+                                        new AstCExpr{flp, "vlSymsp->__Vm_waitSeq++", 64}});
+        }
         // Trigger computation
         if (kit.m_nGatedWords) {
             // With --debug-check, the temporaries are all updated, for checking the words not
@@ -1522,15 +1538,15 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
     }
 
     // Populates `m_senExprToSenItem` with every group of SenItems that share the same prevValue
-    // variable, or the fired state of the same event without a condition. Groups that contain
-    // only one type of an edge are omitted, except those on an event.
+    // variable, or the fired state of the same event (see SenExprBuilder::setPlainEvent). Groups
+    // that contain only one type of an edge are omitted, except those on an event.
     void fillSenExprToSenItem() {
         for (uint32_t i = 0; i < m_trigKit.nSenses(); ++i) {
             const AstSenItem* const senItemp = m_trigKit.trigIdx2SenItem()[i];
             if (!senItemp) continue;  // Word-alignment padding.
             const VEdgeType edge = senItemp->edgeType();
             if (edge.anEdge() || edge == VEdgeType::ET_CHANGED || edge == VEdgeType::ET_HYBRID
-                || (edge == VEdgeType::ET_EVENT && !senItemp->condp())) {
+                || m_senExprBuilder.isPlainEventTrigger(senItemp)) {
                 m_senExprToSenItem[*getSenHashNode(senItemp)].push_back(senItemp);
             }
         }
@@ -1538,9 +1554,8 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
         std::vector<VNRef<AstNode>> toRemove;
         for (const auto& senExprToSenTree : m_senExprToSenItem) {
             const std::vector<const AstSenItem*>& senItemps = senExprToSenTree.second;
-            // Waits on an event without a condition are woken by its fired state, which
-            // evaluating any trigger on the event clears, so they are evaluated with it. A
-            // condition is evaluated only at its own trigger.
+            // Waits on an event read by one trigger term are woken by its fired state, which
+            // evaluating the term clears, so they are evaluated with it
             if (senItemps.front()->edgeType() == VEdgeType::ET_EVENT) continue;
             toRemove.push_back(senExprToSenTree.first);
             for (size_t i = 1; i < senItemps.size(); ++i) {
@@ -1682,6 +1697,8 @@ public:
         iterate(netlistp);
 
         fillSenExprToSenItem();
+        // The last computation of the triggers delivered the fires before it
+        m_senExprBuilder.eventSeqAfterp(m_trigKit.eventSeqp());
         // Index normal and reactive schedulers by trigger without generating another
         // before-trigger function for the same SenTree.
         const auto indexScheduler = [this](const BeforeTrig& beforeTrig) {
@@ -1747,6 +1764,19 @@ public:
                     }
                 }
 
+                // The new wait does not wake on the fires so far, but the other triggers on its
+                // events still see them. Built before taking the updates, which they may add to.
+                std::vector<AstNodeStmt*> startStmtps;
+                for (const AstSenItem* const itemp : senTreep->sensespList()) {
+                    if (itemp->edgeType() == VEdgeType::ET_EVENT
+                        && !m_senExprBuilder.isPlainEventTrigger(itemp)) {
+                        if (AstNodeStmt* const clearp = m_senExprBuilder.newClearStmtp(itemp)) {
+                            startStmtps.push_back(clearp);
+                        }
+                        startStmtps.push_back(m_senExprBuilder.newConsumeStmtp(itemp));
+                    }
+                }
+
                 // Fill the function with neccessary statements
                 const SenExprBuilder::Results results
                     = m_senExprBuilder.getResultsAndClearUpdates();
@@ -1758,6 +1788,7 @@ public:
                 }
                 wordTrigps.clear();
                 for (AstNodeStmt* const stmtsp : results.m_postUpdates) funcp->addStmtsp(stmtsp);
+                for (AstNodeStmt* const stmtp : startStmtps) funcp->addStmtsp(stmtp);
             }
 
             const std::map<size_t, std::vector<size_t>> usedTrigsByWord
@@ -2072,6 +2103,138 @@ void TriggerKit::addGatingMarks(AstNetlist* netlistp) const {
                                             new AstConst{flp, AstConst::BitFalse{}}});
     }
     TriggerGatingMarksVisitor{netlistp, *this, computingVscp};
+}
+
+//######################################################################
+// Latch the 'iff' conditions of static event triggers at the fires of their events
+
+class EventIffLatchVisitor final : public VNVisitor {
+    // STATE
+    // The static 'iff' event triggers on each event variable
+    std::unordered_map<const AstVarScope*, std::vector<const AstSenItem*>> m_varToItemps;
+    // The blocking fires of the event variables of static 'iff' event triggers
+    std::vector<AstFireEvent*> m_fires;
+    // Event variables referenced otherwise than as the event a blocking fire triggers, a trigger
+    // reads, or a method tests, so their events may be fired otherwise
+    std::unordered_set<const AstVarScope*> m_escapedps;
+
+    // VISITORS
+    void visit(AstFireEvent* nodep) override {
+        // A '->>' is enqueued by V3Delayed by now, as a closure capturing the event, which so
+        // escapes
+        UASSERT_OBJ(!nodep->isDelayed(), nodep, "Delayed fire not enqueued");
+        if (const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef)) {
+            if (m_varToItemps.count(refp->varScopep())) m_fires.push_back(nodep);
+            return;
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstSenItem* nodep) override {
+        // A trigger reads its event
+        if (VN_IS(nodep->sensp(), VarRef)) {
+            iterateAndNextNull(nodep->condp());
+            return;
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        // A method of an event, as testing whether it is triggered, does not fire it
+        if (VN_IS(nodep->fromp(), VarRef) && nodep->fromp()->dtypep()->skipRefp()->isEvent()) {
+            iterateAndNextNull(nodep->pinsp());
+            return;
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (nodep->varp()->dtypep()->skipRefp()->isEvent()) m_escapedps.insert(nodep->varScopep());
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    EventIffLatchVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder) {
+        std::unordered_set<VNRef<const AstSenItem>> seen;
+        // The event variables of static triggers without a condition
+        std::unordered_set<const AstVarScope*> plainps;
+        std::vector<const AstSenItem*> eventItemps;  // The static event triggers
+        for (const AstSenTree* treep = netlistp->topScopep()->senTreesp(); treep;
+             treep = VN_AS(treep->nextp(), SenTree)) {
+            for (const AstSenItem* const itemp : treep->sensespList()) {
+                if (itemp->edgeType() != VEdgeType::ET_EVENT) continue;
+                eventItemps.push_back(itemp);
+                const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
+                if (refp && !itemp->condp()) plainps.insert(refp->varScopep());
+                if (!itemp->condp() || !seen.emplace(*itemp).second) continue;
+                if (refp) {
+                    m_varToItemps[refp->varScopep()].push_back(itemp);
+                } else {
+                    senExprBuilder.setSamplesIff();
+                }
+            }
+        }
+        if (eventItemps.empty()) return;
+        iterate(netlistp);
+        // An event variable assigned, passed elsewhere or read in the expression of another
+        // trigger may share its event with another, and an interface event may also be waited on
+        // through virtual interfaces
+        for (const AstVarScope* const vscp : plainps) {
+            if (!m_escapedps.count(vscp) && !VN_IS(vscp->scopep()->modp(), Iface)) {
+                senExprBuilder.setPlainEvent(vscp);
+            }
+        }
+        for (const AstSenItem* const itemp : eventItemps) {
+            if (!senExprBuilder.isPlainEventTrigger(itemp)) v3Global.setTriggersEventSeqs();
+        }
+        if (m_varToItemps.empty()) return;
+        // A trigger on an event variable that only blocking fires of the variable itself trigger
+        // has the condition of every occurrence latched. Interface members are also fired
+        // through virtual interfaces.
+        size_t latched = 0;
+        for (auto it = m_varToItemps.begin(); it != m_varToItemps.end();) {
+            const AstVarScope* const vscp = it->first;
+            if (m_escapedps.count(vscp) || VN_IS(vscp->scopep()->modp(), Iface)) {
+                senExprBuilder.setSamplesIff();
+                it = m_varToItemps.erase(it);
+                continue;
+            }
+            for (const AstSenItem* const itemp : it->second) {
+                senExprBuilder.setIffLatched(itemp);
+                ++latched;
+            }
+            ++it;
+        }
+        V3Stats::addStat("Scheduling, event 'iff' triggers latched at every fire", latched);
+        for (AstFireEvent* const firep : m_fires) {
+            const auto it = m_varToItemps.find(VN_AS(firep->operandp(), VarRef)->varScopep());
+            if (it == m_varToItemps.end()) continue;
+            for (const AstSenItem* const itemp : it->second) {
+                firep->addNextHere(senExprBuilder.newIffLatchStmtsp(itemp));
+            }
+        }
+    }
+    ~EventIffLatchVisitor() override = default;
+};
+
+void latchEventIffs(AstNetlist* netlistp, SenExprBuilder& senExprBuilder) {
+    EventIffLatchVisitor{netlistp, senExprBuilder};
+}
+
+std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>>
+eventIffReads(AstNetlist* netlistp) {
+    std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> reads;
+    if (!v3Global.hasEvents()) return reads;
+    std::set<std::pair<const AstVarScope*, const AstVarScope*>> seen;
+    netlistp->foreach([&](const AstSenItem* itemp) {
+        if (itemp->edgeType() != VEdgeType::ET_EVENT || !itemp->condp()) return;
+        const AstVarRef* const eventRefp = VN_CAST(itemp->sensp(), VarRef);
+        if (!eventRefp) return;
+        const AstVarScope* const eventp = eventRefp->varScopep();
+        itemp->condp()->foreach([&](const AstVarRef* refp) {
+            if (seen.emplace(eventp, refp->varScopep()).second) {
+                reads[eventp].push_back(refp->varScopep());
+            }
+        });
+    });
+    return reads;
 }
 
 void beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
