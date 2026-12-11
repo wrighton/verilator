@@ -485,12 +485,12 @@ the objects of a model named "TOP.lib" are named like "lib.our.readme".
 The top-level ports of a model with the default or an empty name are also
 variables of a scope named "TOP": were the port "clk" in the example below
 public, it would be named "TOP.clk" there, besides "our.clk" in the top
-module. A name starting with "$root." starts at the
-top level of the context of the scope it is given with. A name relative to
-a scope, such as a module, generate block, interface or package, is only
-searched for below that scope, and one relative to a struct within it. A
-name given with any other variable is looked up as it is, as a name from
-the top level, but without the default model name added.
+module. A name starting with "$root." starts at the top level of the
+context of the scope it is given with. A name relative to a scope, such as
+a module, generate block, interface or package, is only searched for below
+that scope, and one relative to a struct within it. A name given with any
+other variable is looked up as it is, as a name from the top level, but
+without the default model name added.
 
 Some combinations of models in one context are unsupported, as objects of
 different models then have the same VPI names: several models with the
