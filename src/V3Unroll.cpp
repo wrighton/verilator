@@ -92,6 +92,9 @@ class UnrolllBindings final {
         size_t m_logSize;  // The size of m_nonLocalLog
         std::unordered_map<int, size_t> m_clearedTo;  // The cleared positions in m_nonLocalLog
     };
+    // Variables written in the loop through a member reference, as of a virtual interface or a
+    // class handle, which may be the variable of any scope, so are not bound
+    std::unordered_set<const AstVar*> m_unbindable;
     // Stack of binding checkpoints
     std::vector<Checkpoint> m_checkpoints;
     // Number of bindings logged in m_nonLocalLog
@@ -107,6 +110,7 @@ public:
     // METHODS
     void clear() {
         m_curr.resize(1);
+        m_unbindable.clear();
         m_refWidths.clear();
         m_nonLocalLog.clear();
         m_clearedTo.clear();
@@ -147,7 +151,10 @@ public:
 
     void commit() { m_checkpoints.pop_back(); }
 
+    void unbindable(const AstVar* const varp) { m_unbindable.insert(varp); }
+
     void set(AstVarScope* vscp, AstConst* valp) {
+        if (m_unbindable.count(vscp->varp())) return;
         if (!vscp->user1()) {
             vscp->user1(m_curr.size());
             m_curr.push_back(nullptr);
@@ -631,6 +638,10 @@ class UnrollAllVisitor final : VNVisitor {
     void visit(AstLoop* nodep) override {
         // Gather variable bindings from the preceding statements
         m_bindings.clear();
+        // Do not bind variables written in the loop through a virtual interface or class handle
+        nodep->foreach([&](const AstMemberRef* const mrefp) {
+            if (mrefp->access().isWriteOrRW()) m_bindings.unbindable(mrefp->varp());
+        });
         // Only the widths of the ref arguments written in the loop need their bindings logged
         nodep->foreach([&](const AstNodeVarRef* refp) {
             if (refp->access().isWriteOrRW() && UnrolllBindings::byReference(refp->varp())) {
