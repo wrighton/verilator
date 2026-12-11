@@ -158,6 +158,42 @@ List Of Warnings
    still never waits on its inputs.
 
 
+.. option:: ARRAYWITH
+
+   Warns that ``sort()``, ``rsort()``, ``min()``, ``max()``, ``unique()``, or
+   ``unique_index()`` is called without a ``with`` clause on an array whose
+   element type does not define the relational operators ``<`` and ``>``,
+   such as an unpacked struct or union, a class handle, a chandle, an
+   event, or an unpacked array.
+
+   For the locator methods ``min()``, ``max()``, ``unique()``, and
+   ``unique_index()``, IEEE 1800-2023 7.12.1 states: "For the following
+   locator methods, the with clause (and its expression) may be omitted if
+   the relational operators (<, >, ==) are defined for the element type of
+   the given array." ``sort()`` and ``rsort()`` without a ``with`` clause
+   (IEEE 1800-2023 7.12.2) compare the elements in the same way.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_ARRAYWITH_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_ARRAYWITH_msg.rst
+
+   To repair, add a ``with`` clause that selects a comparable key, for
+   example ``entries.sort() with (item.id)``. Verilator does not yet
+   support a ``with`` clause on ``min()``, ``max()`` or ``unique()`` of a
+   wildcard-indexed array, so use a typed index instead.
+
+   This is a lint warning, disabled by default. It is enabled by
+   :vlopt:`-Wall`, :vlopt:`-Wwarn-lint`, or ``-Wwarn-ARRAYWITH``.
+
+   Ignoring this warning only suppresses the lint check; the existing
+   lowering is unchanged, so Verilator compares the elements as a whole
+   where it can, and some cases, such as sorting events, fail to compile.
+
+
 .. option:: ASCRANGE
 
    .. TODO better example
