@@ -1091,7 +1091,10 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(DYN_SLICE_PLUS_PAD,                 "slicePlusPad",           PURE,   CLEAN,  false,      "rr") \
     macro(EVENT_CLEAR_FIRED,                  "clearFired",             false,  CLEAN,  false,      "") \
     macro(EVENT_FIRE,                         "fire",                   false,  CLEAN,  false,      "") \
+    macro(EVENT_FIRED_SINCE,                  "firedSince",             PURE,   CLEAN,  false,      "rr") \
     macro(EVENT_IS_FIRED,                     "isFired",                PURE,   CLEAN,  false,      "") \
+    macro(EVENT_IS_NULL,                      "isNull",                 PURE,   CLEAN,  false,      "") \
+    macro(EVENT_IS_SAME,                      "isSame",                 PURE,   CLEAN,  false,      "r") \
     macro(EVENT_IS_TRIGGERED,                 "isTriggered",            PURE,   CLEAN,  false,      "") \
     macro(FORCE_ADD,                          "addForce",               false,  CLEAN,  false,      "rrrr+") \
     macro(FORCE_HAS,                          "hasForce",               PURE,   CLEAN,  false,      "rrr") \
@@ -1204,6 +1207,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_DO_POST_UPDATES,              "doPostUpdates",          false,  CLEAN,  false,      "") \
     macro(SCHED_EMPTY,                        "empty",                  PURE,   CLEAN,  false,      "") \
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
+    macro(SCHED_EVALUATE_WAIT_SEQ,            "evaluate",               false,  CLEAN,  false,      "ff") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_EVALUATION_KEYED,             "evaluationKeyed",        false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_EVALUATION_SELECTS,           "evaluationSelects",      false,  CLEAN,  AWAITABLE,  "rrrrmr+") \
