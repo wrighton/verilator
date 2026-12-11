@@ -517,13 +517,16 @@ void V3PreProcImp::comment(const string& text) {
     } else if (VString::startsWith(cp, "synopsys")) {
         cp += std::strlen("synopsys");
         if (*cp == '_') {
-            // Only a misspelling of a directive obeyed below needs a warning; any other
-            // text, e.g. 'synopsys_translate_off', is ignored either way
-            ++cp;
-            while (std::isspace(*cp)) ++cp;
-            string cmd = commentCleanup(string{cp});
-            if (commentTokenMatch(cmd /*ref*/, "full_case")
-                || commentTokenMatch(cmd /*ref*/, "parallel_case")) {
+            // Warn only if a space instead of the underscores gives a directive obeyed here,
+            // "coverage off/on" above or a case directive below, so check the text as that code
+            // does; other text, e.g. 'synopsys_translate_off', is ignored
+            while (*cp == '_') ++cp;
+            const string coverageCmd = commentCleanup(string{cp});
+            while (std::isspace(static_cast<unsigned char>(*cp))) ++cp;
+            string synthCmd = commentCleanup(string{cp});
+            if (coverageCmd == "coverage off" || coverageCmd == "coverage on"
+                || commentTokenMatch(synthCmd /*ref*/, "full_case")
+                || commentTokenMatch(synthCmd /*ref*/, "parallel_case")) {
                 V3Control::applyIgnores(fileline());
                 fileline()->v3warn(BADVLTPRAGMA,
                                    "Extra underscore in meta-comment, ignoring comment;"
