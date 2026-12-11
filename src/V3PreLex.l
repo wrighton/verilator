@@ -40,6 +40,9 @@ V3PreLex* V3PreLex::s_currentLexp = nullptr;  // Current lexing point
 
 #define YY_INPUT(buf, result, max_size) \
     do { result = LEXP->inputToLex(buf, max_size); } while (false)
+// Read at least as much as the token being matched already holds (Flex's number_to_move):
+// Flex rescans that token after each read, so a fixed read size makes a long token quadratic
+#define YY_READ_BUF_SIZE std::max(YY_BUF_SIZE / 2, number_to_move)
 
 // Accessors, because flex keeps changing the type of yyleng
 char* yyourtext() { return yytext; }
@@ -579,17 +582,13 @@ again:
     // Get from this stream
     while (got < max_size  // Haven't got enough
            && !streamp->m_buffers.empty()) {  // And something buffered
-        string front = curStreamp()->m_buffers.front();
-        streamp->m_buffers.pop_front();
-        size_t len = front.length();
-        if (len > (max_size - got)) {  // Front string too big
-            len = (max_size - got);
-            string remainder = front.substr(len);
-            front.resize(len);
-            streamp->m_buffers.push_front(remainder);  // Put back remainder for next time
-        }
-        strncpy(buf + got, front.c_str(), len);
+        // Copy from the front, keeping how much of it was given out
+        VPreStream::Buffer& front = streamp->m_buffers.front();
+        const size_t len = std::min(front.m_text.length() - front.m_used, max_size - got);
+        strncpy(buf + got, front.m_text.c_str() + front.m_used, len);
         got += len;
+        front.m_used += len;
+        if (front.m_used == front.m_text.length()) streamp->m_buffers.pop_front();
     }
     if (!got) {  // end of stream; try "above" file
         bool again = false;
@@ -713,13 +712,13 @@ void V3PreLex::scanBytes(const string& str) {
         curStreamp()->m_eof = true;  // Fake it to stop recursion
     } else {
         VPreStream* const streamp = newStream(curFilelinep(), this);
-        streamp->m_buffers.push_front(str);
+        streamp->m_buffers.push_front({str});
         scanSwitchStream(streamp);
     }
 }
 
 void V3PreLex::scanSwitchStream(VPreStream* streamp) {
-    curStreamp()->m_buffers.push_front(currentUnreadChars());
+    curStreamp()->m_buffers.push_front({currentUnreadChars()});
     m_streampStack.push(streamp);
     yyrestart(nullptr);
 }
@@ -728,7 +727,7 @@ void V3PreLex::scanBytesBack(const string& str) {
     // Initial creation, that will pull from YY_INPUT==inputToLex
     // Note buffers also appended in ::scanBytes
     if (VL_UNCOVERABLE(curStreamp()->m_eof)) yyerrorf("scanBytesBack not under scanNewFile");
-    curStreamp()->m_buffers.push_back(str);
+    curStreamp()->m_buffers.push_back({str});
 }
 
 string V3PreLex::currentUnreadChars() {
@@ -779,7 +778,8 @@ void V3PreLex::dumpStack() {  // LCOV_EXCL_START
         const VPreStream* const streamp = tmpstack.top();
         cout << "-    bufferStack[" << cvtToHex(streamp)
              << "]: " << " at=" << streamp->m_curFilelinep << " nBuf=" << streamp->m_buffers.size()
-             << " size0=" << (streamp->m_buffers.empty() ? 0 : streamp->m_buffers.front().length())
+             << " size0="
+             << (streamp->m_buffers.empty() ? 0 : streamp->m_buffers.front().m_text.length())
              << (streamp->m_eof ? " [EOF]" : "") << (streamp->m_file ? " [FILE]" : "") << endl;
         tmpstack.pop();
     }
