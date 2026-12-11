@@ -254,7 +254,8 @@ List Of Warnings
 .. option:: BADVLTPRAGMA
 
    An error that a `/*verilator ...*/` metacomment pragma is badly formed
-   or not understood.
+   or not understood, or that a `/*synopsys_...*/` comment misspells a
+   directive Verilator obeys by using an underscore in place of the space.
 
    Faulty example:
 

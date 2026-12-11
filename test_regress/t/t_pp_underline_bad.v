@@ -15,8 +15,24 @@ module t;
   end
   // synopsys_parallel_case
   // synopsys_ full_case
+  // synopsys__full_case
+  // synopsys_coverage off
+  /* synopsys_coverage on */
+  // synopsys_full_case"
+  /* synopsys_coverage "off" */
+  // synopsys_full_case"x"
+  // synopsys_full_case/**/
+  // synopsys_coverage off //
+  // synopsys_coverage off/**/
+  // synopsys_coverage off"
   // Below are not misspelled directives, so no warning
   // synopsys_translate_off
   // synopsys_translate_on
+  // synopsys_coverage on the next line
+  // synopsys_coverage foo
+  /* synopsys_coverage
+     off */
+  /* synopsys_
+coverage off */
 
 endmodule
