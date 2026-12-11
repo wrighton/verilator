@@ -1613,6 +1613,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-fsubst-const", FOnOff, &m_fSubstConst);
     DECL_OPTION("-ftable", FOnOff, &m_fTable);
     DECL_OPTION("-ftaskify-all-forked", FOnOff, &m_fTaskifyAll).undocumented();  // Debug
+    DECL_OPTION("-ftrigger-gating", FOnOff, &m_fTriggerGating);
     DECL_OPTION("-fvar-split", CbFOnOff, [fl](bool) {
         fl->v3warn(DEPRECATED, "Option '-fno-var-split' is deprecated and has no effect");
     });
@@ -2519,6 +2520,7 @@ void V3Options::optimize(int level) {
     m_fSubst = flag;
     m_fSubstConst = flag;
     m_fTable = flag;
+    m_fTriggerGating = flag;
     // And set specific optimization levels
     if (level >= 3) {
         m_inlineMult = -1;  // Maximum inlining
