@@ -39,6 +39,15 @@ class Cls;
   // Reads of an event right after it is assigned null
   function void check_assigned();
     event le = null;
+    event le2;
+    bit same[3];
+    le2 = le;
+    same[0] = le2 == m_g;
+    same[1] = m_g != le2;
+    same[2] = le == le2;
+    `checkd(same[0], 0);
+    `checkd(same[1], 1);
+    `checkd(same[2], 1);
     `checkd(le == null, 1);
     `checkd(le.triggered, 0);
     m_x = null;
@@ -47,12 +56,6 @@ class Cls;
     `checkd(m_x.triggered, 0);
     `checkd(m_x == m_empty, 1);
     `checkd(m_g == m_x, 0);
-    begin
-      event le2 = null;
-      `checkd(le == le2, 1);
-      `checkd(le == m_g, 0);
-      `checkd(m_g != le, 1);
-    end
   endfunction
 
   task check();
