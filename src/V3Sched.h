@@ -459,6 +459,9 @@ private:
     // It is used to accumulate triggers that were found fired and cleared in beforeTrigger's
     // in current 'act' region iteration
     AstVarScope* m_vscAccp = nullptr;
+    // The wait sequence the last computation of the triggers took, if they test events (see
+    // VlEvent::firedSince)
+    AstVarScope* m_eventSeqp = nullptr;
     // The AstCFunc that computes the current active base triggers
     AstCFunc* m_compVecp = nullptr;
     // The AstCFunc that computes the current active extended triggers
@@ -550,6 +553,7 @@ public:
     // ACCESSORS
     AstVarScope* vscp() const { return m_vscp; }
     AstVarScope* vscAccp() const { return m_vscAccp; }
+    AstVarScope* eventSeqp() const { return m_eventSeqp; }
     size_t senItem2TrigIdx(const AstSenItem* senItemp) const {
         return m_senItem2TrigIdx.at(*senItemp);
     }
@@ -761,15 +765,15 @@ public:
     std::unordered_map<const AstVarScope*, size_t> m_triggerIndices;  // Index in m_triggers
     // Interface to the interfaces of the virtual interface variables declared in it
     std::map<const AstIface*, std::set<const AstIface*>> m_memberIfaces;
-
-    // Return the interfaces whose members a read through a virtual interface may reach
-    std::set<const AstIface*> reachableIfaces(const AstIface* ifacep) const;
     // Variables in the expressions by which combinational logic selects a virtual interface it
     // reads through, other than virtual interface variables -- such as arrays of them, class
     // handles holding them, and the arguments of functions reading through their formals --
     // with the interfaces read. They are sensitive to the triggers of those interfaces.
     std::unordered_map<const AstVarScope*, std::set<const AstIface*>> m_combReadRoots;
     VirtIfaceClockedReads m_clockedReads;  // Members clocked logic may read through a VIF
+
+    // Return the interfaces whose members a read through a virtual interface may reach
+    std::set<const AstIface*> reachableIfaces(const AstIface* ifacep) const;
 
     void addTrigger(const AstIface* ifacep, const AstVar* memberp, AstVarScope* vscp) {
         const auto pair = m_triggerIndices.emplace(vscp, m_triggers.size());
@@ -886,6 +890,13 @@ size_t emittedSizeEstimate(const AstNode* nodep);
 void splitCheck(AstCFunc* ofuncp);
 }  // namespace util
 
+// Latch the 'iff' conditions of static event triggers at the fires of their events, see
+// SenExprBuilder::newIffLatchStmtsp
+void latchEventIffs(AstNetlist* netlistp, SenExprBuilder& senExprBuilder) VL_MT_DISABLED;
+// The variables the 'iff' conditions of the static event triggers on each event variable read,
+// which a fire of the variable also reads, as latchEventIffs makes it
+std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>>
+eventIffReads(AstNetlist* netlistp) VL_MT_DISABLED;
 void beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
                        const TriggerKit& trigKit, const TimingKit& timingKit);
 

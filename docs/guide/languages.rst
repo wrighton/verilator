@@ -168,16 +168,31 @@ as well as all flavors of ``fork``.
 
 With :vlopt:`--timing`, processes started by ``initial`` procedures in a
 ``program`` run in the Reactive region (IEEE 1800-2023 24.3.1), as does
-code they call and the processes they fork. Wakeups between such processes,
-including after a ``#0`` delay, first allow pending Active region
-processing. Without :vlopt:`--timing`, they run in the Active region like
-module processes.
+code they call and the processes they fork. Such processes resuming after a
+``#0`` delay, and the processes they fork, run in the Reactive region
+before the Active region runs again. Without :vlopt:`--timing`, they run in
+the Active region like module processes.
 
 The processes that a ``fork..join_none`` forks start in the region the
 forking procedure runs in, before the nonblocking assignment updates of the
 time step (IEEE 1800-2023 9.3.2), except when the forking procedure is
 combinational (``always @*``, ``always_comb``). These start after the
 nonblocking assignment updates.
+
+Each occurrence of a named event wakes every process waiting on it when it
+occurs (IEEE 1800-2023 15.5.1). The ``iff`` condition of a statically
+scheduled event control in a module, naming directly an event variable that
+only ``->`` statements of the variable itself trigger, and that is not
+otherwise used, as when assigned, passed to a subroutine or named in
+another event expression such as ``@(sel ? e : f)``, qualifies an
+occurrence by its value when the event is triggered (IEEE 1800-2023
+9.4.2.3). Otherwise, as for an event control in a class method, a compound
+event expression such as ``@(sel ? e : f)``, an array element or an
+interface event, or an event also triggered with ``->>`` or passed by
+``ref``, the condition is evaluated together with the event control, and a
+later wait that clears the shared fired state of the event can hide an
+occurrence from such a statically scheduled event control that has not yet
+observed it.
 
 Compiling a Verilated design that uses these features requires a compiler
 with C++20 coroutine support, e.g. Clang 5, GCC 10, or newer.

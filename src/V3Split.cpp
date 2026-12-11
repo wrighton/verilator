@@ -77,6 +77,7 @@
 #include "V3Split.h"
 
 #include "V3Graph.h"
+#include "V3Sched.h"
 #include "V3Stats.h"
 
 #include <map>
@@ -181,6 +182,8 @@ class SplitVisitor final : public VNVisitor {
     const char* m_noSplitWhy = nullptr;  // Reason current block cannot be split
     bool m_inDly = false;  // Inside AstAssignDly Lhs
     const AstIf* m_currIfp = nullptr;  // The AstIf whose condition is currently visited
+    // The variables a fire of each event variable reads, see V3Sched::eventIffReads
+    const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
     bool m_clocked = false;  // Under a clocked AstActive
     // Nonblocking assignments in the block with an intra-assignment timing control
     std::vector<AstAssignDly*> m_delayedNbaps;
@@ -190,6 +193,18 @@ class SplitVisitor final : public VNVisitor {
     // METHODS
     void addEdge(V3GraphVertex* fromp, V3GraphVertex* top) {
         new V3GraphEdge{m_graphp, fromp, top, 1};
+    }
+
+    // Regular (non-blocking) read of 'vscp': Need to maintain program-flow order
+    void addReadEdges(AstVarScope* vscp) {
+        if (!vscp->user1p()) vscp->user1p(new SplitVarStdVertex{m_graphp, vscp});
+        SplitVarStdVertex* const vstdp = vscp->user1u().to<SplitVarStdVertex*>();
+        // An if statement only depends on refs in its own condition (not
+        // those in its branches). Other statements depend on all refs under them.
+        if (m_currIfp && m_currIfp->user1p()) {
+            addEdge(m_currIfp->user1u().to<SplitStmtVertex*>(), vstdp);
+        }
+        for (SplitStmtVertex* const vtxp : m_nonIfStackps) addEdge(vtxp, vstdp);
     }
 
     // Iterate the given list of statements, building the dependency graph
@@ -528,6 +543,19 @@ class SplitVisitor final : public VNVisitor {
         m_noSplitWhy = "CCall";
     }
 
+    void visit(AstFireEvent* nodep) override {
+        if (!m_graphp || m_noSplitWhy) return;
+        // A fire latches the 'iff' conditions of the triggers on its event, so reads their
+        // variables
+        if (const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef)) {
+            const auto it = m_eventIffReads.find(refp->varScopep());
+            if (it != m_eventIffReads.end()) {
+                for (AstVarScope* const vscp : it->second) addReadEdges(vscp);
+            }
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
+
     void visit(AstVarRef* nodep) override {
         if (!m_graphp || m_noSplitWhy) return;
         UASSERT_OBJ(!m_stmtStackps.empty(), nodep, "Not under a statement");
@@ -553,15 +581,7 @@ class SplitVisitor final : public VNVisitor {
             addEdge(vstdp, m_stmtStackps.back());
             m_stmtStackps.back()->setWrites();
         } else {
-            // Regular (non-blocking) read: Need to maintain program-flow order
-            if (!vscp->user1p()) vscp->user1p(new SplitVarStdVertex{m_graphp, vscp});
-            SplitVarStdVertex* const vstdp = vscp->user1u().to<SplitVarStdVertex*>();
-            // An if statement only depends on refs in its own condition (not
-            // those in its branches). Other statements depend on all refs under them.
-            if (m_currIfp && m_currIfp->user1p()) {
-                addEdge(m_currIfp->user1u().to<SplitStmtVertex*>(), vstdp);
-            }
-            for (SplitStmtVertex* const vtxp : m_nonIfStackps) addEdge(vtxp, vstdp);
+            addReadEdges(vscp);
         }
     }
 
@@ -600,7 +620,10 @@ class SplitVisitor final : public VNVisitor {
     }
 
     // CONSTRUCTORS
-    explicit SplitVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit SplitVisitor(AstNetlist* nodep)
+        : m_eventIffReads{V3Sched::eventIffReads(nodep)} {
+        iterate(nodep);
+    }
     ~SplitVisitor() override {
         V3Stats::addStat(
             V3Statistic{"*", "Optimizations, Split always", m_statSplits, 0, true, false});

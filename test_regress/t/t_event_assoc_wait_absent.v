@@ -91,6 +91,18 @@ module t;
     wait (tq[9].triggered);
     tqSeen = 1;
   end
+  // Likewise for waits with a condition starting on a missing element
+  event ci[int];
+  event cw[*];
+  event cs[string];
+  bit cond = 1'b1;
+  int ciSeen = 0;
+  initial begin
+    @(ci[3] iff cond);
+    ciSeen = 1;
+  end
+  initial @(cw[3] iff cond);
+  initial @(cs["y"] iff cond);
   // Copying a missing element and triggering the copy wakes no waiter on a missing element
   Holder h = new;
   int h5Seen = 0;
@@ -132,6 +144,12 @@ module t;
     `checkd(c.a.num(), 0);
     `checkd(n.num(), 0);
     `checkd(fa.num(), 0);
+    `checkd(ci.num(), 0);
+    `checkd(cw.num(), 0);
+    `checkd(cs.num(), 0);
+    ->ci[3];
+    #1;
+    `checkd(ciSeen, 1);
     h.grab();
     ->h.cp;
     #1;
