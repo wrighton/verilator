@@ -119,6 +119,7 @@ class V3Global final {
     bool m_usesTiming = false;  // Design uses timing constructs
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
+    bool m_waitsDynamicEvents = false;  // Design has dynamic waits on events, see SenExprBuilder
     // A static #0 delay, if one decided to support #0 delays without an option saying to
     FileLine* m_zeroDelayFlp = nullptr;
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
@@ -233,6 +234,8 @@ public:
     void setUsesTiming() { m_usesTiming = true; }
     bool usesZeroDelay() const { return m_usesZeroDelay; }
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
+    bool waitsDynamicEvents() const { return m_waitsDynamicEvents; }
+    void setWaitsDynamicEvents() { m_waitsDynamicEvents = true; }
     FileLine* zeroDelayFlp() const { return m_zeroDelayFlp; }
     void zeroDelayFlp(FileLine* flp) { m_zeroDelayFlp = flp; }
     bool hasForceableSignals() const { return m_hasForceableSignals; }
