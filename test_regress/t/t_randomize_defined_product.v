@@ -205,6 +205,73 @@ class HandleCycle;
   }
 endclass
 
+// x and y defined by each other, and nothing else random: a cycle, so both take many values
+class Pair;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c {
+    x == y + 7'd1;
+    y == x - 7'd1;
+  }
+endclass
+
+// x defined through copy, which equals it, with one, the only other variable, a constant: a
+// cycle, so x takes many values
+class SelfAlias;
+  rand bit [6:0] x;
+  rand bit [6:0] copy;
+  rand bit [6:0] one;
+  constraint c {
+    one == 7'd1;
+    x == copy * one;
+    copy == x;
+  }
+endclass
+
+// The definition switched on after a call of the object with it off, solved for another
+// constraint: x then follows a and b, odd for a quarter of the draws
+class Switched;
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+  rand bit [6:0] x;
+  constraint c_def {x == a * b;}
+  constraint c_other {a != 7'(b * 7'd3);}
+endclass
+
+// The same, x reading y through the peer alone
+class HandleBare;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  rand bit [6:0] mask;
+  HandleBare peer;
+  constraint c {
+    x == peer.y;
+    y == (x & mask);
+  }
+endclass
+
+class Settings;
+  bit [6:0] offset;
+endclass
+
+// x defined through a member of another object that is not random, which keeps its value: x
+// follows a, and product follows x and b, odd for a quarter of the draws
+class Offset;
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+  rand bit [6:0] x;
+  rand bit [6:0] product;
+  Settings cfg;
+  constraint c {
+    x == (a ^ cfg.offset);
+    product == x * b;
+  }
+  function new;
+    cfg = new;
+    cfg.offset = 7'h15;
+  endfunction
+endclass
+
 // a drawn before x and b
 class Ordered;
   rand bit [6:0] a;
@@ -250,7 +317,8 @@ module t;
       automatic Chain ch = new;
       randomize_result = ch.randomize();
       `checkd(randomize_result, 1);
-      `checkd(ch.copy, 7'(ch.a * ch.b));
+      `checkd(ch.x, 7'(ch.a * ch.b));
+      `checkd(ch.copy, ch.x);
       `checkd(ch.same, ch.x);
       if (ch.copy[0]) ++odd;
     end
@@ -263,7 +331,8 @@ module t;
       automatic Member m = new;
       randomize_result = m.randomize();
       `checkd(randomize_result, 1);
-      `checkd(m.s.m, 7'(m.a * m.b));
+      `checkd(m.x, 7'(m.a * m.b));
+      `checkd(m.s.m, m.x);
     end
   endtask
 
@@ -276,7 +345,8 @@ module t;
       automatic Randc rc = new;
       randomize_result = rc.randomize();
       `checkd(randomize_result, 1);
-      `checkd(rc.r, 7'(rc.a * rc.b));
+      `checkd(rc.x, 7'(rc.a * rc.b));
+      `checkd(rc.r, rc.x);
       if (rc.r[0]) ++odd;
     end
     `check_range(odd, 140, 260);
@@ -284,7 +354,8 @@ module t;
     repeat (128) begin
       randomize_result = kept.randomize();
       `checkd(randomize_result, 1);
-      `checkd(kept.r, 7'(kept.a * kept.b));
+      `checkd(kept.x, 7'(kept.a * kept.b));
+      `checkd(kept.r, kept.x);
       `checkd(seen.exists(int'(kept.r)), 0);
       seen[int'(kept.r)] = 1;
     end
@@ -310,6 +381,7 @@ module t;
       automatic Soft so = new;
       randomize_result = so.randomize();
       `checkd(randomize_result, 1);
+      `checkd(so.x != 7'(so.a * so.b), 1'b1);
       seen[int'(so.x)] = 1;
     end
     `check_range(seen.num(), 33, 128);
@@ -446,11 +518,16 @@ module t;
 
   // One call of each class of a cycle and of Prod, and three of one Toggled object, its
   // definition off in the second, whose solver log t_randomize_defined_product checks: the
-  // variables of a cycle are spread, and Toggled's x when its definition is off
+  // variables of a cycle are spread, also of one through a handle holding the object itself,
+  // not those following through a member that is not random, and Toggled's x when its
+  // definition is off
   task automatic spreads;
     automatic int randomize_result;
     automatic Cycle2 cy = new;
     automatic AliasCycle ac = new;
+    automatic HandleCycle hc = new;
+    automatic HandleBare hb = new;
+    automatic Offset of = new;
     automatic Prod p = new;
     automatic Toggled tg = new;
     for (int pass = 0; pass < 3; ++pass) begin
@@ -461,6 +538,15 @@ module t;
     randomize_result = cy.randomize();
     `checkd(randomize_result, 1);
     randomize_result = ac.randomize();
+    `checkd(randomize_result, 1);
+    hc.peer = hc;
+    randomize_result = hc.randomize();
+    `checkd(randomize_result, 1);
+    hb.peer = hb;
+    randomize_result = hb.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(hb.x, hb.y);
+    randomize_result = of.randomize();
     `checkd(randomize_result, 1);
     randomize_result = p.randomize();
     `checkd(randomize_result, 1);
@@ -491,6 +577,65 @@ module t;
       seen[int'(hc.y)] = 1;
     end
     `check_range(seen.num(), 33, 128);
+  endtask
+
+  task automatic offset;
+    automatic int randomize_result;
+    automatic int odd = 0;
+    repeat (400) begin
+      automatic Offset of = new;
+      randomize_result = of.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(of.x, of.a ^ 7'h15);
+      `checkd(of.product, 7'(of.x * of.b));
+      if (of.product[0]) ++odd;
+    end
+    `check_range(odd, 60, 140);
+  endtask
+
+  task automatic pair;
+    automatic int randomize_result;
+    automatic int seen[int];
+    repeat (100) begin
+      automatic Pair pr = new;
+      randomize_result = pr.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(pr.x, 7'(pr.y + 7'd1));
+      seen[int'(pr.x)] = 1;
+    end
+    `check_range(seen.num(), 30, 100);
+  endtask
+
+  task automatic self_alias;
+    automatic int randomize_result;
+    automatic int seen[int];
+    repeat (100) begin
+      automatic SelfAlias sa = new;
+      randomize_result = sa.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sa.copy, sa.x);
+      `checkd(sa.one, 7'd1);
+      seen[int'(sa.x)] = 1;
+    end
+    `check_range(seen.num(), 30, 100);
+  endtask
+
+  task automatic switched;
+    automatic int randomize_result;
+    automatic int odd = 0;
+    repeat (400) begin
+      automatic Switched sw = new;
+      sw.c_def.constraint_mode(0);
+      randomize_result = sw.randomize();
+      `checkd(randomize_result, 1);
+      sw.c_def.constraint_mode(1);
+      randomize_result = sw.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sw.x, 7'(sw.a * sw.b));
+      `checkd(sw.a != 7'(sw.b * 7'd3), 1'b1);
+      if (sw.x[0]) ++odd;
+    end
+    `check_range(odd, 60, 140);
   endtask
 
   task automatic ordered;
@@ -528,6 +673,10 @@ module t;
       alias_cycle();
       self_peer();
       handle_cycle();
+      offset();
+      pair();
+      self_alias();
+      switched();
       ordered();
     end
     $write("*-* All Finished *-*\n");
