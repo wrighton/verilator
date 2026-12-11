@@ -4462,6 +4462,7 @@ inline void VL_CONSTLO_W_8X(int lsb, WDataOutP obase,
 // Strings
 
 extern std::string VL_PUTC_N(const std::string& lhs, IData rhs, CData ths) VL_PURE;
+extern void VL_PUTC_INPLACE_N(std::string& lhs, IData rhs, CData ths) VL_MT_SAFE;
 extern CData VL_GETC_N(const std::string& lhs, IData rhs) VL_PURE;
 extern std::string VL_SUBSTR_N(const std::string& lhs, IData rhs, IData ths) VL_PURE;
 

@@ -8448,6 +8448,11 @@ class WidthVisitor final : public VNVisitor {
             childp = copyCastValue(valuep);
         }
         if (AstNodeVarRef* const varrefp = VN_CAST(childp, NodeVarRef)) {
+            if (access.isWriteOrRW() && varrefp->varp()->isParam()) {
+                varrefp->v3error("Storing to parameter variable "
+                                 << varrefp->prettyNameQ()
+                                 << " in a context that is determined only at runtime");
+            }
             varrefp->access(access);
         } else if (AstMemberRef* const ichildp = VN_CAST(childp, MemberRef)) {
             ichildp->access(access);
@@ -9211,14 +9216,25 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckSigned8(nodep, "argument 1", methodArg(nodep, 1), BOTH);
             AstArg* const arg0p = nodep->argsp();
             AstArg* const arg1p = VN_AS(arg0p->nextp(), Arg);
-            // Clone before marking fromp as written, so the clone remains a read
-            AstNodeExpr* const readp = nodep->fromp()->cloneTreePure(false);
-            methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
+            // Clone a variable without a side effect before marking fromp as written, so the clone
+            // remains a read. One with a side effect is reached once, both read and written.
+            const bool variable = nodep->fromp()->getVAccessTargetRecurse();
+            AstNodeExpr* const readp = variable && nodep->fromp()->isPure()
+                                           ? nodep->fromp()->cloneTreePure(false)
+                                           : nullptr;
+            methodCallLValueRecurse(nodep, nodep->fromp(),
+                                    readp ? VAccess::WRITE : VAccess::READWRITE);
             AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
             AstNodeExpr* const rhsp = arg0p->exprp()->unlinkFrBack();
             AstNodeExpr* const thsp = arg1p->exprp()->unlinkFrBack();
-            AstNode* const newp = new AstAssign{
-                nodep->fileline(), fromp, new AstPutcN{nodep->fileline(), readp, rhsp, thsp}};
+            FileLine* const flp = nodep->fileline();
+            // A string that is a value, not a variable, is only evaluated, as its change would not
+            // be kept; one not cloned is written as str[i] = c (IEEE 1800-2023 6.16.2)
+            AstNode* const newp
+                = !variable ? new AstStmtExpr{flp, new AstPutcN{flp, fromp, rhsp, thsp}}
+                  : readp   ? static_cast<AstNode*>(
+                                new AstAssign{flp, fromp, new AstPutcN{flp, readp, rhsp, thsp}})
+                          : new AstAssign{flp, new AstGetcRefN{flp, fromp, rhsp}, thsp};
             pushDeletep(nodep->backp());
             VL_DO_DANGLING(nodep->backp()->replaceWith(newp), nodep);
         } else if (nodep->name() == "getc") {
