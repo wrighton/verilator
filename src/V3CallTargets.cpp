@@ -146,9 +146,13 @@ const std::vector<AstCFunc*>& V3CallTargets::getDynCallees(AstCFunc* const funcp
 }
 
 const std::vector<AstCFunc*>& V3CallTargets::getTargets(const AstNodeCCall* const callp) const {
-    AstCFunc* const funcp = callp->funcp();
+    return getTargets(callp->funcp(), callp->superReference());
+}
+
+const std::vector<AstCFunc*>& V3CallTargets::getTargets(AstCFunc* const funcp,
+                                                        bool superReference) const {
     // 'superReference' means it's a statically dispatched call, e.g.: 'Base::foo()'
-    if (!callp->superReference()) return getDynCallees(funcp);
+    if (!superReference) return getDynCallees(funcp);
     std::vector<AstCFunc*>& calleeps = m_staticCalleeps[funcp];
     if (calleeps.empty()) calleeps.push_back(funcp);
     return calleeps;

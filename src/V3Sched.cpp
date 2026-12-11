@@ -574,6 +574,12 @@ void createFinal(AstNetlist* netlistp, LogicClasses& logicClasses) {
 void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
                                     const VirtIfaceTriggers& virtIfaceTriggers,
                                     uint32_t firstIndex, const TriggerKit& trigKit) {
+    if (trigKit.gating()) {
+        std::vector<AstVarScope*> vscps;
+        for (const auto& entry : virtIfaceTriggers.m_triggers) vscps.push_back(entry.m_vscp);
+        trigKit.addGatedValueChangeTriggerAssignments(netlistp, initFuncp, vscps, firstIndex);
+        return;
+    }
     uint32_t index = firstIndex;
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
         trigKit.addValueChangeTriggerAssignment(netlistp, initFuncp, entry.m_vscp, index);
@@ -3137,6 +3143,8 @@ void schedule(AstNetlist* netlistp) {
 
     // Find the kept port connections while all logic is still in the netlist
     KeptPortDriversVisitor keptPortDrivers{netlistp};
+    // And what may write variables other than the statements of the netlist
+    TriggerGatingWrites gatingWrites{netlistp};
 
     // Step 3: Gather and classify all logic in the design
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
@@ -3249,7 +3257,7 @@ void schedule(AstNetlist* netlistp) {
     // The trigger accumulator also carries triggers computed in the 'react' region to 'act'
     const TriggerKit trigKit = TriggerKit::create(
         netlistp, staticp, senExprBuilder, preTreeps, senTreeps, "act", extraTriggers, false,
-        v3Global.usesTiming() || !logicRegions.m_react.empty());
+        v3Global.usesTiming() || !logicRegions.m_react.empty(), &gatingWrites);
 
     // Add post updates from the timing kit
     if (timingKit.m_postUpdatesp) trigKit.compBasep()->addStmtsp(timingKit.m_postUpdatesp);
@@ -3384,6 +3392,8 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 17: Add neccessary evaluation before awaits
     beforeTrigVisitor(netlistp, senExprBuilder, trigKit, timingKit);
+    // With trigger gating, mark the gated triggers reading the variables written
+    trigKit.addGatingMarks(netlistp);
     if (v3Global.opt.stats()) {
         V3Stats::addStat("Scheduling, trigger initializers from kept port connections",
                          senExprBuilder.keptPortInits());
