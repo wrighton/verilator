@@ -15,42 +15,50 @@
                                           : ... note: In instance 't'
    18 |     s.bad_no_such_method();   
       |       ^~~~~~~~~~~~~~~~~~
-%Error: t/t_string_type_methods_bad.v:27:11: Unknown built-in string method 'bad_value_method'
+%Error: t/t_string_type_methods_bad.v:25:5: Storing to parameter variable 'P' in a context that is determined only at runtime
+                                          : ... note: In instance 't'
+   25 |     P.putc(0, "X");   
+      |     ^
+%Error: t/t_string_type_methods_bad.v:26:5: Storing to parameter variable 'PA' in a context that is determined only at runtime
+                                          : ... note: In instance 't'
+   26 |     PA[1].putc(0, "Y");   
+      |     ^~
+%Error: t/t_string_type_methods_bad.v:35:11: Unknown built-in string method 'bad_value_method'
                                            : ... note: In instance 't'
-   27 |     r = s.bad_value_method();   
+   35 |     r = s.bad_value_method();   
       |           ^~~~~~~~~~~~~~~~
-%Error: t/t_string_type_methods_bad.v:28:11: Cannot call a task/void-function as a function: 'putc'
+%Error: t/t_string_type_methods_bad.v:36:11: Cannot call a task/void-function as a function: 'putc'
                                            : ... note: In instance 't'
-   28 |     r = s.putc(0, "x");   
+   36 |     r = s.putc(0, "x");   
       |           ^~~~
-%Error: t/t_string_type_methods_bad.v:29:15: Cannot call a task/void-function as a function: 'itoa'
+%Error: t/t_string_type_methods_bad.v:37:15: Cannot call a task/void-function as a function: 'itoa'
                                            : ... note: In instance 't'
-   29 |     r = 1 + s.itoa(5);   
+   37 |     r = 1 + s.itoa(5);   
       |               ^~~~
-%Error: t/t_string_type_methods_bad.v:31:35: Unknown built-in string method 'bad_member'
+%Error: t/t_string_type_methods_bad.v:39:35: Unknown built-in string method 'bad_member'
                                            : ... note: In instance 't'
-   31 |     r = sa.sum() with (item.index.bad_member);   
+   39 |     r = sa.sum() with (item.index.bad_member);   
       |                                   ^~~~~~~~~~
-%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:31:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:39:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
                                                         : ... note: In instance 't'
-   31 |     r = sa.sum() with (item.index.bad_member);   
+   39 |     r = sa.sum() with (item.index.bad_member);   
       |       ^
                       ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
                       ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
-%Error: t/t_string_type_methods_bad.v:32:35: Cannot call a task/void-function as a function: 'hextoa'
+%Error: t/t_string_type_methods_bad.v:40:35: Cannot call a task/void-function as a function: 'hextoa'
                                            : ... note: In instance 't'
-   32 |     r = sa.sum() with (item.index.hextoa(5));   
+   40 |     r = sa.sum() with (item.index.hextoa(5));   
       |                                   ^~~~~~
-%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:32:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:40:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
                                                         : ... note: In instance 't'
-   32 |     r = sa.sum() with (item.index.hextoa(5));   
+   40 |     r = sa.sum() with (item.index.hextoa(5));   
       |       ^
-%Error: t/t_string_type_methods_bad.v:34:34: Unknown built-in string method 'bad_member'
+%Error: t/t_string_type_methods_bad.v:42:34: Unknown built-in string method 'bad_member'
                                            : ... note: In instance 't'
-   34 |     r = w.sum() with (item.index.bad_member);   
+   42 |     r = w.sum() with (item.index.bad_member);   
       |                                  ^~~~~~~~~~
-%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:34:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:42:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
                                                         : ... note: In instance 't'
-   34 |     r = w.sum() with (item.index.bad_member);   
+   42 |     r = w.sum() with (item.index.bad_member);   
       |       ^
 %Error: Exiting due to
