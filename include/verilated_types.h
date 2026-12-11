@@ -434,6 +434,8 @@ inline uint64_t vl_rand64() VL_MT_SAFE { return VlRNG::vl_current_rng_rand64(); 
 //===================================================================
 // SystemVerilog event type
 
+struct VlNull;
+
 class VlEventBase VL_NOT_FINAL {
 public:
     virtual ~VlEventBase() = default;
@@ -449,6 +451,7 @@ class VlEvent final : public VlEventBase {
     // MEMBERS
     bool m_fired = false;  // Fired on this scheduling iteration
     bool m_triggered = false;  // Triggered state of event persisting until next time step
+    bool m_null = false;  // Stands for no event, so never fired (see VlAssignableEvent)
 
 public:
     // CONSTRUCTOR
@@ -463,6 +466,9 @@ public:
     bool isTriggered() const override { return m_triggered; }
     void clearFired() override { m_fired = false; }
     void clearTriggered() override { m_triggered = false; }
+    // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
+    bool isNull() const { return false; }
+    bool isSame(const VlEvent& other) const { return this == &other; }
 };
 
 class VlAssignableEvent final : public std::shared_ptr<VlEvent>, public VlEventBase {
@@ -470,14 +476,35 @@ public:
     // Constructor
     VlAssignableEvent()
         : std::shared_ptr<VlEvent>(new VlEvent) {}
+    // Null, with no synchronization object (IEEE 1800-2023 6.17): it refers to an event standing
+    // for none, which is never fired, so only firing it needs a check
+    VlAssignableEvent(const VlNull&)
+        : std::shared_ptr<VlEvent>(newNullEvent()) {}
     ~VlAssignableEvent() override = default;
+    VlAssignableEvent& operator=(const VlNull& null) { return *this = VlAssignableEvent{null}; }
 
     // METHODS
-    void fire() override { (*this)->m_fired = (*this)->m_triggered = true; }
+    // Firing a null event has no effect, so it is never triggered (IEEE 1800-2023 15.5.3,
+    // 15.5.5.2)
+    void fire() override {
+        if (VL_LIKELY(!isNull())) (*this)->m_fired = (*this)->m_triggered = true;
+    }
     bool isFired() const override { return (*this)->m_fired; }
     bool isTriggered() const override { return (*this)->m_triggered; }
     void clearFired() override { (*this)->m_fired = false; }
     void clearTriggered() override { (*this)->m_triggered = false; }
+    bool isNull() const { return (*this)->m_null; }
+    // Null events are the same, as each refers to an event of its own
+    bool isSame(const VlAssignableEvent& other) const {
+        return isNull() ? other.isNull() : get() == other.get();
+    }
+
+private:
+    static VlEvent* newNullEvent() {
+        VlEvent* const eventp = new VlEvent;
+        eventp->m_null = true;
+        return eventp;
+    }
 };
 
 // Type trait: whether T is an event, or an unpacked array of events
