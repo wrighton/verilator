@@ -149,6 +149,7 @@ class UnknownVisitor final : public VNVisitor {
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
     bool m_caseValue = false;  // In the value of a case item, see visit(AstNodeExpr*)
+    bool m_inSenItem = false;  // In the expression of a sense item, as an event waited on
     // Actuals of the output arguments of the current call, written by V3Task's copy-out
     std::unordered_set<const AstNode*> m_outArgps;
 
@@ -431,7 +432,11 @@ class UnknownVisitor final : public VNVisitor {
     // the default the variable's type gives them, as of member initializers. So too for an
     // unpacked union, which has no value built.
     AstNodeExpr* newOtherDefaultp(FileLine* flp, AstNodeDType* dtypep) {
-        if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType)) {
+        // An event read at an invalid index is null (IEEE 1800-2023 7.4.6), where events may be
+        // null, as assignable. An event waited on keeps its index in range, so the code of waits
+        // is unchanged: waiting on a null event is undefined (IEEE 1800-2023 15.5.5.2).
+        if (dtypep->isEvent() && (!v3Global.assignsEvents() || m_inSenItem)) return nullptr;
+        if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType) || dtypep->isEvent()) {
             AstConst* const nullp = new AstConst{flp, AstConst::Null{}};
             nullp->dtypep(dtypep);
             return nullp;
@@ -693,6 +698,11 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     // VISITORS
+    void visit(AstSenItem* nodep) override {
+        VL_RESTORER(m_inSenItem);
+        m_inSenItem = true;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeModule* nodep) override {
         UINFO(4, " MOD   " << nodep);
         VL_RESTORER(m_modp);
