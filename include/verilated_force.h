@@ -217,13 +217,11 @@ private:
         return (rhsVal >> rhsLsb) & mask;
     }
 
-    template <int MaxWidth, typename T>
-    static T applyBits(T cur, const Entry& entry, int lsb, int width, int rhsLsb) {
-        const T lowMask = static_cast<T>(VL_MASK_Q(width));
-        const T mask = static_cast<T>(lowMask << lsb);
-        const T rhsBits = static_cast<T>(
-            (static_cast<T>(extractRhsChunk<MaxWidth>(entry, rhsLsb, width)) & lowMask) << lsb);
-        return static_cast<T>((cur & ~mask) | (rhsBits & mask));
+    // Cur with bits [lsb +: width] replaced by rhsChunk, an extractRhsChunk result
+    template <typename T>
+    static T applyBits(T cur, QData rhsChunk, int lsb, int width) {
+        const T mask = static_cast<T>(static_cast<T>(VL_MASK_Q(width)) << lsb);
+        return static_cast<T>((cur & ~mask) | (static_cast<T>(rhsChunk << lsb) & mask));
     }
 
     static void applyEntry(WDataOutP reswp, const Entry& entry, int entryLsb, int entryMsb,
@@ -239,7 +237,9 @@ private:
             const int segWidth = segMsb - segLsb + 1;
             const int bitOffset = segLsb - wordLsb;
             const int rhsLsb = lsbOffset + segLsb - entry.m_rhsLsb;
-            reswp[word] = applyBits<ANY_WIDTH>(reswp[word], entry, bitOffset, segWidth, rhsLsb);
+            reswp[word]
+                = applyBits(reswp[word], extractRhsChunk<ANY_WIDTH>(entry, rhsLsb, segWidth),
+                            bitOffset, segWidth);
         }
     }
 
@@ -252,8 +252,7 @@ private:
         const int rhsLsb = entry.m_lsb - entry.m_rhsLsb;
         const QData rhsChunk = extractRhsChunk<bits>(entry, rhsLsb, width);
         if (width >= bits) return static_cast<T>(static_cast<U>(rhsChunk));
-        return static_cast<T>(
-            applyBits<bits>(static_cast<U>(result), entry, entry.m_lsb, width, rhsLsb));
+        return static_cast<T>(applyBits(static_cast<U>(result), rhsChunk, entry.m_lsb, width));
     }
 
     template <typename T>
