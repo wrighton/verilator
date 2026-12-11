@@ -1605,6 +1605,13 @@ struct VlHasDefault : std::false_type {};
 template <typename T_Value>
 inline void vlAdoptDefault(T_Value&, const T_Value&) {}
 
+// The value an element of the type reads at an invalid index (IEEE 1800-2023 7.4.6): its
+// default, but null for an assignable event, also in an unpacked array (see the specializations)
+template <typename T_Value>
+struct VlInvalidRead final {
+    static T_Value value() { return T_Value{}; }
+};
+
 //===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
@@ -1632,7 +1639,7 @@ private:
     // MEMBERS
     VlRefList m_refs;  // Elements passed by reference; before m_deque, whose nodes may hold slots
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
-    T_Value m_defaultValue{};  // Default value
+    T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
 
     // METHODS
@@ -2704,7 +2711,7 @@ private:
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
     // The value of the variable's element type read for a nonexistent entry (IEEE 1800-2023
     // 7.4.6), if m_typeDefaultSet, see atDefaultInit
-    T_Value m_typeDefault{};
+    T_Value m_typeDefault = VlInvalidRead<T_Value>::value();
     bool m_typeDefaultSet = false;  // Whether m_typeDefault is a variable's
     mutable VlRefList m_refs;  // Elements passed by reference
     // Cursor whose iterator is valid; cleared by every change that can invalidate iterators
@@ -4101,6 +4108,22 @@ struct VlNull final {
     template <class T>
     bool operator==(const T* rhsp) const {
         return !rhsp;
+    }
+};
+
+// A null event, as an event reads at an invalid index (IEEE 1800-2023 7.4.6)
+template <>
+struct VlInvalidRead<VlAssignableEvent> final {
+    static VlAssignableEvent value() { return VlAssignableEvent{VlNull{}}; }
+};
+// An unpacked array of the elements read at an invalid index
+template <typename T_Value, std::size_t N_Depth>
+struct VlInvalidRead<VlUnpacked<T_Value, N_Depth>> final {
+    static VlUnpacked<T_Value, N_Depth> value() {
+        VlUnpacked<T_Value, N_Depth> result{};
+        for (std::size_t i = 0; i < N_Depth; ++i)
+            result.data()[i] = VlInvalidRead<T_Value>::value();
+        return result;
     }
 };
 
