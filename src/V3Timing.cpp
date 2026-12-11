@@ -1969,6 +1969,11 @@ class TimingControlVisitor final : public VNVisitor {
         m_netlistp->topScopep()->addSenTreesp(m_delaySensesp);
         return m_delaySensesp;
     }
+    // Assigns the wait sequence to 'consumedSeqp', and increases it (see VlEvent::firedSince)
+    static AstAssign* newConsumeWaitSeqp(FileLine* flp, AstVarScope* consumedSeqp) {
+        return new AstAssign{flp, new AstVarRef{flp, consumedSeqp, VAccess::WRITE},
+                             new AstCExpr{flp, "vlSymsp->__Vm_waitSeq++", 64}};
+    }
     // Creates the global dynamic trigger scheduler variable
     AstVarScope* getCreateDynamicTriggerScheduler() {
         if (m_dynamicSchedp) return m_dynamicSchedp;
@@ -3085,10 +3090,9 @@ class TimingControlVisitor final : public VNVisitor {
             // Get the SenExprBuilder results
             const SenExprBuilder::Results senResults = m_senExprBuilderp->getAndClearResults();
             localizeVars(m_procp, senResults.m_vars);
-            // If post updates are destructive (e.g. clearFired on events), perform a
-            // conservative pre-clear once before entering the wait loop so stale state from a
-            // previous wait does not cause an immediate false-positive trigger.
-            const bool hasDestructivePostUpdates = !senResults.m_destructivePostUpdates.empty();
+            // A wait on events takes the wait sequence when it starts and each time it evaluates
+            // its trigger (see VlEvent::firedSince)
+            AstVarScope* const consumedSeqp = senResults.m_consumedSeqp;
             // Create the trigger eval loop, which will await the evaluation step and check the
             // trigger
             AstNodeExpr* const condp
@@ -3097,11 +3101,11 @@ class TimingControlVisitor final : public VNVisitor {
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             AstMemberRef* const handleEventRefp = handleEventp(sentreep);
             // A trigger only reading variables may skip its evaluation while they keep the values
-            // they had when it was last evaluated, but a 'wait fork' also depends on other state.
-            // An edge from X is emulated only for static triggers (--x-initial-edge), and the
-            // first evaluation of a wait is never skipped anyway.
-            const bool mayBeSkippable = !handleEventRefp && !hasDestructivePostUpdates
-                                        && !m_forkWaitSenTreeps.count(sentreep);
+            // they had when it was last evaluated, but a 'wait fork' also depends on other state,
+            // and an event fires changing no value (see TimingSkippableTriggerVisitor). An edge
+            // from X is emulated only for static triggers (--x-initial-edge), and the first
+            // evaluation of a wait is never skipped anyway.
+            const bool mayBeSkippable = !handleEventRefp && !m_forkWaitSenTreeps.count(sentreep);
             const TimingSkippableTriggerVisitor skippable{sentreep};
             const std::vector<AstNodeExpr*> linkps
                 = mayBeSkippable ? skippable.linkps() : std::vector<AstNodeExpr*>{};
@@ -3166,9 +3170,10 @@ class TimingControlVisitor final : public VNVisitor {
                                                new AstVarRef{flp, evaluatedVscp, VAccess::WRITE},
                                                new AstConst{flp, AstConst::BitTrue{}}});
             }
-            // If the post update is destructive (e.g. event vars are cleared), create an await for
-            // the post update step
-            if (hasDestructivePostUpdates) {
+            if (consumedSeqp) {
+                loopp->addStmtsp(newConsumeWaitSeqp(flp, consumedSeqp));
+                // A wait on events awaits the post update step, so it evaluates its trigger
+                // after the waits on values, seeing the events their conditions fire then
                 AstCAwait* const awaitPostUpdatep = awaitEvalp->cloneTree(false);
                 VN_AS(awaitPostUpdatep->exprp(), CMethodHard)->method(VCMethod::SCHED_POST_UPDATE);
                 loopp->addStmtsp(awaitPostUpdatep);
@@ -3187,7 +3192,7 @@ class TimingControlVisitor final : public VNVisitor {
                     new AstCExpr{flp, "vlProcess->forkDoneEvent()"});
             }
             // Replace the event control with one explicit stmt chain:
-            //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption
+            //   init -> [inits] -> [wait sequence taken] -> loop -> awaitResumption
             AstNodeStmt* chainp = nullptr;
             chainp = AstNode::addNextNull(chainp, initp);
             if (evaluatedVscp) {
@@ -3217,10 +3222,8 @@ class TimingControlVisitor final : public VNVisitor {
             for (AstNodeStmt* const stmtp : senResults.m_inits) {
                 chainp = AstNode::addNextNull(chainp, stmtp);
             }
-            if (hasDestructivePostUpdates) {
-                for (AstNodeStmt* const stmtp : senResults.m_destructivePostUpdates) {
-                    chainp = AstNode::addNextNull(chainp, stmtp->cloneTree(false));
-                }
+            if (consumedSeqp) {
+                chainp = AstNode::addNextNull(chainp, newConsumeWaitSeqp(flp, consumedSeqp));
             }
             chainp = AstNode::addNextNull(chainp, loopp);
             nodep->replaceWith(chainp);
@@ -3541,6 +3544,16 @@ public:
                          : nullptr} {
         m_unchangedNbas = std::move(TimingUnchangedNbaVisitor{nodep}.sites());
         iterate(nodep);
+        // Each trigger evaluation of dynamic waits on events starts taking the wait sequence (see
+        // VlEvent::firedSince)
+        if (v3Global.waitsDynamicEvents()) {
+            AstCMethodHard* const evaluatep
+                = VN_AS(m_dynamicSensesp->sensesp()->sensp(), CMethodHard);
+            FileLine* const flp = evaluatep->fileline();
+            evaluatep->method(VCMethod::SCHED_EVALUATE_WAIT_SEQ);
+            evaluatep->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeq", 64});
+            evaluatep->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeqEvaluated", 64});
+        }
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
         const bool keyed = m_statHandleEventWaits || m_statClassEventWaits || m_statForkWaits

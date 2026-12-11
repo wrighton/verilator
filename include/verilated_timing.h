@@ -966,6 +966,7 @@ class VlDynamicTriggerScheduler final {
     std::vector<std::pair<uint64_t, size_t>> m_listOrder;  // Their wait keys and slots, sorted
     uint64_t m_lastWaitSeq = 0;  // Order of the last dynamic trigger wait that started
     uint64_t m_seqAtEvaluate = 0;  // 'm_lastWaitSeq' at the end of the last evaluate()
+    QData m_evaluateWaitSeq = 0;  // Wait sequence taken by the last evaluate(), see VlEvent
     // Steps resuming coroutines that may await trigger evaluation again (see startWait)
     enum class Step : uint8_t { OTHER, EVALUATE, POST_UPDATE };
     Step m_step = Step::OTHER;  // Step resuming coroutines now
@@ -1246,8 +1247,9 @@ class VlDynamicTriggerScheduler final {
                              VlPromise::ListWait kind) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return eventAwaitable(*event, std::shared_ptr<VlEvent>{event}, kind, process, filename,
-                              lineno);
+        std::shared_ptr<VlEvent> keepp = event.waited();
+        VlEvent& waitedr = *keepp;
+        return eventAwaitable(waitedr, std::move(keepp), kind, process, filename, lineno);
     }
     // Awaitable of trigger evaluation on the wait list of 'event', reached through the handles
     // 'links' (see VlSkippableLinks), which a handle write only wakes if one of them changed
@@ -1320,6 +1322,13 @@ public:
 #endif
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
+    // As evaluate(), taking the wait sequence first, and making the one taken by the evaluation
+    // before the trigger evaluations compare with (see VlEvent::firedSince)
+    bool evaluate(QData& waitSeq, QData& evaluatedSeq) {
+        evaluatedSeq = m_evaluateWaitSeq;
+        m_evaluateWaitSeq = waitSeq++;
+        return evaluate();
+    }
     // Called by coroutines that evaluate triggers to notify the scheduler if any triggers were set
     void anyTriggered(bool triggered) { m_anyTriggered = m_anyTriggered || triggered; }
     // Runs post updates for all dynamic triggers (resumes coroutines that co_await postUpdate())
@@ -1591,7 +1600,9 @@ public:
                          const T_Link& link, const T_Links&... links) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        return linkedEventAwaitable(*event, std::shared_ptr<VlEvent>{event}, process,
+        std::shared_ptr<VlEvent> keepp = event.waited();
+        VlEvent& waitedr = *keepp;
+        return linkedEventAwaitable(waitedr, std::move(keepp), process,
                                     VlFileLineDebug{filename, lineno}, link, links...);
     }
     /// Used by coroutines in 'wait fork' for co_awaiting trigger evaluation after a child of

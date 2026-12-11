@@ -573,7 +573,7 @@ module t;
   // The clocking block event of an interface assigned the event of another interface by user
   // C++ code, through another handle to the interface than the one waited through, which, as
   // in any design with such code, does not list waits: as when polling, the wait follows the
-  // assignment, and wakes when the other interface's clocking block event occurs
+  // assignment, and wakes when the other interface's clocking block event occurs after it
   bus_if cold (1'b0);
   class Waiter;
     virtual bus_if m_vif;
@@ -610,8 +610,8 @@ module t;
     end
     #23 w.merge();
     #50;
-    `checkd(w.m_n[0], 6);
-    `checkd(w.m_n[1], 6);
+    `checkd(w.m_n[0], 5);
+    `checkd(w.m_n[1], 5);
     $write("*-* All Finished *-*\n");
     $finish;
   end
