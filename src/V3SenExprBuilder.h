@@ -34,10 +34,9 @@ public:
         std::vector<AstNodeStmt*> m_inits;  // Initialization statements for previous values
         std::vector<AstNodeStmt*> m_preUpdates;  // Pre update assignments
         std::vector<AstNodeStmt*> m_postUpdates;  // Post update assignments
-        // Aliases of destructive post updates (for example event clearFired) that may need
-        // to run once before entering a fresh dynamic wait loop.
-        std::vector<AstNodeStmt*> m_destructivePostUpdates;
         std::vector<AstVar*> m_vars;  // Created temporary variables
+        // The wait sequence a dynamic wait on events has consumed, see VlEvent::firedSince
+        AstVarScope* m_consumedSeqp = nullptr;
     };
 
 private:
@@ -107,13 +106,14 @@ private:
     // expression when this does not end in a small expression reading a variable.
     AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
     // The event an event control waits on, as an expression reading the event itself, not a copy
-    // of it: clearing its fired state must clear the event's, and a copy of an event, unless the
-    // design assigns events, so they share their state, has its own (see VlEvent). So an event
-    // is read in place, also when selected by more than variables and selects, as through the
-    // '?:' keeping an index in range. A copy is read where the design assigns events, as it then
-    // shares the state and reads the expression once, and where reading the event has effects or
-    // runs statements, as a call of a function. Were the index to change while waiting, as for a
-    // simple one, the event it selects next could have fired before.
+    // of it: a static trigger clearing its fired state must clear the event's, and a copy of an
+    // event, unless the design assigns events, so they share their state, has its own (see
+    // VlEvent). So an event is read in place, also when selected by more than variables and
+    // selects, as through the '?:' keeping an index in range. A copy is read where the design
+    // assigns events, as it then shares the state and reads the expression once, and where
+    // reading the event has effects or runs statements, as a call of a function. Were the index
+    // of a static trigger to change while waiting, as for a simple one, the event it selects next
+    // could have fired before.
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getCaptured(AstNodeExpr* exprp) VL_MT_DISABLED;
@@ -157,7 +157,7 @@ public:
     size_t keptPortInits() const { return m_keptPortInits; }
     size_t inPlaceEvents() const { return m_inPlaceEvents; }
     // Set that the expressions built are for waits that start, as of dynamic triggers, which
-    // wait on the events their expressions hold when they start
+    // wait on the events their expressions hold when they start, for fires after they start
     void captureEvents(bool flag) { m_captureEvents = flag; }
 
     // CONSTRUCTOR

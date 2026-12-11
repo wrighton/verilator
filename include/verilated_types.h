@@ -648,6 +648,8 @@ public:
 //===================================================================
 // SystemVerilog event type
 
+struct VlNull;
+
 class VlEventBase VL_NOT_FINAL {
 public:
     virtual ~VlEventBase() = default;
@@ -746,6 +748,9 @@ class VlEvent final : public VlEventBase {
     // reading the fired bit happen in the serial scheduling steps alone.
     alignas(8) QData m_state = 0;
     VlEventWaitLink* m_waitp = nullptr;  // Wait list of processes waiting, if any
+    // The model's wait sequence when last fired, see firedSince(). Atomic, as processes running
+    // in parallel may fire the event, also without compiler support for VL_ATOMIC_*.
+    std::atomic<QData> m_waitSeq{0};
 
 public:
     // CONSTRUCTORS
@@ -754,10 +759,13 @@ public:
     // original, as a shallow copy of an object does (IEEE 1800-2023 8.12, 15.5.5), needs a
     // VlAssignableEvent.
     VlEvent(const VlEvent& other)
-        : m_state{VL_ATOMIC_LOAD_RELAXED(other.m_state)} {}
+        : m_state{VL_ATOMIC_LOAD_RELAXED(other.m_state)}
+        , m_waitSeq{other.m_waitSeq.load(std::memory_order_relaxed)} {}
     VlEvent& operator=(const VlEvent& other) {
         // The wait list stays the event's own, as in a copy
         VL_ATOMIC_STORE_RELAXED(m_state, VL_ATOMIC_LOAD_RELAXED(other.m_state));
+        m_waitSeq.store(other.m_waitSeq.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
         return *this;
     }
     ~VlEvent() override {
@@ -778,6 +786,24 @@ public:
         return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
+    // A dynamic wait takes the model's wait sequence, which then increases, when it starts and
+    // each time it evaluates its trigger, and so does each trigger evaluation of the dynamic
+    // waits when it starts. Firing stamps the event with the current sequence, so a wait wakes
+    // on exactly the fires after it started or last evaluated its trigger, and a wait woken on a
+    // wait list, which evaluates its trigger only then, on the fires after the trigger
+    // evaluation before the last, as if it evaluated its trigger at each. The event is not
+    // changed: waits started before a fire all see it, and none started after it
+    // (IEEE 1800-2023 15.5.2).
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
+        m_waitSeq.store(waitSeq, std::memory_order_relaxed);
+    }
+    VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
+        const QData waitSeq = m_waitSeq.load(std::memory_order_relaxed);
+        return waitSeq > consumedSeq && waitSeq > evaluatedSeq;
+    }
+    // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
+    bool isNull() const { return false; }
+    bool isSame(const VlEvent& other) const { return this == &other; }
     // Make it a new event, as an automatic event is on each entry of its scope
     VL_ATTR_ALWINLINE void renew() { VL_ATOMIC_STORE_RELAXED(m_state, 0); }
     // As renew(), where no other handle, so no other thread, can refer to the event
@@ -789,15 +815,40 @@ public:
     // Constructor
     VlAssignableEvent()
         : std::shared_ptr<VlEvent>(new VlEvent) {}
+    // Null, with no synchronization object (IEEE 1800-2023 6.17)
+    VlAssignableEvent(const VlNull&) {}
     ~VlAssignableEvent() override = default;
+    VlAssignableEvent& operator=(const VlNull&) {
+        std::shared_ptr<VlEvent>::reset();
+        return *this;
+    }
 
     // METHODS
-    VL_ATTR_ALWINLINE void fire(QData evalStamp) override { (*this)->fire(evalStamp); }
-    VL_ATTR_ALWINLINE bool isFired() const override { return (*this)->m_state & 1; }
-    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return (*this)->isTriggered(evalStamp);
+    // Firing a null event has no effect, and it is never triggered (IEEE 1800-2023 15.5.3,
+    // 15.5.5.2)
+    VL_ATTR_ALWINLINE void fire(QData evalStamp) override {
+        if (VL_LIKELY(get())) (*this)->fire(evalStamp);
     }
-    VL_ATTR_ALWINLINE void clearFired() override { (*this)->m_state &= ~static_cast<QData>(1); }
+    VL_ATTR_ALWINLINE bool isFired() const override { return get() && ((*this)->m_state & 1); }
+    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
+        return get() && (*this)->isTriggered(evalStamp);
+    }
+    VL_ATTR_ALWINLINE void clearFired() override {
+        if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
+    }
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
+        if (VL_LIKELY(get())) (*this)->stampWaitSeq(waitSeq);
+    }
+    VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
+        return get() && (*this)->firedSince(consumedSeq, evaluatedSeq);
+    }
+    bool isNull() const { return !get(); }
+    bool isSame(const VlAssignableEvent& other) const { return get() == other.get(); }
+    // The event waited on: a null one waits on an event nothing fires (IEEE 1800-2023 15.5.5.2
+    // leaves the outcome undefined)
+    std::shared_ptr<VlEvent> waited() const {
+        return VL_LIKELY(get()) ? std::shared_ptr<VlEvent>{*this} : std::make_shared<VlEvent>();
+    }
     // Make it a new event, as an automatic event is on each entry of its scope: in place, unless
     // another handle refers to the old one, which keeps it. Only copies of this handle refer to
     // an event (the model makes no weak references), so a count of one means no other does.
@@ -1581,6 +1632,13 @@ struct VlHasDefault : std::false_type {};
 template <typename T_Value>
 inline void vlAdoptDefault(T_Value&, const T_Value&) {}
 
+// The value an element of the type reads at an invalid index (IEEE 1800-2023 7.4.6): its
+// default, but null for an assignable event, also in an unpacked array (see the specializations)
+template <typename T_Value>
+struct VlInvalidRead final {
+    static T_Value value() { return T_Value{}; }
+};
+
 //===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
@@ -1608,7 +1666,7 @@ private:
     // MEMBERS
     VlRefList m_refs;  // Elements passed by reference; before m_deque, whose nodes may hold slots
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
-    T_Value m_defaultValue{};  // Default value
+    T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
 
     // METHODS
@@ -2680,7 +2738,7 @@ private:
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
     // The value of the variable's element type read for a nonexistent entry (IEEE 1800-2023
     // 7.4.6), if m_typeDefaultSet, see atDefaultInit
-    T_Value m_typeDefault{};
+    T_Value m_typeDefault = VlInvalidRead<T_Value>::value();
     bool m_typeDefaultSet = false;  // Whether m_typeDefault is a variable's
     mutable VlRefList m_refs;  // Elements passed by reference
     // Cursor whose iterator is valid; cleared by every change that can invalidate iterators
@@ -4077,6 +4135,22 @@ struct VlNull final {
     template <class T>
     bool operator==(const T* rhsp) const {
         return !rhsp;
+    }
+};
+
+// A null event, as an event reads at an invalid index (IEEE 1800-2023 7.4.6)
+template <>
+struct VlInvalidRead<VlAssignableEvent> final {
+    static VlAssignableEvent value() { return VlAssignableEvent{VlNull{}}; }
+};
+// An unpacked array of the elements read at an invalid index
+template <typename T_Value, std::size_t N_Depth>
+struct VlInvalidRead<VlUnpacked<T_Value, N_Depth>> final {
+    static VlUnpacked<T_Value, N_Depth> value() {
+        VlUnpacked<T_Value, N_Depth> result{};
+        for (std::size_t i = 0; i < N_Depth; ++i)
+            result.data()[i] = VlInvalidRead<T_Value>::value();
+        return result;
     }
 };
 
