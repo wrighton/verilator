@@ -149,7 +149,9 @@ class UnknownVisitor final : public VNVisitor {
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
     bool m_caseValue = false;  // In the value of a case item, see visit(AstNodeExpr*)
-    bool m_inSenItem = false;  // In the expression of a sense item, as an event waited on
+    // The event of each type never fired, read by an event read out of range only waited on or
+    // tested, in the current module
+    std::unordered_map<const AstNodeDType*, AstVar*> m_neverFiredVarps;
     // Actuals of the output arguments of the current call, written by V3Task's copy-out
     std::unordered_set<const AstNode*> m_outArgps;
 
@@ -426,16 +428,46 @@ class UnknownVisitor final : public VNVisitor {
         return fromp == nodep ? VN_AS(backp, NodeExpr) : nullptr;
     }
 
+    // Whether the event 'readp' reads is only waited on or tested for being triggered: it is the
+    // event of a sense item or of 'triggered', or one that a conditional chooses or a select
+    // selects from, not an operand of another expression, as an event in an index or a condition
+    static bool isTestedEvent(const AstNode* readp) {
+        for (const AstNode* nodep = readp;; nodep = nodep->backp()) {
+            const AstNode* const abovep = nodep->backp();
+            if (VN_IS(abovep, SenItem)) return VN_AS(abovep, SenItem)->sensp() == nodep;
+            if (const AstCMethodHard* const callp = VN_CAST(abovep, CMethodHard)) {
+                return callp->method() == VCMethod::EVENT_IS_TRIGGERED;
+            }
+            if (!VN_IS(abovep, Cond) && !VN_IS(abovep, NodeSel) && !VN_IS(abovep, StructSel)) {
+                return false;
+            }
+        }
+    }
+
     // Default of a type V3Const::newDTypeDefaultp does not build, or nullptr: null for a class
     // handle or a virtual interface, and for a queue or a dynamic, associative or wildcard array
     // a read of a variable of its type never written, so empty, whose nonexistent elements read
     // the default the variable's type gives them, as of member initializers. So too for an
     // unpacked union, which has no value built.
-    AstNodeExpr* newOtherDefaultp(FileLine* flp, AstNodeDType* dtypep) {
-        // An event read at an invalid index is null (IEEE 1800-2023 7.4.6), where events may be
-        // null, as assignable. An event waited on keeps its index in range, so the code of waits
-        // is unchanged: waiting on a null event is undefined (IEEE 1800-2023 15.5.5.2).
-        if (dtypep->isEvent() && (!v3Global.assignsEvents() || m_inSenItem)) return nullptr;
+    AstNodeExpr* newOtherDefaultp(FileLine* flp, AstNodeDType* dtypep, bool tested) {
+        // An event read at an invalid index is null (IEEE 1800-2023 7.4.6). One only waited on
+        // or tested for being triggered, in place (see SenExprBuilder::getEvent), reads an
+        // event never fired instead, which nothing else reads, so waiting on it blocks, as on
+        // null (IEEE 1800-2023 15.5.5.2 leaves that undefined).
+        if (dtypep->isEvent() && tested) {
+            AstVar*& varpr = m_neverFiredVarps[dtypep];
+            if (!varpr) {
+                // Static, so also a static method can read it
+                varpr = new AstVar{flp, VVarType::MODULETEMP,
+                                   "__VneverFired" + std::to_string(m_neverFiredVarps.size()),
+                                   dtypep};
+                varpr->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->prependStmtsp(varpr);
+            }
+            return new AstVarRef{flp, varpr, VAccess::READ};
+        }
+        // Only an assignable event can be null
+        if (dtypep->isEvent()) v3Global.setAssignsEvents();
         if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType) || dtypep->isEvent()) {
             AstConst* const nullp = new AstConst{flp, AstConst::Null{}};
             nullp->dtypep(dtypep);
@@ -698,15 +730,11 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     // VISITORS
-    void visit(AstSenItem* nodep) override {
-        VL_RESTORER(m_inSenItem);
-        m_inSenItem = true;
-        iterateChildren(nodep);
-    }
     void visit(AstNodeModule* nodep) override {
         UINFO(4, " MOD   " << nodep);
         VL_RESTORER(m_modp);
         VL_RESTORER_CLEAR(m_emptyVarps);
+        VL_RESTORER_CLEAR(m_neverFiredVarps);
         VL_RESTORER(m_constXCvt);
         VL_RESTORER(m_allowXUnique);
         auto xrandNames = std::make_unique<V3UniqueNames>(s_xrandPrefix);
@@ -1532,7 +1560,7 @@ class UnknownVisitor final : public VNVisitor {
                 if (VN_IS(dtypep, UnionDType) && !containsDType(readp->dtypep(), dtypep)) {
                     return nullptr;
                 }
-                return newOtherDefaultp(nodep->fileline(), dtypep);
+                return newOtherDefaultp(nodep->fileline(), dtypep, isTestedEvent(readp));
             };
             AstNodeExpr* const defaultp
                 = lvalue ? nullptr
