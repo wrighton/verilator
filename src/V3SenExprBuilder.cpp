@@ -700,28 +700,41 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             = m_captureEvents && v3Global.assignsEvents() && isFixedEvent(senp) ? getCaptured(senp)
                                                                                 : nullptr;
 
-        // Clear 'fired' state when done (guarded if through a nullable reference)
-        // The event is modified, so the select (e.g. assoc array) must be an lvalue
-        AstNodeExpr* const clearFromp
+        AstNodeExpr* const eventp
             = capturedp ? new AstVarRef{flp, capturedp, VAccess::READ} : getEvent(senp);
-        AstNodeExpr* const firedFromp = clearFromp->cloneTree(false);
-        AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
-        if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
-            refp->access(VAccess::WRITE);
-        } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
-            // An event member itself is not written, only the container selected from
-            if (refp != clearFromp) refp->access(VAccess::WRITE);
+        AstCMethodHard* callp;
+        if (m_captureEvents) {
+            // A wait that starts wakes on the fires after it started or last evaluated its
+            // trigger, without changing the event, which other waits also see (see
+            // VlEvent::firedSince)
+            if (!m_results.m_consumedSeqp) {
+                m_results.m_consumedSeqp
+                    = createTemp(m_prevNames.get("consumedSeq"), senp->findUInt64DType());
+                v3Global.setWaitsDynamicEvents();
+            }
+            callp
+                = new AstCMethodHard{flp, eventp, VCMethod::EVENT_FIRED_SINCE,
+                                     new AstVarRef{flp, m_results.m_consumedSeqp, VAccess::READ}};
+            callp->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeqEvaluated", 64});
+        } else {
+            // Clear 'fired' state when done (guarded if through a nullable reference)
+            // The event is modified, so the select (e.g. assoc array) must be an lvalue
+            AstNodeExpr* const clearFromp = eventp->cloneTree(false);
+            AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
+            if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+                refp->access(VAccess::WRITE);
+            } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+                // An event member itself is not written, only the container selected from
+                if (refp != clearFromp) refp->access(VAccess::WRITE);
+            }
+            AstCMethodHard* const clearp
+                = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
+            clearp->dtypeSetVoid();
+            m_results.m_postUpdates.push_back(
+                wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp));
+            // Get 'fired' state
+            callp = new AstCMethodHard{flp, eventp, VCMethod::EVENT_IS_FIRED};
         }
-        AstCMethodHard* const clearp
-            = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
-        clearp->dtypeSetVoid();
-        AstNodeStmt* const clearStmtp = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
-        m_results.m_postUpdates.push_back(clearStmtp);
-        m_results.m_destructivePostUpdates.push_back(clearStmtp);
-
-        // Get 'fired' state
-        AstCMethodHard* const callp
-            = new AstCMethodHard{flp, firedFromp, VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
         AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
         // Do not trigger user named-event processes after $finish.
@@ -834,5 +847,7 @@ SenExprBuilder::Results SenExprBuilder::getAndClearResults() {
     m_nullHit.clear();
     m_hasPreUpdate.clear();
     m_hasPostUpdate.clear();
-    return std::move(m_results);
+    Results ans = std::move(m_results);
+    m_results = {};
+    return ans;
 }

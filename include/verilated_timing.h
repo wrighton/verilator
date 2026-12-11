@@ -966,6 +966,7 @@ class VlDynamicTriggerScheduler final {
     std::vector<std::pair<uint64_t, size_t>> m_listOrder;  // Their wait keys and slots, sorted
     uint64_t m_lastWaitSeq = 0;  // Order of the last dynamic trigger wait that started
     uint64_t m_seqAtEvaluate = 0;  // 'm_lastWaitSeq' at the end of the last evaluate()
+    QData m_evaluateWaitSeq = 0;  // Wait sequence taken by the last evaluate(), see VlEvent
     // Steps resuming coroutines that may await trigger evaluation again (see startWait)
     enum class Step : uint8_t { OTHER, EVALUATE, POST_UPDATE };
     Step m_step = Step::OTHER;  // Step resuming coroutines now
@@ -1321,6 +1322,13 @@ public:
 #endif
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
+    // As evaluate(), taking the wait sequence first, and making the one taken by the evaluation
+    // before the trigger evaluations compare with (see VlEvent::firedSince)
+    bool evaluate(QData& waitSeq, QData& evaluatedSeq) {
+        evaluatedSeq = m_evaluateWaitSeq;
+        m_evaluateWaitSeq = waitSeq++;
+        return evaluate();
+    }
     // Called by coroutines that evaluate triggers to notify the scheduler if any triggers were set
     void anyTriggered(bool triggered) { m_anyTriggered = m_anyTriggered || triggered; }
     // Runs post updates for all dynamic triggers (resumes coroutines that co_await postUpdate())
