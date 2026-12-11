@@ -7973,14 +7973,9 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(ARRAYWITH,
                           "Array method "
                               << nodep->prettyNameQ()
-                              << " requires a 'with' clause for unpacked struct elements"
+                              << " requires a 'with' clause to order unpacked struct elements"
                                  " (IEEE 1800-2023 7.12.1, 7.12.2).");
         }
-    }
-    AstWith* methodComparableWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
-                                        AstNodeDType* valueDtp) {
-        warnArrayMethodMissingWith(nodep, valueDtp);
-        return methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
     }
     // Return the 'with' clause of an ordering method ('sort', 'rsort', 'min' or 'max'), whose
     // key without a clause is the element. The runtime orders keys by their unsigned C values,
@@ -7995,7 +7990,8 @@ class WidthVisitor final : public VNVisitor {
                                      new AstLambdaArgRef{flp, "__Vorder", false},
                                      new AstLambdaArgRef{flp, "__Vorder", false}});
         }
-        AstWith* const withp = methodComparableWithClause(nodep, indexDtp, valueDtp);
+        warnArrayMethodMissingWith(nodep, valueDtp);
+        AstWith* const withp = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
         if (!withp) return nullptr;
         AstNodeExpr* const keyp = VN_AS(withp->exprp(), NodeExpr);
         if (keyp->isSigned() && keyp->dtypep()->skipRefp()->isIntegralOrPacked()) {
@@ -8220,8 +8216,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "min" || nodep->name() == "max" || nodep->name() == "unique") {
             AstWith* const withp
                 = nodep->name() == "unique"
-                      ? methodComparableWithClause(nodep, adtypep->findStringDType(),
-                                                   adtypep->subDTypep())
+                      ? methodWithClause(nodep, false, true, nullptr, adtypep->findStringDType(),
+                                         adtypep->subDTypep())
                       : methodOrderWithClause(nodep, adtypep->findStringDType(),
                                               adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
@@ -8362,8 +8358,8 @@ class WidthVisitor final : public VNVisitor {
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
                       ? methodOrderWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep())
-                      : methodComparableWithClause(nodep, adtypep->keyDTypep(),
-                                                   adtypep->subDTypep());
+                      : methodWithClause(nodep, false, true, nullptr, adtypep->keyDTypep(),
+                                         adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8503,8 +8499,8 @@ class WidthVisitor final : public VNVisitor {
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
                       ? methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep())
-                      : methodComparableWithClause(nodep, nodep->findIntDType(),
-                                                   adtypep->subDTypep());
+                      : methodWithClause(nodep, false, true, nullptr, nodep->findIntDType(),
+                                         adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
