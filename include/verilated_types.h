@@ -3035,6 +3035,13 @@ public:
         if (it == m_map.end()) return atDefault();
         return it->second;
     }
+    // Changing the state, not the value, of an element, e.g. an event's fired state: a missing
+    // element is not created, its state is that of the default value read for it
+    VL_ATTR_ALWINLINE T_Value& atState(const T_Key& index) {
+        const auto it = m_map.find(index);
+        if (it == m_map.end()) return atDefault();
+        return it->second;
+    }
     // Element passed to a ref argument
     VlRefPin<T_Value> atWriteRef(const T_Key& index) {
         return {m_refs, atWrite(index), &s_refOps};
