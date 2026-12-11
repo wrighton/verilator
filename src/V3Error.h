@@ -77,6 +77,7 @@ public:
         ALWCOMBORDER,   // Always_comb with unordered statements
         ALWNEVER,       // Always will never execute
         ALWNOWAIT,      // Always @* with a timing control never waits on its inputs
+        ARRAYWITH,      // Missing comparison key in an array method
         ASCRANGE,       // Ascending bit range vector
         ASSIGNDLY,      // Assignment delays
         ASSIGNEQEXPR,   // Assignment equal (=) in expression
@@ -234,8 +235,8 @@ public:
             "CONTASSINIT", "CONSTWRITTEN", "LIFETIME", "NEEDTIMINGOPT", "NOTIMING", "PORTSHORT",
             "TASKNSVAR", "UNSUPPORTED",
             // Warnings
-            " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ASCRANGE", "ASSIGNDLY",
-            "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
+            " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ARRAYWITH", "ASCRANGE",
+            "ASSIGNDLY", "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
             "BLKLOOPINIT", "BLKSEQ", "BSSPACE", "CASEINCOMPLETE", "CASEOVERLAP", "CASEWITHX",
             "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLKDATA", "CMPCONST", "COLONPLUS", "COMBDLY",
             "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
@@ -261,7 +262,8 @@ public:
     }
     // Warnings that default to off
     bool defaultsOff() const VL_MT_SAFE {
-        return (m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING || styleError());
+        return (m_e == ARRAYWITH || m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING
+                || styleError());
     }
     // Insuppressible error codes that should always stop elaboration
     bool hardError() const VL_MT_SAFE {

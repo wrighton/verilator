@@ -158,6 +158,17 @@ List Of Warnings
    still never waits on its inputs.
 
 
+.. option:: ARRAYWITH
+
+   Warns when ``sort()``, ``rsort()``, ``min()``, ``max()``, ``unique()``, or
+   ``unique_index()`` is called on an array of unpacked structs without a
+   ``with`` clause. IEEE 1800-2023 7.12.1 and 7.12.2 allow the clause to be
+   omitted only when the element type defines the relational operators.
+   Specify a comparable key, for example ``entries.sort() with (item.id)``.
+
+   This warning is off by default. Enable it with ``-Wwarn-ARRAYWITH``.
+
+
 .. option:: ASCRANGE
 
    .. TODO better example
