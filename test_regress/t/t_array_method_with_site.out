@@ -1,0 +1,31 @@
+%Warning-ARRAYWITH: t/t_array_method_with_site.v:25:36: Missing 'with' clause on array method 'min' for element type 'struct t.first_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                      : ... note: In instance 't.u_first'
+                                                      : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                      : ... Suggest a 'with' clause that selects a comparable key.
+   25 |   localparam int N = $bits(entries.min().size());
+      |                                    ^~~
+                    ... For warning description see https://verilator.org/warn/ARRAYWITH?v=latest
+                    ... Use "/* verilator lint_off ARRAYWITH */" and lint_on around source to disable this message.
+%Warning-ARRAYWITH: t/t_array_method_with_site.v:28:21: Missing 'with' clause on array method 'unique' for element type 'struct t.first_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                      : ... note: In instance 't.u_first'
+                                                      : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                      : ... Suggest a 'with' clause that selects a comparable key.
+   28 |   if ($bits(entries.unique().size()) == 32) begin : g_matched
+      |                     ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_site.v:26:30: Missing 'with' clause on array method 'max' for element type 'struct t.second_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.1).
+                                                      : ... note: In instance 't.u_second'
+                                                      : ... IEEE 1800-2023 7.12.1: 'the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array.'
+                                                      : ... Suggest a 'with' clause that selects a comparable key.
+   26 |   typedef bit [$bits(entries.max().size())-1:0] bits_t;
+      |                              ^~~
+%Warning-ARRAYWITH: generator.sv:501:13: Missing 'with' clause on array method 'sort' for element type 'struct remap.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                       : ... note: In instance 't.u_remap'
+                                       : ... Suggest a 'with' clause that selects a comparable key.
+  501 |     entries.sort();
+      |             ^~~~
+%Warning-ARRAYWITH: generator.sv:501:13: Missing 'with' clause on array method 'rsort' for element type 'struct remap.entry_t', which does not define '<' and '>' (IEEE 1800-2023 7.12.2).
+                                       : ... note: In instance 't.u_remap'
+                                       : ... Suggest a 'with' clause that selects a comparable key.
+  501 |     entries.rsort();
+      |             ^~~~~
+%Error: Exiting due to
