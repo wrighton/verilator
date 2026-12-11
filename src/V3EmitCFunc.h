@@ -331,6 +331,19 @@ public:
     void emitOpName(AstNode* nodep, const string& format, AstNode* lhsp, AstNode* rhsp,
                     AstNode* thsp);
     void emitCCallArgs(const AstNodeCCall* nodep, const string& selfPointer, bool inProcess);
+    // Emit an operand of an assignment or of a wide operation: a wide argument of a public
+    // function is a C array, passed as a handle
+    void emitWideOperand(AstNode* nodep) {
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        if (refp && m_cfuncp && m_cfuncp->funcPublic() && refp->varp()->isFuncLocal()
+            && refp->varp()->isIO() && refp->varp()->cPubArgIsArray()) {
+            puts(refp->access().isReadOnly() ? "WDataInP::external(" : "WDataOutP::external(");
+            iterateConst(nodep);
+            puts(")");
+        } else {
+            iterateAndNextConstNull(nodep);
+        }
+    }
     void emitDereference(AstNode* nodep, const string& pointer);
     std::string dereferenceString(const std::string& pointer) const;
     void emitCvtPackStr(AstNode* nodep);
@@ -805,7 +818,7 @@ public:
                 iterateAndNextConstNull(selp->lsbp());
                 if (lsbWidth < VL_QUADSIZE) puts(")");
                 puts(", ");
-                iterateAndNextConstNull(basep);
+                emitWideOperand(basep);
                 puts(", ");
             } else if (selp->widthMin() == 1) {
                 putnbs(nodep, "VL_ASSIGNBIT_");
@@ -818,7 +831,7 @@ public:
                 }
                 iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                iterateAndNextConstNull(selp->fromp());
+                emitWideOperand(selp->fromp());
                 if (rhs) puts(", ");
             } else {
                 putnbs(nodep, "VL_ASSIGNSEL_");
@@ -829,7 +842,7 @@ public:
                 puts(cvtToStr(nodep->widthMin()) + ", ");
                 iterateAndNextConstNull(selp->lsbp());
                 puts(", ");
-                iterateAndNextConstNull(selp->fromp());
+                emitWideOperand(selp->fromp());
                 puts(", ");
             }
         } else if (const AstGetcRefN* const selp = VN_CAST(nodep->lhsp(), GetcRefN)) {
@@ -917,7 +930,7 @@ public:
         } else if (nodep->isWide() && !unpackDtp && !VN_IS(nodep->rhsp(), Const)) {
             putnbs(nodep, "VL_ASSIGN_W(");
             puts(cvtToStr(nodep->widthMin()) + ", ");
-            iterateAndNextConstNull(nodep->lhsp());
+            emitWideOperand(nodep->lhsp());
             puts(", ");
         } else if (VN_IS(nodep->lhsp()->dtypep()->skipRefp(), QueueDType)
                    && (VN_IS(nodep->rhsp(), StreamL) || VN_IS(nodep->lhsp(), StreamL)
@@ -937,7 +950,7 @@ public:
             if (!VN_IS(nodep->rhsp(), Const)) ofp()->putBreak();
             putns(nodep, "= ");
         }
-        if (rhs) iterateAndNextConstNull(nodep->rhsp());
+        if (rhs) emitWideOperand(nodep->rhsp());
         if (partialSelp) {
             // The window written within
             puts(", ");
