@@ -1,0 +1,27 @@
+%Warning-REDEFMACRO: obj_vlt/t_preproc_read_split/t_preproc_read_split.v:658:15: Redefining existing define: 'M', with different value: '2'
+  658 | `define M 2  // Split in the line
+      |               ^~
+                     obj_vlt/t_preproc_read_split/t_preproc_read_split.v:658:15: ... Location of previous definition, with value: '1'
+  658 | `define M 2  // Split in the line
+      |               ^~
+                     ... For warning description see https://verilator.org/warn/REDEFMACRO?v=latest
+                     ... Use "/* verilator lint_off REDEFMACRO */" and lint_on around source to disable this message.
+%Warning-REDEFMACRO: obj_vlt/t_preproc_read_split/t_preproc_read_split.v:1314:15: Redefining existing define: 'M', with different value: '3'
+ 1314 | `define M 3  // Split in the line end 
+      |               ^~
+                     obj_vlt/t_preproc_read_split/t_preproc_read_split.v:1314:15: ... Location of previous definition, with value: '2'
+ 1314 | `define M 3  // Split in the line end 
+      |               ^~
+%Warning-REDEFMACRO: obj_vlt/t_preproc_read_split/t_preproc_read_split.v:1971:15: Redefining existing define: 'M', with different value: '4'
+ 1971 | `define M 4  // Starts the read
+      |               ^~
+                     obj_vlt/t_preproc_read_split/t_preproc_read_split.v:1971:15: ... Location of previous definition, with value: '3'
+ 1971 | `define M 4  // Starts the read
+      |               ^~
+%Warning-WIDTHEXPAND: obj_vlt/t_preproc_read_split/t_preproc_read_split.v:3286:17: Operator ASSIGNW expects 8 bits on the Assign RHS, but Assign RHS's CONST '4'he' generates 4 bits.
+                                                                                 : ... note: In instance 't'
+ 3286 |   wire [7:0] we = 4'he;
+      |                 ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: Exiting due to

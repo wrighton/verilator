@@ -170,25 +170,25 @@ void VFileContent::pushText(const string& text) {
         m_lines.emplace_back("");  // start with no leftover
     }
 
-    // Any leftover text is stored on largest line (might be "")
-    const string leftover = m_lines.back() + text;
-    m_lines.pop_back();
-
-    // Insert line-by-line
+    // Keep the pieces of a line's text until it ends, then join them once, so a long line is
+    // neither copied nor searched again for each piece of text
     string::size_type line_start = 0;
-    while (true) {
-        const string::size_type line_end = leftover.find('\n', line_start);
-        if (line_end != string::npos) {
-            const string oneline(leftover, line_start, line_end - line_start + 1);
-            m_lines.push_back(oneline);  // Keeps newline
-            UINFO(9, "PushStream[ct" << m_id << "+" << (m_lines.size() - 1) << "]: " << oneline);
-            line_start = line_end + 1;
+    string::size_type line_end;
+    while ((line_end = text.find('\n', line_start)) != string::npos) {
+        const string::size_type length = line_end - line_start + 1;  // Keeps newline
+        if (m_pending.empty()) {
+            m_lines.back().assign(text, line_start, length);
         } else {
-            break;
+            m_pending.emplace_back(text, line_start, length);
+            m_lines.back() = VString::concat(m_pending);
+            m_pending.clear();
         }
+        UINFO(9,
+              "PushStream[ct" << m_id << "+" << (m_lines.size() - 1) << "]: " << m_lines.back());
+        m_lines.emplace_back("");
+        line_start = line_end + 1;
     }
-    // Keep leftover for next time
-    m_lines.emplace_back(string(leftover, line_start));  // Might be ""
+    if (line_start < text.size()) m_pending.emplace_back(text, line_start, string::npos);
 }
 
 string VFileContent::getLine(int lineno) const VL_MT_SAFE {
@@ -201,7 +201,8 @@ string VFileContent::getLine(int lineno) const VL_MT_SAFE {
             return "";
         }
     }
-    string text = m_lines[lineno];
+    string text = lineno + 1 == static_cast<int>(m_lines.size()) ? VString::concat(m_pending)
+                                                                 : m_lines[lineno];
     UINFO(9, "Get Stream[ct" << m_id << "+" << lineno << "]: " << text);
     return text;
 }
