@@ -331,17 +331,16 @@ size_t V3ParseImp::ppInputToLex(char* buf, size_t max_size) {
     size_t got = 0;
     while (got < max_size  // Haven't got enough
            && !m_ppBuffers.empty()) {  // And something buffered
-        string front = m_ppBuffers.front();
-        m_ppBuffers.pop_front();
-        size_t len = front.length();
-        if (len > (max_size - got)) {  // Front string too big
-            const string remainder = front.substr(max_size - got);
-            front.resize(max_size - got);
-            m_ppBuffers.push_front(remainder);  // Put back remainder for next time
-            len = (max_size - got);
-        }
-        std::memcpy(buf + got, front.c_str(), len);
+        // Copy from the front, keeping how much of it was given out
+        const string& front = m_ppBuffers.front();
+        const size_t len = std::min(front.length() - m_ppFrontUsed, max_size - got);
+        std::memcpy(buf + got, front.data() + m_ppFrontUsed, len);
         got += len;
+        m_ppFrontUsed += len;
+        if (m_ppFrontUsed == front.length()) {
+            m_ppBuffers.pop_front();
+            m_ppFrontUsed = 0;
+        }
     }
     if (debug() >= 9) {
         const string out = std::string{buf, got};
@@ -352,6 +351,7 @@ size_t V3ParseImp::ppInputToLex(char* buf, size_t max_size) {
 }
 
 void V3ParseImp::preprocDumps(std::ostream& os, bool forInputs) {
+    UASSERT(!m_ppFrontUsed, "Dumping preprocessor output while it is being lexed");
     const bool noblanks
         = forInputs || (v3Global.opt.preprocOnly() && v3Global.opt.preprocNoLine());
     const bool nolines = forInputs;
