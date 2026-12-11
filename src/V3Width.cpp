@@ -8033,9 +8033,48 @@ class WidthVisitor final : public VNVisitor {
     // Return the 'with' clause of 'unique' or 'unique_index'
     AstWith* methodUniqueWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
                                     AstNodeDType* valueDtp) {
-        AstWith* const withp = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
+        AstWith* const withp = methodComparableWithClause(nodep, indexDtp, valueDtp);
         if (withp) methodWithRelationalCheck(nodep, withp);
         return withp;
+    }
+    // Call sites that reported ARRAYWITH, across all visitors, as V3Param widths each
+    // specialization separately. Keyed by the call's token: FileLines are never freed, and
+    // clones share them.
+    static std::unordered_set<const FileLine*>& arrayWithSites() {
+        static std::unordered_set<const FileLine*> s_sites;
+        return s_sites;
+    }
+    // Return the 'with' clause of a comparison method; without one the elements themselves are
+    // compared, which needs '<' and '>' on the element type (IEEE 1800-2023 7.12.1, 7.12.2).
+    AstWith* methodComparableWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                        AstNodeDType* valueDtp) {
+        const AstNodeDType* const elemDtp = valueDtp->skipRefp();
+        const AstBasicDType* const basicp = VN_CAST(elemDtp, BasicDType);
+        if (!nodep->withp() && !nodep->fileline()->warnIsOff(V3ErrorCode::ARRAYWITH)
+            && !elemDtp->isIntegralOrPacked()
+            && !(basicp && (basicp->isDouble() || basicp->isString()))
+            && !arrayWithSites().count(nodep->fileline())) {
+            const bool ordering = nodep->name() == "sort" || nodep->name() == "rsort";
+            const int reported = V3Error::errorCount() + V3Error::warnCount();
+            nodep->v3warn(ARRAYWITH,
+                          "Missing 'with' clause on array method "
+                              << nodep->prettyNameQ() << " for element type "
+                              << valueDtp->prettyDTypeNameQ()
+                              << ", which does not define '<' and '>'"
+                              << (ordering ? std::string{" (IEEE 1800-2023 7.12.2).\n"}
+                                           : " (IEEE 1800-2023 7.12.1).\n" + nodep->warnMore()
+                                                 + "... IEEE 1800-2023 7.12.1: 'the with clause"
+                                                   " (and its expression) may be omitted if the"
+                                                   " relational operators (<, >, ==) are defined"
+                                                   " for the element type of the given array.'\n")
+                              << nodep->warnMore()
+                              << "... Suggest a 'with' clause that selects a comparable key.");
+            // Once per call site, so not again for another element type unless this was waived
+            if (V3Error::errorCount() + V3Error::warnCount() != reported) {
+                arrayWithSites().insert(nodep->fileline());
+            }
+        }
+        return methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
     }
     // Return the 'with' clause of an ordering method ('sort', 'rsort', 'min' or 'max'), whose
     // key without a clause is the element. The runtime orders keys by their unsigned C values,
@@ -8050,7 +8089,7 @@ class WidthVisitor final : public VNVisitor {
                                      new AstLambdaArgRef{flp, "__Vorder", false},
                                      new AstLambdaArgRef{flp, "__Vorder", false}});
         }
-        AstWith* const withp = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
+        AstWith* const withp = methodComparableWithClause(nodep, indexDtp, valueDtp);
         if (!withp) return nullptr;
         methodWithRelationalCheck(nodep, withp);
         AstNodeExpr* const keyp = VN_AS(withp->exprp(), NodeExpr);
