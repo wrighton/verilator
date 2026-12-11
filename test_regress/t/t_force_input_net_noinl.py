@@ -13,7 +13,7 @@ test.scenarios('vlt')
 
 test.top_filename = 't/t_force_input_net.v'
 
-test.compile(verilator_flags2=['--binary', '-fno-inline'])
+test.compile(verilator_flags2=['--binary', '-fno-inline', test.build_jobs_groups])
 
 test.execute()
 
