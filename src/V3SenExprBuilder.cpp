@@ -622,6 +622,25 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     return prevp;
 }
 
+AstNodeExpr* SenExprBuilder::stateAccessp(AstNodeExpr* exprp) {
+    AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    // An element of a queue or dynamic array, and what it is selected from, is accessed as it
+    // was. So is a member of a struct, or any other select than of an array.
+    if (!selp || VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel)) return exprp;
+    if (!VN_IS(selp, AssocSel) && !VN_IS(selp, WildcardSel)) {
+        VNRelinker relinker;
+        AstNodeExpr* const fromp = selp->fromp()->unlinkFrBack(&relinker);
+        relinker.relink(stateAccessp(fromp));
+        return exprp;
+    }
+    AstNodeExpr* const fromp = stateAccessp(selp->fromp()->unlinkFrBack());
+    AstCMethodHard* const newp = new AstCMethodHard{
+        selp->fileline(), fromp, VCMethod::ASSOC_AT_STATE, selp->bitp()->unlinkFrBack()};
+    newp->dtypeFrom(selp);
+    VL_DO_DANGLING(selp->deleteTree(), selp);
+    return newp;
+}
+
 bool SenExprBuilder::isFixedEvent(const AstNodeExpr* exprp) {
     if (VN_IS(exprp, NodeVarRef)) return true;
     if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
@@ -727,8 +746,11 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                 // An event member itself is not written, only the container selected from
                 if (refp != clearFromp) refp->access(VAccess::WRITE);
             }
+            // Waiting on an event does not create the element of an associative array holding
+            // it: the element whose fired state was read, or the default value read for it, is
+            // cleared
             AstCMethodHard* const clearp
-                = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
+                = new AstCMethodHard{flp, stateAccessp(clearFromp), VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
             m_results.m_postUpdates.push_back(
                 wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp));
