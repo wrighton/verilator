@@ -1255,6 +1255,21 @@ Summary:
 
    Rarely needed. Disable replacing large case and statement trees with lookup tables.
 
+.. option:: -fno-trigger-gating
+
+   Rarely needed. Compute every trigger of the active region at every
+   evaluation. By default, a trigger on a change or edge of an expression
+   of variables and interface members, built only from operators, is
+   computed only after what it reads was written, which saves evaluation
+   time when few signals change. Triggers calling functions or system
+   functions, or reading class members or what may be written outside the
+   model, are always computed, and gating is off with :vlopt:`--threads`
+   above 1, :vlopt:`--lib-create`, hierarchical blocks, user C++ code, or
+   when computing the triggers may call a DPI import with context. Disable
+   it when a design behaves differently with it, for example when C++ code
+   writes signals of the model other than its ports and public signals;
+   please report such cases.
+
 .. option:: -fno-var-split
 
    Deprecated and has no effect (ignored).
