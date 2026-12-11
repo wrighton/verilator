@@ -53,6 +53,8 @@ public:
     // itself first, then, unless it is a super call, which is statically dispatched, the
     // functions overriding it, depth-first.
     const std::vector<AstCFunc*>& getTargets(const AstNodeCCall* callp) const;
+    // As above, for a call of 'funcp', a super call if 'superReference'
+    const std::vector<AstCFunc*>& getTargets(AstCFunc* funcp, bool superReference) const;
 };
 
 #endif  // Guard
