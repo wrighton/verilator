@@ -150,6 +150,7 @@ class WildcardContents final {
     // MEMBERS
     std::map<const std::string, bool> m_mapPatterns;  // Pattern match results
     std::deque<string> m_lines;  // Source text lines
+    std::vector<string> m_pending;  // Pieces of the text of the last line, which has not ended
 
     // METHODS
     static WildcardContents& s() {  // Singleton
@@ -159,25 +160,24 @@ class WildcardContents final {
     void clearCacheImp() { m_mapPatterns.clear(); }
     void pushTextImp(const string& text) {
         // Similar code in VFileContent::pushText()
-        // Any leftover text is stored on largest line (might be "")
-        const string leftover = m_lines.back() + text;
-        m_lines.pop_back();
-
-        // Insert line-by-line
+        // Keep the pieces of a line's text until it ends, then join them once, so a long line
+        // is neither copied nor searched again for each piece of text
         string::size_type line_start = 0;
-        while (true) {
-            const string::size_type line_end = leftover.find('\n', line_start);
-            if (line_end != string::npos) {
-                const string oneline(leftover, line_start, line_end - line_start + 1);
-                if (oneline.size() > 1) m_lines.push_back(oneline);  // Keeps newline
-                UINFO(9, "Push[+" << (m_lines.size() - 1) << "]: " << oneline);
-                line_start = line_end + 1;
-            } else {
-                break;
+        string::size_type line_end;
+        while ((line_end = text.find('\n', line_start)) != string::npos) {
+            const string::size_type length = line_end - line_start + 1;  // Keeps newline
+            if (!m_pending.empty()) {
+                m_pending.emplace_back(text, line_start, length);
+                m_lines.emplace_back(VString::concat(m_pending));
+                m_pending.clear();
+                UINFO(9, "Push[+" << (m_lines.size() - 1) << "]: " << m_lines.back());
+            } else if (length > 1) {  // Blank lines are not kept
+                m_lines.emplace_back(text, line_start, length);
+                UINFO(9, "Push[+" << (m_lines.size() - 1) << "]: " << m_lines.back());
             }
+            line_start = line_end + 1;
         }
-        // Keep leftover for next time
-        m_lines.emplace_back(string(leftover, line_start));  // Might be ""
+        if (line_start < text.size()) m_pending.emplace_back(text, line_start, string::npos);
         clearCacheImp();
     }
 
@@ -185,7 +185,7 @@ class WildcardContents final {
         for (const string& i : m_lines) {
             if (VString::wildmatch(i, contentsRegexp)) return true;
         }
-        return false;
+        return VString::wildmatch(VString::concat(m_pending), contentsRegexp);
     }
     bool resolveCachedImp(const string& contentsRegexp) {
         // Lookup if it was resolved before, typically is
@@ -198,9 +198,7 @@ class WildcardContents final {
     }
 
 public:
-    WildcardContents() {
-        m_lines.emplace_back("");  // start with no leftover
-    }
+    WildcardContents() = default;
     ~WildcardContents() = default;
     // Return true iff contentsRegexp in parsed contents
     static bool resolve(const string& contentsRegexp) {

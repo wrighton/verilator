@@ -76,6 +76,15 @@ string VString::dot(const string& a, const string& dot, const string& b) {
     return a + dot + b;
 }
 
+string VString::concat(const std::vector<string>& strs) VL_PURE {
+    size_t length = 0;
+    for (const string& str : strs) length += str.length();
+    string result;
+    result.reserve(length);
+    for (const string& str : strs) result += str;
+    return result;
+}
+
 string VString::downcase(const string& str) VL_PURE {
     string result = str;
     for (char& cr : result) cr = std::tolower(cr);
