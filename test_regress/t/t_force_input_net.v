@@ -282,8 +282,8 @@ interface force_local_if (
   end
 endinterface
 
-// A force of an input net port to a variable read through a hierarchical reference also
-// reaches the net the port connects to
+// A force of an input net port to a variable read through a hierarchical reference that
+// procedural code writes leaves the port separate from the net it connects to
 interface force_xref_bus_if (
     input logic clk
 );
@@ -563,8 +563,9 @@ endmodule
 // verilog_format: on
 
 // A force of an input net port to a tristate net also reaches the net the port connects to,
-// here a wire of a nested interface instance that a clocking block and a hierarchical reference
-// drive, and a local tristate wire, through bound ports declared without a port kind
+// here a wire of a nested interface instance that a clocking block drives, selected by a value
+// set once, through bound ports declared without a port kind. A force to a local tristate wire
+// whose enable procedural code toggles leaves the port separate.
 interface force_net_src_if (
     input logic clk
 );
@@ -581,6 +582,7 @@ interface force_net_wrap_if (
 );
   force_net_src_if src (.clk(clk));
   bit active = 0;
+  bit done = 0;
   logic oe = 0;
   logic [6:0] val = 7'h00;
   wire [6:0] lnet;
@@ -590,7 +592,7 @@ interface force_net_wrap_if (
     wait (active);
     force data = src.data;
     force local_data = lnet;
-    wait (!active);
+    wait (done);
     release data;
     release local_data;
   end
@@ -748,9 +750,9 @@ module force_guard_bufif (
   end
 endmodule
 
-// Forces of input ports to tristate nets do collapse: with an enable port connected to a
-// variable, a selector from a literal, an instance output and a variable port, and a bufif with a
-// high impedance assignment
+// Forces of input ports to tristate nets: with an enable port connected to a variable or a
+// selector of an instance output and a variable port, which procedural code writes, remaining
+// separate; and a bufif with a high impedance assignment
 interface force_fp_src_if (
     input logic en
 );
@@ -843,6 +845,559 @@ module force_frhs_child (
     force p = s;
   end
 endmodule
+
+// Forces of input ports to values that read the connection of the port within the time step
+// remain separate, here a tristate net, a selector and variables an always block writes, read
+// through hierarchical references, continuous assignments and a function
+module force_fb_net (
+    input wire [6:0] p
+);
+  bit off;
+  wire [6:0] rhs;
+  assign rhs = off ? 7'bz : (t.fb_net ^ 7'h01);
+  initial begin
+    #1;
+    force p = rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_fb_sel (
+    input wire [6:0] p
+);
+  bit off;
+  wire sel;
+  wire [6:0] rhs;
+  assign sel = t.fb_sel[0];
+  assign rhs = off ? 7'bz : sel ? 7'h52 : 7'h53;
+  initial begin
+    #1;
+    force p = rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_fb_var (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.fb_var_rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_fb_func (
+    input wire [6:0] p
+);
+  bit off;
+  wire [6:0] rhs;
+  function automatic logic [6:0] flipped();
+    return t.fb_func ^ 7'h01;
+  endfunction
+  assign rhs = off ? 7'bz : flipped();
+  initial begin
+    #1;
+    force p = rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+// Forces of two input ports, each to a variable read from the connection of the other, remain
+// separate, as collapsing both would make each force drive the value of the other
+module force_fb_cross_a (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.fbx_rb;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_fb_cross_b (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.fbx_ra;
+    #2;
+    release p;
+  end
+endmodule
+
+package force_cls_pkg;
+  virtual class abstract_proxy;
+    pure virtual function void set_active();
+  endclass
+endpackage
+
+// As the bound interface forced from nets above, with the selector of the force value only set
+// once, from a method of a class of the interface called through a handle of its base class:
+// a variable every write sets to the same constant changes once, so collapsing
+interface force_cls_src_if (
+    input logic clk
+);
+  wire [6:0] data;
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+interface force_cls_wrap_if (
+    input logic clk,
+    input wire [6:0] data
+);
+  force_cls_src_if src (.clk(clk));
+  bit active = 1'b0;
+  int changes;
+  class proxy extends force_cls_pkg::abstract_proxy;
+    virtual function void set_active();
+      active = 1'b1;
+    endfunction
+    // Class code that waits on the forced port
+    task watch();
+      forever begin
+        @(data);
+        ++changes;
+      end
+    endtask
+  endclass
+  proxy m_proxy = new;
+  assign src.data = active ? 'z : data;
+  initial begin
+    wait (active === 1'b1);
+    force data = src.data;
+  end
+endinterface
+
+interface force_cls_harness_if (
+    input logic clk,
+    input wire [6:0] data
+);
+  force_cls_wrap_if w (
+      .clk(clk),
+      .data(data)
+  );
+endinterface
+
+module force_cls_dut (
+    input clk,
+    input [6:0] data,
+    output logic [6:0] seen
+);
+  always_ff @(posedge clk) seen <= data;
+endmodule
+
+bind force_cls_dut force_cls_harness_if h (.*);
+
+class force_cls_component;
+  function void build(force_cls_pkg::abstract_proxy proxy);
+    proxy.set_active();
+  endfunction
+endclass
+
+// A selector class code sets and clears as the connection of the forced port changes keeps the
+// port separate
+interface force_tog_if;
+  bit sel;
+  bit off;
+  wire [6:0] rhs;
+  class toggler;
+    function void set();
+      sel = 1'b1;
+    endfunction
+    function void clear();
+      sel = 1'b0;
+    endfunction
+  endclass
+  toggler m_tog = new;
+  assign rhs = off ? 7'bz : sel ? 7'h11 : 7'h22;
+endinterface
+
+module force_tog_child (
+    input wire [6:0] p
+);
+  force_tog_if src ();
+  always @(t.ftg_net) begin
+    if (t.ftg_net == 7'h11) src.m_tog.clear();
+    else src.m_tog.set();
+  end
+  initial begin
+    #1;
+    force p = src.rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+// Forces of input ports to variables read from their connection through a virtual interface,
+// or from a net another force or release of which follows the connection, remain separate
+interface force_vif_if (
+    input wire [6:0] p
+);
+  logic [6:0] r;
+  always_comb r = p;
+endinterface
+
+module force_fb_vif (
+    input wire [6:0] p
+);
+  initial begin
+    #2;
+    force p = t.fv_rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_fb_activation (
+    input wire [6:0] p
+);
+  initial begin
+    #2;
+    force p = t.fa_rhs;
+    #2;
+    release p;
+  end
+endmodule
+
+// A force of an input port to an input port of its module left open in another instance
+module force_open_child (
+    input wire [6:0] p,
+    input wire [6:0] q
+);
+  initial begin
+    #1;
+    force p = q;
+    #2;
+    release p;
+  end
+endmodule
+
+// Forces of input ports remain separate where the force value reads the connection through
+// the output of an instance, an input port connected to it, a process waiting on it, an input of
+// a clocking block sampling it, a DPI export, the port of another instance, or class code run by
+// it calling an interface task, or a process on edges of a clock that does not depend on the
+// connection
+module force_cv_child (
+    input wire [6:0] i,
+    output wire [6:0] o
+);
+  assign o = i ^ 7'h01;
+endmodule
+
+// Each case its own module, by its parameter
+module force_cv_leaf #(
+    parameter int CASE = 0
+) (
+    input wire [6:0] p
+);
+  logic [6:0] rhs;
+  bit zoff;
+  wire [6:0] rhs_net;
+  bit go;
+  assign rhs_net = zoff ? 'z : rhs;
+  initial begin
+    #1;
+    if (go) force p = rhs_net;
+    #2;
+    if (go) release p;
+  end
+endmodule
+
+module force_cv_inputs (
+    input wire [6:0] p,
+    input wire [6:0] q
+);
+  bit zoff;
+  wire [6:0] qn;
+  assign qn = zoff ? 'z : q;
+  initial begin
+    #1;
+    force p = qn;
+    #2;
+    release p;
+  end
+endmodule
+
+interface force_cv_task_if (
+    input wire [6:0] bus
+);
+  logic [6:0] x = 7'h11;
+  task automatic set(input logic [6:0] v);
+    x = v;
+  endtask
+endinterface
+
+class force_cv_runner;
+  virtual force_cv_task_if vif;
+  task run();
+    forever begin
+      @(vif.bus);
+      vif.set(vif.bus ^ 7'h01);
+    end
+  endtask
+endclass
+
+// A force of an input port to a net a clocking block drives collapses where the clock of the
+// block comes, through port connections, from a generator in an interface whose delays vary at
+// run time, selected by values class code writes: the clock does not depend on the forced nets.
+// Class code monitors the forced net through another clocking block.
+interface force_gen_clk_if (
+    output wire clk
+);
+  bit free_running_clk;
+  int high = 4, low = 6;
+  bit clk_en;
+  logic park;
+  // The delays are known only at run time, which ZERODLY reports
+  // verilator lint_off ZERODLY
+  always @(high, low) begin
+    free_running_clk = 1'b0;
+    forever begin
+      #(high) free_running_clk = 1'b1;
+      #(low) free_running_clk = 1'b0;
+    end
+  end
+  // verilator lint_on ZERODLY
+  function void configure(int h, int l, logic p);
+    high = h;
+    low = l;
+    park = p;
+  endfunction
+  assign clk = (clk_en == 1) ? free_running_clk : park;
+endinterface
+
+class force_gen_driver;
+  virtual force_gen_clk_if vif;
+  task run();
+    vif.configure(5, 5, 1'b0);
+    vif.clk_en = 1'b1;
+  endtask
+endclass
+
+interface force_gen_bus_if (
+    input logic aclk,
+    input wire [6:0] mon
+);
+  wire [6:0] data;
+  clocking drv_cb @(posedge aclk);
+    output data;
+  endclocking
+  clocking mon_cb @(posedge aclk);
+    input mon;
+  endclocking
+endinterface
+
+class force_gen_monitor;
+  virtual force_gen_bus_if vif;
+  int seen;
+  task run();
+    forever begin
+      @(vif.mon_cb);
+      if (vif.mon_cb.mon == 7'h5a) ++seen;
+    end
+  endtask
+endclass
+
+interface force_gen_wrap_if (
+    input logic clk,
+    input wire [6:0] data
+);
+  force_gen_bus_if bus (
+      .aclk(clk),
+      .mon(data)
+  );
+  bit active = 1'b0;
+  assign bus.data = active ? 'z : data;
+  initial begin
+    wait (active === 1'b1);
+    force data = bus.data;
+  end
+endinterface
+
+module force_gen_dut (
+    input clk,
+    input [6:0] data,
+    output logic [6:0] seen
+);
+  always_ff @(posedge clk) seen <= data;
+endmodule
+
+bind force_gen_dut force_gen_wrap_if h (.*);
+
+// A force value reading the forced port of another instance of the module, rather than the port
+// itself, keeps the port separate
+module force_xinst_child (
+    input wire [6:0] p
+);
+  bit go, off;
+  wire [6:0] rhs;
+  assign rhs = off ? 7'bz : (t.xi1.p + 7'h01);
+  initial begin
+    #1;
+    if (go) force p = rhs;
+    #2;
+    if (go) release p;
+  end
+endmodule
+
+// A force of an input port of an instance within a module to a net a clocking block drives, on a
+// clock made from the net connected to that module, remains separate
+module force_chain_leaf (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.ch_src.data;
+    #3;
+    release p;
+  end
+endmodule
+
+module force_chain_mid (
+    input wire [6:0] i
+);
+  force_chain_leaf leaf (.p(i));
+endmodule
+
+interface force_chain_src_if (
+    input logic clk
+);
+  wire [6:0] data;
+  clocking cb @(edge clk);
+    output data;
+  endclocking
+endinterface
+
+// A force of an input port to a net a delayed continuous assignment drives from fixed values
+// collapses
+module force_dly_child (
+    input wire [6:0] p
+);
+  wire [6:0] rhs;
+  bit gate;
+  logic [6:0] data = 7'h35;
+  assign #1 rhs = gate ? 7'bz : data;
+  initial begin
+    #2;
+    force p = rhs;
+    #4;
+    release p;
+  end
+endmodule
+
+// Forces of two input ports to nets clocking blocks drive, each on a clock made from the
+// connection of the other port, remain separate
+interface force_cross_src_if #(
+    parameter int ID = 0
+) (
+    input logic clk
+);
+  wire [6:0] d;
+  clocking cb @(edge clk);
+    output d;
+  endclocking
+endinterface
+
+module force_cross_a (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.cr_s1.d;
+    #3;
+    release p;
+  end
+endmodule
+
+module force_cross_b (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.cr_s2.d;
+    #3;
+    release p;
+  end
+endmodule
+
+// A force of an input port to a net selected by a net driven by a constant, which a force of
+// another input port connected to it also drives, remains separate
+module force_cfix_other (
+    input wire q
+);
+  logic r = 1'b0;
+  always @(t.cf_bus) r = ~t.cf_bus[0];
+  initial #1 force q = r;
+endmodule
+
+module force_cfix_child (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.cf_rhs;
+    #3;
+    release p;
+  end
+endmodule
+
+// Forces of two input ports, each to the connection of the other, remain separate
+module force_mutual_a (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.mu_n1;
+    #3;
+    release p;
+  end
+endmodule
+
+module force_mutual_b (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.mu_n0;
+    #3;
+    release p;
+  end
+endmodule
+
+// Writers of a force value count in every instance of its declaration: two parameterizations of
+// a wrapper share an inner interface, so the force value of each has a writer reading the port
+// of the other, and both remain separate
+interface force_clone_src_if (
+    input logic clk
+);
+  wire [6:0] data;
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+interface force_clone_wrap_if #(
+    parameter int ID = 0
+) (
+    input logic clk,
+    input wire [6:0] data
+);
+  force_clone_src_if src (.clk(clk));
+  bit active = 1'b0;
+  assign src.data = active ? 'z : data;
+  initial begin
+    wait (active === 1'b1);
+    force data = src.data;
+  end
+endinterface
 
 module t (
     input wire [6:0] tw,
@@ -1250,8 +1805,8 @@ module t (
     `checkh(fl0.p, 7'h2d);
   end
 
-  // Each wrapper instance forces its own nets to the values of its nested interface instance,
-  // high impedance bits included, until released to the drivers of the nets
+  // Each wrapper instance forces its own ports to the values of its nested interface instance,
+  // which procedural code writes, so the nets keep their drivers
   logic xb_clk = 0;
   logic [6:0] xb_raw0 = 7'h0a, xb_raw1 = 7'h21;
   wire xb_valid0, xb_valid1;
@@ -1306,18 +1861,18 @@ module t (
     xw1.bus.val = 7'h2a;
     xw1.bus.asc = 7'b0100110;
     #2;
-    `checkh(xb_valid0, 1'b1);
-    `checkh(xb_addr0, 31'h1234567);
-    `checkh(xb_prot0, 3'h5);
-    `checkh(xb_data0, 7'bzzzz101);
-    `checkh(xb_mid0, 3'bzz1);
-    `checkh(xb_part0, 4'hc);
-    `checkh(xb_valid1, 1'b0);
-    `checkh(xb_addr1, 31'h7654321);
-    `checkh(xb_prot1, 3'h2);
-    `checkh(xb_data1, 7'h2a);
-    `checkh(xb_mid1, 3'h2);
-    `checkh(xb_part1, 4'h3);
+    `checkh(xb_valid0, 1'h0);
+    `checkh(xb_addr0, 31'h0000000a);
+    `checkh(xb_prot0, 3'h2);
+    `checkh(xb_data0, 7'h0a);
+    `checkh(xb_mid0, 3'h5);
+    `checkh(xb_part0, 4'ha);
+    `checkh(xb_valid1, 1'h1);
+    `checkh(xb_addr1, 31'h00000021);
+    `checkh(xb_prot1, 3'h1);
+    `checkh(xb_data1, 7'h21);
+    `checkh(xb_mid1, 3'h0);
+    `checkh(xb_part1, 4'h1);
     `checkh(xw0.from_net, 7'h55);
     xw0.bus.oe = 1;
     xw0.bus.addr = 31'h2468ace;
@@ -1326,12 +1881,12 @@ module t (
     xb_raw0 = 7'h3e;
     xb_raw1 = 7'h46;
     #1;
-    `checkh(xb_data0, 7'h55);
-    `checkh(xb_mid0, 3'h5);
-    `checkh(xb_addr0, 31'h2468ace);
-    `checkh(xb_data1, 7'bzzzz010);
-    `checkh(xb_mid1, 3'bzz0);
-    `checkh(xb_valid1, 1'b1);
+    `checkh(xb_data0, 7'h3e);
+    `checkh(xb_mid0, 3'h7);
+    `checkh(xb_addr0, 31'h0000003e);
+    `checkh(xb_data1, 7'h46);
+    `checkh(xb_mid1, 3'h3);
+    `checkh(xb_valid1, 1'h0);
     #3;
     `checkh(xb_valid0, 1'b0);
     `checkh(xb_addr0, 31'h3e);
@@ -1345,8 +1900,8 @@ module t (
     `checkh(xw0.from_net, 7'h3e);
   end
 
-  // Forced from an interface port with a modport and from a module instance, each instance
-  // forces its own nets
+  // Forced from an interface port with a modport and from a module instance, which procedural
+  // code writes, each instance forcing its own ports only
   force_xref_src_if xs0 ();
   force_xref_src_if xs1 ();
   logic [6:0] xm_raw = 7'h0c;
@@ -1374,10 +1929,10 @@ module t (
     xs1.oe = 0;
     xs1.val = 7'h33;
     #2;
-    `checkh(xm_data0, 7'h15);
-    `checkh(xm_data1, 7'bz);
-    `checkh(xm_leaf, 7'h2b);
-    `checkh(xm_task, xm0.l.task_data);
+    `checkh(xm_data0, 7'h0c);
+    `checkh(xm_data1, 7'h0c);
+    `checkh(xm_leaf, 7'h0c);
+    `checkh(xm_task, 7'h0c);
     `checkh(xm0.from_forced, 7'h3d);
     xs0.oe = 0;
     xs1.oe = 1;
@@ -1385,10 +1940,10 @@ module t (
     xm0.l.drive = 0;
     xm_raw = 7'h4d;
     #1;
-    `checkh(xm_data0, 7'bz);
-    `checkh(xm_data1, 7'h33);
-    `checkh(xm_leaf, 7'bz);
-    `checkh(xm_task, xm0.l.task_data);
+    `checkh(xm_data0, 7'h4d);
+    `checkh(xm_data1, 7'h4d);
+    `checkh(xm_leaf, 7'h4d);
+    `checkh(xm_task, 7'h4d);
     `checkh(xm0.task_data, xm0.l.task_data);
     #3;
     `checkh(xm_data0, 7'h4d);
@@ -1398,7 +1953,8 @@ module t (
     `checkh(xm0.from_forced, 7'h4d);
   end
 
-  // Forced through upward references to different variables
+  // Forced through upward references to different variables, which procedural code writes,
+  // the ports only
   logic [6:0] xu_raw = 7'h0c;
   wire [6:0] xu_a, xu_b;
   assign xu_a = xu_raw;
@@ -1407,11 +1963,11 @@ module t (
   force_xref_up_b xub (.p(xu_b));
   initial begin
     #2;
-    `checkh(xu_a, 7'h26);
+    `checkh(xu_a, 7'h0c);
     `checkh(xu_b, 7'h31);
     xua.src.oe = 0;
     #1;
-    `checkh(xu_a, 7'bz);
+    `checkh(xu_a, 7'h0c);
     `checkh(xu_b, 7'h31);
     #3;
     `checkh(xu_a, 7'h0c);
@@ -1513,7 +2069,7 @@ module t (
     fnd.h.w.active = 1;
     #1;
     `checkh(fn_data, 7'bz);
-    `checkh(fn_local, 7'bz);
+    `checkh(fn_local, 7'h4e);
     fnd.h.w.src.cb.data <= 7'h5a;
     fnd.h.w.val = 7'h2c;
     fnd.h.w.oe = 1;
@@ -1521,7 +2077,7 @@ module t (
     #1;
     `checkh(fnd.data, 7'h5a);
     `checkh(fn_data, 7'h5a);
-    `checkh(fn_local, 7'h2c);
+    `checkh(fn_local, 7'h4e);
     fn_clk = 0;
     fnd.h.w.src.cb.data <= 7'h13;
     fnd.h.w.oe = 0;
@@ -1530,13 +2086,13 @@ module t (
     #1;
     `checkh(fn_seen, 7'h5a);
     `checkh(fn_data, 7'h13);
-    `checkh(fn_local, 7'bz);
+    `checkh(fn_local, 7'h4e);
     fn_clk = 0;
     #1;
     fn_clk = 1;
     #1;
     `checkh(fn_seen, 7'h13);
-    fnd.h.w.active = 0;
+    fnd.h.w.done = 1;
     #1;
     `checkh(fn_local, 7'h4e);
     `checkh(fnd.h.w.local_data, 7'h4e);
@@ -1638,7 +2194,7 @@ module t (
     `checkh(fgb.p, 7'h2c);
   end
 
-  // Forced to nets whose selectors do not depend on the collapsed nets, collapsing
+  // Forced to nets whose selectors procedural code writes, the ports only
   logic [6:0] fp_raw = 7'h2b;
   logic fp_sel = 0;
   wire [6:0] fp_en, fp_diag, fp_bufif;
@@ -1653,8 +2209,8 @@ module t (
   );
   initial begin
     #2;
-    `checkh(fp_en, 7'h3a);
-    `checkh(fp_diag, 7'h47);
+    `checkh(fp_en, 7'h2b);
+    `checkh(fp_diag, 7'h2b);
     `checkh(fp_bufif, 7'h2c);
     #2;
     `checkh(fp_en, 7'h2b);
@@ -1704,14 +2260,432 @@ module t (
     `checkh(ft_seen0, 7'h12);
     `checkh(ft_seen1, 7'h34);
     ft_clk = 0;
-    ftd0.h.w.active = 0;
-    ftd1.h.w.active = 0;
+    ftd0.h.w.done = 1;
+    ftd1.h.w.done = 1;
     #1;
     // Released, each takes the value of its own driver again
     `checkh(ft_data0, 7'bz);
     `checkh(ft_data1, 7'bz);
     `checkh(ftd0.data, 7'bz);
     `checkh(ftd1.data, 7'bz);
+  end
+
+  // Forced to values reading the connection of the port, remaining separate
+  logic [6:0] fb_raw = 7'h52;
+  wire [6:0] fb_net, fb_sel, fb_var, fb_func;
+  logic [6:0] fb_var_rhs;
+  assign fb_net = fb_raw;
+  assign fb_sel = fb_raw;
+  assign fb_var = fb_raw;
+  assign fb_func = fb_raw;
+  always_comb fb_var_rhs = fb_var ^ 7'h01;
+  force_fb_net ffbn (.p(fb_net));
+  force_fb_sel ffbs (.p(fb_sel));
+  force_fb_var ffbv (.p(fb_var));
+  force_fb_func ffbf (.p(fb_func));
+  initial begin
+    #2;
+    `checkh(fb_net, 7'h52);
+    `checkh(ffbn.p, 7'h53);
+    `checkh(fb_sel, 7'h52);
+    `checkh(ffbs.p, 7'h53);
+    `checkh(fb_var, 7'h52);
+    `checkh(ffbv.p, 7'h53);
+    `checkh(fb_func, 7'h52);
+    `checkh(ffbf.p, 7'h53);
+    #2;
+    `checkh(ffbn.p, 7'h52);
+    `checkh(ffbs.p, 7'h52);
+    `checkh(ffbv.p, 7'h52);
+    `checkh(ffbf.p, 7'h52);
+  end
+
+  // Forced to variables read from each other's connections, remaining separate
+  logic [6:0] fbx_raw = 7'h40;
+  wire [6:0] fbx_na, fbx_nb;
+  logic [6:0] fbx_ra, fbx_rb;
+  assign fbx_na = fbx_raw;
+  assign fbx_nb = fbx_raw;
+  always_comb fbx_ra = fbx_na ^ 7'h01;
+  always_comb fbx_rb = fbx_nb ^ 7'h02;
+  force_fb_cross_a ffxa (.p(fbx_na));
+  force_fb_cross_b ffxb (.p(fbx_nb));
+  initial begin
+    #2;
+    `checkh(fbx_na, 7'h40);
+    `checkh(fbx_nb, 7'h40);
+    `checkh(ffxa.p, 7'h42);
+    `checkh(ffxb.p, 7'h41);
+  end
+
+  // Forced from a net whose selector a class method sets once, collapsing
+  logic fc_clk = 0;
+  logic [6:0] fc_seen;
+  wire [6:0] fc_data;
+  force_cls_dut fcd (
+      .clk(fc_clk),
+      .data(fc_data),
+      .seen(fc_seen)
+  );
+  initial begin
+    fork
+      fcd.h.w.m_proxy.watch();
+    join_none
+  end
+  initial begin
+    force_cls_component component;
+    component = new;
+    component.build(fcd.h.w.m_proxy);
+    #1;
+    `checkh(fc_data, 7'bz);
+    fcd.h.w.src.cb.data <= 7'h5a;
+    fc_clk = 1;
+    #1;
+    `checkh(fcd.data, 7'h5a);
+    `checkh(fc_data, 7'h5a);
+    fc_clk = 0;
+    #1;
+    fc_clk = 1;
+    #1;
+    `checkh(fc_seen, 7'h5a);
+  end
+
+  // Forced from a net whose selector class code toggles with the connection, remaining separate
+  logic [6:0] ftg_raw = 7'h52;
+  wire [6:0] ftg_net;
+  assign ftg_net = ftg_raw;
+  force_tog_child ftg (.p(ftg_net));
+  initial begin
+    #0.5;
+    ftg_raw = 7'h55;
+    #1.5;
+    `checkh(ftg_net, 7'h55);
+    `checkh(ftg.p, 7'h11);
+    #2;
+    `checkh(ftg.p, 7'h55);
+  end
+
+  // Forced to a variable read from the connection through a virtual interface, remaining
+  // separate
+  logic [6:0] fv_raw = 7'h52;
+  wire [6:0] fv_net;
+  logic [6:0] fv_rhs;
+  bit fv_ready;
+  assign fv_net = fv_raw;
+  force_vif_if fvi (fv_net);
+  virtual force_vif_if fv_vif;
+  initial begin
+    fv_vif = fvi;
+    #1;
+    fv_ready = 1;
+  end
+  always_comb fv_rhs = fv_ready ? (fv_vif.r ^ 7'h01) : 7'h53;
+  force_fb_vif ffbvi (.p(fv_net));
+  // Forced to a net another force and release follow the connection of, remaining separate
+  logic [6:0] fa_raw = 7'h52, fa_raw_aux = 7'h53;
+  wire [6:0] fa_net, fa_aux;
+  logic [6:0] fa_rhs;
+  assign fa_net = fa_raw;
+  assign fa_aux = fa_raw_aux;
+  always @(fa_net) begin
+    if (fa_net[0]) force fa_aux = 7'h52;
+    else release fa_aux;
+  end
+  always_comb fa_rhs = fa_aux;
+  force_fb_activation ffba (.p(fa_net));
+  initial begin
+    #3;
+    `checkh(fv_net, 7'h52);
+    `checkh(ffbvi.p, 7'h53);
+    `checkh(fa_net, 7'h52);
+    `checkh(ffba.p, 7'h53);
+    #2;
+    `checkh(ffbvi.p, 7'h52);
+    `checkh(ffba.p, 7'h52);
+  end
+
+  // Forced to an input port of the module, open in another instance, collapsing
+  logic [6:0] fo_raw = 7'h52, fo_val = 7'h35;
+  wire [6:0] fo_net, fo_open;
+  assign fo_net = fo_raw;
+  assign fo_open = fo_raw;
+  force_open_child foc0 (
+      .p(fo_net),
+      .q(fo_val)
+  );
+  force_open_child foc1 (
+      .p(fo_open),
+      .q()
+  );
+  initial begin
+    #2;
+    `checkh(fo_net, 7'h35);
+    `checkh(foc0.p, 7'h35);
+    #3;
+    `checkh(fo_net, 7'h52);
+  end
+
+  // Forced to values read from the connection through code of other kinds, including a clocked
+  // process, remaining separate
+  logic [6:0] cv_raw = 7'h52;
+  wire [6:0] cv_out_net, cv_out, cv_in_net, cv_in_q, cv_wait_net, cv_ck_net, cv_dpi_net;
+  wire [6:0] cv_x_net, cv_cls_net, cv_clk_net;
+  assign cv_out_net = cv_raw;
+  assign cv_in_net = cv_raw;
+  assign cv_in_q = cv_in_net ^ 7'h01;
+  assign cv_wait_net = cv_raw;
+  assign cv_ck_net = cv_raw;
+  assign cv_dpi_net = cv_raw;
+  assign cv_x_net = cv_raw;
+  assign cv_cls_net = cv_raw;
+  assign cv_clk_net = cv_raw;
+  initial #10 cv_raw = 7'h52;
+  force_cv_child cvc (
+      .i(cv_out_net),
+      .o(cv_out)
+  );
+  force_cv_leaf #(1) cv_out_leaf (.p(cv_out_net));
+  always_comb cv_out_leaf.rhs = cv_out;
+  force_cv_inputs cv_in_leaf (
+      .p(cv_in_net),
+      .q(cv_in_q)
+  );
+  force_cv_leaf #(2) cv_wait_leaf (.p(cv_wait_net));
+  always begin
+    wait (cv_wait_net[0]);
+    cv_wait_leaf.rhs = 7'h52;
+    wait (!cv_wait_net[0]);
+    cv_wait_leaf.rhs = 7'h53;
+  end
+  clocking cv_cb @(cv_ck_net);
+    input #0 sampled = cv_ck_net;
+  endclocking
+  force_cv_leaf #(3) cv_ck_leaf (.p(cv_ck_net));
+  always_comb cv_ck_leaf.rhs = cv_cb.sampled ^ 7'h01;
+  force_cv_leaf #(4) cv_dpi_leaf (.p(cv_dpi_net));
+  // Whatever calls it may read the net
+  export "DPI-C" function cv_dpi_set;
+  function void cv_dpi_set(input logic [6:0] value);
+    cv_dpi_leaf.rhs = value;
+  endfunction
+  // Another instance of the module forcing, connected to the net, but not forcing it
+  force_cv_leaf #(5) cv_x_leaf (.p(cv_x_net));
+  force_cv_leaf #(5) cv_x_reader (.p(cv_x_net));
+  always_comb cv_x_leaf.rhs = cv_x_reader.p ^ 7'h01;
+  force_cv_task_if cv_task_if (.bus(cv_cls_net));
+  force_cv_leaf #(6) cv_cls_leaf (.p(cv_cls_net));
+  always_comb cv_cls_leaf.rhs = cv_task_if.x;
+  force_cv_runner cv_runner;
+  logic cv_clk = 0;
+  bit cv_clk_reset = 1;
+  force_cv_leaf #(7) cv_clk_leaf (.p(cv_clk_net));
+  always @(posedge cv_clk) cv_clk_leaf.rhs <= cv_clk_reset ? 7'h10 : cv_clk_net ^ 7'h01;
+  initial begin
+    cv_out_leaf.go = 1;
+    cv_wait_leaf.go = 1;
+    cv_wait_leaf.rhs = 7'h11;
+    cv_ck_leaf.go = 1;
+    cv_dpi_leaf.go = 1;
+    cv_dpi_leaf.rhs = 7'h11;
+    cv_x_leaf.go = 1;
+    cv_cls_leaf.go = 1;
+    cv_runner = new;
+    cv_runner.vif = cv_task_if;
+    fork
+      cv_runner.run();
+    join_none
+    cv_clk_leaf.go = 1;
+    #1.5;
+    `checkh(cv_out_net, 7'h52);
+    `checkh(cv_out_leaf.p, 7'h53);
+    `checkh(cv_in_net, 7'h52);
+    `checkh(cv_in_leaf.p, 7'h53);
+    `checkh(cv_wait_net, 7'h52);
+    `checkh(cv_wait_leaf.p, 7'h11);
+    `checkh(cv_ck_net, 7'h52);
+    `checkh(cv_dpi_net, 7'h52);
+    `checkh(cv_dpi_leaf.p, 7'h11);
+    `checkh(cv_x_net, 7'h52);
+    `checkh(cv_x_leaf.p, 7'h53);
+    `checkh(cv_cls_net, 7'h52);
+    `checkh(cv_cls_leaf.p, 7'h11);
+    cv_clk = 1;
+    #0.2;
+    `checkh(cv_clk_net, 7'h52);
+    `checkh(cv_clk_leaf.p, 7'h10);
+    cv_clk = 0;
+    cv_clk_reset = 0;
+    #0.1;
+    cv_clk = 1;
+    #0.1;
+    `checkh(cv_clk_net, 7'h52);
+    `checkh(cv_clk_leaf.p, 7'h53);
+    #1.5;
+    `checkh(cv_clk_net, 7'h52);
+    `checkh(cv_out_leaf.p, 7'h52);
+  end
+
+  // Forced from a net a clocking block drives on a clock from a generator, collapsing
+  wire gen_clk;
+  wire [6:0] gen_data;
+  logic [6:0] gen_seen;
+  force_gen_clk_if gen_ci (.clk(gen_clk));
+  force_gen_dut gend (
+      .clk(gen_clk),
+      .data(gen_data),
+      .seen(gen_seen)
+  );
+  force_gen_driver gen_drv;
+  force_gen_monitor gen_mon;
+  initial begin
+    gen_drv = new;
+    gen_drv.vif = gen_ci;
+    gen_mon = new;
+    gen_mon.vif = gend.h.bus;
+    fork
+      gen_drv.run();
+      gen_mon.run();
+    join_none
+    gend.h.active = 1;
+    #1;
+    `checkh(gen_data, 7'bz);
+    gend.h.bus.drv_cb.data <= 7'h5a;
+    #20;
+    `checkh(gen_data, 7'h5a);
+    `checkh(gend.data, 7'h5a);
+    `checkh(gen_seen, 7'h5a);
+    `checkh(gen_mon.seen > 0, 1'b1);
+  end
+
+  // Forced to a value reading the port of another instance, remaining separate
+  logic [6:0] xi_raw = 7'h52;
+  wire [6:0] xi_net;
+  assign xi_net = xi_raw;
+  force_xinst_child xi0 (.p(xi_net));
+  force_xinst_child xi1 (.p(xi_net));
+  initial begin
+    xi0.go = 1;
+    #2;
+    `checkh(xi_net, 7'h52);
+    `checkh(xi0.p, 7'h53);
+  end
+
+  // Forced, within a module, to a net a clocking block drives on a clock made from the net
+  // connected to the module, remaining separate
+  logic [6:0] ch_raw = 7'h52;
+  wire [6:0] ch_net;
+  wire ch_clk;
+  assign ch_net = ch_raw;
+  assign ch_clk = ch_net[0];
+  force_chain_mid ch_mid (.i(ch_net));
+  force_chain_src_if ch_src (.clk(ch_clk));
+  assign ch_src.data = 7'bz;
+  initial begin
+    #0.5 ch_src.cb.data <= 7'h01;
+    #2.5;
+    `checkh(ch_net, 7'h52);
+  end
+
+  // Forced to a net a delayed continuous assignment drives, collapsing
+  wire [6:0] dl_net;
+  assign dl_net = 7'h52;
+  force_dly_child dlc (.p(dl_net));
+  initial begin
+    #4;
+    `checkh(dl_net, 7'h35);
+    #4;
+    `checkh(dl_net, 7'h52);
+  end
+
+  // Forced to nets clocking blocks drive on clocks from each other's connection, remaining
+  // separate
+  logic [6:0] cr_raw1 = 7'h52, cr_raw2 = 7'h52;
+  logic cr_kick = 0;
+  wire [6:0] cr_bus1, cr_bus2;
+  wire cr_clk1, cr_clk2;
+  assign cr_bus1 = cr_raw1;
+  assign cr_bus2 = cr_raw2;
+  assign cr_clk1 = (cr_bus2 === 7'bz) ? cr_kick : cr_bus2[0];
+  assign cr_clk2 = (cr_bus1 === 7'bz) ? cr_kick : cr_bus1[0];
+  force_cross_a cra (.p(cr_bus1));
+  force_cross_b crb (.p(cr_bus2));
+  force_cross_src_if #(1) cr_s1 (.clk(cr_clk1));
+  force_cross_src_if #(2) cr_s2 (.clk(cr_clk2));
+  assign cr_s1.d = 7'bz;
+  assign cr_s2.d = 7'bz;
+  bit cr_t1, cr_t2;
+  always @(cr_s1.cb) begin
+    cr_t1 = ~cr_t1;
+    cr_s1.cb.d <= cr_t1 ? 7'h54 : 7'h2b;
+  end
+  always @(cr_s2.cb) begin
+    cr_t2 = ~cr_t2;
+    cr_s2.cb.d <= cr_t2 ? 7'h54 : 7'h2b;
+  end
+  initial begin
+    #2 cr_kick = 1;
+    #1;
+    `checkh(cr_bus1, 7'h52);
+    `checkh(cr_bus2, 7'h52);
+  end
+
+  // Forced to a net selected by a net another forced port drives, remaining separate
+  logic [6:0] cf_raw = 7'h52;
+  wire [6:0] cf_bus, cf_rhs;
+  wire cf_s;
+  bit cf_off;
+  assign cf_bus = cf_raw;
+  assign cf_s = 1'b1;
+  assign cf_rhs = cf_off ? 7'bz : (cf_s ? 7'h2b : 7'h54);
+  force_cfix_child cfc (.p(cf_bus));
+  force_cfix_other cfo (.q(cf_s));
+  initial begin
+    #3;
+    `checkh(cf_bus, 7'h52);
+    `checkh(cfc.p, 7'h2b);
+  end
+
+  // Forced to each other's connection, remaining separate
+  logic [6:0] mu_raw0 = 7'h11, mu_raw1 = 7'h22;
+  bit mu_off;
+  wire [6:0] mu_n0, mu_n1;
+  assign mu_n0 = mu_off ? 7'bz : mu_raw0;
+  assign mu_n1 = mu_off ? 7'bz : mu_raw1;
+  force_mutual_a mua (.p(mu_n0));
+  force_mutual_b mub (.p(mu_n1));
+  initial begin
+    #2;
+    `checkh(mu_n0, 7'h11);
+    `checkh(mu_n1, 7'h22);
+    `checkh(mua.p, 7'h22);
+    `checkh(mub.p, 7'h11);
+  end
+
+  // Forced from nets of an interface two parameterizations of a wrapper share, remaining
+  // separate
+  logic cl_clk = 0;
+  logic [6:0] cl_raw = 7'h7f;
+  wire [6:0] cl_n0, cl_n1;
+  assign cl_n0 = cl_raw;
+  assign cl_n1 = cl_raw;
+  force_clone_wrap_if #(0) clw0 (
+      .clk(cl_clk),
+      .data(cl_n0)
+  );
+  force_clone_wrap_if #(1) clw1 (
+      .clk(cl_clk),
+      .data(cl_n1)
+  );
+  initial begin
+    clw0.active = 1;
+    clw1.active = 1;
+    #1;
+    clw0.src.cb.data <= 7'h01;
+    clw1.src.cb.data <= 7'h02;
+    cl_clk = 1;
+    #1;
+    `checkh(cl_n0, 7'h7f);
+    `checkh(cl_n1, 7'h7f);
   end
 
   initial begin
