@@ -2697,15 +2697,15 @@ Summary:
 .. option:: -Wno-lint
 
    Disable all lint-related warning messages, and all style warnings. This
-   is equivalent to ``-Wno-ALWCOMBORDER`` ``-Wno-ASCRANGE``
-   ``-Wno-ASSIGNEQEXPR`` ``-Wno-BSSPACE`` ``-Wno-CASEINCOMPLETE``
-   ``-Wno-CASEOVERLAP`` ``-Wno-CASEX`` ``-Wno-CASTCONST``
-   ``-Wno-CASEWITHX`` ``-Wno-CMPCONST`` ``-Wno-COLONPLUS``
-   ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC`` ``-Wno-PINCONNECTEMPTY``
-   ``-Wno-PINMISSING`` ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET``
-   ``-Wno-UNDRIVEN`` ``-Wno-UNSIGNED`` ``-Wno-UNUSEDGENVAR``
-   ``-Wno-UNUSEDPARAM`` ``-Wno-UNUSEDSIGNAL`` ``-Wno-WIDTH``, plus the list
-   shown for :vlopt:`-Wno-style`.
+   is equivalent to ``-Wno-ALWCOMBORDER`` ``-Wno-ARRAYWITH``
+   ``-Wno-ASCRANGE`` ``-Wno-ASSIGNEQEXPR`` ``-Wno-BSSPACE``
+   ``-Wno-CASEINCOMPLETE`` ``-Wno-CASEOVERLAP`` ``-Wno-CASEX``
+   ``-Wno-CASTCONST`` ``-Wno-CASEWITHX`` ``-Wno-CMPCONST``
+   ``-Wno-COLONPLUS`` ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC``
+   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-STATICVAR``
+   ``-Wno-SYNCASYNCNET`` ``-Wno-UNDRIVEN`` ``-Wno-UNSIGNED``
+   ``-Wno-UNUSEDGENVAR`` ``-Wno-UNUSEDPARAM`` ``-Wno-UNUSEDSIGNAL``
+   ``-Wno-WIDTH``, plus the list shown for :vlopt:`-Wno-style`.
 
    It is strongly recommended that you clean up your code rather than using this
    option; it is only intended to be used when running test-cases of code
@@ -2750,8 +2750,8 @@ Summary:
 .. option:: -Wwarn-lint
 
    Enable all lint-related warning messages (note that by default, they are
-   already enabled), and also style messages. This is equivalent to
-   :vlopt:`-Wall`.
+   already enabled, except :option:`ARRAYWITH`), and also style messages.
+   This is equivalent to :vlopt:`-Wall`.
 
    In versions before 5.044 this enabled only lint, but not
    :vlopt:`-Wwarn-style` messages; for similar behavior use `-Wwarn-lint
