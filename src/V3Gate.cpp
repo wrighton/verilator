@@ -327,6 +327,15 @@ class GateBuildVisitor final : public VNVisitorConst {
         if (nodep->access().isWriteOrRW()) m_graphp->addEdge(m_logicVertexp, vVtxp, 1);
         if (nodep->access().isReadOrRW()) m_graphp->addEdge(vVtxp, m_logicVertexp, 1);
     }
+    void visit(AstMemberRef* nodep) override {
+        // A write through a class handle or a virtual interface, as of a member or by
+        // triggering an event member, is an effect others see, though it writes no variable here
+        if (nodep->access().isWriteOrRW()) {
+            UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
+            m_logicVertexp->setConsumed("ClassWrite");
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstConcat* nodep) override {
         UASSERT_OBJ(!(VN_IS(nodep->backp(), NodeAssign)
                       && VN_AS(nodep->backp(), NodeAssign)->lhsp() == nodep),
@@ -1246,6 +1255,7 @@ public:
 class GateUnused final {
     // STATE
     GateGraph& m_graph;
+    size_t m_statRemoved = 0;  // Statistic tracking - unused logic removed
 
     // METHODS
 
@@ -1290,6 +1300,7 @@ class GateUnused final {
                     warnUnused(nodep);
 
                     UINFO(8, "    Remove unconsumed " << nodep);
+                    ++m_statRemoved;
                     nodep->unlinkFrBack();
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                     VL_DO_DANGLING(lVtxp->unlinkDelete(&m_graph), lVtxp);
@@ -1302,6 +1313,7 @@ class GateUnused final {
         : m_graph{graph} {
         mark();  // Mark all used vertices
         remove();  // Remove unused vertices
+        V3Stats::addStat("Optimizations, Gate unused logic removed", m_statRemoved);
     }
 
 public:
