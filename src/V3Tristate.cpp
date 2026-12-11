@@ -2311,28 +2311,6 @@ public:
 };
 
 //######################################################################
-// Sets of variables merged when connected
-
-class TristateNetSets final {
-    std::unordered_map<const AstVar*, const AstVar*> m_parentps;  // Parent of each member
-
-public:
-    // The representative of the set of varp, which becomes a member
-    const AstVar* find(const AstVar* varp) {
-        while (true) {
-            const AstVar*& parentpr = m_parentps.emplace(varp, varp).first->second;
-            if (parentpr == varp) return varp;
-            parentpr = m_parentps[parentpr];
-            varp = parentpr;
-        }
-    }
-    void unite(const AstVar* ap, const AstVar* bp) {
-        const AstVar* const rootp = find(bp);
-        m_parentps[find(ap)] = rootp;
-    }
-};
-
-//######################################################################
 // Forced input net ports that may be one net with all their connections
 
 // A port whose read state can be supplied by its parent without resolving local drivers.
@@ -3257,21 +3235,6 @@ public:
                 if (unsafeReadps.emplace(portp).second) pulledps.push_back(portp);
             }
         }
-        // Input ports connected to each other, or to the same net, which only a force to a net
-        // needs
-        TristateNetSets connectedNets;
-        const bool netValue = std::any_of(
-            visitor.m_rhsVarps.begin(), visitor.m_rhsVarps.end(), [](const auto& rhsPair) {
-                return std::any_of(rhsPair.second.begin(), rhsPair.second.end(),
-                                   [](const auto& value) { return value.varp->isNet(); });
-            });
-        if (netValue) {
-            for (const auto& netsPair : visitor.m_netps) {
-                for (const AstVar* const netp : netsPair.second) {
-                    connectedNets.unite(netp, netsPair.first);
-                }
-            }
-        }
         // After constant folding, the ports found before it, not what their check recorded
         V3TristateForcePorts remote;
         if (knownp) {
@@ -3379,10 +3342,9 @@ public:
                     ok = false;
                 }
                 // A net has the enable of its drivers when one of them is tristate and it has
-                // no pull, and is not connected to the port through input ports
+                // no pull
                 if (rhsp->isNet()
-                    && (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp)
-                        || connectedNets.find(rhsp) == connectedNets.find(pair.first))) {
+                    && (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp))) {
                     ok = false;
                 }
                 if (!rhsp->isNet() && value.dotted.empty()) continue;

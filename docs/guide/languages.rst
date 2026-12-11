@@ -489,10 +489,9 @@ variable of the module or interface, or one read through a hierarchical
 reference such as a member of an interface port, that is not forced. It may
 also be a net a whole-net continuous assignment drives with a constant
 containing z bits, or with a conditional operator selecting one, as long as
-the net is not itself forced or pulled, no instance output or inout
-connection drives it, and it is not connected to the port through input
-ports. Such a net qualifies in every instance of its module. An input port
-declared without a port kind is a net of the default net type
+the net is not itself forced or pulled and no instance output or inout
+connection drives it. Such a net qualifies in every instance of its module.
+An input port declared without a port kind is a net of the default net type
 (IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
 wire or tri. An input port of a design top, driven from outside the design,
 does not collapse with the ports it connects to. While the force is active,
