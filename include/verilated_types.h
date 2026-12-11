@@ -648,6 +648,8 @@ public:
 //===================================================================
 // SystemVerilog event type
 
+struct VlNull;
+
 class VlEventBase VL_NOT_FINAL {
 public:
     virtual ~VlEventBase() = default;
@@ -778,6 +780,9 @@ public:
         return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
+    // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
+    bool isNull() const { return false; }
+    bool isSame(const VlEvent& other) const { return this == &other; }
     // Make it a new event, as an automatic event is on each entry of its scope
     VL_ATTR_ALWINLINE void renew() { VL_ATOMIC_STORE_RELAXED(m_state, 0); }
     // As renew(), where no other handle, so no other thread, can refer to the event
@@ -789,15 +794,34 @@ public:
     // Constructor
     VlAssignableEvent()
         : std::shared_ptr<VlEvent>(new VlEvent) {}
+    // Null, with no synchronization object (IEEE 1800-2023 6.17)
+    VlAssignableEvent(const VlNull&) {}
     ~VlAssignableEvent() override = default;
+    VlAssignableEvent& operator=(const VlNull&) {
+        std::shared_ptr<VlEvent>::reset();
+        return *this;
+    }
 
     // METHODS
-    VL_ATTR_ALWINLINE void fire(QData evalStamp) override { (*this)->fire(evalStamp); }
-    VL_ATTR_ALWINLINE bool isFired() const override { return (*this)->m_state & 1; }
-    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return (*this)->isTriggered(evalStamp);
+    // Firing a null event has no effect, and it is never triggered (IEEE 1800-2023 15.5.3,
+    // 15.5.5.2)
+    VL_ATTR_ALWINLINE void fire(QData evalStamp) override {
+        if (VL_LIKELY(get())) (*this)->fire(evalStamp);
     }
-    VL_ATTR_ALWINLINE void clearFired() override { (*this)->m_state &= ~static_cast<QData>(1); }
+    VL_ATTR_ALWINLINE bool isFired() const override { return get() && ((*this)->m_state & 1); }
+    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
+        return get() && (*this)->isTriggered(evalStamp);
+    }
+    VL_ATTR_ALWINLINE void clearFired() override {
+        if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
+    }
+    bool isNull() const { return !get(); }
+    bool isSame(const VlAssignableEvent& other) const { return get() == other.get(); }
+    // The event waited on: a null one waits on an event nothing fires (IEEE 1800-2023 15.5.5.2
+    // leaves the outcome undefined)
+    std::shared_ptr<VlEvent> waited() const {
+        return VL_LIKELY(get()) ? std::shared_ptr<VlEvent>{*this} : std::make_shared<VlEvent>();
+    }
     // Make it a new event, as an automatic event is on each entry of its scope: in place, unless
     // another handle refers to the old one, which keeps it. Only copies of this handle refer to
     // an event (the model makes no weak references), so a count of one means no other does.
@@ -1669,6 +1693,13 @@ struct VlHasDefault : std::false_type {};
 template <typename T_Value>
 inline void vlAdoptDefault(T_Value&, const T_Value&) {}
 
+// The value an element of the type reads at an invalid index (IEEE 1800-2023 7.4.5): its
+// default, but null for an assignable event, also in an unpacked array (see the specializations)
+template <typename T_Value>
+struct VlInvalidRead final {
+    static T_Value value() { return T_Value{}; }
+};
+
 //===================================================================
 // Array method helpers
 
@@ -1711,7 +1742,7 @@ protected:
     // const ref pins an element of a const queue; like the queue, not thread safe.
     mutable VlRefList m_refs;
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
-    T_Value m_defaultValue{};  // Default value
+    T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
 
     // METHODS
@@ -3153,7 +3184,7 @@ private:
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
     // The value of the variable's element type read for a nonexistent entry (IEEE 1800-2023
     // 7.4.5), if m_typeDefaultSet, see atDefaultInit
-    T_Value m_typeDefault{};
+    T_Value m_typeDefault = VlInvalidRead<T_Value>::value();
     bool m_typeDefaultSet = false;  // Whether m_typeDefault is a variable's
     mutable VlRefList m_refs;  // Elements passed by reference
 
@@ -4760,6 +4791,22 @@ struct VlNull final {
     template <class T>
     bool operator==(const T* rhsp) const {
         return !rhsp;
+    }
+};
+
+// A null event, as an event reads at an invalid index (IEEE 1800-2023 7.4.5)
+template <>
+struct VlInvalidRead<VlAssignableEvent> final {
+    static VlAssignableEvent value() { return VlAssignableEvent{VlNull{}}; }
+};
+// An unpacked array of the elements read at an invalid index
+template <typename T_Value, std::size_t N_Depth>
+struct VlInvalidRead<VlUnpacked<T_Value, N_Depth>> final {
+    static VlUnpacked<T_Value, N_Depth> value() {
+        VlUnpacked<T_Value, N_Depth> result{};
+        for (std::size_t i = 0; i < N_Depth; ++i)
+            result.data()[i] = VlInvalidRead<T_Value>::value();
+        return result;
     }
 };
 
