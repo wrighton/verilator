@@ -5755,6 +5755,10 @@ void AstUntil::dumpJson(std::ostream& str) const {
 }
 void AstVFile::dump(std::ostream& str) const { Super::dump(str); }
 void AstVFile::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
+bool AstVar::cPubArgIsArray() const {
+    return VN_IS(dtypeSkipRefp(), BasicDType) && !dtypeSkipRefp()->isDouble()
+           && !dtypeSkipRefp()->isString() && isWide();
+}
 string AstVar::cPubArgType(bool named, bool forReturn) const {
     if (forReturn) named = false;
     string arg;
@@ -5772,7 +5776,7 @@ string AstVar::cPubArgType(bool named, bool forReturn) const {
         } else {
             arg += "uint32_t";  // []'s added later
         }
-        if (isWide()) {
+        if (cPubArgIsArray()) {
             if (forReturn) {
                 v3warn(E_UNSUPPORTED, "Unsupported: Public functions with >64 bit outputs; "
                                       "make an output of a public task instead");
