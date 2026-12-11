@@ -352,6 +352,31 @@ module t;
     wo.check();
   end
 
+  // A fire of an event copied with its object, in the time step the handle comes to refer to
+  // the copy, wakes the waiter through the copy, as through the original
+  Waiter wcopy;
+  initial begin : g_copy
+    Obj orig;
+    Obj other;
+    orig = new(8);
+    other = new(9);
+    wcopy = new(other);
+    for (int f = 0; f < 2; ++f) begin
+      fork
+        automatic int ff = f;
+        wcopy.run_plain(ff, 1);
+      join_none
+    end
+    #600 begin
+      Obj copy;
+      ->orig.ev;
+      copy = new orig;
+      wcopy.m_obj = copy;
+    end
+    #1 `checkd(count(wcopy.m_log[0], 600008), 1);
+    wcopy.check();
+  end
+
   initial begin
     #700;
     $write("*-* All Finished *-*\n");
