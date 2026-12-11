@@ -4023,6 +4023,9 @@ const AstNodeExpr* AstNodeExpr::getVAccessTargetRecurse() const {
     if (const AstSliceSel* const anodep = VN_CAST(this, SliceSel)) {
         return anodep->fromp()->getVAccessTargetRecurse();
     }
+    if (const AstGetcRefN* const anodep = VN_CAST(this, GetcRefN)) {
+        return anodep->lhsp()->getVAccessTargetRecurse();
+    }
     if (const AstConcat* const anodep = VN_CAST(this, Concat)) {
         // Enough to check only one side, as both must be same otherwise malformed
         return anodep->lhsp()->getVAccessTargetRecurse();
