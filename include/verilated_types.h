@@ -748,6 +748,9 @@ class VlEvent final : public VlEventBase {
     // reading the fired bit happen in the serial scheduling steps alone.
     alignas(8) QData m_state = 0;
     VlEventWaitLink* m_waitp = nullptr;  // Wait list of processes waiting, if any
+    // The model's wait sequence when last fired, see firedSince(). Atomic, as processes running
+    // in parallel may fire the event, also without compiler support for VL_ATOMIC_*.
+    std::atomic<QData> m_waitSeq{0};
 
 public:
     // CONSTRUCTORS
@@ -756,10 +759,13 @@ public:
     // original, as a shallow copy of an object does (IEEE 1800-2023 8.12, 15.5.5), needs a
     // VlAssignableEvent.
     VlEvent(const VlEvent& other)
-        : m_state{VL_ATOMIC_LOAD_RELAXED(other.m_state)} {}
+        : m_state{VL_ATOMIC_LOAD_RELAXED(other.m_state)}
+        , m_waitSeq{other.m_waitSeq.load(std::memory_order_relaxed)} {}
     VlEvent& operator=(const VlEvent& other) {
         // The wait list stays the event's own, as in a copy
         VL_ATOMIC_STORE_RELAXED(m_state, VL_ATOMIC_LOAD_RELAXED(other.m_state));
+        m_waitSeq.store(other.m_waitSeq.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
         return *this;
     }
     ~VlEvent() override {
@@ -780,6 +786,21 @@ public:
         return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
+    // A dynamic wait takes the model's wait sequence, which then increases, when it starts and
+    // each time it evaluates its trigger, and so does each trigger evaluation of the dynamic
+    // waits when it starts. Firing stamps the event with the current sequence, so a wait wakes
+    // on exactly the fires after it started or last evaluated its trigger, and a wait woken on a
+    // wait list, which evaluates its trigger only then, on the fires after the trigger
+    // evaluation before the last, as if it evaluated its trigger at each. The event is not
+    // changed: waits started before a fire all see it, and none started after it
+    // (IEEE 1800-2023 15.5.2).
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
+        m_waitSeq.store(waitSeq, std::memory_order_relaxed);
+    }
+    VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
+        const QData waitSeq = m_waitSeq.load(std::memory_order_relaxed);
+        return waitSeq > consumedSeq && waitSeq > evaluatedSeq;
+    }
     // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
     bool isNull() const { return false; }
     bool isSame(const VlEvent& other) const { return this == &other; }
@@ -814,6 +835,12 @@ public:
     }
     VL_ATTR_ALWINLINE void clearFired() override {
         if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
+    }
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
+        if (VL_LIKELY(get())) (*this)->stampWaitSeq(waitSeq);
+    }
+    VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
+        return get() && (*this)->firedSince(consumedSeq, evaluatedSeq);
     }
     bool isNull() const { return !get(); }
     bool isSame(const VlAssignableEvent& other) const { return get() == other.get(); }
