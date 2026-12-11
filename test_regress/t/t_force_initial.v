@@ -140,7 +140,7 @@ module t;
     force i.counter = counter_source;
     force j.halfwords = '1;
     force j.records = '1;
-    // Non-integral reads remain raw; this control reads an unforced instance.
+    // This control reads an unforced instance.
     force i.unforced_real = 2.0;
     k.unforced_real = 9.0;
     for (int cycle = 0; cycle < 3; ++cycle) begin
