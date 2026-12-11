@@ -1638,11 +1638,6 @@ class TimingUnchangedNbaVisitor final : public VNVisitorConst {
         m_underFork = false;
         iterateChildrenConst(nodep);
     }
-    void visit(AstNodeFTask* nodep) override {
-        VL_RESTORER(m_procp);
-        m_procp = nodep;
-        iterateChildrenConst(nodep);
-    }
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_procp);
         m_procp = nodep;
@@ -4304,7 +4299,6 @@ bool V3Timing::delaysReachable(AstNetlist* nodep) {
                 if (refp && refp->varp() == schedVarp
                     && (methodp->method() == VCMethod::SCHED_DELAY
                         || methodp->method() == VCMethod::SCHED_DELAYED_NBA
-                        || methodp->method() == VCMethod::SCHED_KEEP_NBA_TIME_SLOT
                         || methodp->method() == VCMethod::SCHED_DELAY_NBA
                         || methodp->method() == VCMethod::SCHED_FORK_START)) {
                     found = true;
