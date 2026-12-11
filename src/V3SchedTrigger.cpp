@@ -1499,6 +1499,7 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
     SenExprBuilder& m_senExprBuilder;
     // Generator of unique names for before-trigger function
     V3UniqueNames m_beforeTriggerFuncUniqueName;
+    size_t m_nTerms = 0;  // Trigger terms the before-trigger functions evaluate
 
     // Every awaited SenTree
     std::vector<BeforeTrig> m_beforeTrigs;
@@ -1521,13 +1522,15 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
     }
 
     // Populates `m_senExprToSenItem` with every group of SenItems that share the same prevValue
-    // variable. Groups that contain only one type of an edge are omitted.
+    // variable, or the fired state of the same event without a condition. Groups that contain
+    // only one type of an edge are omitted, except those on an event.
     void fillSenExprToSenItem() {
         for (uint32_t i = 0; i < m_trigKit.nSenses(); ++i) {
             const AstSenItem* const senItemp = m_trigKit.trigIdx2SenItem()[i];
             if (!senItemp) continue;  // Word-alignment padding.
             const VEdgeType edge = senItemp->edgeType();
-            if (edge.anEdge() || edge == VEdgeType::ET_CHANGED || edge == VEdgeType::ET_HYBRID) {
+            if (edge.anEdge() || edge == VEdgeType::ET_CHANGED || edge == VEdgeType::ET_HYBRID
+                || (edge == VEdgeType::ET_EVENT && !senItemp->condp())) {
                 m_senExprToSenItem[*getSenHashNode(senItemp)].push_back(senItemp);
             }
         }
@@ -1535,6 +1538,10 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
         std::vector<VNRef<AstNode>> toRemove;
         for (const auto& senExprToSenTree : m_senExprToSenItem) {
             const std::vector<const AstSenItem*>& senItemps = senExprToSenTree.second;
+            // Waits on an event without a condition are woken by its fired state, which
+            // evaluating any trigger on the event clears, so they are evaluated with it. A
+            // condition is evaluated only at its own trigger.
+            if (senItemps.front()->edgeType() == VEdgeType::ET_EVENT) continue;
             toRemove.push_back(senExprToSenTree.first);
             for (size_t i = 1; i < senItemps.size(); ++i) {
                 if (senItemps[i]->edgeType() != senItemps[i - 1]->edgeType()) {
@@ -1724,11 +1731,18 @@ public:
                 for (const AstSenItem* const itemp : senTreep->sensespList()) {
                     const size_t idx = m_trigKit.senItem2TrigIdx(itemp);
                     emplaceAt(m_senExprBuilder.build(itemp).first, idx);
+                    ++m_nTerms;
                     auto iter = m_senExprToSenItem.find(*getSenHashNode(itemp));
                     if (iter != m_senExprToSenItem.end()) {
                         for (const AstSenItem* const additionalItemp : iter->second) {
                             const size_t idx = m_trigKit.senItem2TrigIdx(additionalItemp);
+                            // An event trigger awaited here is evaluated already
+                            if (additionalItemp->edgeType() == VEdgeType::ET_EVENT
+                                && usedTriggers.count(idx)) {
+                                continue;
+                            }
                             emplaceAt(m_senExprBuilder.build(additionalItemp).first, idx);
+                            ++m_nTerms;
                         }
                     }
                 }
@@ -1807,6 +1821,7 @@ public:
                               new AstAnd{flp, getIdx(vscp, VAccess::READ, word), maskp}}});
             }
         }
+        V3Stats::addStat("Scheduling, before-trigger terms", m_nTerms);
     }
     ~AwaitBeforeTrigVisitor() override = default;
 };
