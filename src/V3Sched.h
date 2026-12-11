@@ -351,6 +351,19 @@ struct LogicReplicas final {
     ProcessList m_react;  // Logic replicated into the 're' region
 };
 
+// With trigger gating, what may write variables other than the statements of the netlist,
+// collected while all logic is in the netlist (see 'Trigger gating' in V3SchedTrigger.cpp). A
+// pointer left by a deleted node can only make what reuses its address always computed.
+struct TriggerGatingWrites final {
+    bool m_allowed = false;  // Whether triggers may be gated
+    // Variables written through calls, or while the triggers are computed
+    std::unordered_set<const AstVarScope*> m_vscps;
+    std::unordered_set<const AstVar*> m_varps;  // Their variables, and members so written
+    // Calls evaluating dynamic triggers: the function called, and whether it is a super call
+    std::vector<std::pair<AstCFunc*, bool>> m_evalCalls;
+    explicit TriggerGatingWrites(AstNetlist* netlistp);
+};
+
 // A TriggerKit holds all the components related to a scheduling region triggers
 //
 // Each piece of code is executed when some trigger bits are set. There is no
@@ -407,10 +420,15 @@ struct LogicReplicas final {
 // "Extra" triggers, with "Sense" triggers taking up the bulk of the bits.
 //
 class TriggerKit final {
+    friend class TriggerGating;
+    friend class TriggerGatingMarksVisitor;
+
 public:
     // Triggers are storead as an UnpackedArray with a fixed word size
     static constexpr uint32_t WORD_SIZE_LOG2 = 6;  // 64-bits / VL_QUADSIZE
     static constexpr uint32_t WORD_SIZE = 1 << WORD_SIZE_LOG2;
+    // With trigger gating, an input of more gated words than this has a flag of its own
+    static constexpr size_t SHARED_FLAG_WORDS = 4;
 
 private:
     const std::string m_name;  // TriggerKit name
@@ -452,6 +470,26 @@ private:
     mutable std::array<AstCFunc*, 4> m_orIntoVecps = {nullptr};
     // The AstCFunc setting a trigger vector to all zeroes - create lazily
     mutable AstCFunc* m_clearp = nullptr;
+    // With trigger gating, the last 'm_nGatedWords' sense words hold triggers that can only be
+    // set once an input of theirs, a variable or a member of an interface they read, was written
+    // since they were last computed, so they are computed only then. The writes of those inputs
+    // set dirty flags the words test.
+    uint32_t m_nGatedWords = 0;  // Gated words, the last of the sense words
+    // The dirty flags each write of a variable sets
+    std::unordered_map<const AstVarScope*, std::vector<uint32_t>> m_vscFlags;
+    // The dirty flags each write of a member of an interface, or variable of one, sets, as its
+    // writes through virtual interfaces name only the member variable
+    std::unordered_map<const AstVar*, std::vector<uint32_t>> m_varFlags;
+    // A dirty flag per gated word, then one per input of more than SHARED_FLAG_WORDS words
+    AstVarScope* m_dirtyVscp = nullptr;
+    AstVarScope* m_computedVscp = nullptr;  // A flag per gated word: computed now
+    bool m_gating = false;  // With trigger gating, for a region that may gate triggers
+    // What may write variables other than the statements of the netlist, if gating
+    const TriggerGatingWrites* m_gatingWritesp = nullptr;
+    // The value-change triggers of the members of interfaces that virtual interfaces reach, by
+    // member variable, each group computed only once the member was written in an instance
+    mutable std::unordered_map<const AstVar*, uint32_t> m_vifGroups;
+    mutable AstVarScope* m_vifDirtyVscp = nullptr;  // A byte per group: a member was written
 
     // Methods to lazy construct functions processing trigger vectors
     AstCFunc* createDumpExtFunc() const;
@@ -502,7 +540,8 @@ public:
                              const string& name,  //
                              const ExtraTriggers& extraTriggers,  //
                              bool slow,  //
-                             bool useAcc);
+                             bool useAcc,  //
+                             TriggerGatingWrites* gatingWritesp = nullptr);
 
     // ACCESSORS
     AstVarScope* vscp() const { return m_vscp; }
@@ -544,10 +583,22 @@ public:
 
     // Whether a variable of the given type can have a value-change trigger
     static bool supportsValueChange(const AstNodeDType* dtypep);
+    // With trigger gating, set the dirty flags of the inputs each statement of the netlist
+    // writes
+    void addGatingMarks(AstNetlist* netlistp) const;
     // Set trigger bit at 'index' when vscp's value changes from previous evaluation.
     // Creates a prev variable: trigger[bit] = (vscp != prev); prev = vscp
     void addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc* initFuncp,
                                          AstVarScope* vscp, uint32_t index) const;
+    // Statements setting the trigger bit as above
+    AstNodeStmt* newValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc* initFuncp,
+                                                 AstVarScope* vscp, uint32_t index) const;
+    bool gating() const { return m_gating; }
+    // With trigger gating, add the value-change triggers of 'vscps', from 'firstIndex', in
+    // groups by member variable, each computed only once its member was written
+    void addGatedValueChangeTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
+                                               const std::vector<AstVarScope*>& vscps,
+                                               uint32_t firstIndex) const;
 };
 
 // Everything needed for combining timing with static scheduling.
