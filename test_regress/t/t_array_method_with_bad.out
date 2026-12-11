@@ -1,0 +1,92 @@
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:29:19: Array method 'sort' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   29 |     fixed_entries.sort();
+      |                   ^~~~
+                    ... For warning description see https://verilator.org/warn/ARRAYWITH?v=latest
+                    ... Use "/* verilator lint_off ARRAYWITH */" and lint_on around source to disable this message.
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:30:17: Array method 'rsort' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   30 |     dyn_entries.rsort();
+      |                 ^~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:31:31: Array method 'min' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   31 |     selected = queued_entries.min();
+      |                               ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:32:30: Array method 'max' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   32 |     selected = fixed_entries.max();
+      |                              ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:33:31: Array method 'unique' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   33 |     selected = queued_entries.unique();
+      |                               ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:34:27: Array method 'unique_index' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   34 |     indices = dyn_entries.unique_index ();
+      |                           ^~~~~~~~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:35:30: Array method 'min' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   35 |     selected = assoc_entries.min();
+      |                              ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:36:30: Array method 'unique' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   36 |     selected = assoc_entries.unique();
+      |                              ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:37:29: Array method 'unique_index' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   37 |     indices = assoc_entries.unique_index ();
+      |                             ^~~~~~~~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:38:33: Array method 'max' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   38 |     selected = wildcard_entries.max();
+      |                                 ^~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:39:33: Array method 'unique' without a 'with' clause on element type 'struct t.entry_t', which does not define the relational operators (IEEE 1800-2023 7.12.1).
+                                                     : ... note: In instance 't'
+                                                     : ... IEEE 1800-2023 7.12.1: "the with clause (and its expression) may be omitted if the relational operators (<, >, ==) are defined for the element type of the given array."
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   39 |     selected = wildcard_entries.unique();
+      |                                 ^~~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:50:20: Array method 'sort' without a 'with' clause on element type 'union t.shared_t', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   50 |     shared_entries.sort();
+      |                    ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:51:11: Array method 'rsort' without a 'with' clause on element type 'class Item', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   51 |     items.rsort();
+      |           ^~~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:52:11: Array method 'sort' without a 'with' clause on element type 'int$[0:1]', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   52 |     pairs.sort();
+      |           ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:53:13: Array method 'sort' without a 'with' clause on element type 'chandle', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   53 |     handles.sort();
+      |             ^~~~
+%Warning-ARRAYWITH: t/t_array_method_with_bad.v:54:12: Array method 'rsort' without a 'with' clause on element type 'event', which does not define the relational operators (IEEE 1800-2023 7.12.2).
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a 'with' clause that selects a comparable key.
+   54 |     events.rsort();
+      |            ^~~~~
+%Error: Exiting due to
