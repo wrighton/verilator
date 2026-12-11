@@ -6611,7 +6611,7 @@ AstNodeExpr* V3Const::newDTypeDefaultp(AstNode* const nodep, AstNodeDType* dtype
         }
         return newp;
     }
-    // An event has no value to read instead.
+    // An event read out of range reads what 'otherDefaultp' gives
     if (!(dtypep->isIntegralOrPacked() || VN_IS(dtypep, BasicDType)) || dtypep->isEvent()) {
         return otherDefaultp ? otherDefaultp(dtypep) : nullptr;
     }
