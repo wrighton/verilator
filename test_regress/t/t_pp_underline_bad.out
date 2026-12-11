@@ -11,4 +11,34 @@
 %Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:17:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
    17 |   // synopsys_ full_case
       |   ^~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:18:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   18 |   // synopsys__full_case
+      |   ^~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:19:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   19 |   // synopsys_coverage off
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:20:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   20 |   /* synopsys_coverage on */
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:21:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   21 |   // synopsys_full_case"
+      |   ^~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:22:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   22 |   /* synopsys_coverage "off" */
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:23:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   23 |   // synopsys_full_case"x"
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:24:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   24 |   // synopsys_full_case/**/
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:25:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   25 |   // synopsys_coverage off //
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:26:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   26 |   // synopsys_coverage off/**/
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_pp_underline_bad.v:27:3: Extra underscore in meta-comment, ignoring comment; use /*synopsys {...}*/ not /*synopsys_{...}*/
+   27 |   // synopsys_coverage off"
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~
 %Error: Exiting due to
