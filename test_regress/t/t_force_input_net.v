@@ -1232,6 +1232,26 @@ endmodule
 
 bind force_gen_dut force_gen_wrap_if h (.*);
 
+// A force of an input port to a net collapses although another instance of a reader of the
+// connection of the port reads that net: ports collapse as connected, not by declaration
+module force_rd_reader (
+    input wire [6:0] p,
+    output wire [6:0] q
+);
+  assign q = p;
+endmodule
+
+module force_rd_forcer (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = t.rd_b;
+    #3;
+    release p;
+  end
+endmodule
+
 // A force value reading the forced port of another instance of the module, rather than the port
 // itself, keeps the port separate
 module force_xinst_child (
@@ -2555,6 +2575,36 @@ module t (
     `checkh(gend.data, 7'h5a);
     `checkh(gen_seen, 7'h5a);
     `checkh(gen_mon.seen > 0, 1'b1);
+  end
+
+  // Forced to a net another instance of a reader of the connection reads, collapsing
+  logic [6:0] rd_raw_a = 7'h12, rd_raw_b = 7'h35;
+  logic rd_z = 0;
+  wire [6:0] rd_a, rd_b, rd_seen_a, rd_seen_b;
+  assign rd_a = rd_raw_a;
+  assign rd_b = rd_z ? 7'bz : rd_raw_b;
+  force_rd_forcer rdf (.p(rd_a));
+  force_rd_reader rdr0 (
+      .p(rd_a),
+      .q(rd_seen_a)
+  );
+  force_rd_reader rdr1 (
+      .p(rd_b),
+      .q(rd_seen_b)
+  );
+  initial begin
+    #2;
+    `checkh(rd_a, 7'h35);
+    `checkh(rd_seen_a, 7'h35);
+    `checkh(rd_seen_b, 7'h35);
+    `checkh(rdf.p, 7'h35);
+    rd_z = 1;
+    #1;
+    `checkh(rd_a, 7'bz);
+    `checkh(rdf.p, 7'bz);
+    #2;
+    `checkh(rd_a, 7'h12);
+    `checkh(rdf.p, 7'h12);
   end
 
   // Forced to a value reading the port of another instance, remaining separate
