@@ -14219,6 +14219,10 @@ class WidthVisitor final : public VNVisitor {
         return !(VN_IS(lhsp, NodeUOrStructDType) || VN_IS(rhsp, NodeUOrStructDType));
     }
 
+    // Whether an operand, which an earlier error may have removed or left untyped, is an event
+    static bool isEventValue(const AstNode* nodep) {
+        return nodep && nodep->dtypep() && nodep->dtypep()->isEvent();
+    }
     static bool isAggregateType(const AstNode* nodep) {
         if (!nodep) return false;
         const AstNodeDType* dtypep = nodep->dtypep();
@@ -14273,6 +14277,37 @@ class WidthVisitor final : public VNVisitor {
                     "handle or null (IEEE 1800-2023 8.4)"
                     << warnDTypes(nodep, nodep->lhsp()->dtypep(), nodep->rhsp()->dtypep()));
                 nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+
+            // Events are equal when they have the same synchronization object, and equal to null
+            // when they have none (IEEE 1800-2023 15.5.5.3)
+            if ((cmpType == ComparisonType::NORMAL_EQ || cmpType == ComparisonType::CASE)
+                && (isEventValue(nodep->lhsp()) || isEventValue(nodep->rhsp()))) {
+                FileLine* const flp = nodep->fileline();
+                AstCMethodHard* methodp;
+                if (nodep->lhsp()->isNull() || nodep->rhsp()->isNull()) {
+                    AstNodeExpr* const eventp
+                        = nodep->lhsp()->isNull() ? nodep->rhsp() : nodep->lhsp();
+                    methodp
+                        = new AstCMethodHard{flp, eventp->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
+                } else {
+                    methodp = new AstCMethodHard{flp, nodep->lhsp()->unlinkFrBack(),
+                                                 VCMethod::EVENT_IS_SAME,
+                                                 nodep->rhsp()->unlinkFrBack()};
+                }
+                methodp->dtypeSetBit();
+                // Compared with true, so warnings name the comparison
+                AstConst* const truep = new AstConst{flp, AstConst::BitTrue{}};
+                AstNodeBiop* newp;
+                if (VN_IS(nodep, Neq) || VN_IS(nodep, NeqCase)) {
+                    newp = new AstNeq{flp, methodp, truep};
+                } else {
+                    newp = new AstEq{flp, methodp, truep};
+                }
+                newp->dtypeSetBit();
+                nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             }
@@ -15539,6 +15574,17 @@ class WidthVisitor final : public VNVisitor {
             AstNode* const newp
                 = new AstNeqN{parentp->fileline(), VN_AS(underp, NodeExpr),
                               new AstConst{parentp->fileline(), AstConst::String{}, ""}};
+            linker.relink(newp);
+        } else if (underVDTypep->isEvent() && !VN_IS(parentp, Wait)) {
+            // An event is true unless null (IEEE 1800-2023 15.5.5.3). A wait statement takes no
+            // raw event (see visit(AstWait)).
+            VNRelinker linker;
+            underp->unlinkFrBack(&linker);
+            AstCMethodHard* const nullp = new AstCMethodHard{
+                parentp->fileline(), VN_AS(underp, NodeExpr), VCMethod::EVENT_IS_NULL};
+            nullp->dtypeSetBit();
+            AstLogNot* const newp = new AstLogNot{parentp->fileline(), nullp};
+            newp->dtypeSetBit();
             linker.relink(newp);
         } else if (VN_IS(underVDTypep, ClassRefDType) || VN_IS(underVDTypep, IfaceRefDType)
                    || (VN_IS(underVDTypep, BasicDType)
