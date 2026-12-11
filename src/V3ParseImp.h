@@ -181,6 +181,7 @@ class V3ParseImp final {
     std::deque<FileLine> m_lexLintState;  // Current lint state for save/restore
     std::string m_lexString;  // Text of the quoted or triple-quoted string currently being lexed
     std::deque<string> m_ppBuffers;  // Preprocessor->lex buffer of characters to process
+    size_t m_ppFrontUsed = 0;  // Leading characters of m_ppBuffers.front() given to the lexer
     size_t m_ppBytes = 0;  // Preprocessor->lex bytes transferred
 
     AstNode* m_tagNodep = nullptr;  // Points to the node to set to m_tag or nullptr to not set.
