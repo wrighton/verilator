@@ -794,13 +794,15 @@ public:
     // evaluation before the last, as if it evaluated its trigger at each. The event is not
     // changed: waits started before a fire all see it, and none started after it
     // (IEEE 1800-2023 15.5.2).
-    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
-        m_waitSeq.store(waitSeq, std::memory_order_relaxed);
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData seq) {
+        m_waitSeq.store(seq, std::memory_order_relaxed);
     }
     VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
-        const QData waitSeq = m_waitSeq.load(std::memory_order_relaxed);
-        return waitSeq > consumedSeq && waitSeq > evaluatedSeq;
+        const QData seq = m_waitSeq.load(std::memory_order_relaxed);
+        return seq > consumedSeq && seq > evaluatedSeq;
     }
+    // The sequence of the last fire
+    VL_ATTR_ALWINLINE QData waitSeq() const { return m_waitSeq.load(std::memory_order_relaxed); }
     // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
     bool isNull() const { return false; }
     bool isSame(const VlEvent& other) const { return this == &other; }
@@ -836,12 +838,13 @@ public:
     VL_ATTR_ALWINLINE void clearFired() override {
         if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
     }
-    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
-        if (VL_LIKELY(get())) (*this)->stampWaitSeq(waitSeq);
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData seq) {
+        if (VL_LIKELY(get())) (*this)->stampWaitSeq(seq);
     }
     VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
         return get() && (*this)->firedSince(consumedSeq, evaluatedSeq);
     }
+    VL_ATTR_ALWINLINE QData waitSeq() const { return get() ? (*this)->waitSeq() : 0; }
     bool isNull() const { return !get(); }
     bool isSame(const VlAssignableEvent& other) const { return get() == other.get(); }
     // The event waited on: a null one waits on an event nothing fires (IEEE 1800-2023 15.5.5.2

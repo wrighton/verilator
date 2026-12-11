@@ -61,6 +61,7 @@
 
 #include "V3EmitV.h"
 #include "V3Graph.h"
+#include "V3Sched.h"
 #include "V3Stats.h"
 
 #include <string>
@@ -249,6 +250,8 @@ class ReorderVisitor final : public VNVisitor {
     const char* m_noReorderWhy = nullptr;  // Reason we can't reorder
     std::vector<ReorderLogicVertex*> m_stmtStackps;  // Current statements being tracked
     VDouble0 m_statIgnoredEdges;  // Edges into writers ahead of the last reader ignored
+    // The variables a fire of each event variable reads, see V3Sched::eventIffReads
+    const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
 
     // METHODS
     void cleanupBlockGraph(AstNode* nodep) {
@@ -432,6 +435,15 @@ class ReorderVisitor final : public VNVisitor {
         }
     }
 
+    // Record the current statements as reading 'vscp'
+    void addReadEdges(AstVarScope* vscp) {
+        if (!vscp->user1p()) vscp->user1p(new ReorderVarStdVertex{m_graphp, vscp});
+        ReorderVarStdVertex* const vstdp = vscp->user1u().to<ReorderVarStdVertex*>();
+        for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
+            new ReorderRVEdge{m_graphp, vtxp, vstdp};
+        }
+    }
+
     // VISITORS
     void visit(AstAlways* nodep) override {
         UASSERT_OBJ(!m_graphp, nodep, "AstAlways should not nest");
@@ -498,6 +510,20 @@ class ReorderVisitor final : public VNVisitor {
         iterate(nodep->lhsp());
     }
 
+    void visit(AstFireEvent* nodep) override {
+        // A fire latches the 'iff' conditions of the triggers on its event, so reads their
+        // variables
+        if (m_graphp && !m_noReorderWhy && !m_stmtStackps.empty()) {
+            if (const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef)) {
+                const auto it = m_eventIffReads.find(refp->varScopep());
+                if (it != m_eventIffReads.end()) {
+                    for (AstVarScope* const vscp : it->second) addReadEdges(vscp);
+                }
+            }
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
+
     void visit(AstMemberRef* nodep) override {
         // A variable selected through a handle can be the same as one accessed otherwise, which
         // is not known here, so the accesses must be kept in order
@@ -516,17 +542,15 @@ class ReorderVisitor final : public VNVisitor {
 
         AstVarScope* const vscp = nodep->varScopep();
 
+        // Variable is read
+        if (nodep->access().isReadOnly()) {
+            addReadEdges(vscp);
+            return;
+        }
+
         // Create vertexes for variable
         if (!vscp->user1p()) vscp->user1p(new ReorderVarStdVertex{m_graphp, vscp});
         ReorderVarStdVertex* const vstdp = vscp->user1u().to<ReorderVarStdVertex*>();
-
-        // Variable is read
-        if (nodep->access().isReadOnly()) {
-            for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderRVEdge{m_graphp, vtxp, vstdp};
-            }
-            return;
-        }
 
         // Variable is written, not NBA
         if (!m_inDly) {
@@ -578,7 +602,10 @@ class ReorderVisitor final : public VNVisitor {
 
     // CONSTRUCTORS
 public:
-    explicit ReorderVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit ReorderVisitor(AstNetlist* nodep)
+        : m_eventIffReads{V3Sched::eventIffReads(nodep)} {
+        iterate(nodep);
+    }
     ~ReorderVisitor() override {
         V3Stats::addStat("Optimizations, Reorder, edges into writers ahead of readers",
                          m_statIgnoredEdges);
