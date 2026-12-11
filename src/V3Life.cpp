@@ -30,6 +30,7 @@
 #include "V3Life.h"
 
 #include "V3Const.h"
+#include "V3Sched.h"
 #include "V3Stats.h"
 
 #include <unordered_map>
@@ -52,16 +53,19 @@ public:
     VDouble0 m_statAssnCon;  // Statistic tracking
     VDouble0 m_statWithChecks;  // Statistic tracking
     VDouble0 m_statWithBuckets;  // Statistic tracking
-    uint64_t m_lastGeneration = 0;  // Generation of the last LifeBlock made
     // Variables also accessed through a class handle or virtual interface, so possibly
     // through another of their AstVarScopes than referenced
     std::unordered_set<const AstVar*> m_memberSelVarps;
+    // The variables a fire of each event variable reads, see V3Sched::eventIffReads
+    const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
+    uint64_t m_lastGeneration = 0;  // Generation of the last LifeBlock made
     uint64_t m_lastSeq = 0;  // Sequence number of the last assignment or alias access made
 
     // CONSTRUCTORS
-    explicit LifeState(AstNetlist* netlistp) {
+    explicit LifeState(AstNetlist* netlistp)
+        : m_eventIffReads{V3Sched::eventIffReads(netlistp)} {
         netlistp->foreach(
-            [&](const AstMemberRef* memberRefp) { m_memberSelVarps.insert(memberRefp->varp()); });
+            [&](const AstMemberRef* selp) { m_memberSelVarps.insert(selp->varp()); });
     }
     ~LifeState() {
         V3Stats::addStatSum("Optimizations, Lifetime assign deletions", m_statAssnDel);
@@ -595,15 +599,19 @@ class LifeVisitor final : public VNVisitor {
             return;
         }
         // The array method may run the lambda body many times, so treat it as AstLoop
-        VL_RESTORER(m_noopt);
-        VL_RESTORER(m_lifep);
-        m_lifep = new LifeBlock{m_lifep, m_statep};
-        // A write in one branch of the clause stops earlier values propagating into later
-        // elements
-        m_noopt = true;
-        iterateChildren(nodep);
-        m_lifep->lifeToAbove();
-        VL_DO_DANGLING(delete m_lifep, m_lifep);
+        VL_RESTORER(m_containsTiming);
+        {
+            VL_RESTORER(m_noopt);
+            VL_RESTORER(m_lifep);
+            m_lifep = new LifeBlock{m_lifep, m_statep};
+            // A write in one branch of the clause stops earlier values propagating into later
+            // elements
+            m_noopt = true;
+            iterateChildren(nodep);
+            m_lifep->lifeToAbove();
+            VL_DO_DANGLING(delete m_lifep, m_lifep);
+        }
+        if (m_containsTiming) setNoopt("timing");
         // Effects of the lambda body are effects of the enclosing assignment
         m_sideEffect = true;
     }
@@ -666,6 +674,17 @@ class LifeVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
 
+    void visit(AstFireEvent* nodep) override {
+        iterateChildren(nodep);
+        // A fire latches the 'iff' conditions of the triggers on its event, so reads their
+        // variables
+        if (const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef)) {
+            const auto it = m_statep->m_eventIffReads.find(refp->varScopep());
+            if (it != m_statep->m_eventIffReads.end()) {
+                for (AstVarScope* const vscp : it->second) m_lifep->consumedFind(vscp);
+            }
+        }
+    }
     void visit(AstVar*) override {}  // Don't want varrefs under it
     void visit(AstNode* nodep) override {
         if (nodep->isTimingControl()) {

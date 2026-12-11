@@ -73,20 +73,22 @@ weight instead. A ``\`begin_keywords`` directive selects only keywords, not
 these semantics. In either, a ``dist`` whose items all have a weight of
 zero has no member, so the constraint is not satisfied.
 
-``randomize()`` draws the values of ``dist`` constraints by their weights with
-solver checks under a resource limit, where the solver takes one. When the
-solver cannot draw a ``dist`` within it, the ``dist`` keeps the value of the
-solution found before, which satisfies the hard constraints and the soft
-constraints kept but is not drawn by the weights, a deviation from IEEE
-1800-2023 18.5.3, and a warning, "Solver took too long drawing this dist by its
-weights", is given once per ``dist``. This is a simulator policy for a slow
-draw, not a finding that the weighted values are infeasible.
+``randomize()`` draws the values of ``dist`` constraints by their weights
+with solver checks under a resource limit, where the solver takes one. When
+the solver cannot draw a ``dist`` within it, the ``dist`` keeps the value
+of the solution found before, which satisfies the hard constraints and the
+soft constraints kept but is not drawn by the weights, a deviation from
+IEEE 1800-2023 18.5.3, and a warning, "Solver took too long drawing this
+dist by its weights", is given once per ``dist``. This is a simulator
+policy for a slow draw, not a finding that the weighted values are
+infeasible.
 
-When the solver cannot spread a solution within the limit, nor find it again
-with random hashes, ``randomize()`` returns the solution found, which satisfies
-the constraints but is not spread: every value, those of members that no
-constraint names included, keeps the solution's value, and the warning "Solver
-took too long spreading the solution" is given once per class.
+When the solver cannot spread a solution within the limit, nor find it
+again with random hashes, ``randomize()`` returns the solution found, which
+satisfies the constraints but is not spread: every value, those of members
+that no constraint names included, keeps the solution's value, and the
+warning "Solver took too long spreading the solution" is given once per
+class.
 
 When the solver takes a resource limit and the solve has a hard constraint,
 the selection of the soft constraints, including the picks of ``dist``
@@ -166,16 +168,31 @@ as well as all flavors of ``fork``.
 
 With :vlopt:`--timing`, processes started by ``initial`` procedures in a
 ``program`` run in the Reactive region (IEEE 1800-2023 24.3.1), as does
-code they call and the processes they fork. Wakeups between such processes,
-including after a ``#0`` delay, first allow pending Active region
-processing. Without :vlopt:`--timing`, they run in the Active region like
-module processes.
+code they call and the processes they fork. Such processes resuming after a
+``#0`` delay, and the processes they fork, run in the Reactive region
+before the Active region runs again. Without :vlopt:`--timing`, they run in
+the Active region like module processes.
 
 The processes that a ``fork..join_none`` forks start in the region the
 forking procedure runs in, before the nonblocking assignment updates of the
 time step (IEEE 1800-2023 9.3.2), except when the forking procedure is
 combinational (``always @*``, ``always_comb``). These start after the
 nonblocking assignment updates.
+
+Each occurrence of a named event wakes every process waiting on it when it
+occurs (IEEE 1800-2023 15.5.1). The ``iff`` condition of a statically
+scheduled event control in a module, naming directly an event variable that
+only ``->`` statements of the variable itself trigger, and that is not
+otherwise used, as when assigned, passed to a subroutine or named in
+another event expression such as ``@(sel ? e : f)``, qualifies an
+occurrence by its value when the event is triggered (IEEE 1800-2023
+9.4.2.3). Otherwise, as for an event control in a class method, a compound
+event expression such as ``@(sel ? e : f)``, an array element or an
+interface event, or an event also triggered with ``->>`` or passed by
+``ref``, the condition is evaluated together with the event control, and a
+later wait that clears the shared fired state of the event can hide an
+occurrence from such a statically scheduled event control that has not yet
+observed it.
 
 Compiling a Verilated design that uses these features requires a compiler
 with C++20 coroutine support, e.g. Clang 5, GCC 10, or newer.
@@ -430,9 +447,9 @@ values, not coercion destinations.
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
-no other driver, as the port and the net collapse into one net
-(IEEE 1800-2023 23.3.3.7). Such a port connected by a concatenation, or by
-a supported pattern that connects a net port of the instantiating module,
+no other driver, as the port and the net collapse into one net (IEEE
+1800-2023 23.3.3.7). Such a port connected by a concatenation, or by a
+supported pattern that connects a net port of the instantiating module,
 drives its nets from the port but is not one net with them, so does not
 observe a force of them (IEEE 1800-2023 10.6.2). Such a pattern therefore
 stays an input value, which observes a force, where any of its nets is
@@ -446,9 +463,8 @@ input value in every instance of the module that contains the pattern. A
 pattern of local nets returns the drive of its port to those nets, as it
 does for scalar and one-dimensional packed nets, also for elements of a
 multi-dimensional packed array net, while a force of the port stays on the
-port. A
-port written only by continuous assignments of a constant z is not so
-written, and a variable never written, other than by a declaration
+port. A port written only by continuous assignments of a constant z is not
+so written, and a variable never written, other than by a declaration
 initializer of all z bits, is that constant z as a whole continuous
 assignment value or port connection. The connection may be a hierarchical
 reference, and a constant bit, part, or element select of the net. This
