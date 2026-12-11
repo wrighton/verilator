@@ -12,7 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = "t/t_converge_bad.v"
 
-test.compile(verilator_flags2=["--binary -CFLAGS -DVL_DEBUG"])
+# Without trigger gating, which changes the trigger indices dumped
+test.compile(verilator_flags2=["--binary -fno-trigger-gating -CFLAGS -DVL_DEBUG"])
 
 test.execute(fails=True, all_run_flags=["+event"], expect_filename=test.golden_filename)
 
