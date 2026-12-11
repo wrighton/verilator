@@ -166,7 +166,7 @@ void EmitCFunc::emitOpName(AstNode* nodep, const string& format, AstNode* lhsp, 
                     commaOut();
                     UASSERT_OBJ(detailp, nodep, "emitOperator() references undef node");
                     putOut();
-                    iterateAndNextConstNull(detailp);
+                    emitWideOperand(detailp);
                     needComma = true;
                     break;
                 default:
