@@ -12,6 +12,8 @@
 // Event array members, waited on and triggered through a handle
 class Cls;
   event eu[2];
+  event e3[3];
+  int idx = 7;
   event e[int];
   event ew[*];
   event ed[];
@@ -50,6 +52,24 @@ module t;
     ->c.ed[1];
     #1;
     ->c.eq[0];
+    #1;
+    `checkd(fired, 1);
+    // An element selected out of range is no event, not another element (IEEE 1800-2023
+    // 7.4.6), until the index selects one
+    fired = 0;
+    fork
+      begin
+        @(c.e3[c.idx]);
+        fired = 1;
+      end
+    join_none
+    #1;
+    foreach (c.e3[i]) ->c.e3[i];
+    #1;
+    `checkd(fired, 0);
+    c.idx = 0;
+    #1;
+    ->c.e3[0];
     #1;
     `checkd(fired, 1);
     $write("*-* All Finished *-*\n");
