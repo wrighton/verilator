@@ -1063,6 +1063,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(EVENT_CLEAR_TRIGGERED,              "clearTriggered",         false,  CLEAN,  false,      "") \
     macro(EVENT_FIRE,                         "fire",                   false,  CLEAN,  false,      "") \
     macro(EVENT_IS_FIRED,                     "isFired",                PURE,   CLEAN,  false,      "") \
+    macro(EVENT_IS_NULL,                      "isNull",                 PURE,   CLEAN,  false,      "") \
+    macro(EVENT_IS_SAME,                      "isSame",                 PURE,   CLEAN,  false,      "r") \
     macro(EVENT_IS_TRIGGERED,                 "isTriggered",            PURE,   CLEAN,  false,      "") \
     macro(FORCE_ADD,                          "addForce",               false,  CLEAN,  false,      "rrrr+") \
     macro(FORCE_READ,                         "read",                   PURE,   CLEAN,  false,      "r") \

@@ -66,6 +66,7 @@ class UnknownVisitor final : public VNVisitor {
     std::unique_ptr<V3UniqueNames> m_xrandNames;  // For generating unique temporary variable names
 
     // STATE - for current visit position (use VL_RESTORER)
+    bool m_inSenItem = false;  // In the expression of a sense item, as an event waited on
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_constXCvt = false;  // Convert X's
@@ -186,6 +187,11 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     // VISITORS
+    void visit(AstSenItem* nodep) override {
+        VL_RESTORER(m_inSenItem);
+        m_inSenItem = true;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeModule* nodep) override {
         UINFO(4, " MOD   " << nodep);
         VL_RESTORER(m_modp);
@@ -524,7 +530,13 @@ class UnknownVisitor final : public VNVisitor {
                 nodep->unlinkFrBack(&replaceHandle);
                 // TODO make a tieoff function that takes AstNode and returns typed value
                 V3Number xnum{nodep, nodep->width()};
-                if (nodeDtp->isDouble()) {
+                if (nodeDtp->isEvent() && v3Global.assignsEvents() && !m_inSenItem) {
+                    // An event read at an invalid index is null (IEEE 1800-2023 7.4.6), where
+                    // events may be null, as assignable. An event waited on is left as it is, so
+                    // the code of waits is unchanged: waiting on a null event is undefined
+                    // (IEEE 1800-2023 15.5.5.2).
+                    xnum = V3Number{nodep, V3Number::Null{}};
+                } else if (nodeDtp->isDouble()) {
                     xnum = V3Number{nodep, V3Number::Double{}, 0.0};
                 } else if (nodeDtp->isString()) {
                     xnum = V3Number{nodep, V3Number::String{}, ""};
