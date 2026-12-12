@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_cast_receiver_param_unsup.v:11:34: Unsupported: Non-variable on LHS of built-in method 'pop_front'
+                                                         : ... note: In instance 't'
+   11 |   localparam int P = q_t'(32'd7).pop_front();
+      |                                  ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_cast_receiver_param_unsup.v:11:34: Expecting expression to be constant, but can't convert a 'pop_front' to constant.
+                                             : ... note: In instance 't'
+   11 |   localparam int P = q_t'(32'd7).pop_front();
+      |                                  ^~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
