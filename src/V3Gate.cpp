@@ -902,11 +902,11 @@ class GateInline final {
                     = edgep->weight() >= GATE_LOOP_READ_WEIGHT ? GATE_LOOP_READ_WEIGHT : 1;
                 // If the new replacement referred to a signal,
                 // Correct the graph to point to this new generating variable
-                    // The new variable is sensed where the substituted one was
-                    if (dstVtxp->senses(vscp)) dstVtxp->addSensed(newVscp);
                 for (AstVarScope* const newVscp : okVisitor.readVscps()) {
                     GateVarVertex* const varvertexp = m_graph.makeVarVertex(newVscp);
                     m_graph.addEdge(varvertexp, dstVtxp, weight);
+                    // The new variable is sensed where the substituted one was
+                    if (dstVtxp->senses(vscp)) dstVtxp->addSensed(newVscp);
                     // Propagate clock attribute onto generating node
                     varvertexp->propagateAttrFrom(vVtxp);
                 }

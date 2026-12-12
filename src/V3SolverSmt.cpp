@@ -7519,15 +7519,6 @@ private:
     // isStatic: a static randc variable of this class, whose cycle all its objects share
     void markRandc(AstVar* const varp, const std::string& smtName, AstBegin* const initp,
                    const bool isStatic) {
-        // The randomizer records the used values of a randc variable as 64-bit numbers
-        const int width = RandomizeUtil::arrayElementDTypep(varp->dtypep())->width();
-        if (width > VL_QUADSIZE) {
-            varp->v3warn(E_UNSUPPORTED, "Unsupported: Constrained randc variable "
-                                            << varp->prettyNameQ() << " is " << width
-                                            << " bits, wider than the implemented " << VL_QUADSIZE
-                                            << " bits (IEEE 1800-2023 18.4.2).");
-            return;
-        }
         addMarkStmt(isStatic ? VCMethod::RANDOMIZER_MARK_RANDC_STATIC
                              : VCMethod::RANDOMIZER_MARK_RANDC,
                     varp, smtName, initp);
@@ -12417,7 +12408,7 @@ private:
             }
         }
     }
-    // True iff exprp is an element of a class's own instance mode array.
+    // True iff exprp is an element of a class's instance or static rand-mode array.
     bool isRandModeGate(const AstNodeExpr* exprp) const {
         // Also one guarded by the handles on the path of its member (see newRandModeOnp)
         if (const AstLogOr* const orp = VN_CAST(exprp, LogOr)) {

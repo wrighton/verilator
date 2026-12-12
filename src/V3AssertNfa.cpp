@@ -793,6 +793,7 @@ class SvaNfaBuilder final {
     AstVar* newCombTemp(AstNodeExpr* exprp, FileLine* flp) {
         AstVar* const tempVarp
             = new AstVar{flp, VVarType::MODULETEMP, m_propTempNames.get(exprp), exprp->dtypep()};
+        tempVarp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(tempVarp);
         AstAssign* const assignp
             = new AstAssign{flp, new AstVarRef{flp, tempVarp, VAccess::WRITE}, exprp};
