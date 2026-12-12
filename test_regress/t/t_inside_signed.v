@@ -251,6 +251,12 @@ module t;
       `checkd((n != 15 -> next_nibble(n) == 0) inside {1'b1}, 1'b1);
       `checkd(calls, 7);
     end
+    begin
+      // A cast to a size is evaluated once
+      calls = 0;
+      `checkd(int'(16'(next_value(8'sd2)) inside {0, 1, 2}), 1);
+      `checkd(calls, 1);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

@@ -975,6 +975,8 @@ class AstCast final : public AstNodeExpr {
     // Cast to appropriate data type
     // @astgen op1 := fromp : AstNodeExpr
     // @astgen op2 := childDTypep : Optional[AstNodeDType]
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCast(FileLine* fl, AstNodeExpr* fromp, VFlagChildDType, AstNodeDType* dtp)
         : ASTGEN_SUPER_Cast(fl) {
@@ -993,6 +995,14 @@ public:
     string emitVerilog() override { return "((%d)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != fromp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(fromp()->isPure());
+        return m_purity.get();
+    }
     AstNodeDType* getChildDTypep() const override { return childDTypep(); }
     AstNodeDType* subDTypep() const VL_MT_STABLE { return dtypep() ? dtypep() : childDTypep(); }
 };
@@ -1000,6 +1010,8 @@ class AstCastParse final : public AstNodeExpr {
     // Cast to appropriate type, where we haven't determined yet what the data type is
     // @astgen op1 := lhsp : AstNodeExpr
     // @astgen op2 := dtp : AstNode
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCastParse(FileLine* fl, AstNodeExpr* lhsp, AstNode* dtp)
         : ASTGEN_SUPER_CastParse(fl) {
@@ -1010,11 +1022,21 @@ public:
     string emitVerilog() override { return "((%d)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
 };
 class AstCastSize final : public AstNodeExpr {
     // Cast to specific size; signed/twostate inherited from lower element per IEEE
     // @astgen op1 := lhsp : AstNodeExpr
     // @astgen op2 := rhsp : AstConst
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCastSize(FileLine* fl, AstNodeExpr* lhsp, AstConst* rhsp)
         : ASTGEN_SUPER_CastSize(fl) {
@@ -1025,6 +1047,14 @@ public:
     string emitVerilog() override { return "((%r)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
 };
 class AstCellArrayRef final : public AstNodeExpr {
     // As-of-yet unlinkable reference into an array of cells
