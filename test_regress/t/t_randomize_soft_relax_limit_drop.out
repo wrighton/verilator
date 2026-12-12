@@ -1,0 +1,11 @@
+%Warning: t/t_randomize_soft_relax_limit.v:21: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+%Warning: t/t_randomize_soft_relax_limit.v:50: Solver took too long drawing this dist by its weights, so randomize() gave it a value of the solution found, not drawn by its weights as IEEE 1800-2023 18.5.3 requires; warned once per dist.
+%Warning-UNSATCONSTR: t/t_randomize_soft_relax_limit.v:60: Unsatisfied constraint: 'a > 5;'
+%Warning-UNSATCONSTR: t/t_randomize_soft_relax_limit.v:61: Unsatisfied constraint: 'a < 3;'
+%Warning: t/t_randomize_soft_relax_limit.v:73: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+%Warning: t/t_randomize_soft_relax_limit.v:106: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+%Warning: t/t_randomize_soft_relax_limit.v:135: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+%Warning: t/t_randomize_soft_relax_limit.v:144: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+%Warning: t/t_randomize_soft_relax_limit.v:143: Solver took too long drawing this dist by its weights, so randomize() gave it a value of the solution found, not drawn by its weights as IEEE 1800-2023 18.5.3 requires; warned once per dist.
+%Warning: t/t_randomize_soft_relax_limit.v:158: Solver took too long deciding this soft constraint, so randomize() dropped it and the soft constraints of lower priority, which IEEE 1800-2023 18.5.13 drops only if they conflict; warned once per constraint.
+*-* All Finished *-*

@@ -105,6 +105,14 @@ static constexpr size_t bitBlastWidthMax = 64;
 // drops them; and the share, one in so many, of the softs the model leaves found to fit
 // after all, past which it stops trying, as then few would be dropped
 static constexpr size_t softModelMin = 64;
+// The softs of a relaxation whose hard constraints alone take more work than the usual limit
+// allows are checked under relaxWorkFactor times that work, at most the solver's largest
+// limit (see relaxSoftConstraints)
+static constexpr uint64_t relaxWorkFactor = 4;
+// A chunk of softs is checked under its relaxation's limit times one per softModelMin softs in
+// it, at most relaxChunkCap times (see relaxSoftConstraints)
+static constexpr uint64_t relaxChunkCap = 32;
+static constexpr uint64_t workUnknown = ~0ULL;  // The solver does not report its work
 static constexpr int softModelRounds = 2;
 static constexpr size_t softModelFitShare = 8;
 // Resource limit of each spreading check, in the solver's own units (SMT-LIB 2.6
@@ -835,8 +843,9 @@ class VlSolverSession final {
     uint64_t m_limitHits VL_GUARDED_BY(m_mutex) = 0;  // Checks cut short by that limit
     int m_optional VL_GUARDED_BY(m_mutex) = 0;  // VlSolverOptional scopes open
     uint64_t m_limit VL_GUARDED_BY(m_mutex) = 0;  // The resource limit, 0 for none
-    // The dists warned of, as "file:line:column" of their item (see warnDistCut)
-    std::unordered_set<std::string> m_distCutWarned VL_GUARDED_BY(m_mutex);
+    // The dists and soft constraints warned of as cut short, as "file:line:column" of their
+    // item (see warnSite)
+    std::unordered_set<std::string> m_siteWarned VL_GUARDED_BY(m_mutex);
     // The classes warned of a solution not spread (see VlRandomizerState::classKey)
     std::unordered_set<std::string> m_spreadCutWarned VL_GUARDED_BY(m_mutex);
     // A check was cut short since the last (reset): a solver such as z3 can answer unknown to
@@ -867,6 +876,12 @@ class VlSolverSession final {
     std::unordered_set<std::string> m_baseSet VL_GUARDED_BY(m_mutex);  // The same, to look up
     uint64_t m_baseSolves VL_GUARDED_BY(m_mutex) = 0;  // Solves over the base since it was built
     int m_depth VL_GUARDED_BY(m_mutex) = 0;  // Scopes pushed above level 0
+    // The lowest level of a scope pushed under a limit, -1 if none: z3 keeps the limit set when
+    // a scope is pushed for every check in it, even once lifted, until a (pop) out of it
+    int m_limitedDepth VL_GUARDED_BY(m_mutex) = -1;
+    // The level a relaxation under a limit started at, whose scopes above it are popped before
+    // a check without the limit (see VlRandomizerState::unlimitedSession); -1 if none
+    int m_liftDepth VL_GUARDED_BY(m_mutex) = -1;
     // A reply was not the one asked for, as an error rejecting an assert, which may be one of
     // the base: the base is not kept past this transaction
     bool m_baseSuspect VL_GUARDED_BY(m_mutex) = false;
@@ -913,11 +928,22 @@ public:
     void push() VL_REQUIRES(m_mutex) {
         m_proc << "(push 1)\n";
         ++m_depth;
+        if (m_limited && m_limitedDepth < 0) m_limitedDepth = m_depth;
     }
-    void pop() VL_REQUIRES(m_mutex) {
-        m_proc << "(pop 1)\n";
-        --m_depth;
+    void pop() VL_REQUIRES(m_mutex) { popTo(m_depth - 1); }
+    // Pop the scopes above level depth
+    void popTo(int depth) VL_REQUIRES(m_mutex) {
+        if (m_depth > depth) m_proc << "(pop " << (m_depth - depth) << ")\n";
+        m_depth = std::min(m_depth, depth);
+        if (m_depth < m_limitedDepth) m_limitedDepth = -1;
+        if (m_depth <= m_liftDepth) m_liftDepth = -1;
     }
+    int depth() const VL_REQUIRES(m_mutex) { return m_depth; }
+    // The lowest level of a scope pushed under a limit, -1 if none
+    int limitedDepth() const VL_REQUIRES(m_mutex) { return m_limitedDepth; }
+    // Pop the scopes above depth before a later check without the limit
+    void deferLift(int depth) VL_REQUIRES(m_mutex) { m_liftDepth = depth; }
+    int liftDepth() const VL_REQUIRES(m_mutex) { return m_liftDepth; }
     // A (reset) within a solve, which keeps the base: back to level 0 then. After a check cut
     // short, the base is left too, as the solver may answer unknown to later checks over it
     void restart() VL_REQUIRES(m_mutex) {
@@ -932,6 +958,8 @@ public:
         m_proc << "(reset)\n";
         dropBase();
         m_cut = false;
+        m_limitedDepth = -1;
+        m_liftDepth = -1;
     }
     // The solver of +verilator+solver+persist+check, started at its first use; nullptr if it
     // cannot be
@@ -946,6 +974,7 @@ public:
     }
     // Leave the base, for a solve that builds all it asserts itself, as after a (reset)
     void leaveBase() VL_REQUIRES(m_mutex) {
+        // Also after a check cut short, as the solver may answer unknown to later checks
         if (m_baseHead.empty()) return;
         reset();
     }
@@ -992,6 +1021,11 @@ public:
             VL_FATAL_MT(__FILE__, __LINE__, "randomize",
                         "Internal: a check in a session with a check cut short");
         }
+        // Nor is a check without a limit made in a scope pushed under one
+        if (VL_UNLIKELY(!m_limited && m_limitedDepth >= 0 && m_depth >= m_limitedDepth)) {
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                        "Internal: a check without a limit in a scope with one under a limit");
+        }
 #endif
         std::string reply;  // A reply that is not a status
         const VlSolverStatus status = ::readStatus(m_proc, m_limited, reply);
@@ -1025,6 +1059,7 @@ public:
     bool takesLimit() const VL_REQUIRES(m_mutex) { return m_takesLimit; }
     // Whether a check was cut short since the last (reset)
     bool cut() const VL_REQUIRES(m_mutex) { return m_cut; }
+    bool isZ3() const VL_REQUIRES(m_mutex) { return m_isZ3; }  // Whether the solver is z3
     static void emitLimit(std::ostream& os, uint64_t limit) {
         os << "(set-option :reproducible-resource-limit " << limit << ")\n";
     }
@@ -1056,6 +1091,8 @@ public:
             dropBase();
             healthy = !m_dirty && !m_proc.fail();
             if (healthy) m_proc << "(reset)\n";
+            m_limitedDepth = -1;
+            m_liftDepth = -1;
         }
         if (healthy) {
             m_proc.flush();
@@ -1100,6 +1137,8 @@ private:
     void popToBase() VL_REQUIRES(m_mutex) {
         if (m_depth) m_proc << "(pop " << m_depth << ")\n";
         m_depth = 0;
+        if (m_limitedDepth > 0) m_limitedDepth = -1;
+        m_liftDepth = -1;
     }
     // Skip queued replies up to an echoed marker, as resync(), and tell whether one was the
     // reply to (get-info :name) of the solver 'namep'
@@ -1151,6 +1190,7 @@ private:
             m_argv.emplace_back(nullptr);
         }
         m_proc.open(m_argv.data());
+        m_limitedDepth = -1;
         // Names the sampler in the +verilator+solver+file log
         m_proc << "; sampler: " << (solverSamples() ? "solver" : "default") << "\n";
         m_proc << "(set-logic QF_ABV)\n";
@@ -1509,8 +1549,10 @@ static const std::string& smtToken(const std::vector<std::string>& tokens, size_
     return i < tokens.size() ? tokens[i] : s_end;
 }
 
-// Reads at tokens[i] a literal of width bits, plain or indexed (_ bvX n)
-static bool smtReadLiteral(const std::vector<std::string>& tokens, size_t& i, size_t width) {
+// Reads at tokens[i] a literal of width bits, plain or indexed (_ bvX n), into *literalp if
+// given, as binary or hexadecimal
+static bool smtReadLiteral(const std::vector<std::string>& tokens, size_t& i, size_t width,
+                           std::string* literalp = nullptr) {
     std::string literal = smtToken(tokens, i++);
     if (literal == "(") {
         // (_ bvX n), whose spelling smtLiteralOfWidth checks
@@ -1519,7 +1561,9 @@ static bool smtReadLiteral(const std::vector<std::string>& tokens, size_t& i, si
                    + smtToken(tokens, i + 2) + ')';
         i += 4;
     }
-    return smtLiteralOfWidth(literal, width);
+    const bool ok = smtLiteralOfWidth(literal, width);
+    if (literalp) *literalp = literal;
+    return ok;
 }
 
 // For each token, one past the term that starts there, found for all at once
@@ -2129,9 +2173,69 @@ VlRandomizerState::FreeElements VlRandomizerState::freeElements() const {
 // unsat cores at most, as each check names every element left. The session must produce unsat
 // assumptions.
 VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
-                                            const FreeElements& elements)
+                                            const FreeElements& elements, RelaxLift& lift,
+                                            const std::function<void()>& rebuild)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
+    // After checks cut short since the relaxation, at level 0 at once (see relaxedEnd)
+    if (sess.cut() && sess.liftDepth() >= 0) return checkLevel0(sess, lift, rebuild);
+    // Of a flat solve whose hard constraints this call found slow, at level 0 at once: z3's
+    // incremental solver is the slower on them, as the checks cut short showed
+    if (elements.empty() && !sess.modelHolds() && (sess.liftDepth() >= 0 || lift.bounded)
+        && lift.direct) {
+        lift.bounded = false;
+        return checkLevel0(sess, lift, rebuild);
+    }
+    if (elements.empty() && !sess.modelHolds() && (sess.liftDepth() >= 0 || lift.bounded)) {
+        // The check after a relaxation: first in a scope, by z3's incremental solver, under
+        // the usual limit, then, if cut short, without one at level 0 of the session built
+        // again, by z3's other solver. Either solver can take hundreds of times longer than
+        // the other on a check; bounding the first bounds what a check costs when the other
+        // decides it
+        if (sess.liftDepth() >= 0) {
+            sess.popTo(sess.liftDepth());
+            sess.push();
+            for (const std::string& kept : lift.kept) os << "(assert (= #b1 " << kept << "))\n";
+        }
+        lift.bounded = false;
+        // The usual limit, or, of a later phase, the one sized from the work of the hard
+        // constraints alone if the call found them slow
+        sess.limitChecks(std::max(boundedLimit(), m_relaxRaised));
+        os << "(check-sat)\n";
+        const VlSolverStatus status = sess.readStatus();
+        const bool cut = status == VlSolverStatus::UNKNOWN && sess.limited();
+        sess.limitChecks(0);
+        if (!cut) return status;
+        return checkLevel0(sess, lift, rebuild);
+    }
+    // The members tied to random values, after a relaxation of slow hard constraints under the
+    // usual limit, and, if cut short, at level 0 of the session built again: tied by assertions,
+    // as assumptions there leave the check to z3's incremental solver, and, if one conflicts,
+    // by assumptions, without a limit, as without the relaxation (see relaxedChecks)
+    int bounded = elements.empty() ? -1 : relaxedChecks(sess, lift);
+    std::vector<std::string> ties;  // Each element's tie
+    std::vector<bool> dropped(elements.size(), false);
+    const auto declare = [&]() VL_REQUIRES(sess.m_mutex) {
+        for (size_t k = 0; k < ties.size(); ++k) {
+            os << "(declare-fun __Va" << k << " () Bool)\n";
+            os << "(assert (= __Va" << k << ' ' << ties[k] << "))\n";
+        }
+    };
+    // At level 0 of the session built again, the ties not dropped asserted: true with the
+    // check's status in statusr, unless they conflict; then the session is built again for
+    // checks of them by assumptions
+    const auto tiedLevel0 = [&](VlSolverStatus& statusr) VL_REQUIRES(sess.m_mutex) {
+        unlimitedLevel0(sess, lift, rebuild);
+        for (size_t k = 0; k < ties.size(); ++k) {
+            if (!dropped[k]) os << "(assert " << ties[k] << ")\n";
+        }
+        os << "(check-sat)\n";
+        statusr = sess.readStatus();
+        if (statusr != VlSolverStatus::UNSAT) return true;
+        unlimitedLevel0(sess, lift, rebuild);
+        declare();
+        return false;
+    };
     for (size_t k = 0; k < elements.size(); ++k) {
         const VlRandomVar& var = *elements[k].first;
         std::string value(var.width(), '0');
@@ -2140,12 +2244,14 @@ VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
             if (!(b & VL_SIZEBITS_I)) bits = VL_RANDOM_RNG_I(rngr);
             if (VL_BITISSET_I(bits, b & VL_SIZEBITS_I)) value[var.width() - 1 - b] = '1';
         }
-        os << "(declare-fun __Va" << k << " () Bool)\n";
-        os << "(assert (= __Va" << k << " (= ";
-        var.emitElement(os, elements[k].second);
-        os << " #b" << value << ")))\n";
+        std::ostringstream tie;
+        tie << "(= ";
+        var.emitElement(tie, elements[k].second);
+        tie << " #b" << value << ')';
+        ties.push_back(tie.str());
     }
-    std::vector<bool> dropped(elements.size(), false);
+    VlSolverStatus tied = VlSolverStatus::UNKNOWN;
+    declare();
     for (int round = 0; round < freeDropRounds; ++round) {
         std::ostringstream assumed;
         for (size_t k = 0; k < elements.size(); ++k) {
@@ -2154,7 +2260,13 @@ VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
         if (assumed.str().empty()) break;
         os << "(check-sat-assuming (" << assumed.str() << "))\n";
         const VlSolverStatus status = sess.readStatus();
-        if (status != VlSolverStatus::UNSAT) return status;
+        if (status != VlSolverStatus::UNSAT) {
+            if (!relaxedEnd(sess, lift, bounded, status)) return status;
+            if (tiedLevel0(tied)) return tied;
+            bounded = -1;
+            round = -1;
+            continue;
+        }
         // None when the constraints conflict without the values
         bool more = false;
         for (const int k : readUnsatAssumptions(sess)) {
@@ -2169,7 +2281,44 @@ VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
     // the same assertions: its model is valid, and reused
     if (sess.modelHolds()) return VlSolverStatus::SAT;
     os << "(check-sat)\n";
+    const VlSolverStatus status = sess.readStatus();
+    if (relaxedEnd(sess, lift, bounded, status)) return checkLevel0(sess, lift, rebuild);
+    return status;
+}
+
+VlSolverStatus VlRandomizerState::checkLevel0(VlSolverSession& sess, const RelaxLift& lift,
+                                              const std::function<void()>& rebuild)
+    VL_REQUIRES(sess.m_mutex) {
+    unlimitedLevel0(sess, lift, rebuild);
+    sess.os() << "(check-sat)\n";
     return sess.readStatus();
+}
+
+int VlRandomizerState::relaxedChecks(VlSolverSession& sess, const RelaxLift& lift)
+    VL_REQUIRES(sess.m_mutex) {
+    const int depth = sess.liftDepth();
+    if (depth < 0) {
+        // After checks of them limited before: so are these
+        if (!lift.bounded) return -1;
+        sess.limitChecks(std::max(boundedLimit(), m_relaxRaised));
+        return sess.depth();
+    }
+    sess.popTo(depth);
+    sess.push();
+    for (const std::string& kept : lift.kept) sess.os() << "(assert (= #b1 " << kept << "))\n";
+    if (!m_relaxSlowHard) return -1;
+    sess.limitChecks(std::max(boundedLimit(), m_relaxRaised));
+    return depth;
+}
+
+bool VlRandomizerState::relaxedEnd(VlSolverSession& sess, RelaxLift& lift, int level,
+                                   VlSolverStatus status) VL_REQUIRES(sess.m_mutex) {
+    if (level < 0) return false;
+    const bool cut = status == VlSolverStatus::UNKNOWN && sess.limited();
+    sess.limitChecks(0);
+    if (cut) sess.deferLift(level);
+    lift.bounded = !cut;
+    return cut;
 }
 
 // The values the randc element of a solver term may not take in this solve, or nullptr if none
@@ -3320,12 +3469,25 @@ static constexpr int uniqueLazyRounds = 2;
 
 bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const bool sizeSolve) {
     m_unsat = false;
+    m_softUndecided = false;
+    m_relaxRaised = 0;
+    m_relaxCarried = 0;
     for (const auto& keySet : m_keySets) keySet.second.record(*this);
     // A native array is not solved: checked before the solve, or sampled once it succeeds
     if (checkOnly && !nativeCheck()) return false;
-    if (!m_guardedDisables.empty() && !checkOnly && !sizeSolve) {
-        if (!nextGuarded(rngr)) return false;
-    } else if (!nextSolve(rngr, checkOnly, sizeSolve)) {
+    // A call failing as it could not decide a soft constraint leaves the randc cycles as they
+    // were, as it leaves the variables
+    const bool softs = !m_softConstraints.empty() && !m_randcVarNames.empty();
+    const auto randcUsed = softs ? m_randcUsedValues : decltype(m_randcUsedValues){};
+    const auto randcHashes = softs ? m_randcConstraintHashes : decltype(m_randcConstraintHashes){};
+    const bool solved = !m_guardedDisables.empty() && !checkOnly && !sizeSolve
+                            ? nextGuarded(rngr)
+                            : nextSolve(rngr, checkOnly, sizeSolve);
+    if (!solved) {
+        if (softs && m_softUndecided) {
+            m_randcUsedValues = randcUsed;
+            m_randcConstraintHashes = randcHashes;
+        }
         return false;
     }
     if (!checkOnly && !sizeSolve) {
@@ -3561,6 +3723,8 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             if (!result || keep || checkOnly || sizesSolved || !sizeOverLimit()) break;
             m_randcUsedValues = randcUsed;
             m_keepSizes = true;
+            // Of the same constraints, the hard ones not measured again (see relaxHard)
+            m_relaxCarried = m_relaxSlowHard ? m_relaxRaised : 0;
             spreadFailed |= m_spreadFailed || !sess.takeHeldReply().empty();
             m_spreadFailed = false;
         }
@@ -4124,7 +4288,16 @@ void VlRandomizerState::emitExtraAsserts(std::ostream& os,
 }
 
 bool VlRandomizerState::persists(VlSolverSession& sess) const VL_REQUIRES(sess.m_mutex) {
-    return spreads() && !m_checkOnly && sess.persistOk();
+    return spreads() && !m_checkOnly && !m_freshBuild && sess.persistOk();
+}
+
+void VlRandomizerState::level0Rebuilt(VlSolverSession& sess, const std::function<void()>& rebuild)
+    VL_REQUIRES(sess.m_mutex) {
+    // Not over a persistent base, whose solve's scope is pushed over it
+    sess.reset();
+    VL_RESTORER(m_freshBuild);
+    m_freshBuild = true;
+    rebuild();
 }
 
 void VlRandomizerState::emitOverBase(VlSolverSession& sess, const char* logicp,
@@ -4227,23 +4400,33 @@ void VlRandomizerState::emitFresh(VlSolverSession& sess,
     for (const std::string& pin : m_prePinAsserts) os << "(assert " << pin << ")\n";
 }
 
+std::vector<std::string> VlRandomizerState::keptTerms() const {
+    std::vector<std::string> terms;
+    const auto kept = [&](uint32_t id) { return id < m_softKept.size() && m_softKept[id]; };
+    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
+        if (kept(m_softIds[i])) terms.push_back(m_softConstraints[i]);
+    }
+    // The values a solve of sizes kept that the relaxation kept
+    for (size_t i = 0; i < m_keptLayerPins.size() && i < m_keptLayerPinKept.size(); ++i) {
+        if (m_keptLayerPinKept[i]) terms.push_back(m_keptLayerPins[i]);
+    }
+    for (size_t i = 0; i < m_distPicks.size(); ++i) {
+        if (kept(m_distPickIds[i])) terms.push_back(m_distPicks[i]);
+    }
+    return terms;
+}
+
+void VlRandomizerState::emitKept(std::ostream& os) const {
+    for (const std::string& term : keptTerms()) os << "(assert (= #b1 " << term << "))\n";
+}
+
 void VlRandomizerState::emitRetained(VlSolverSession& sess,
                                      const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     emitFresh(sess, uniqueExprs);
     sess.limitChecks(sess.limit());  // Which the (reset) need not keep
-    const auto kept = [&](uint32_t id) { return id < m_softKept.size() && m_softKept[id]; };
-    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
-        if (kept(m_softIds[i])) os << "(assert (= #b1 " << m_softConstraints[i] << "))\n";
-    }
-    // The values a solve of sizes kept that the relaxation kept
-    for (size_t i = 0; i < m_keptLayerPins.size() && i < m_keptLayerPinKept.size(); ++i) {
-        if (m_keptLayerPinKept[i]) os << "(assert (= #b1 " << m_keptLayerPins[i] << "))\n";
-    }
-    for (size_t i = 0; i < m_distPicks.size(); ++i) {
-        if (kept(m_distPickIds[i])) os << "(assert (= #b1 " << m_distPicks[i] << "))\n";
-    }
+    emitKept(os);
 }
 
 bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
@@ -4263,6 +4446,8 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     m_randcSuppressed.clear();
     std::vector<std::string> bounded;  // uniqueExprs and the sizes kept, if any
     // Solved again, with the exhausted randc cycles restarted, if unsatisfiable with exclusions
+    // What unlimitedSession builds the session again with, the attempt's build given it
+    RelaxLift lift;
     for (int attempt = 0; attempt < 2; ++attempt) {
         // The sums drawn first, by this attempt only: an attempt after a retry of the sizes
         // draws them again (see prePinSums)
@@ -4271,35 +4456,69 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         m_prePinAsserts.clear();
         const FreeElements free = freeElements();
         bool excluded = false;  // Randc exclusions were asserted
-        if (persists(sess)) {
-            emitOverBase(sess, solverLogic(), usesConstArrays());
-            emitExtraAsserts(os, uniqueExprs);
-            excluded = emitRandcExclusions(os);
-        } else {
-            sess.leaveBase();
-            // Lets the diversity pins, or checkFree, learn which assumptions conflict
-            emitSessionOptions(os, spreads() || !free.empty());
-            if (!spreads() && !m_checkOnly) {
-                // Check-only results are not random, so leave the random state alone
-                emitSolverSeed(os, rngr);
+        // The seed, drawn once, as the base may be built again (see relaxRebuilt)
+        std::ostringstream seed;
+        // Check-only results are not random, so leave the random state alone
+        if (!persists(sess) && !spreads() && !m_checkOnly) emitSolverSeed(seed, rngr);
+        const auto emitBase = [&]() VL_REQUIRES(sess.m_mutex) {
+            if (persists(sess)) {
+                emitOverBase(sess, solverLogic(), usesConstArrays());
+                emitExtraAsserts(os, uniqueExprs);
+                excluded = emitRandcExclusions(os);
+            } else {
+                sess.leaveBase();
+                // Lets the diversity pins, or checkFree, learn which assumptions conflict
+                emitSessionOptions(os, spreads() || !free.empty());
+                os << seed.str();
+                excluded = emitFlat(os, uniqueExprs);
             }
-            excluded = emitFlat(os, uniqueExprs);
+        };
+        emitBase();
+        // Randc exclusions apply only to a randc a constraint names
+        const bool hasHard = !m_constraints.empty() || !uniqueExprs.empty();
+        lift = RelaxLift{};
+        if (relaxSoftConstraints(sess, emitBase, hasHard, true, lift) != VlSolverStatus::SAT) {
+            return false;
         }
-        if (relaxSoftConstraints(sess) != VlSolverStatus::SAT) return false;
-        if (!boundSizes(sess, uniqueExprs, bounded)) return false;
+        if (!boundSizes(sess, uniqueExprs, bounded, lift, emitBase)) return false;
         // The sums drawn before, and held, asserted: unless elements are free, the check is of
         // the same assumptions as the one that held them, which the solver answers at once
-        const size_t prePins
-            = !m_checkOnly && !attempt && (spreads() || distDraws()) ? prePinSums(rngr, sess) : 0;
-        for (size_t k = 0; k < prePins; ++k) os << "(assert __Vpre" << k << ")\n";
+        // The check of those sums, asserted, satisfied, with no member free, is the solve's: its
+        // model, read by prePinSums
+        bool prePinHeld = free.empty();
+        const size_t prePins = !m_checkOnly && !attempt && (spreads() || distDraws())
+                                   ? prePinSums(rngr, sess, lift, emitBase, prePinHeld)
+                                   : 0;
+        const bool prePinModel = prePins && prePinHeld;
         VlSolverStatus status;
-        if (prePins && free.empty()) {
-            os << "(check-sat-assuming (";
-            for (size_t k = 0; k < prePins; ++k) os << " __Vpre" << k;
-            os << "))\n";
-            status = sess.readStatus();
+        // The relaxation's check of the hard constraints alone, without a limit, of which no
+        // soft was kept after, held its model: the solution, unless sizes or sums drawn first
+        // were asserted since, or members are free; the session is built again for the checks
+        // that follow, all limited
+        bool solved
+            = lift.solved && free.empty() && !prePins && (!m_keepSizes || m_sizeStarts.empty());
+        lift.solved = false;
+        if (solved) {
+            // A reply of a form not read whole is not, and the check is made instead
+            std::istringstream is{lift.held.reply};
+            bool fallback = false;
+            if (!parseModel(is, lift.held.requested,
+                            lift.held.whole.empty() ? nullptr : &lift.held.whole, &fallback)
+                && !fallback) {
+                return false;
+            }
+            solved = !fallback;
+            lift.held = HeldModel{};
+        }
+        if (solved) {
+            unlimitedSession(sess, lift);
+            ++m_modelWrites;
+            status = VlSolverStatus::SAT;
+        } else if (prePins && free.empty()) {
+            // Its model, if not read, still held
+            status = VlSolverStatus::SAT;
         } else {
-            status = checkFree(rngr, sess, free);
+            status = checkFree(rngr, sess, free, lift, emitBase);
         }
 
         if (status != VlSolverStatus::SAT) {
@@ -4321,7 +4540,7 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             if (!m_quietUnsat) reportUnsatSetup(sess, uniqueExprs);
             return false;
         }
-        if (!applyModel(sess)) return false;
+        if (!solved && !prePinModel && !applyModel(sess)) return false;
 
         if (!m_checkOnly) {
             const VlSolverOptional optional{sess};
@@ -5048,6 +5267,7 @@ bool VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
             terms.push_back({var.second.get(), j, 0, width, static_cast<int>(terms.size())});
         }
     }
+    if (terms.empty()) return false;
     if (spreadTerms(rngr, sess, std::move(terms), uniqueExprsp) && !applyModel(sess)) {
         m_spreadFailed = true;
     }
@@ -6929,8 +7149,11 @@ bool VlRandomizerState::drawGappedComposition(VlRNG& rngr, const ValueWeights& w
     return true;
 }
 
-size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
+size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess, RelaxLift& lift,
+                                     const std::function<void()>& rebuild, bool& heldr)
     VL_REQUIRES(sess.m_mutex) {
+    // heldr: in, whether to read the model of a satisfied check; out, whether it was read
+    const bool read = std::exchange(heldr, false);
     // The arrays of sums of constants, of their elements each a term
     std::set<std::string> names;
     for (const auto& pair : m_spreadSums) {
@@ -7083,6 +7306,7 @@ size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
         if (made) drawns.push_back(std::move(drawn));
     }
     if (drawns.empty()) return 0;
+    const int bounded = relaxedChecks(sess, lift);  // A check follows
     std::iostream& os = sess.os();
     // Of each sum drawn, the assertion of its values
     std::vector<std::string> pins;
@@ -7096,14 +7320,32 @@ size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
                    + std::to_string(width) + "))";
         }
         pins.push_back(pin + ')');
-        os << "(declare-fun __Vpre" << k << " () Bool)\n(assert (=> __Vpre" << k << ' '
-           << pins.back() << "))\n";
     }
-    os << "(check-sat-assuming (";
-    for (size_t k = 0; k < drawns.size(); ++k) os << " __Vpre" << k;
-    os << "))\n";
-    // Else drawn as before
-    if (sess.readStatus() != VlSolverStatus::SAT) return 0;
+    // Asserted, so a satisfied check leaves a model of them, the solve's if no member is free
+    const auto assertPins = [&]() VL_REQUIRES(sess.m_mutex) {
+        for (size_t k = 0; k < pins.size(); ++k) {
+            os << "(declare-fun __Vpre" << k << " () Bool)\n(assert (=> __Vpre" << k << ' '
+               << pins[k] << "))\n(assert __Vpre" << k << ")\n";
+        }
+        os << "(check-sat)\n";
+    };
+    assertPins();
+    const VlSolverStatus status = sess.readStatus();
+    heldr = read && status == VlSolverStatus::SAT && applyModel(sess);
+    VlSolverStatus pinned = status;
+    if (relaxedEnd(sess, lift, bounded, status)) {
+        // Cut short, of slow hard constraints: the sums asserted, without a limit, at level 0 of
+        // the session built again, a check the solve makes anyway
+        unlimitedLevel0(sess, lift, rebuild);
+        assertPins();
+        pinned = sess.readStatus();
+        heldr = read && pinned == VlSolverStatus::SAT && applyModel(sess);
+    }
+    if (pinned != VlSolverStatus::SAT) {
+        // Else drawn as before, in the session built again without them
+        unlimitedLevel0(sess, lift, rebuild);
+        return 0;
+    }
     m_prePinAsserts.insert(m_prePinAsserts.end(), pins.begin(), pins.end());
     for (const Drawn& drawn : drawns) {
         for (size_t i = 0; i < drawn.names.size(); ++i) {
@@ -7846,18 +8088,17 @@ VlSolverStatus VlRandomizerState::distWrite(VlSolverSession& sess, DistChecks& c
     return status;
 }
 
+// The warning of a dist not drawn by its weights in time, by the draws or the relaxation
+static constexpr const char* distCutMsg
+    = "Solver took too long drawing this dist by its weights, so randomize() gave it a value "
+      "of the solution found, not drawn by its weights as IEEE 1800-2023 18.5.3 requires; "
+      "warned once per dist.";
+
 void VlRandomizerState::warnDistCut(VlSolverSession& sess,
                                     const std::vector<const DistSite*>& sites, size_t from)
     VL_REQUIRES(sess.m_mutex) {
     for (size_t i = from; i < sites.size(); ++i) {
-        const DistSite& site = *sites[i];
-        const std::string where = std::string{site.filename} + ':' + std::to_string(site.linenum)
-                                  + ':' + std::to_string(site.column);
-        if (!sess.m_distCutWarned.insert(where).second) continue;
-        VL_WARN_MT(site.filename, site.linenum, "randomize",
-                   "Solver took too long drawing this dist by its weights, so randomize() gave "
-                   "it a value of the solution found, not drawn by its weights as IEEE "
-                   "1800-2023 18.5.3 requires; warned once per dist.");
+        warnSite(sess, sites[i]->filename, sites[i]->linenum, sites[i]->column, distCutMsg);
     }
 }
 
@@ -7870,8 +8111,24 @@ void VlRandomizerState::recordDistValue(const DistSite& site, const DistWords& v
 }
 
 // Re-add softs highest-priority first, dropping incompatible ones.
-VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
+VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess,
+                                                       const std::function<void()>& rebuild,
+                                                       bool hard, bool flat, RelaxLift& lift)
     VL_REQUIRES(sess.m_mutex) {
+    m_relaxBaseDepth = sess.depth();  // Before the softs held are pushed
+    lift.solved = false;
+    if (m_relaxKeep) {
+        // A later phase: the softs and dist picks the first kept (see solvePhases), asserted
+        // by its check, first in a scope under a limit, then, if cut short, at level 0 of the
+        // session built again (see checkFree)
+        lift = RelaxLift{};
+        lift.kept = keptTerms();
+        // With none, its check is made as without a relaxation, before any (push)
+        if (lift.kept.empty()) return VlSolverStatus::SAT;
+        lift.asserts = lift.kept;
+        sess.deferLift(sess.depth());
+        return VlSolverStatus::SAT;
+    }
     // A soft is kept when it fits the hard constraints and the higher-priority softs kept
     // so far; the last soft has the highest priority. A chunk of softs that fits together
     // is kept as a whole, as each would be on its own. A chunk that conflicts is halved
@@ -7880,13 +8137,19 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     // n cost O(log n) checks each, rather than one check per soft; when most softs are
     // dropped, it takes up to about 1.5 checks per soft. Of many softs, once a chunk fits,
     // those left that conflict are dropped at once if they can be (see dropConflicting).
+    // The checks are limited, see below.
     std::iostream& os = sess.os();
+    m_softUndecided = false;
+    RelaxAsserted asserted;
     // In the order they are tried: the other soft constraints, the values a solve of sizes
     // kept, then the picks of the dists, each the last first
     std::vector<const std::string*> softps;
     softps.reserve(m_distPicks.size() + m_softConstraints.size() + m_keptLayerPins.size());
-    std::vector<uint32_t> softpIds;  // The numbers of the soft constraints, first in softps
-    softpIds.reserve(m_softConstraints.size());
+    // The number of each soft tried (m_softIds, m_distPickIds), by its term; a value a solve
+    // of sizes kept has none
+    std::unordered_map<const std::string*, uint32_t> idOf;
+    // The index of each value a solve of sizes kept (m_keptLayerPins), by its term
+    std::unordered_map<const std::string*, size_t> pinOf;
     std::vector<uint32_t> heldIds;  // The numbers of those held
 #ifdef VL_DEBUG
     // Held only of the same setup made again (see hold_softs), registering as many
@@ -7902,71 +8165,198 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
             // solve, as the softs kept are
             if (heldIds.empty()) sess.push();
             heldIds.push_back(id);
+            asserted.heldps.push_back(&m_softConstraints[i]);
             os << "(assert (= #b1 " << m_softConstraints[i] << "))\n";
             continue;
         }
         softps.push_back(&m_softConstraints[i]);
-        softpIds.push_back(id);
+        idOf.emplace(softps.back(), id);
     }
     // The values a solve of sizes kept, below the soft constraints, above the picks, which
     // this solve draws again for the variables the solve of sizes chose with its own
-    for (const std::string& pin : m_keptLayerPins) softps.push_back(&pin);
-    const auto addressOf = [](const std::string& constraint) { return &constraint; };
-    std::transform(m_distPicks.rbegin(), m_distPicks.rend(), std::back_inserter(softps),
-                   addressOf);
+    m_keptLayerPinKept.assign(m_keptLayerPins.size(), false);
+    for (size_t i = 0; i < m_keptLayerPins.size(); ++i) {
+        softps.push_back(&m_keptLayerPins[i]);
+        pinOf.emplace(softps.back(), i);
+    }
+    for (size_t i = m_distPicks.size(); i-- > 0;) {
+        softps.push_back(&m_distPicks[i]);
+        idOf.emplace(softps.back(), m_distPickIds[i]);
+    }
     bool dropTried = softps.size() < softModelMin;
     // Of many softs, each is named once, so that the checks below and those of
     // dropConflicting, and the reads of which hold, send its name rather than its text,
     // which may be long, each time; a name is a function of no arguments, as SMT-LIB defines
-    std::vector<std::string> names;
     if (!dropTried) {
         const std::string prefix = "__Vsoft" + std::to_string(m_softNamings++) + '_';
-        names.reserve(softps.size());
+        asserted.names.reserve(softps.size());
         for (size_t i = 0; i < softps.size(); ++i) {
-            names.push_back(prefix + std::to_string(i));
-            os << "(define-fun " << names.back() << " () (_ BitVec 1) " << *softps[i] << ")\n";
+            asserted.names.push_back(prefix + std::to_string(i));
+            os << "(define-fun " << asserted.names.back() << " () (_ BitVec 1) " << *softps[i]
+               << ")\n";
         }
-        for (size_t i = 0; i < softps.size(); ++i) softps[i] = &names[i];
+        for (size_t i = 0; i < softps.size(); ++i) {
+            const auto it = idOf.find(softps[i]);
+            if (it != idOf.end()) {
+                idOf.emplace(&asserted.names[i], it->second);
+            } else {
+                pinOf.emplace(&asserted.names[i], pinOf.at(softps[i]));
+            }
+            asserted.namedps.push_back(softps[i]);
+            softps[i] = &asserted.names[i];
+        }
     }
-    // The number of each soft constraint tried (m_softIds), by its term, to mark those kept
-    std::unordered_map<const std::string*, uint32_t> softIdOf;
-    softIdOf.reserve(softps.size());
-    for (size_t i = 0; i < softpIds.size(); ++i) softIdOf.emplace(softps[i], softpIds[i]);
-    // And of the dist picks, the last ones, for emitRetained; the values a solve of sizes kept
-    // are between them and the soft constraints, each by its index in m_keptLayerPins
-    const size_t picksFrom = softps.size() - m_distPicks.size();
-    for (size_t i = picksFrom; i < softps.size(); ++i) {
-        softIdOf.emplace(softps[i], m_distPickIds[softps.size() - 1 - i]);
-    }
-    std::unordered_map<const std::string*, size_t> pinOf;
-    for (size_t i = softpIds.size(); i < picksFrom; ++i) {
-        pinOf.emplace(softps[i], i - softpIds.size());
-    }
-    m_keptLayerPinKept.assign(m_keptLayerPins.size(), false);
-    const auto markKept = [&](size_t from, size_t to) {
+    // Kept by a check, or holding in a model other than the one held, which is then not the
+    // solution
+    const auto markKept = [&](size_t from, size_t to, bool inHeld = false) {
+        if (!inHeld) lift.solved = false;
         for (size_t i = from; i < to; ++i) {
-            const auto it = softIdOf.find(softps[i]);
-            if (it != softIdOf.end()) {
+            asserted.keptps.push_back(softps[i]);
+            const auto it = idOf.find(softps[i]);
+            if (it != idOf.end()) {
                 m_softKept[it->second] = true;
             } else {
-                const auto pinIt = pinOf.find(softps[i]);
-                if (pinIt != pinOf.end()) m_keptLayerPinKept[pinIt->second] = true;
+                m_keptLayerPinKept[pinOf.at(softps[i])] = true;
             }
         }
     };
     m_softKept.assign(m_softIdNext, false);
     for (const uint32_t id : heldIds) m_softKept[id] = true;
+    if (softps.empty()) {
+        // The softs held, if any, are what a session built again asserts
+        relaxSettled(sess, asserted, flat, lift);
+        return VlSolverStatus::SAT;
+    }
+    // Each check is limited, but those of a relaxation with no hard constraint (hard false), by
+    // policy. After a check cut short, z3 can answer unknown to later checks until a (reset), so
+    // the session is built again (relaxRebuilt). At the first chunk cut short, and at a soft cut
+    // short alone, the hard constraints and the softs kept are checked without it, and their
+    // work measured, as the solver reports it: if that check is cut short too, it is made again
+    // without a limit. The softs are then checked under a limit sized from that work of this
+    // call, at least the usual one, so the softs' decisions depend on this call alone; the
+    // softs are never checked without a limit, so one the solver takes long to decide cannot
+    // stall the call beyond a multiple of the work of the constraints it must hold with. Else
+    // the chunk is halved. A soft cut short alone is kept if it holds in the model of that
+    // check, which shows it fits the softs kept, else checked alone first in a session built
+    // again; cut short again, it is undecided. A dist pick undecided is dropped, with the picks
+    // after it, as a dist draw cut short is (see solveDist). IEEE 1800-2023 18.5.13 drops only
+    // a soft constraint that conflicts, so for one undecided randomize() returns 0, warning of
+    // it, unless +verilator+solver+soft+drop drops it with the softs of lower priority.
+    const uint64_t usualLimit = hard ? boundedLimit() : 0;
+    const VlSolverLimit limit{sess, usualLimit};
+    // Each check cut short is followed by relaxRebuilt, so the main check is not answered in a
+    // session with one. Nor is a check without a limit made in a scope pushed under it: z3 keeps
+    // the limit set when a scope is pushed for every check in it, even once lifted, until a
+    // (pop) out of it. Every scope pushed under the limit is above the level the relaxation
+    // starts at (the softs held and the names of the softs are in one below), so those scopes
+    // are popped, and the softs kept asserted in a scope of their own, before a later check
+    // without the limit (unlimitedSession). The model of the relaxation's last check, if it
+    // still holds, is read before that, z3 keeping it across the limit lifted.
+    const auto settled = [&](VlSolverStatus status) VL_REQUIRES(sess.m_mutex) {
+        relaxSettled(sess, asserted, flat, lift);
+        return status;
+    };
+    bool firstCut = true;
+    uint64_t softLimit = usualLimit;  // That of a single soft, which relaxHard can raise
+    m_relaxSlowHard = false;
+    if (m_relaxCarried && usualLimit) {
+        // The same constraints, solved again for their sizes: found slow, with the limit
+        // sized from their work, by the solve before
+        m_relaxSlowHard = true;
+        m_relaxRaised = softLimit = std::max(usualLimit, m_relaxCarried);
+    }
+    m_relaxCarried = 0;
     size_t chunk = softps.size();  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
     for (size_t done = 0; done < softps.size();) {
         chunk = std::min(chunk, softps.size() - done);
         if (done + chunk != conflictEnd) {
+            // A chunk of many softs takes more work: its limit grows with it, so a large one
+            // is not cut short, and the session built again, for its size alone
+            if (softLimit) {
+                const uint64_t scale
+                    = std::min<uint64_t>(std::max<size_t>(1, chunk / softModelMin), relaxChunkCap);
+                sess.limitChecks(std::min(softLimit * scale, diversityCheckLimitMax));
+            }
             sess.push();
             for (size_t i = done; i < done + chunk; ++i) {
                 os << "(assert (= #b1 " << *softps[i] << "))\n";
             }
             os << "(check-sat)\n";
             VlSolverStatus status = sess.readStatus();
+            if (status == VlSolverStatus::UNKNOWN && sess.limited()) {
+                sess.limitChecks(softLimit);
+                relaxRebuilt(sess, rebuild, asserted);
+                bool model = true;  // The last check gave a model, see relaxHard
+                bool held = false;  // That model is the one held (see relaxHard)
+                int pending = -1;  // Whether the soft cut short alone holds in it, if known
+                if (m_relaxSlowHard) {
+                    // Measured once: the check of the softs kept after a cut is cut short too
+                    model = false;
+                } else if (std::exchange(firstCut, false) || chunk == 1) {
+                    status = relaxHard(sess, rebuild, asserted, usualLimit, flat, lift,
+                                       chunk == 1 ? softps[done] : nullptr, model, held, pending);
+                    // The main check finds the constraints conflict
+                    if (status == VlSolverStatus::UNSAT) return settled(VlSolverStatus::SAT);
+                    if (status != VlSolverStatus::SAT) return status;
+                    softLimit = sess.limit();
+                }
+                if (chunk > 1) {
+                    chunk /= 2;
+                    continue;
+                }
+                // Holding in the model of the softs kept, it fits them
+                bool holds = false;
+                if (pending >= 0) {
+                    holds = pending;
+                } else if (model && !softHolds(sess, *softps[done], holds)) {
+                    return VlSolverStatus::FAIL;
+                }
+                if (holds) {
+                    sess.push();
+                    os << "(assert (= #b1 " << *softps[done] << "))\n";
+                    markKept(done, done + 1, held);
+                    ++done;
+                    continue;
+                }
+                // Else a soft constraint is checked alone, the first check of the session built
+                // again; a dist pick is dropped at once, as a dist draw cut short is, and so is
+                // a value a solve of sizes kept, which is no soft constraint of the user's
+                const auto idIt = idOf.find(softps[done]);
+                const bool pin = idIt == idOf.end();
+                const bool pick = pin || softSite(idIt->second).pick;
+                if (!pick) {
+                    relaxRebuilt(sess, rebuild, asserted);
+                    sess.push();
+                    os << "(assert (= #b1 " << *softps[done] << "))\n";
+                    os << "(check-sat)\n";
+                    status = sess.readStatus();
+                    if (status == VlSolverStatus::SAT) {
+                        sess.markSatisfied();
+                        markKept(done, done + 1);
+                        ++done;
+                        continue;
+                    }
+                    if (status == VlSolverStatus::UNSAT) {
+                        sess.pop();
+                        ++done;  // Dropped, conflicting
+                        continue;
+                    }
+                    if (status != VlSolverStatus::UNKNOWN || !sess.limited()) return status;
+                    relaxRebuilt(sess, rebuild, asserted);
+                }
+                const bool drop = pick || Verilated::threadContextp()->solverSoftDrop();
+                if (!pin) warnUndecided(sess, idIt->second, drop);
+                // The picks of lower priority dropped with it, all after it
+                for (size_t i = done + 1; drop && i < softps.size(); ++i) {
+                    const auto it = idOf.find(softps[i]);
+                    if (it != idOf.end() && softSite(it->second).pick) {
+                        warnUndecided(sess, it->second, true);
+                    }
+                }
+                m_softUndecided = !drop;
+                return drop ? settled(VlSolverStatus::SAT) : VlSolverStatus::UNKNOWN;
+            }
             if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return status;
             if (status == VlSolverStatus::SAT) {
                 sess.markSatisfied();
@@ -7977,6 +8367,11 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
                     bool allHold = false;
                     const size_t before = softps.size();
                     status = dropConflicting(sess, softps, done, allHold);
+                    // Cut short, none is dropped
+                    if (status == VlSolverStatus::UNKNOWN) {
+                        relaxRebuilt(sess, rebuild, asserted);
+                        status = VlSolverStatus::SAT;
+                    }
                     if (status != VlSolverStatus::SAT) return status;
                     if (allHold) {
                         markKept(done, softps.size());
@@ -7986,7 +8381,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
                                 os << "(assert (= #b1 " << *softps[i] << "))\n";
                             }
                         }
-                        return VlSolverStatus::SAT;
+                        return settled(VlSolverStatus::SAT);
                     }
                     // With softs dropped, the conflicting chunk is no longer known
                     if (softps.size() != before) {
@@ -8007,7 +8402,249 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
             chunk /= 2;
         }
     }
-    return VlSolverStatus::SAT;
+    return settled(VlSolverStatus::SAT);
+}
+
+void VlRandomizerState::relaxSettled(VlSolverSession& sess, const RelaxAsserted& asserted,
+                                     bool flat, RelaxLift& lift) VL_REQUIRES(sess.m_mutex) {
+    // What unlimitedLevel0 builds the session again with, also after a relaxation without a
+    // limit, as of a solver that takes none, and unlimitedSession if the limit is lifted below
+    lift.defs.clear();
+    lift.asserts.clear();
+    lift.kept.clear();
+    for (size_t i = 0; i < asserted.names.size(); ++i) {
+        lift.defs.push_back("(define-fun " + asserted.names[i] + " () (_ BitVec 1) "
+                            + *asserted.namedps[i] + ")\n");
+    }
+    for (const std::string* const heldp : asserted.heldps) lift.asserts.push_back(*heldp);
+    for (const std::string* const keptp : asserted.keptps) {
+        lift.asserts.push_back(*keptp);
+        lift.kept.push_back(*keptp);
+    }
+    if (sess.limited()) {
+        // The softs held, and the names of the softs if named, are in a scope of their own
+        // below those of the checks
+        const int level = m_relaxBaseDepth + !asserted.heldps.empty();
+        const int limitedDepth = sess.limitedDepth();
+        const bool scoped = limitedDepth > level;
+        // The model of the last check holds: of a solver other than z3, only if no scope pushed
+        // under the limit is left
+        const bool held = sess.modelHolds() && (sess.isZ3() || limitedDepth < 0);
+        sess.limitChecks(0);
+        if (limitedDepth >= 0 && !scoped) {
+            // Every scope pushed under the limit is above level
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize",  // LCOV_EXCL_LINE
+                        "Internal: a scope pushed under the limit at a relaxation's base level");
+        } else {
+            lift.direct = flat && m_relaxSlowHard;
+            sess.deferLift(level);
+            if (held) sess.markSatisfied();
+            // Else the solve's next check is made first in a scope under a limit (see
+            // checkFree)
+        }
+    }
+}
+
+uint64_t VlRandomizerState::relaxWorkLimit(uint64_t usual, uint64_t work) {
+    return std::min(std::max(usual, work * relaxWorkFactor), diversityCheckLimitMax);
+}
+
+VlSolverStatus VlRandomizerState::relaxHard(VlSolverSession& sess,
+                                            const std::function<void()>& rebuild,
+                                            const RelaxAsserted& asserted, uint64_t usualLimit,
+                                            bool flat, RelaxLift& lift,
+                                            const std::string* pendingp, bool& modelr, bool& heldr,
+                                            int& pendingr) VL_REQUIRES(sess.m_mutex) {
+    // The hard constraints and the softs kept, in the session just built again, whose scope of
+    // the softs kept is not pushed under a limit, so one set in place holds for this check
+    std::iostream& os = sess.os();
+    const uint64_t softLimit = sess.limit();
+    // Also with no soft held, named or kept, that of the hard constraints alone, under the
+    // limit: their check without one, at level 0, can take many times longer than one under
+    // z3's incremental solver on some constraints, so is made only once they are shown slow
+    os << "(check-sat)\n";
+    VlSolverStatus status = sess.readStatus();
+    if (status != VlSolverStatus::UNKNOWN || !sess.limited()) return status;
+    // Cut short: the hard constraints alone, the softs held among them, without a limit, at
+    // level 0 of the session built again, their work measured, as the solver reports it; the
+    // softs kept, which fit them (the last check of a chunk that kept them showed it), are not
+    // checked without a limit. At level 0, as z3 decides a check made before any (push) by a
+    // solver that on some constraints is many times faster than the incremental one it uses
+    // after, and at most a little slower on others: a long check is not left to the latter
+    sess.limitChecks(0);
+    level0Rebuilt(sess, rebuild);
+    for (const std::string* const heldp : asserted.heldps) {
+        os << "(assert (= #b1 " << *heldp << "))\n";
+    }
+    const uint64_t before = solverWork(sess);
+    os << "(check-sat)\n";
+    status = sess.readStatus();
+    const uint64_t after = before != workUnknown ? solverWork(sess) : workUnknown;
+    // The main check finds the constraints conflict
+    if (status != VlSolverStatus::SAT) return status;
+    // Once found slow, the hard constraints stay so for the relaxation, though a later check
+    // passes under the raised limit
+    m_relaxSlowHard = true;
+    // The softs are checked under a limit sized from this call's work of the hard constraints;
+    // of a solver that does not report its work, the largest
+    const uint64_t need = after != workUnknown && after > before
+                              ? relaxWorkLimit(usualLimit, after - before)
+                              : diversityCheckLimitMax;
+    m_relaxRaised = std::max(softLimit, need);
+    sess.limitChecks(m_relaxRaised);
+    // With no soft held or named, the softs kept, and the soft cut short alone, if any, are
+    // evaluated in that model: if the softs kept hold in it, it shows they fit, with no check
+    // of them. Of a flat solve, it is held: if no soft is kept after it but those holding in
+    // it, it is the solution, and the solve's main check, which would solve the same
+    // constraints again, is not made (see relaxSettled)
+    bool allHold = asserted.heldps.empty() && asserted.names.empty();
+    for (const std::string* const keptp : asserted.keptps) {
+        bool holds = false;
+        if (!allHold || !softHolds(sess, *keptp, holds) || !holds) allHold = false;
+    }
+    if (allHold && pendingp) {
+        bool holds = false;
+        if (softHolds(sess, *pendingp, holds)) pendingr = holds;
+    }
+    if (allHold && flat) {
+        lift.held = HeldModel{};
+        m_heldModelp = &lift.held;
+        lift.solved = applyModelImp(sess);
+        m_heldModelp = nullptr;
+        heldr = lift.solved;
+    }
+    // With none kept, that check is of the relaxation's base, its model one the softs after read
+    if (allHold && asserted.keptps.empty()) {
+        m_relaxBaseDepth = sess.depth();
+        return status;
+    }
+    if (allHold) {
+        relaxRebuilt(sess, rebuild, asserted);
+        modelr = false;
+        return status;
+    }
+    // Else the softs kept with them, under that limit, a model of which the softs after read
+    relaxRebuilt(sess, rebuild, asserted);
+    os << "(check-sat)\n";
+    status = sess.readStatus();
+    if (status == VlSolverStatus::UNKNOWN && sess.limited()) {
+        // They fit all the same, though with no model now
+        relaxRebuilt(sess, rebuild, asserted);
+        modelr = false;
+        status = VlSolverStatus::SAT;
+    }
+    return status;
+}
+
+uint64_t VlRandomizerState::solverWork(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+    // z3 reports it as :rlimit-count, which its :reproducible-resource-limit bounds per check,
+    // in its statistics, which have none before the first check
+    if (!sess.isZ3()) return workUnknown;
+    sess.os() << "(get-info :all-statistics)\n";
+    std::string reply;
+    if (!::readSExpr(sess.os(), reply) || reply.compare(0, 2, "(:") != 0) return workUnknown;
+    static const std::string key = ":rlimit-count";
+    const size_t at = reply.find(key);
+    if (at == std::string::npos) return 0;
+    return std::strtoull(reply.c_str() + at + key.size(), nullptr, 10);
+}
+
+bool VlRandomizerState::softHolds(VlSolverSession& sess, const std::string& soft, bool& holdsr)
+    VL_REQUIRES(sess.m_mutex) {
+    sess.os() << "(get-value (" << soft << "))\n";
+    std::string reply;
+    // A reply that is not a model, as unsupported, gives no witness: the soft is then checked
+    // in a session built again (see relaxSoftConstraints)
+    if (!::readSExpr(sess.os(), reply)) {
+        holdsr = false;
+        return !sess.os().fail();
+    }
+    // ((soft v)), v a literal of one bit, plain or indexed
+    const std::vector<std::string> tokens = smtTokens(reply);
+    std::string value;
+    if (smtToken(tokens, 0) == "(" && smtToken(tokens, 1) == "(" && tokens.size() > 2) {
+        size_t i = smtTermEnds(tokens)[2];
+        if (!smtReadLiteral(tokens, i, 1, &value) || smtToken(tokens, i) != ")") value.clear();
+    }
+    holdsr = value == "#b1";
+    return true;
+}
+
+void VlRandomizerState::relaxRebuilt(VlSolverSession& sess, const std::function<void()>& rebuild,
+                                     const RelaxAsserted& asserted) VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    const uint64_t checkLimit = sess.limit();
+    // Without the limit, but for the scope of the softs kept and the checks in it, as z3 keeps
+    // the limit set when a scope is pushed for every check in it (see relaxSoftConstraints)
+    sess.limitChecks(0);
+    // Back to a kept base unless a check was cut short
+    sess.restart();
+    rebuild();
+    m_relaxBaseDepth = sess.depth();
+    if (!asserted.heldps.empty()) sess.push();
+    for (const std::string* const heldp : asserted.heldps) {
+        os << "(assert (= #b1 " << *heldp << "))\n";
+    }
+    for (size_t i = 0; i < asserted.names.size(); ++i) {
+        os << "(define-fun " << asserted.names[i] << " () (_ BitVec 1) " << *asserted.namedps[i]
+           << ")\n";
+    }
+    sess.push();
+    for (const std::string* const keptp : asserted.keptps) {
+        os << "(assert (= #b1 " << *keptp << "))\n";
+    }
+    // Set in place, so it holds for the checks in that scope, and for those of the scopes
+    // pushed above it, but can be set again in place (see relaxHard)
+    sess.limitChecks(checkLimit);
+}
+
+void VlRandomizerState::unlimitedSession(VlSolverSession& sess, const RelaxLift& lift)
+    VL_REQUIRES(sess.m_mutex) {
+    // The scopes pushed under the limit popped, the softs kept asserted in a scope of their own,
+    // by their names if named: the checks that follow, of a solution found or a phase over a
+    // kept base, are limited, or by z3's incremental solver, of what the session learned
+    const int depth = sess.liftDepth();
+    if (depth < 0) return;
+    sess.popTo(depth);
+    sess.push();
+    for (const std::string& kept : lift.kept) sess.os() << "(assert (= #b1 " << kept << "))\n";
+}
+
+void VlRandomizerState::unlimitedLevel0(VlSolverSession& sess, const RelaxLift& lift,
+                                        const std::function<void()>& rebuild)
+    VL_REQUIRES(sess.m_mutex) {
+    // The session built again, the softs held and kept asserted at its base level, in no scope,
+    // as z3 decides a check made before any (push) by a solver much faster on some constraints,
+    // as products, than the incremental one it uses after, and the check that follows can be
+    // long; for a phase over a kept base, only if its hard constraints are slow
+    std::iostream& os = sess.os();
+    level0Rebuilt(sess, rebuild);
+    for (const std::string& def : lift.defs) os << def;
+    for (const std::string& kept : lift.asserts) os << "(assert (= #b1 " << kept << "))\n";
+    // The sums drawn first and accepted, of this attempt (see prePinSums)
+    for (const std::string& pin : m_prePinAsserts) os << "(assert " << pin << ")\n";
+}
+
+void VlRandomizerState::warnUndecided(VlSolverSession& sess, uint32_t id, bool drop)
+    VL_REQUIRES(sess.m_mutex) {
+    const SoftSite& site = softSite(id);
+    warnSite(sess, site.filename, site.linenum, site.column,
+             site.pick ? distCutMsg
+             : drop    ? "Solver took too long deciding this soft constraint, so randomize() "
+                         "dropped it and the soft constraints of lower priority, which IEEE "
+                         "1800-2023 18.5.13 drops only if they conflict; warned once per "
+                         "constraint."
+                       : "Solver took too long deciding this soft constraint, so randomize() "
+                         "returns 0, as IEEE 1800-2023 18.5.13 drops a soft constraint only "
+                         "if it conflicts; +verilator+solver+soft+drop drops it instead; warned "
+                         "once per constraint.");
+}
+
+void VlRandomizerState::warnSite(VlSolverSession& sess, const char* filename, uint32_t linenum,
+                                 uint32_t column, const char* msg) VL_REQUIRES(sess.m_mutex) {
+    const std::string where
+        = std::string{filename} + ':' + std::to_string(linenum) + ':' + std::to_string(column);
+    if (sess.m_siteWarned.insert(where).second) VL_WARN_MT(filename, linenum, "randomize", msg);
 }
 
 bool VlRandomizerState::softsHold(VlSolverSession& sess,
@@ -8047,7 +8684,8 @@ VlSolverStatus VlRandomizerState::dropConflicting(VlSolverSession& sess,
     // the rest are tried again, while few are set aside. Many softs dropped so are of
     // variables the constraints fix: the picks of their dists.
     // Short of a check or a model that decides it, as with an unknown status or a reply read
-    // whole but not understood, none is dropped, and the relaxation goes on as before
+    // whole but not understood, none is dropped, and the relaxation goes on as before; one cut
+    // short by its limit returns unknown
     std::iostream& os = sess.os();
     allHoldr = false;
     std::vector<size_t> conflicts;
@@ -8073,6 +8711,8 @@ VlSolverStatus VlRandomizerState::dropConflicting(VlSolverSession& sess,
         os << "))\n(check-sat)\n";
         const VlSolverStatus status = sess.readStatus();
         if (status == VlSolverStatus::FAIL) return status;
+        // Cut short, the session is built again (see relaxSoftConstraints)
+        if (status == VlSolverStatus::UNKNOWN && sess.limited()) return status;
         std::vector<bool> holds;
         const bool readOk
             = status == VlSolverStatus::SAT && softsHold(sess, softps, conflicts, holds);
@@ -8159,13 +8799,16 @@ bool VlRandomizerState::sizeOverLimit() const {
 // false if the solver failed.
 bool VlRandomizerState::boundSizes(VlSolverSession& sess,
                                    const std::vector<std::string>& uniqueExprs,
-                                   std::vector<std::string>& boundedr) VL_REQUIRES(sess.m_mutex) {
+                                   std::vector<std::string>& boundedr, RelaxLift& lift,
+                                   const std::function<void()>& rebuild)
+    VL_REQUIRES(sess.m_mutex) {
     boundedr.clear();
     m_sizeRanges.clear();
     if (!m_keepSizes) return true;
     // In name order, so the solver is given the same text from run to run
     const std::map<std::string, IData> sizes{m_sizeStarts.begin(), m_sizeStarts.end()};
     if (sizes.empty()) return true;
+    const int bounded = relaxedChecks(sess, lift);  // Checks follow
     const IData limit = static_cast<IData>(Verilated::threadContextp()->randArrayMax());
     std::iostream& os = sess.os();
     const auto hex = [](IData value) {
@@ -8176,6 +8819,8 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
     int lits = 0;
     // Whether the constraints allow 'expr' to hold
     const auto allows = [&](const std::string& expr) VL_REQUIRES(sess.m_mutex) {
+        // None after a check cut short, of which the session answers none (see below)
+        if (sess.cut()) return VlSolverStatus::UNKNOWN;
         os << "(declare-fun __Vsz" << lits << " () Bool)\n";
         os << "(assert (= __Vsz" << lits << ' ' << expr << "))\n";
         os << "(check-sat-assuming (__Vsz" << lits++ << "))\n";
@@ -8300,10 +8945,19 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
         range.hi = most;
         m_sizeRanges.emplace(name, range);
     }
+    if (relaxedEnd(sess, lift, bounded, status)) {
+        // Cut short, after a relaxation of slow hard constraints: chosen again, without a
+        // limit, in the session built again at level 0, as a model over the limit shows no
+        // size fails to fit it
+        unlimitedLevel0(sess, lift, rebuild);
+        return boundSizes(sess, uniqueExprs, boundedr, lift, rebuild);
+    }
     if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return false;
     if (!pins.empty()) {
         boundedr = uniqueExprs;
         boundedr.insert(boundedr.end(), pins.begin(), pins.end());
+        // Asserted again by a session built again for the solve's check (see checkLevel0)
+        lift.asserts.insert(lift.asserts.end(), pins.begin(), pins.end());
     }
     return true;
 }
@@ -8894,6 +9548,19 @@ bool VlRandomizerState::applyModelImp(VlSolverSession& sess) VL_REQUIRES(sess.m_
         return true;
     }
     std::string reply;
+    if (m_heldModelp) {
+        // Held, not written, for a later parse, which cannot ask again: the arrays asked
+        // whole, or by element if the solver rejects that
+        HeldModel& held = *m_heldModelp;
+        held.requested = requested;
+        held.whole = whole;
+        if (!ask(getValueStr.str(), held.reply)) return false;
+        if (whole.empty() || !isSolverError(held.reply)) return !rejected(held.reply);
+        held.whole.clear();
+        std::stringstream elemStr;
+        emitTerms(elemStr, nullptr);
+        return ask(elemStr.str(), held.reply) && !rejected(held.reply);
+    }
     if (!ask(getValueStr.str(), reply)) return false;
     // A solver may reject asking an array whole, or answer with a value of a form not read
     bool fallback = !whole.empty() && isSolverError(reply);
@@ -9150,13 +9817,29 @@ void VlRandomizerState::hard(std::string constraint, std::initializer_list<const
 
 void VlRandomizerState::soft(std::string constraint, std::initializer_list<std::string> varNames,
                              const char* filename, uint32_t linenum, const char* /*source*/,
-                             uint32_t /*column*/) {
+                             uint32_t column) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
     m_softConstraints.emplace_back(std::move(constraint));
+    softSite(m_softIdNext, filename, linenum, column, false);
     m_softIds.push_back(m_softIdNext++);
     m_softVarNames.insert(m_softVarNames.end(), varNames.begin(), varNames.end());
     m_softVarEnds.push_back(m_softVarNames.size());
     m_pendingTablesHash = 0;
+}
+
+void VlRandomizerState::softSite(uint32_t id, const char* filename, uint32_t linenum,
+                                 uint32_t column, bool pick) {
+    if (m_softSites.size() <= id) m_softSites.resize(id + 1);
+    m_softSites[id] = {filename, linenum, column, pick};
+}
+
+const VlRandomizerState::SoftSite& VlRandomizerState::softSite(uint32_t id) const {
+    // Every number of a soft constraint or dist pick is registered with its site
+    if (VL_UNCOVERABLE(id >= m_softSites.size())) {
+        VL_FATAL_MT(__FILE__, __LINE__, "randomize",  // LCOV_EXCL_LINE
+                    "Internal: a soft constraint without its site");
+    }
+    return m_softSites[id];
 }
 
 bool VlRandomizerState::hold_softs(bool flag) {
@@ -9177,9 +9860,10 @@ bool VlRandomizerState::hold_softs(bool flag) {
 void VlRandomizerState::soft_dist(std::string constraint,
                                   std::initializer_list<std::string> varNames,
                                   const char* filename, uint32_t linenum, const char* /*source*/,
-                                  uint32_t /*column*/) {
+                                  uint32_t column) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
     m_distPicks.emplace_back(std::move(constraint));
+    softSite(m_softIdNext, filename, linenum, column, true);
     m_distPickIds.push_back(m_softIdNext++);
     m_distPickVarNames.insert(m_distPickVarNames.end(), varNames.begin(), varNames.end());
     m_distPickVarEnds.push_back(m_distPickVarNames.size());
@@ -9273,6 +9957,8 @@ bool VlRandomizerState::nextGuarded(VlRNGReseeds& rngr) {
     const auto randcUsed = m_randcUsedValues;
     const bool sizeSolved = m_sizeSolved;
     const std::map<std::string, std::string> layerValues = m_sizeLayerValues;
+    KeptValues before;  // The values before the call, set again if it fails after the first
+    keepVars(before);
     if (!nextSolve(rngr, false, false)) return false;
     m_sizeLayerValues = layerValues;
     std::unordered_set<uint32_t> dropped;
@@ -9297,13 +9983,17 @@ bool VlRandomizerState::nextGuarded(VlRNGReseeds& rngr) {
     m_randcUsedValues = randcUsed;
     m_sizeSolved = sizeSolved;
     // Satisfiable, as the first solve was with more soft constraints kept; if the solver still
-    // fails, the first solution stands
-    if (!nextSolve(rngr, false, false)) m_unsat = false;
+    // fails, the first solution stands, but if it could not decide a soft constraint, which
+    // fails the call, the values before the call are set again
+    const bool solved = nextSolve(rngr, false, false);
+    const bool undecided = !solved && m_softUndecided;
+    if (!solved) m_unsat = false;
+    if (undecided) setValues(before);  // The randc cycles too, see nextRandomize
     m_guardedPins.clear();
     std::tie(m_softConstraints, m_softIds, m_softVarNames, m_softVarEnds, m_distPicks,
              m_distPickIds, m_distPickVarNames, m_distPickVarEnds)
         = softs;
-    return true;
+    return !undecided;
 }
 
 void VlRandomizerState::set_nested_busy(bool flag) {
@@ -9443,6 +10133,8 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
             for (size_t i = 0; i < fromConstraints.size(); ++i) {
                 constraints.push_back(letBegin + fromConstraints[i] + letEnd);
                 mergedIds.emplace(fromIds[i], m_softIdNext);
+                const SoftSite& site = from.softSite(fromIds[i]);
+                softSite(m_softIdNext, site.filename, site.linenum, site.column, site.pick);
                 ids.push_back(m_softIdNext++);
                 for (size_t n = begin; n < fromEnds[i]; ++n) {
                     names.push_back(renamedVar(renames, fromNames[n]));
@@ -9470,7 +10162,12 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         }
         if (site.soft) {
             const auto it = mergedIds.find(site.softId);
-            merged.softId = it != mergedIds.end() ? it->second : m_softIdNext++;
+            if (it != mergedIds.end()) {
+                merged.softId = it->second;
+            } else {
+                softSite(m_softIdNext, site.filename, site.linenum, site.column, false);
+                merged.softId = m_softIdNext++;
+            }
         }
     }
     // Its directives under guards, on its soft constraints here, the guards under their names
@@ -9898,6 +10595,7 @@ void VlRandomizerState::clearConstraints() {
     m_distPicks.clear();
     m_distPickIds.clear();
     m_softIdNext = 0;
+    m_softSites.clear();
     m_distPickVarNames.clear();
     m_distPickVarEnds.clear();
     // What merge_nested() added, also under the names it found for the same storage, as the
@@ -10437,6 +11135,9 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     m_randcSuppressed.clear();
+    // Set by the first phase's relaxation, for this solve only
+    VL_RESTORER(m_relaxKeep);
+    m_relaxKeep = false;
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
     const char* logicp = phasedLogic(layers);
     // The final phase also solves the variables outside every solve...before pair
@@ -10520,6 +11221,8 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
     };
 
     bool built = false;  // A phase was checked, so a later one's values of others may not hold
+    // What unlimitedSession builds the session again with, the phase's build given it
+    RelaxLift lift;
     while (true) {
         const bool isFinalPhase = (phase == layers.size() - 1);
         const std::vector<std::string>& phaseVars = isFinalPhase ? finalVars : layers[phase];
@@ -10544,7 +11247,10 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
 
         // The final phase solves the variables outside every layer too
         const FreeElements free = isFinalPhase ? freeElements() : FreeElements{};
-        if (!keepBase) {
+        // The seed, drawn once, as the base may be built again (see relaxRebuilt), also by
+        // unlimitedSession after the build
+        std::ostringstream seed;
+        const auto emitBase = [&]() VL_REQUIRES(sess.m_mutex) {
             const bool persisting = persists(sess);
             if (persisting) {
                 emitOverBase(sess, logicp, usesConstArrays());
@@ -10552,7 +11258,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 sess.leaveBase();
                 // Every phase's variables are spread (solvePhaseValues, solveDiversity)
                 emitSessionOptions(os, spreads() || !free.empty());
-                if (!spreads()) emitSolverSeed(os, rngr);
+                if (!spreads()) os << seed.str();
                 emitPhase();
             }
             if (persisting) {
@@ -10564,22 +11270,33 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
 
             // Randc: exclude previously used values
             excluded = emitRandcExclusions(os);
+        };
+        if (!keepBase) {
+            if (!persists(sess) && !spreads()) emitSolverSeed(seed, rngr);
+            emitBase();
 
             // Soft constraints participate in every phase, priority-ordered. A relaxation
             // that succeeded settled every check, so the kept selection stays maximal under
             // this phase's pins.
-            if (relaxSoftConstraints(sess) != VlSolverStatus::SAT) return false;
+            // Randc exclusions apply only to a randc a constraint names; the pins of the phases
+            // before need not count: the first phase relaxes the softs, the later ones assert its
+            // selection, but for a phase that restarts a randc cycle, which a constraint names
+            const bool hasHard = !m_constraints.empty() || !uniqueExprs.empty();
+            if (relaxSoftConstraints(sess, emitBase, hasHard, false, lift)
+                != VlSolverStatus::SAT) {
+                return false;
+            }
             // The sizes kept, chosen by the first build, are asserted by the later ones
             if (!sizesKept) {
                 sizesKept = true;
-                if (!boundSizes(sess, uniqueExprs, bounded)) return false;
+                if (!boundSizes(sess, uniqueExprs, bounded, lift, emitBase)) return false;
             }
             keepBase = sampled || scoped;
         }
 
         // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
         if (!reused) {
-            const VlSolverStatus status = checkFree(rngr, sess, free);
+            const VlSolverStatus status = checkFree(rngr, sess, free, lift, emitBase);
             if (status != VlSolverStatus::SAT) {
                 // Of the first phase checked, which no value of another phase pins, the
                 // constraints are unsatisfied, as nextFlat finds them
@@ -10594,12 +11311,21 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 if (!restartExhaustedRandc(sess)) return false;
                 restarted = true;
                 keepBase = false;
+                // With the exclusions changed, the softs are relaxed again
+                m_relaxKeep = false;
                 continue;
             }
         }
         built = true;
+        // The softs a phase kept, once its constraints hold, hold in the solution whose values
+        // pin the later phases, and those it dropped still conflict under their pins, which
+        // add constraints, while the randc exclusions stay as they are: the later phases assert
+        // the same selection, unchecked
+        m_relaxKeep = true;
 
         std::map<std::string, std::string> layerValues;
+        // Checks without a limit follow over the kept base (see relaxSoftConstraints)
+        if (keepBase) unlimitedSession(sess, lift);
         if (keepBase && sampled) {
             const VlSolverStatus status
                 = sampleLayer(sess, rngr, phaseVars, isFinalPhase ? nullptr : &layerValues);
