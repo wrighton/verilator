@@ -1626,7 +1626,7 @@ public:
 // Default values of containers of containers: an element without a variable's default, as of
 // a literal, takes that of the element type of the container holding it (IEEE 1800-2023 7.4.6)
 
-// Whether T_Value is a container with a default, VlQueue or VlAssocArray
+// Whether T_Value is a container with a default, VlQueue or VlAssocArray, or a VlUnpacked of one
 template <typename T_Value>
 struct VlHasDefault : std::false_type {};
 template <typename T_Value>
@@ -3050,7 +3050,7 @@ public:
     // as a copy of the default value
     VlRefPin<T_Value> atRef(const T_Key& index) const {
         const auto it = m_map.find(index);
-        if (it == m_map.end()) return {new VlRefValue<T_Value>{m_defaultValue}};
+        if (it == m_map.end()) return {new VlRefValue<T_Value>{atDefault()}};
         return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
     }
 
@@ -3794,6 +3794,16 @@ std::string VL_TO_STRING(const VlUnpacked<T_Value, N_Depth>& obj) {
 
 template <typename T_Value, std::size_t N_Depth>
 struct VlContainsCustomStruct<VlUnpacked<T_Value, N_Depth>> : VlContainsCustomStruct<T_Value> {};
+
+// An unpacked array of containers gives each its default
+template <typename T_Value, std::size_t N_Depth>
+struct VlHasDefault<VlUnpacked<T_Value, N_Depth>> : VlHasDefault<T_Value> {};
+template <typename T_Value, std::size_t N_Depth>
+inline void vlAdoptDefault(VlUnpacked<T_Value, N_Depth>& elem,
+                           const VlUnpacked<T_Value, N_Depth>& dflt) {
+    if (!VlHasDefault<T_Value>::value) return;
+    for (std::size_t i = 0; i < N_Depth; ++i) vlAdoptDefault(elem[i], dflt[i]);
+}
 
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 const typename VlAssocArray<T_Key, T_Value, T_KeyLess>::RefOps
