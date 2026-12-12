@@ -218,6 +218,9 @@ class VlRProcess final : private std::streambuf, public std::iostream {
     uint64_t m_logLastTime = ~0ULL;  // Last timestamp for logfile
     std::string m_logLinePrefix;  // Prefix of the last logged line
     bool m_logLineOpen = false;  // Last logged line has no newline yet
+    // Bytes sent to the subprocess, see written(); never reset, also across a respawn, so a
+    // count taken before one never matches one after
+    uint64_t m_sent = 0;
 
 public:
     typedef std::streambuf::traits_type traits_type;
@@ -247,6 +250,7 @@ protected:
             }
             done += n;
         }
+        m_sent += size;
         setp(m_writeBuf, m_writeBuf + sizeof(m_writeBuf));
         if (c != traits_type::eof()) sputc(c2);
         return 0;
@@ -276,6 +280,8 @@ public:
         open(cmd);
     }
 
+    // Bytes written so far, sent or not: it only grows, also across a respawn
+    uint64_t written() const { return m_sent + (pptr() - pbase()); }
     // Kill and reap a solver that is still running, so no child is left behind
     void terminate() {
         if (!m_pidExited && m_pid) {
@@ -839,6 +845,10 @@ class VlSolverSession final {
     bool m_cut VL_GUARDED_BY(m_mutex) = false;
     bool m_broke VL_GUARDED_BY(m_mutex) = false;  // A transaction of this call broke the solver
     bool m_holdReplies VL_GUARDED_BY(m_mutex) = false;  // Hold reply warnings (warnReply)
+    // written() just after the reply of the last check of this transaction that
+    // relaxSoftConstraints() found satisfied, whose model is valid while nothing else is
+    // written, see modelHolds(); a transaction keeps its subprocess
+    uint64_t m_satWritten VL_GUARDED_BY(m_mutex) = ~0ULL;
     std::string m_heldReply VL_GUARDED_BY(m_mutex);  // First reply warning held
     // The persistent base (+verilator+solver+persist, z3 only): the declarations and the
     // constraints of consecutive solves, kept at scope level 0 across transactions, so a solve
@@ -895,6 +905,10 @@ public:
         }
     }
     void holdReplies(bool hold) VL_REQUIRES(m_mutex) { m_holdReplies = hold; }
+    // Mark the reply just read of a check as satisfied; it was read right after the check
+    void markSatisfied() VL_REQUIRES(m_mutex) { m_satWritten = m_proc.written(); }
+    // Whether nothing was written since the check markSatisfied() marked, so its model stands
+    bool modelHolds() const VL_REQUIRES(m_mutex) { return m_satWritten == m_proc.written(); }
     // A scope, counted so the base is found again at level 0
     void push() VL_REQUIRES(m_mutex) {
         m_proc << "(push 1)\n";
@@ -2151,6 +2165,9 @@ VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
         }
         if (!more) break;
     }
+    // The last check of the soft constraints' relaxation, if nothing was written since, holds
+    // the same assertions: its model is valid, and reused
+    if (sess.modelHolds()) return VlSolverStatus::SAT;
     os << "(check-sat)\n";
     return sess.readStatus();
 }
@@ -7655,6 +7672,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
             VlSolverStatus status = sess.readStatus();
             if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return status;
             if (status == VlSolverStatus::SAT) {
+                sess.markSatisfied();
                 markKept(done, done + chunk);
                 done += chunk;
                 if (!dropTried && done < softps.size()) {
