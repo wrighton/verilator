@@ -195,8 +195,8 @@ package std;
     } state;
 
     // Width visitor changes it to VlProcessRef
-    // V3Name keeps this name, with no prefix or --protect-ids, as the destructor below and the
-    // srandom() V3Randomize makes name it in C++ text
+    // V3Name keeps this name, with no prefix or --protect-ids, as the srandom() code V3Randomize
+    // makes names it in C++ text
     protected chandle m_process;
 
     function new();

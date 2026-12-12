@@ -278,6 +278,7 @@ module t;
   initial save_scope();
   class Hooked;
 `ifdef VERILATOR
+// verilator lint_off DEPRECATED
 `systemc_ctor
     void t_mailbox_wait_gate_hook();
     t_mailbox_wait_gate_hook();
@@ -323,6 +324,7 @@ module t;
   initial save_scope();
   class Direct;
 `ifdef VERILATOR
+// verilator lint_off DEPRECATED
 `systemc_header
     int t_mailbox_wait_gate_hook_int();
 `systemc_interface
@@ -332,6 +334,7 @@ module t;
   endclass
   interface class Injecting;
 `ifdef VERILATOR
+// verilator lint_off DEPRECATED
 `systemc_interface
     int m_injected = t_mailbox_wait_gate_hook_int();
 `verilog
@@ -381,6 +384,7 @@ module t;
   initial save_scope();
   class Hooked;
 `ifdef VERILATOR
+// verilator lint_off DEPRECATED
 `systemc_header
     struct TMailboxWaitGateCtorHook final {
         TMailboxWaitGateCtorHook();
@@ -431,6 +435,7 @@ module t;
   endclass
   class Derived extends Base;
 `ifdef VERILATOR
+// verilator lint_off DEPRECATED
 `systemc_header
     struct TMailboxWaitGateCopyHook final {
         TMailboxWaitGateCopyHook() = default;

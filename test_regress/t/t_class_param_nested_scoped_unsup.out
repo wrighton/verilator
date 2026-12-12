@@ -15,6 +15,10 @@
                                                                 : ... note: In instance 't.u3'
   139 |   initial $display("%0d", C#(9)::Inner#(1)::f());
       |                           ^
+%Error-UNSUPPORTED: t/t_class_param_nested_scoped_unsup.v:146:19: Unsupported: Parameterized class reference through a scope resolved after parameterization, such as an inherited type parameter: 'Inner'.
+                                                                : ... note: In instance 't'
+  146 |       return REQ::Inner#(5)::f();
+      |                   ^~~~~
 %Error-UNSUPPORTED: t/t_class_param_nested_scoped_unsup.v:63:24: Unsupported: Parameter value naming 'K', other than a member of the enclosing class not hidden by a local declaration, of a class reference through a type parameter without a class default.
                                                                : ... note: In instance 't.u2'
    63 |       return C::Inner#(K)::f();
@@ -47,8 +51,4 @@
                                                                 : ... note: In instance 't.u2'
   109 |       return C::T#(1)::f();
       |                 ^
-%Error-UNSUPPORTED: t/t_class_param_nested_scoped_unsup.v:146:19: Unsupported: Parameterized class reference through a scope resolved after parameterization, such as an inherited type parameter: 'Inner'.
-                                                                : ... note: In instance 't'
-  146 |       return REQ::Inner#(5)::f();
-      |                   ^~~~~
 %Error: Exiting due to
