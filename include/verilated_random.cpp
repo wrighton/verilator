@@ -747,6 +747,13 @@ static VlSolverStatus readStatus(std::istream& is, bool limited, std::string& re
     return VlSolverStatus::FAIL;
 }
 
+// The options of a session, sent after each (reset), as SMT-LIB 2.6 has one restore their
+// defaults: models, and the unsat assumptions of checks of assumptions when asked for
+static void emitSessionOptions(std::ostream& os, bool assumptions) {
+    os << "(set-option :produce-models true)\n";
+    if (assumptions) os << "(set-option :produce-unsat-assumptions true)\n";
+}
+
 // Read one complete paren-balanced s-expression, which may span lines
 static bool readSExpr(std::istream& is, std::string& outr) {
     outr.clear();
@@ -804,6 +811,7 @@ class VlSolverSession final {
     friend class VlRandomizerState;
     friend class VlSolverTxn;
     friend class VlSolverLimit;
+    friend class VlSolverOptional;
     enum class State : uint8_t { UNSTARTED, LIVE, BROKEN, DISABLED };
     static constexpr int MAX_CONSEC_FAILS = 3;
 
@@ -819,6 +827,16 @@ class VlSolverSession final {
     bool m_takesLimit VL_GUARDED_BY(m_mutex) = false;  // Takes :reproducible-resource-limit
     bool m_limited VL_GUARDED_BY(m_mutex) = false;  // Checks are under a resource limit
     uint64_t m_limitHits VL_GUARDED_BY(m_mutex) = 0;  // Checks cut short by that limit
+    int m_optional VL_GUARDED_BY(m_mutex) = 0;  // VlSolverOptional scopes open
+    uint64_t m_limit VL_GUARDED_BY(m_mutex) = 0;  // The resource limit, 0 for none
+    // The dists warned of, as "file:line:column" of their item (see warnDistCut)
+    std::unordered_set<std::string> m_distCutWarned VL_GUARDED_BY(m_mutex);
+    // The classes warned of a solution not spread (see VlRandomizerState::classKey)
+    std::unordered_set<std::string> m_spreadCutWarned VL_GUARDED_BY(m_mutex);
+    // A check was cut short since the last (reset): a solver such as z3 can answer unknown to
+    // later checks until a (reset), so the base is left at restart() and at the end of the
+    // transaction
+    bool m_cut VL_GUARDED_BY(m_mutex) = false;
     bool m_broke VL_GUARDED_BY(m_mutex) = false;  // A transaction of this call broke the solver
     bool m_holdReplies VL_GUARDED_BY(m_mutex) = false;  // Hold reply warnings (warnReply)
     std::string m_heldReply VL_GUARDED_BY(m_mutex);  // First reply warning held
@@ -886,11 +904,11 @@ public:
         m_proc << "(pop 1)\n";
         --m_depth;
     }
-    // A (reset) within a solve, which keeps the base: back to level 0 then
+    // A (reset) within a solve, which keeps the base: back to level 0 then. After a check cut
+    // short, the base is left too, as the solver may answer unknown to later checks over it
     void restart() VL_REQUIRES(m_mutex) {
-        if (m_baseHead.empty()) {
-            m_proc << "(reset)\n";
-            m_depth = 0;
+        if (m_baseHead.empty() || m_cut) {
+            reset();
         } else {
             popToBase();
         }
@@ -899,6 +917,7 @@ public:
     void reset() VL_REQUIRES(m_mutex) {
         m_proc << "(reset)\n";
         dropBase();
+        m_cut = false;
     }
     // The solver of +verilator+solver+persist+check, started at its first use; nullptr if it
     // cannot be
@@ -914,8 +933,7 @@ public:
     // Leave the base, for a solve that builds all it asserts itself, as after a (reset)
     void leaveBase() VL_REQUIRES(m_mutex) {
         if (m_baseHead.empty()) return;
-        m_proc << "(reset)\n";
-        dropBase();
+        reset();
     }
     // Whether a solve may be made over the base: in a run that persists, from its one thread.
     // Another thread randomizing too breaks what the user asserted with the option; from then
@@ -941,16 +959,32 @@ public:
         return reply;
     }
 
-    // Read a check-sat status; once one fails, so does every later read until resync()
-    VlSolverStatus readStatus() VL_REQUIRES(m_mutex) {
+    // Read a check-sat status; once one fails, so does every later read until resync().
+    // afterCut allows the check after one cut short in this session, whose answer is taken only
+    // if not unknown (a satisfied one is a model): z3 answers unknown after a check cut short to
+    // the checks of a scope pushed under the limit, until a (pop) out of it. The session stays
+    // cut short, so no other check follows it
+    VlSolverStatus readStatus(bool afterCut = false) VL_REQUIRES(m_mutex) {
         // The failed read may have taken an error answering an earlier command of the batch
         // (SMT-LIB 2.6 section 4.1.2), so later replies cannot be matched to their commands
         if (m_stale) return VlSolverStatus::FAIL;
+#ifdef VL_DEBUG
+        if (VL_UNLIKELY(m_optional && m_takesLimit && !m_limited)) {
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                        "Internal: a check after the call's solution is not limited");
+        }
+        // z3 can answer unknown to every check after one cut short, until a (reset)
+        if (VL_UNLIKELY(m_cut && !afterCut)) {
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                        "Internal: a check in a session with a check cut short");
+        }
+#endif
         std::string reply;  // A reply that is not a status
         const VlSolverStatus status = ::readStatus(m_proc, m_limited, reply);
         if (status == VlSolverStatus::UNKNOWN && m_limited) ++m_limitHits;
         if (!reply.empty()) warnReply(reply);
         m_stale = status == VlSolverStatus::FAIL;
+        m_cut |= status == VlSolverStatus::UNKNOWN && m_limited;
         return status;
     }
     // An unreadable reply means text of it may still be queued, so it is not
@@ -965,9 +999,20 @@ public:
     // Limit the effort of each later check, or lift the limit with 0; a solver that does
     // not take the option checks without one
     void limitChecks(uint64_t limit) VL_REQUIRES(m_mutex) {
+        m_limit = limit;
         if (!m_takesLimit || (!limit && !m_limited)) return;
-        m_proc << "(set-option :reproducible-resource-limit " << limit << ")\n";
+        emitLimit(m_proc, limit);
         m_limited = limit != 0;
+    }
+    uint64_t limit() const VL_REQUIRES(m_mutex) { return m_limit; }
+    // Whether checks are under a resource limit
+    bool limited() const VL_REQUIRES(m_mutex) { return m_limited; }
+    // Whether checks can be limited
+    bool takesLimit() const VL_REQUIRES(m_mutex) { return m_takesLimit; }
+    // Whether a check was cut short since the last (reset)
+    bool cut() const VL_REQUIRES(m_mutex) { return m_cut; }
+    static void emitLimit(std::ostream& os, uint64_t limit) {
+        os << "(set-option :reproducible-resource-limit " << limit << ")\n";
     }
 
     // Start a transaction, spawning or respawning the solver as needed
@@ -989,7 +1034,8 @@ public:
     void end() VL_REQUIRES(m_mutex) {
         if (m_stale && !m_dirty) resync();
         bool healthy = !m_dirty && !m_proc.fail() && !m_stale;
-        if (healthy && !m_baseHead.empty() && !std::exchange(m_baseSuspect, false)
+        const bool cutShort = std::exchange(m_cut, false);
+        if (healthy && !m_baseHead.empty() && !std::exchange(m_baseSuspect, false) && !cutShort
             && depthChecked()) {
             popToBase();
         } else {
@@ -1096,7 +1142,7 @@ private:
         m_proc << "(set-logic QF_ABV)\n";
         m_proc << "(check-sat)\n";
         // A solver without the option answers it with 'unsupported' or an error
-        m_proc << "(set-option :reproducible-resource-limit 0)\n";
+        emitLimit(m_proc, 0);
         m_proc << "(reset)\n";
         if (readStatus() == VlSolverStatus::SAT) {
             m_takesLimit = resync();
@@ -1211,10 +1257,26 @@ public:
     bool ok() const { return m_ok; }
 };
 
-// Limits each solver check while it lives: a spreading check cut short keeps the solution
-// found, but a main check must never be, so the limit is lifted on every exit
+// Marks the checks within its scope as ones the call can do without, once it has a solution,
+// which a solver that takes a resource limit must make under one (checked with VL_DEBUG, see
+// readStatus)
+class VlSolverOptional final {
+    VlSolverSession& m_sess;  // The session whose checks it marks
+
+public:
+    explicit VlSolverOptional(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex)
+        : m_sess{sess} {
+        ++sess.m_optional;
+    }
+    // Analysis cannot see through the reference member back to the caller's lock
+    ~VlSolverOptional() VL_NO_THREAD_SAFETY_ANALYSIS { --m_sess.m_optional; }
+};
+
+// Limits each solver check while it lives: a check cut short keeps the solution found, but a
+// main check must never be, so the limit is lifted on every exit. One within another limits
+// checks by its own limit; no check follows it within the outer one.
 class VlSolverLimit final {
-    VlSolverSession& m_sess;
+    VlSolverSession& m_sess;  // The session whose checks it limits
 
 public:
     VlSolverLimit(VlSolverSession& sess, uint64_t limit) VL_REQUIRES(sess.m_mutex)
@@ -3153,6 +3215,14 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
 }
 
 // Whether this call spreads its solution; otherwise the solver's own, seeded, is the result
+std::string VlRandomizerState::classKey() const {
+    // The names of its variables, the same for every object of the class and every call,
+    // whichever constraints a randomize() with adds
+    std::string key;
+    for (const auto& var : m_vars) key += var.first + '\n';
+    return key;
+}
+
 bool VlRandomizerState::spreads() const { return !solverSamples() && !m_spreadPause.now; }
 
 static constexpr uint64_t ug2MaxBits = 1024;  // Most solver variable bits to sample with UniGen2
@@ -3225,6 +3295,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     }
     m_prePinned.clear();
     m_prePinnedTerms.clear();
+    m_prePinAsserts.clear();
     // A large uniqueness group is solved lazily, see refineUnique, unless the solve is of the
     // array sizes or checks the values, randc values a discarded solve would use up, or UniGen2
     // samples the space, which a change of the constraints would restart; a group of nearly as
@@ -3300,6 +3371,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     // are, and dropped if the constraints do not allow them, so that no check is added when
     // they hold
     m_keptLayerPins.clear();
+    m_keptLayerPinKept.clear();
     m_keptLayerVars.clear();
     const size_t pinStart = m_constraints.size();
     const auto dropLayerPins = [this, pinStart]() {
@@ -3356,6 +3428,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     bool refined = false;  // A group had only some of its elements constrained to differ
     bool result;
     m_spreadFailed = false;
+    m_spreadCut = false;
     sess.beginCall();
     // A check-only call spreads nothing, so leaves the pause as it is
     m_spreadPause.now = !m_checkOnly && m_spreadPause.skips != 0;
@@ -3363,6 +3436,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     bool spreadFailed = false;  // The spreading of a round failed
     for (int round = 0;; ++round) {
         m_uniqueLazy = !lazy.empty();
+        m_spreadCut = false;
         // Only the last round's solution is returned, so a spreading failure, or a reply
         // warning held, of a round refineUnique discards is not warned of; it still counts
         // toward the pause of spreading, below
@@ -3421,6 +3495,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     m_uniqueLazy = false;
     m_quietUnsat = quietUnsat;
     m_keptLayerPins.clear();
+    m_keptLayerPinKept.clear();
     m_keptLayerVars.clear();
     if (pinned) dropLayerPins();
     if (!result && !kept.empty()) setValues(kept);
@@ -3438,7 +3513,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     // The last round's spreading failed, so the solution returned is less random
     const bool lastFailed = m_spreadFailed || !heldReply.empty();
     spreadFailed |= lastFailed;
-    if (result && spreadFailed) {
+    if (result && (spreadFailed || m_spreadCut)) {
         if (sess.broke()) {
             // A solver that broke spreading likely breaks again, each time restarted, so later
             // calls do not spread for a while, twice as long after each further break, and
@@ -3453,6 +3528,12 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
                            "this randomize() returned it less random, and spreading pauses for "
                            "this object; warned once per object.");
             }
+        } else if (m_spreadCut && !lastFailed
+                   && sess.m_spreadCutWarned.insert(classKey()).second) {
+            VL_WARN_MT(__FILE__, __LINE__, "randomize",
+                       "Solver took too long spreading the solution, so this randomize() gave "
+                       "the values of the solution found, not spread, those of members in no "
+                       "constraint included; warned once per class.");
         } else if (lastFailed && !m_warnedSpreadFailed) {
             m_warnedSpreadFailed = true;
             VL_WARN_MT(__FILE__, __LINE__, "randomize",
@@ -3975,6 +4056,7 @@ void VlRandomizerState::emitOverBase(VlSolverSession& sess, const char* logicp,
         asserts.push_back("(assert (= #b1 " + constraint + "))\n");
     }
     const std::unordered_set<std::string> mine{asserts.begin(), asserts.end()};
+    // A transaction with a check cut short dropped the base at its end (see end())
     const bool sameHead = head.str() == sess.m_baseHead && sess.m_baseSolves < persistBaseSolves;
     size_t shared = 0;  // Of the base's constraints, those of this solve
     for (const std::string& kept : sess.m_base) shared += mine.count(kept);
@@ -3990,9 +4072,8 @@ void VlRandomizerState::emitOverBase(VlSolverSession& sess, const char* logicp,
                 base.push_back(text);
             }
         }
-        os << "(reset)\n";
-        os << "(set-option :produce-models true)\n";
-        os << "(set-option :produce-unsat-assumptions true)\n";
+        sess.reset();
+        emitSessionOptions(os, true);
         os << head.str();
         for (const std::string& text : base) os << text;
         sess.m_baseHead = head.str();
@@ -4016,6 +4097,8 @@ void VlRandomizerState::checkPersisted(VlSolverSession& sess,
     if (!osp) return;
     std::iostream& os = *osp;
     os << "(reset)\n";
+    // Of values written, so limited as the checks after them; one cut short tells nothing
+    if (sess.takesLimit()) VlSolverSession::emitLimit(os, boundedLimit());
     emitSetLogic(os, solverLogic(), usesConstArrays());
     emitDefines(os);
     emitDeclares(os, false);
@@ -4036,7 +4119,7 @@ void VlRandomizerState::checkPersisted(VlSolverSession& sess,
     os << "(check-sat)\n";
     std::string reply;
     // Not a failed check, which a broken solver gives
-    if (::readStatus(os, false, reply) == VlSolverStatus::UNSAT) {
+    if (::readStatus(os, sess.takesLimit(), reply) == VlSolverStatus::UNSAT) {
         VL_WARN_MT(__FILE__, __LINE__, "randomize",
                    "Internal: +verilator+solver+persist+check: a solve over the persistent base "
                    "gave values its constraints do not allow");
@@ -4052,11 +4135,32 @@ void VlRandomizerState::emitFresh(VlSolverSession& sess,
         emitOverBase(sess, solverLogic(), usesConstArrays());
         emitExtraAsserts(os, uniqueExprs);
         if (!m_checkOnly) emitRandcExclusions(os);
-        return;
+    } else {
+        sess.reset();
+        emitSessionOptions(os, true);
+        emitFlat(os, uniqueExprs);
     }
-    sess.reset();
-    os << "(set-option :produce-models true)\n";
-    emitFlat(os, uniqueExprs);
+    // The sums prePinSums drew, which the values written hold
+    for (const std::string& pin : m_prePinAsserts) os << "(assert " << pin << ")\n";
+}
+
+void VlRandomizerState::emitRetained(VlSolverSession& sess,
+                                     const std::vector<std::string>& uniqueExprs)
+    VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    emitFresh(sess, uniqueExprs);
+    sess.limitChecks(sess.limit());  // Which the (reset) need not keep
+    const auto kept = [&](uint32_t id) { return id < m_softKept.size() && m_softKept[id]; };
+    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
+        if (kept(m_softIds[i])) os << "(assert (= #b1 " << m_softConstraints[i] << "))\n";
+    }
+    // The values a solve of sizes kept that the relaxation kept
+    for (size_t i = 0; i < m_keptLayerPins.size() && i < m_keptLayerPinKept.size(); ++i) {
+        if (m_keptLayerPinKept[i]) os << "(assert (= #b1 " << m_keptLayerPins[i] << "))\n";
+    }
+    for (size_t i = 0; i < m_distPicks.size(); ++i) {
+        if (kept(m_distPickIds[i])) os << "(assert (= #b1 " << m_distPicks[i] << "))\n";
+    }
 }
 
 bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
@@ -4077,6 +4181,11 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     std::vector<std::string> bounded;  // uniqueExprs and the sizes kept, if any
     // Solved again, with the exhausted randc cycles restarted, if unsatisfiable with exclusions
     for (int attempt = 0; attempt < 2; ++attempt) {
+        // The sums drawn first, by this attempt only: an attempt after a retry of the sizes
+        // draws them again (see prePinSums)
+        m_prePinned.clear();
+        m_prePinnedTerms.clear();
+        m_prePinAsserts.clear();
         const FreeElements free = freeElements();
         bool excluded = false;  // Randc exclusions were asserted
         if (persists(sess)) {
@@ -4085,11 +4194,8 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             excluded = emitRandcExclusions(os);
         } else {
             sess.leaveBase();
-            os << "(set-option :produce-models true)\n";
-            if (spreads() || !free.empty()) {
-                // Lets the diversity pins, or checkFree, learn which assumptions conflict.
-                os << "(set-option :produce-unsat-assumptions true)\n";
-            }
+            // Lets the diversity pins, or checkFree, learn which assumptions conflict
+            emitSessionOptions(os, spreads() || !free.empty());
             if (!spreads() && !m_checkOnly) {
                 // Check-only results are not random, so leave the random state alone
                 emitSolverSeed(os, rngr);
@@ -4118,8 +4224,7 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             // Built again from nothing, without the base, to find the exhausted cycles
             sess.reset();
             if (excluded && !attempt) {
-                os << "(set-option :produce-models true)\n";
-                os << "(set-option :produce-unsat-assumptions true)\n";
+                emitSessionOptions(os, true);
                 emitFlat(os, uniqueExprs, false);
                 if (!restartExhaustedRandc(sess)) return false;
                 continue;
@@ -4136,23 +4241,31 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         if (!applyModel(sess)) return false;
 
         if (!m_checkOnly) {
+            const VlSolverOptional optional{sess};
+            const bool draws = distDraws();
+            // The draws' limit; the spreading sets its own
+            const VlSolverLimit bound{sess, draws ? boundedLimit() : 0};
             sess.holdReplies(true);
             // The constraints asserted again by a solve after a reset, and the dist draws
             std::vector<std::string> asserted;
-            const bool draws = distDraws();
             m_distValues.clear();
-            // The values written stand if the draws fail, as they do if the spreading does
+            // The values written stand if the draws fail, or are cut short. Those of the draws
+            // are left for the spreading, and written if it writes none.
             if (draws) asserted = bounded.empty() ? uniqueExprs : bounded;
-            if (draws && solveDist(rngr, sess, asserted) != VlSolverStatus::SAT) {
+            bool deferred = false;
+            const VlSolverStatus drawn
+                = draws ? solveDist(rngr, sess, asserted, deferred) : VlSolverStatus::SAT;
+            // Cut short, the values written stand, as solveDist warned
+            const bool cut = drawn == VlSolverStatus::UNKNOWN && sess.limited();
+            if (!cut && drawn != VlSolverStatus::SAT) {
                 m_spreadFailed = true;
-            } else if (spreads()) {
-                solveDiversity(rngr, sess, nullptr,
-                               draws             ? &asserted
-                               : bounded.empty() ? &uniqueExprs
-                                                 : &bounded);
+            } else if (!cut && spreads()) {
+                const bool written = solveDiversity(rngr, sess, nullptr,
+                                                    draws             ? &asserted
+                                                    : bounded.empty() ? &uniqueExprs
+                                                                      : &bounded);
+                if (deferred && !written) distWritten(sess, asserted);
                 m_spreadFailed |= sess.failed();
-            } else if (draws && !applyModel(sess)) {
-                m_spreadFailed = true;
             }
             sess.holdReplies(false);
             // Check-only must not advance randc cycle state.
@@ -4163,15 +4276,31 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     return false;  // Should not reach here
 }
 
+// The limit of a check spreading nterms terms: checks spreading more terms take more work,
+// about the square of their number
+static uint64_t spreadCheckLimit(uint64_t nterms) {
+    return std::min(diversityCheckLimitMax,
+                    diversityCheckLimit + diversityCheckLimitSquare * nterms * nterms);
+}
+// The limit of the solve again in a fresh session after spreading nterms gives up
+static uint64_t freshLimit(uint64_t nterms) {
+    return std::min(diversityCheckLimitMax, diversityFreshLimit * spreadCheckLimit(nterms));
+}
+
+// The limit of a check the call can do without, once it wrote a solution: as the solve again
+// in a fresh session after spreading gives up is, diversityFreshLimit times the limit of a
+// check spreading the call's variables and array elements
+uint64_t VlRandomizerState::boundedLimit() const {
+    uint64_t nterms = 0;
+    forEachSolved([&](const VlRandomVar&, uint64_t elements) { nterms += elements; });
+    return freshLimit(std::min<uint64_t>(nterms, diversityMaxTerms));
+}
+
 // The bits of the variables and the elements of the arrays to solve
 uint64_t VlRandomizerState::solverBits() const {
     uint64_t bits = 0;
-    for (const auto& var : m_vars) {
-        const uint64_t elements = var.second->dimension()
-                                      ? var.second->countMatchingElements(m_arr_vars, var.first)
-                                      : 1;
-        bits += elements * var.second->width();
-    }
+    forEachSolved(
+        [&](const VlRandomVar& var, uint64_t elements) { bits += elements * var.width(); });
     return bits;
 }
 
@@ -4248,7 +4377,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
         if (limited) ug2Beforep.reset(new Unigen2State{m_ug2});
         while (true) {
             sess.leaveBase();
-            solver << "(set-option :produce-models true)\n";
+            emitSessionOptions(solver, false);
             emitSetLogic(solver, logicp, usesConstArrays());
             emitDefines(solver);
             emitDeclares(solver, false);
@@ -4439,6 +4568,9 @@ void VlRandomizerState::moveAlone(VlRNG& rngr, VlSolverSession& sess,
     if (!txn.ok()) return;
     std::iostream& os = sess.os();
     sess.leaveBase();
+    // Limited in this transaction too, as a solver may lose the limit with a (reset)
+    const VlSolverOptional optional{sess};
+    const VlSolverLimit limited{sess, boundedLimit()};
     emitFlat(os, uniqueExprs);
     // Every other variable is kept at the witness
     for (const auto& var : witness) {
@@ -4521,8 +4653,10 @@ void VlRandomizerState::respreadChains(VlRNG& rngr, VlSolverSession& sess,
     if (!txn.ok()) return;
     std::iostream& os = sess.os();
     sess.leaveBase();
-    os << "(set-option :produce-models true)\n";
-    os << "(set-option :produce-unsat-assumptions true)\n";
+    // Limited in this transaction too, as a solver may lose the limit with a (reset)
+    const VlSolverOptional optional{sess};
+    const VlSolverLimit limited{sess, boundedLimit()};
+    emitSessionOptions(os, true);
     emitFlat(os, uniqueExprs);
     for (const std::string& name : kept) {
         const auto it = witness.find(name);
@@ -4534,8 +4668,11 @@ void VlRandomizerState::respreadChains(VlRNG& rngr, VlSolverSession& sess,
         }
     }
     os << "(check-sat)\n";
-    // The witness stands if the spreading cannot start, as it does if the spreading fails
-    if (sess.readStatus() != VlSolverStatus::SAT || !applyModel(sess)) {
+    // The witness stands if the spreading cannot start, as it does if the spreading fails, and
+    // if the check is cut short
+    const VlSolverStatus status = sess.readStatus();
+    if (status == VlSolverStatus::UNKNOWN && sess.limited()) return;
+    if (status != VlSolverStatus::SAT || !applyModel(sess)) {
         m_spreadFailed = true;
         return;
     }
@@ -4602,7 +4739,9 @@ int VlRandomizerState::bsat(VlSolverSession& sess, size_t bound, std::vector<Wit
             // The solver may not support assumptions; get back in step for the plain check
             if (status == VlSolverStatus::FAIL) sess.resync();
         }
-        if (status != VlSolverStatus::SAT) {
+        // After a check cut short by a resource limit, the solver may answer unknown to every
+        // later check until a (reset), so the enumeration gives up (see unigen2)
+        if (status != VlSolverStatus::SAT && !sess.cut()) {
             solver << "(check-sat)\n";
             status = sess.readStatus();
         }
@@ -4770,6 +4909,11 @@ bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
         unigenXors(solver, rngr, i);
         const int solCount
             = bsat(sess, m_ug2.hiThresh, witnesses, m_ug2.isLargeSpace ? &rngr : nullptr);
+        // Cut short by a resource limit, so no later check of the session is answered
+        if (sess.cut()) {
+            sess.pop();
+            break;
+        }
         if (m_ug2.loThresh <= solCount && (solCount < m_ug2.hiThresh || m_ug2.isLargeSpace)) {
             m_ug2.lastSuccessI = i;
             const int take
@@ -4794,10 +4938,11 @@ bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
     return false;
 }
 
-void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
+bool VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
                                        const std::set<std::string>* fixedp,
                                        const std::vector<std::string>* uniqueExprsp)
     VL_REQUIRES(sess.m_mutex) {
+    const uint64_t writes = m_modelWrites;
     // Each variable and array element, but those in fixedp, already pinned
     std::vector<PinTerm> terms;
     for (const auto& var : m_vars) {
@@ -4816,6 +4961,7 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
     if (spreadTerms(rngr, sess, std::move(terms), uniqueExprsp) && !applyModel(sess)) {
         m_spreadFailed = true;
     }
+    return m_modelWrites != writes;
 }
 
 // Into targetsr, each scalar's values by its range constraints, as nextFast reads them, where
@@ -5395,8 +5541,7 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     // Checks spreading more terms (variables and array elements, not bits) take more work,
     // about the square of their number, of the terms sampled and of the groups of sums
     const uint64_t nterms = std::min<uint64_t>(terms.size() + sumTerms, diversityMaxTerms);
-    const uint64_t checkLimit = std::min(
-        diversityCheckLimitMax, diversityCheckLimit + diversityCheckLimitSquare * nterms * nterms);
+    const uint64_t checkLimit = spreadCheckLimit(nterms);
     const VlSolverLimit limit{sess, checkLimit};
     std::string keep;  // Surviving literals
     int lits = 0;  // Literals declared so far
@@ -5707,20 +5852,28 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     if (!settled) {
         // Out of checks, or a check failed or was cut short. With none kept, that is solving
         // the constraints again, which can cost many times the first check: after
-        // assumptions, a solver such as z3 checks incrementally. Past the spreading limit,
-        // a fresh session finds it again instead. Softs are kept only in this session.
-        if (keep.empty() && uniqueExprsp && m_softConstraints.empty() && m_distPicks.empty()) {
+        // assumptions, a solver such as z3 checks incrementally. So the session is checked
+        // again once first, its answer taken only if not unknown: z3 answers unknown after a
+        // check cut short only to the checks of a scope pushed under the limit, and at the
+        // level the spreading's assumptions leave, a satisfied answer is a model. Past the
+        // spreading limit, a fresh session finds it again instead, with the softs and dist
+        // picks kept, under the spreading's limit if there are any, so constraints slow to
+        // solve again cost no more than the check cut short.
+        if (keep.empty() && uniqueExprsp) {
             os << "(check-sat-assuming ())\n";
-            const VlSolverStatus status = sess.readStatus();
+            const VlSolverStatus status = sess.readStatus(true);
             if (status != VlSolverStatus::UNKNOWN) return status == VlSolverStatus::SAT;
-            sess.limitChecks(0);
             // Which writes its model
-            resolveFresh(rngr, sess, *uniqueExprsp,
-                         std::min(diversityCheckLimitMax, diversityFreshLimit * checkLimit));
+            const bool plain = m_softConstraints.empty() && m_distPicks.empty();
+            resolveFresh(rngr, sess, *uniqueExprsp, plain ? freshLimit(nterms) : checkLimit);
             return false;
         }
-        // The kept literals have a solution, so finding it again is not limited.
-        sess.limitChecks(0);
+        // With none kept, or after a check cut short, the values written before the spreading
+        // stand: solving again would find no more random ones, and can take longer than any
+        // check cut short. Else the kept literals are checked again under the same limit,
+        // which the last satisfied check held them in, with others; if cut short too, the
+        // values written stand as well.
+        if (keep.empty() || sess.cut()) return false;
         os << "(check-sat-assuming (" << keep << "))\n";
         return sess.readStatus() == VlSolverStatus::SAT;
     }
@@ -6617,20 +6770,27 @@ size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
     }
     if (drawns.empty()) return 0;
     std::iostream& os = sess.os();
+    // Of each sum drawn, the assertion of its values
+    std::vector<std::string> pins;
+    pins.reserve(drawns.size());
     for (size_t k = 0; k < drawns.size(); ++k) {
         const Drawn& drawn = drawns[k];
         const int width = drawn.groupp->terms.front().width;
-        os << "(declare-fun __Vpre" << k << " () Bool)\n(assert (=> __Vpre" << k << " (and";
+        std::string pin = "(and";
         for (size_t i = 0; i < drawn.names.size(); ++i) {
-            os << " (= " << drawn.names[i] << " (_ bv" << drawn.values[i] << ' ' << width << "))";
+            pin += " (= " + drawn.names[i] + " (_ bv" + std::to_string(drawn.values[i]) + ' '
+                   + std::to_string(width) + "))";
         }
-        os << ")))\n";
+        pins.push_back(pin + ')');
+        os << "(declare-fun __Vpre" << k << " () Bool)\n(assert (=> __Vpre" << k << ' '
+           << pins.back() << "))\n";
     }
     os << "(check-sat-assuming (";
     for (size_t k = 0; k < drawns.size(); ++k) os << " __Vpre" << k;
     os << "))\n";
     // Else drawn as before
     if (sess.readStatus() != VlSolverStatus::SAT) return 0;
+    m_prePinAsserts.insert(m_prePinAsserts.end(), pins.begin(), pins.end());
     for (const Drawn& drawn : drawns) {
         for (size_t i = 0; i < drawn.names.size(); ++i) {
             const PinTerm& term = drawn.groupp->terms[i];
@@ -6651,8 +6811,8 @@ void VlRandomizerState::resolveFresh(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     // Random hashes of the variables' bits make the solution a random one, as spreading
-    // would have, at about the cost of the first check
-    emitFresh(sess, uniqueExprs);
+    // would have, at about the cost of the first check; with the softs and picks kept
+    emitRetained(sess, uniqueExprs);
     for (int i = 0; i < diversityFreshHashes; ++i) {
         os << "(assert ";
         randomConstraint(os, rngr, 1);
@@ -6667,10 +6827,17 @@ void VlRandomizerState::resolveFresh(VlRNG& rngr, VlSolverSession& sess,
         m_spreadFailed |= !applyModel(sess);
         return;
     }
-    // Hashed out, cut short or failed: solve without them as before, at the incremental cost
-    emitFresh(sess, uniqueExprs);
+    // Hashed out, cut short or failed: solve without them as before, at the incremental cost,
+    // under the limit set again after the (reset); if cut short, the values written stand
+    emitRetained(sess, uniqueExprs);
+    const VlSolverLimit limited{sess, limit};
     os << "(check-sat-assuming ())\n";
-    if (sess.readStatus() == VlSolverStatus::SAT) applyModel(sess);
+    if (sess.readStatus() == VlSolverStatus::SAT) {
+        applyModel(sess);
+        return;
+    }
+    // Cut short too: the values found before stand, all of them, and are warned of
+    m_spreadCut = true;
 }
 
 bool VlRandomizerState::assumeDropping(VlRNG& rngr, VlSolverSession& sess, const std::string& keep,
@@ -6979,7 +7146,7 @@ bool VlRandomizerState::distKept(const DistSite& site) const {
 }
 
 void VlRandomizerState::dist_add(bool isSoft, std::string target, const char* filename,
-                                 uint32_t linenum, int width, bool rangeMass) {
+                                 uint32_t linenum, int width, bool rangeMass, uint32_t column) {
     DistSite site;
     site.target = std::move(target);
     site.width = width;
@@ -6989,6 +7156,7 @@ void VlRandomizerState::dist_add(bool isSoft, std::string target, const char* fi
     if (isSoft) site.softId = m_softIdNext;
     site.filename = filename;
     site.linenum = linenum;
+    site.column = column;
     m_dists.push_back(std::move(site));
 }
 
@@ -7097,12 +7265,13 @@ public:
 VlSolverStatus VlRandomizerState::distProbe(VlSolverSession& sess, const std::string& pred,
                                             DistChecks& checksr) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
+    if (!checksr.pending.empty()) os << "(assert " << std::exchange(checksr.pending, "") << ")\n";
     --checksr.left;
     const std::string lit = "__Vdist" + std::to_string(checksr.lits++);
     os << "(declare-fun " << lit << " () Bool)\n(assert (=> " << lit << ' ' << pred << "))\n";
     os << "(check-sat-assuming (" << lit << "))\n";
     const VlSolverStatus status = sess.readStatus();
-    if (status == VlSolverStatus::SAT) os << "(assert " << lit << ")\n";
+    if (status == VlSolverStatus::SAT) checksr.pending = lit;
     return status;
 }
 
@@ -7210,6 +7379,18 @@ VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
     return cut(DistCut::POINT);
 }
 
+// The dists solveDist draws
+std::vector<const VlRandomizerState::DistSite*> VlRandomizerState::distSites() const {
+    std::vector<const DistSite*> sites;
+    for (const DistSite& site : m_dists) {
+        // Those of the elements prePinSums kept drawn already
+        if (distKept(site) && !site.buckets.empty() && !m_prePinnedTerms.count(site.target)) {
+            sites.push_back(&site);
+        }
+    }
+    return sites;
+}
+
 // Each dist kept, a hard one or one of a soft constraint the relaxation kept, is drawn in
 // setup order from the solutions of the constraints and of the draws before it, which stay
 // asserted, so its odds are those of its weights among the values it can still take. One
@@ -7222,30 +7403,48 @@ VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
 // checks are limited, for each dist a share, after those the dists before it used, leaving a
 // first trial to each dist after it; a dist cut short keeps the bucket it holds, which the
 // debug output reports. The draws are asserted, also in assertedr for a solve asserting the
-// constraints again; the current model holds them unless the solver failed.
+// constraints again; the values of the draws are written, or left in the solver's model for the
+// spreading that follows (deferredr, see distWritten).
 VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
-                                            std::vector<std::string>& assertedr)
+                                            std::vector<std::string>& assertedr, bool& deferredr)
     VL_REQUIRES(sess.m_mutex) {
-    std::vector<const DistSite*> sites;
-    for (const DistSite& site : m_dists) {
-        // Those of the elements prePinSums kept drawn already
-        if (distKept(site) && !site.buckets.empty() && !m_prePinnedTerms.count(site.target)) {
-            sites.push_back(&site);
-        }
-    }
+    deferredr = false;
+    m_distWitnessed = 0;
+    const std::vector<const DistSite*> sites = distSites();
     if (sites.empty()) return VlSolverStatus::SAT;
+    const auto cutShort = [&](VlSolverStatus status) VL_REQUIRES(sess.m_mutex) {
+        return status == VlSolverStatus::UNKNOWN && sess.limited();
+    };
     const int count = static_cast<int>(sites.size());
-    DistChecks checks{distMaxTrials + distSiteTrials * count, 0};
+    DistChecks checks{distMaxTrials + distSiteTrials * count, 0, ""};
     std::vector<DistPick> picks;
-    const VlSolverStatus batched = count > 1
-                                       ? distBatch(rngr, sess, sites, checks, picks, assertedr)
+    VlSolverStatus batched = count > 1 ? distBatch(rngr, sess, sites, checks, picks, assertedr)
                                        : VlSolverStatus::UNSAT;
+    // Cut short, the dists are drawn one by one, each with a share of the limit, in the session
+    // built again, as the solver may answer unknown to every later check of this one; each
+    // first trying the value the first trial proposed, so a check cut short changes no value
+    // proposed, as a selection of the values slow to check would
+    const bool batchCut = cutShort(batched);
+    if (batchCut) {
+        emitRetained(sess, assertedr);
+        batched = VlSolverStatus::UNSAT;
+    }
     if (batched != VlSolverStatus::SAT && batched != VlSolverStatus::UNSAT) return batched;
     if (batched == VlSolverStatus::SAT) {
         for (int i = 0; i < count; ++i) recordDistValue(*sites[i], picks[i].value);
     }
+    // Drawn one by one after the first trial was cut short, the values of the draws kept so far
+    // are written before the 1st, 2nd, 4th, 8th... next site is drawn, from the last draw's
+    // model, so they stand if a later draw and the check after it are both cut short too, and
+    // the draws after them are warned of; not otherwise, nor before each site, as reading a
+    // whole model per draw costs more than the draws on a class of many dists
+    int witnessed = 0;  // The sites whose draws the values written hold
     for (int i = 0; batched == VlSolverStatus::UNSAT && i < count; ++i) {
         const DistSite& site = *sites[i];
+        if (batchCut && !checks.pending.empty() && (i & (i - 1)) == 0) {
+            if (!applyModel(sess)) return VlSolverStatus::FAIL;
+            witnessed = i;
+        }
         const int left = checks.left;
         checks.left = std::min(distMaxTrials + distSiteTrials, left - (count - 1 - i));
         const int share = checks.left;
@@ -7253,6 +7452,14 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
         DistWords kept;
         const VlSolverStatus status = distSample(
             rngr, sess, site, picks.empty() ? nullptr : &picks[i], checks, cut, assertedr, kept);
+        if (cutShort(status)) {
+            // This draw and those after are not made; the draws before stand, of a model of
+            // the session built again, or, if its check is cut short too, of the values written
+            bool written = false;
+            const VlSolverStatus wstatus = distWrite(sess, checks, assertedr, written, false);
+            warnDistCut(sess, sites, written ? i : witnessed);
+            return wstatus == VlSolverStatus::SAT ? status : wstatus;
+        }
         if (status != VlSolverStatus::SAT) return status;
         if (!kept.empty()) recordDistValue(site, kept);
         checks.left = left - (share - checks.left);
@@ -7264,9 +7471,80 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
                                         : "sampling limit reached"););
         }
     }
-    // The model of the assertions kept, which the last of them followed
+    // The model of the draws is left for the spreading, which writes the values it ends with
+    // (see distWritten)
+    bool written = false;
+    const VlSolverStatus wstatus = distWrite(sess, checks, assertedr, written, spreads());
+    if (!written && cutShort(wstatus)) warnDistCut(sess, sites, witnessed);
+    deferredr = written && spreads();
+    m_distWitnessed = witnessed;
+    return wstatus;
+}
+
+void VlRandomizerState::distWritten(VlSolverSession& sess,
+                                    const std::vector<std::string>& asserted)
+    VL_REQUIRES(sess.m_mutex) {
+    // The spreading wrote no values, as it was cut short or failed: the draws' values are
+    // read from a check of them in the session built again, under the limit of the draws; if
+    // that is cut short too, the values found before them stand, and the dists are warned of
+    if (sess.failed()) return;
+    const VlSolverLimit bound{sess, boundedLimit()};
+    emitRetained(sess, asserted);
     sess.os() << "(check-sat)\n";
-    return sess.readStatus();
+    const VlSolverStatus status = sess.readStatus();
+    if (status == VlSolverStatus::SAT) {
+        if (!applyModel(sess)) m_spreadFailed = true;
+    } else if (status == VlSolverStatus::UNKNOWN && sess.limited()) {
+        // Those written before the draws after them stand (see solveDist)
+        warnDistCut(sess, distSites(), m_distWitnessed);
+    } else {
+        m_spreadFailed = true;
+    }
+}
+
+VlSolverStatus VlRandomizerState::distWrite(VlSolverSession& sess, DistChecks& checksr,
+                                            const std::vector<std::string>& asserted,
+                                            bool& writtenr, bool defer) VL_REQUIRES(sess.m_mutex) {
+    // The values of the draws are read once, after them, from a check of them all, which the
+    // spreading starts from. Cut short, it is made again in the session built again, the draws
+    // kept asserted again, as the solver may answer unknown to any later check; cut short
+    // again, the values written stand, those of the draws kept after a first trial of them all
+    // was cut short (see solveDist), or else those before them.
+    writtenr = false;
+    if (!checksr.pending.empty())
+        sess.os() << "(assert " << std::exchange(checksr.pending, "") << ")\n";
+    VlSolverStatus status = VlSolverStatus::UNKNOWN;
+    if (!sess.cut()) {
+        sess.os() << "(check-sat)\n";
+        status = sess.readStatus();
+    }
+    if (sess.cut()) {
+        emitRetained(sess, asserted);
+        sess.os() << "(check-sat)\n";
+        status = sess.readStatus();
+    }
+    // Not read if deferred, as the spreading that follows starts from it, and writes the values
+    // it ends with (see distWritten)
+    if (status == VlSolverStatus::SAT) {
+        if (!defer && !applyModel(sess)) return VlSolverStatus::FAIL;
+        writtenr = true;
+    }
+    return status;
+}
+
+void VlRandomizerState::warnDistCut(VlSolverSession& sess,
+                                    const std::vector<const DistSite*>& sites, size_t from)
+    VL_REQUIRES(sess.m_mutex) {
+    for (size_t i = from; i < sites.size(); ++i) {
+        const DistSite& site = *sites[i];
+        const std::string where = std::string{site.filename} + ':' + std::to_string(site.linenum)
+                                  + ':' + std::to_string(site.column);
+        if (!sess.m_distCutWarned.insert(where).second) continue;
+        VL_WARN_MT(site.filename, site.linenum, "randomize",
+                   "Solver took too long drawing this dist by its weights, so randomize() gave "
+                   "it a value of the solution found, not drawn by its weights as IEEE "
+                   "1800-2023 18.5.3 requires; warned once per dist.");
+    }
 }
 
 void VlRandomizerState::recordDistValue(const DistSite& site, const DistWords& value) {
@@ -7338,12 +7616,28 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     }
     // The number of each soft constraint tried (m_softIds), by its term, to mark those kept
     std::unordered_map<const std::string*, uint32_t> softIdOf;
-    softIdOf.reserve(softpIds.size());
+    softIdOf.reserve(softps.size());
     for (size_t i = 0; i < softpIds.size(); ++i) softIdOf.emplace(softps[i], softpIds[i]);
+    // And of the dist picks, the last ones, for emitRetained; the values a solve of sizes kept
+    // are between them and the soft constraints, each by its index in m_keptLayerPins
+    const size_t picksFrom = softps.size() - m_distPicks.size();
+    for (size_t i = picksFrom; i < softps.size(); ++i) {
+        softIdOf.emplace(softps[i], m_distPickIds[softps.size() - 1 - i]);
+    }
+    std::unordered_map<const std::string*, size_t> pinOf;
+    for (size_t i = softpIds.size(); i < picksFrom; ++i) {
+        pinOf.emplace(softps[i], i - softpIds.size());
+    }
+    m_keptLayerPinKept.assign(m_keptLayerPins.size(), false);
     const auto markKept = [&](size_t from, size_t to) {
         for (size_t i = from; i < to; ++i) {
             const auto it = softIdOf.find(softps[i]);
-            if (it != softIdOf.end()) m_softKept[it->second] = true;
+            if (it != softIdOf.end()) {
+                m_softKept[it->second] = true;
+            } else {
+                const auto pinIt = pinOf.find(softps[i]);
+                if (pinIt != pinOf.end()) m_keptLayerPinKept[pinIt->second] = true;
+            }
         }
     };
     m_softKept.assign(m_softIdNext, false);
@@ -8191,6 +8485,13 @@ static bool wholeRead(const ArrayInfo& info, int dimensions) {
 }
 
 bool VlRandomizerState::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+    // Only a model read and written counts, not one the solver answered unreadably
+    const bool written = applyModelImp(sess);
+    m_modelWrites += written;
+    return written;
+}
+
+bool VlRandomizerState::applyModelImp(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     // Writes the terms asking for the model's values, and returns how many variables and
     // elements they ask for. A large array of one dimension is asked whole, and one of two by
@@ -9857,6 +10158,8 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
     const auto solveFinal = [&]() VL_REQUIRES(sess.m_mutex) {
         if (!applyModel(sess)) return false;
         if (spreads()) {
+            // Limited by spreadTerms
+            const VlSolverOptional optional{sess};
             std::set<std::string> fixed;  // Variables of the earlier layers
             for (size_t i = 0; i < phase; ++i) fixed.insert(layers[i].begin(), layers[i].end());
             sess.holdReplies(true);
@@ -9881,7 +10184,8 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         const bool scalars = !solverSamples() && !layerHasArray(phaseVars);
         const bool sampled = scalars && !rebuild && sampleWorthwhile(phaseVars);
         const bool scoped = scalars && !sampled && spreads() && !scopeFailed;
-        if (keepBase && !sampled && !scoped) {
+        // Also after a check cut short, which restart() starts the session again for
+        if (keepBase && ((!sampled && !scoped) || sess.cut())) {
             sess.restart();
             keepBase = false;
         }
@@ -9897,14 +10201,9 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 emitOverBase(sess, logicp, usesConstArrays());
             } else {
                 sess.leaveBase();
-                os << "(set-option :produce-models true)\n";
-                if (!spreads()) {
-                    if (!free.empty()) os << "(set-option :produce-unsat-assumptions true)\n";
-                    emitSolverSeed(os, rngr);
-                } else {
-                    // Every phase's variables are spread (solvePhaseValues, solveDiversity)
-                    os << "(set-option :produce-unsat-assumptions true)\n";
-                }
+                // Every phase's variables are spread (solvePhaseValues, solveDiversity)
+                emitSessionOptions(os, spreads() || !free.empty());
+                if (!spreads()) emitSolverSeed(os, rngr);
                 emitPhase();
             }
             if (persisting) {
@@ -9941,8 +10240,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 if (status != VlSolverStatus::UNSAT || !excluded || restarted) return false;
                 // Built again with the exhausted randc cycles restarted, as nextFlat does
                 sess.reset();
-                os << "(set-option :produce-models true)\n";
-                os << "(set-option :produce-unsat-assumptions true)\n";
+                emitSessionOptions(os, true);
                 emitPhase();
                 if (!restartExhaustedRandc(sess)) return false;
                 restarted = true;
@@ -10185,6 +10483,9 @@ bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
     // solver, and the solver's choice within the parity remains (a residual too). The values
     // are then read again, with the elements up to the sizes.
     if (spreads()) {
+        // The baseline values read, the call can do without these checks
+        const VlSolverOptional optional{sess};
+        const VlSolverLimit bound{sess, boundedLimit()};
         sess.holdReplies(true);
         std::vector<PinTerm> spread;
         // A layer can hold an array and some of its elements by name: each element is spread

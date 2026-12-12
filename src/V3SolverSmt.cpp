@@ -14300,6 +14300,7 @@ private:
         addp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->lineno())});
         addp->addPinsp(new AstConst{fl, static_cast<uint32_t>(width)});
         addp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, rangeMass(nodep)});
+        addp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->firstColumn())});
         addp->dtypeSetVoid();
         // The dist, then its buckets; a draw gated on rand_mode is one 'if' of them
         AstNodeStmt* drawsp = nodep->drawsp()->unlinkFrBackWithNext();

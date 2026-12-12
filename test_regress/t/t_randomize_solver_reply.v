@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 // verilog_format: on
 
 // Model and diversity assumption replies
@@ -149,6 +150,52 @@ class Consts;
   }
 endclass
 
+// A dist of an expression, drawn by its weights after the solution is found
+// Weighted elements whose sum is drawn first (see prePinSums), and two dists drawn after it
+class PreBatch;
+  rand bit [7:0] a;
+  rand bit [7:0] b;
+  rand bit [7:0] d[8];
+  constraint c {
+    (a ^ 8'h55) dist {1 := 1, 2 := 1};
+    (b ^ 8'haa) dist {1 := 1, 2 := 1};
+    foreach (d[i]) d[i] dist {[0 : 9] :/ 1, [10 : 19] :/ 1};
+    d.sum() with (32'(item)) == 32'd100;
+  }
+endclass
+
+class DistDrawn;
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+  constraint c {
+    (a ^ 7'h55) dist {0 := 1, 127 := 1};
+    b == (a ^ 7'h03);
+  }
+endclass
+
+// Two dists of one line, each drawing its low bucket for half of the calls, and a soft
+// constraint that holds
+class Weighted;
+  rand bit [7:0] a;
+  rand bit [7:0] b;
+  rand bit [7:0] c;
+  constraint d {
+    (a ^ 8'h55) dist {[0 : 9] :/ 1, [10 : 200] :/ 1}; (b ^ 8'haa) dist {[0 : 9] :/ 1, [10 : 200] :/ 1};
+  }
+  constraint s {soft c == 8'h5d;}
+endclass
+
+// A layer wide enough for its parity to be drawn with a check of its own
+class WidePhase;
+  rand bit [7:0] d[12];
+  rand bit [7:0] k;
+  constraint ph {solve d before k;}
+  constraint h {
+    foreach (d[i]) d[i] < 100;
+    k == d[0] + d[11];
+  }
+  constraint s {soft k < 80;}
+endclass
 
 // A space large enough that every call must give a new value
 class Wide;
@@ -157,7 +204,82 @@ class Wide;
   constraint wc {w != v[14:0];}
 endclass
 
+// Spread after a relaxation of its soft
+class Spread;
+  rand bit [15:0] a;
+  rand bit [15:0] b;
+  constraint c {a != b;}
+  constraint s {soft a[0];}
+endclass
+
+// A dist drawn, and a member the spreading spreads after it
+class DistKept;
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+  rand bit [7:0] c;
+  constraint k {
+    (a ^ 7'h55) dist {0 := 1, 127 := 1};
+    b == (a ^ 7'h03);
+    c < 8'd200;
+  }
+endclass
+
+// Two dists, drawn together first, then one by one
+class RetainedPick;
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+  constraint c {
+    (a ^ 7'h55) dist {0 := 1, 127 := 1};
+    (b ^ 7'h2a) dist {0 := 1, 127 := 1};
+    a != b;
+  }
+endclass
+
 module t;
+  // t_randomize_solver_reply runs the +MODE=weighted rows alone
+  task automatic weighted_rounds;
+    automatic Weighted wt = new;
+    automatic int npass = 0;
+    automatic int low_a = 0;
+    automatic int low_b = 0;
+    wt.srandom(5);
+    repeat (200) begin
+      automatic int rc = wt.randomize();
+      if (rc != 0) npass++;
+      `checkd(wt.c, 8'h5d);
+      if ((wt.a ^ 8'h55) < 10) low_a++;
+      if ((wt.b ^ 8'haa) < 10) low_b++;
+    end
+    // The draws the solver makes in time are weighted
+    if (!$test$plusargs("CUT_A")) `check_range(low_a, 70, 130);
+    if (!$test$plusargs("CUT_B")) `check_range(low_b, 70, 130);
+    $write("NPASS=%0d\n", npass);
+  endtask
+
+  // t_randomize_solver_reply runs the +MODE=widephase rows alone
+  task automatic widephase_rounds;
+    automatic WidePhase wp = new;
+    automatic int npass = 0;
+    repeat (3) begin
+      automatic int rc = wp.randomize();
+      if (rc != 0) npass++;
+      `checkd(wp.k, 8'(wp.d[0] + wp.d[11]));
+    end
+    $write("NPASS=%0d\n", npass);
+  endtask
+
+  // t_randomize_solver_reply runs the +MODE=spread rows alone
+  task automatic spread_rounds;
+    automatic Spread sp = new;
+    automatic int npass = 0;
+    repeat (3) begin
+      automatic int rc = sp.randomize();
+      if (rc != 0) npass++;
+      `checkd(sp.a != sp.b, 1'b1);
+    end
+    $write("NPASS=%0d\n", npass);
+  endtask
+
   task automatic soft_unknown;
     automatic SoftUnknown value = new;
     automatic int phased = 0;
@@ -258,6 +380,36 @@ module t;
     $write("NPASS=%0d\n", npass);
   endtask
 
+  // t_randomize_solver_reply runs the +MODE=distkept rows alone
+  task automatic dist_kept;
+    automatic DistKept dk = new;
+    automatic int rc = dk.randomize();
+    `checkd(rc, 1);
+    `checkd(dk.b, dk.a ^ 7'h03);
+    `checkd(dk.c < 8'd200, 1'b1);
+    $write("NPASS=%0d A=%0h\n", rc, dk.a);
+  endtask
+
+  // t_randomize_solver_reply runs the +MODE=retained rows alone
+  task automatic retained_pick;
+    automatic RetainedPick rp = new;
+    automatic int rc = rp.randomize();
+    `checkd(rc, 1);
+    `checkd(rp.a != rp.b, 1'b1);
+    $write("NPASS=%0d A=%0h\n", rc, rp.a);
+  endtask
+
+  // t_randomize_solver_reply runs the +MODE=dist rows alone, so TAMPER_AT counts the replies
+  // of this call: a draw cut short keeps the solution found before it
+  task automatic dist_draw;
+    automatic DistDrawn dd = new;
+    automatic int rc = dd.randomize();
+    `checkd(rc, 1);
+    `checkd((dd.a ^ 7'h55) == 7'h00 || (dd.a ^ 7'h55) == 7'h7f, 1'b1);
+    `checkd(dd.b, dd.a ^ 7'h03);
+    $write("NPASS=%0d A=%0h\n", rc, dd.a);
+  endtask
+
   // t_randomize_solver_reply runs the +MODE=phased rows alone, so TAMPER_AT counts the
   // phase value replies of these calls
   task automatic phased_rounds;
@@ -324,6 +476,24 @@ module t;
       $finish;
       disable checks;
     end
+    if ($test$plusargs("MODE=weighted")) begin
+      weighted_rounds();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=widephase")) begin
+      widephase_rounds();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=spread")) begin
+      spread_rounds();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
     if ($test$plusargs("MODE=wide")) begin
       wide_rounds();
       $write("*-* All Finished *-*\n");
@@ -332,6 +502,41 @@ module t;
     end
     if ($test$plusargs("MODE=phased")) begin
       phased_rounds();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=prebatch")) begin
+      automatic PreBatch pb = new;
+      automatic int rc = pb.randomize();
+      `checkd(rc, 1);
+      $write("D=%p\n", pb.d);
+      // Later calls draw sums of their own, not asserting those of the calls before
+      repeat (3) begin
+        automatic int sum = 0;
+        rc = pb.randomize();
+        `checkd(rc, 1);
+        foreach (pb.d[i]) sum += int'(pb.d[i]);
+        `checkd(sum, 100);
+      end
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=distkept")) begin
+      dist_kept();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=retained")) begin
+      retained_pick();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=dist")) begin
+      dist_draw();
       $write("*-* All Finished *-*\n");
       $finish;
       disable checks;
