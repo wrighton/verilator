@@ -120,6 +120,10 @@ private:
     // Whether an expression names one event object throughout a wait: a variable, or a member of
     // a fork's dynamic scope
     static bool isFixedEvent(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    // The event 'exprp', modified or replaced, with each element of an associative or wildcard
+    // array it is selected from through such arrays and arrays of fixed size accessed without
+    // creating it: a missing element's state is that of the array's default value
+    static AstNodeExpr* stateAccessp(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
 public:
