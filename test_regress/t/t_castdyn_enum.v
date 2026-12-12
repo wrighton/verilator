@@ -4,6 +4,27 @@
 // SPDX-FileCopyrightText: 2020 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+package castdyn_pkg;
+  typedef enum int {PA = 1} pkg_t;
+  pkg_t pkg_dst;
+  int pkg_calls;
+  function automatic int pkg_step();
+    ++pkg_calls;
+    return 1;
+  endfunction
+  // Where a form has no place for a temporary here, it evaluates the source more than once
+  // verilator lint_off SIDEEFFECT
+  function automatic int pkg_default(int status = $cast(pkg_dst, pkg_step()));
+    return status;
+  endfunction
+  // verilator lint_on SIDEEFFECT
+endpackage
+
 typedef enum {
   TEN = 10,
   ELEVEN = 11,
@@ -32,6 +53,144 @@ module t (  /*AUTOARG*/
     i_const = $cast(en, 10);
     if (i_const != 1) $stop;
     if (en != TEN) $stop;
+  end
+
+  // A source with a side effect is evaluated once
+  int calls;
+  function automatic int step();
+    ++calls;
+    return calls + 9;
+  endfunction
+  initial begin
+    enum_t se;
+    int ok;
+    ok = $cast(se, step());
+    `checkd(se, TEN);
+    `checkd(ok, 1);
+    `checkd(calls, 1);
+    ok = $cast(se, step());
+    `checkd(se, ELEVEN);
+    `checkd(ok, 1);
+    `checkd(calls, 2);
+    ok = $cast(se, step());
+    `checkd(se, ELEVEN);
+    `checkd(ok, 0);
+    `checkd(calls, 3);
+  end
+
+  // Also a source of a self-determined width, or of a nested $cast, an enum of large values,
+  // the task form, a class method, and a random number
+  typedef enum int {
+    BIG1 = 100,
+    BIG2 = 200
+  } big_t;
+  int more_calls;
+  function automatic int step_more();
+    ++more_calls;
+    return 0;
+  endfunction
+  function automatic bit step_bit();
+    ++more_calls;
+    return 1'b1;
+  endfunction
+  function automatic byte step_byte();
+    ++more_calls;
+    return 8'd2;
+  endfunction
+  typedef enum longint {
+    NEG = -1,
+    POS = 1
+  } long_t;
+  function automatic byte step_neg();
+    ++more_calls;
+    return -1;
+  endfunction
+  class Caster;
+    int n;
+    function int next();
+      ++n;
+      return n + 9;
+    endfunction
+    function int cast_next(output enum_t e);
+      return $cast(e, next());
+    endfunction
+  endclass
+  initial begin
+    enum_t se;
+    enum_t se2;
+    big_t bg;
+    long_t nl;
+    int ok;
+    Caster c;
+    ok = $cast(se, 9 + step_bit());
+    `checkd(se, TEN);
+    `checkd(ok, 1);
+    `checkd(more_calls, 1);
+    ok = $cast(se, 9 + step_byte());
+    `checkd(se, ELEVEN);
+    `checkd(ok, 1);
+    `checkd(more_calls, 2);
+    ok = $cast(se, step_bit() ? 10 : 11);
+    `checkd(se, TEN);
+    `checkd(more_calls, 3);
+    ok = $cast(bg, step_more() + 100);
+    `checkd(bg, BIG1);
+    `checkd(ok, 1);
+    `checkd(more_calls, 4);
+    ok = $cast(se, $cast(se2, step_more() + 11) + 9);
+    `checkd(se, TEN);
+    `checkd(se2, ELEVEN);
+    `checkd(more_calls, 5);
+    $cast(se, step_more() + 16);
+    `checkd(se, SIXTEEN);
+    `checkd(more_calls, 6);
+    // A narrower signed source, extended by its sign
+    // verilator lint_off WIDTHEXPAND
+    ok = $cast(nl, step_neg() + 0);
+    // verilator lint_on WIDTHEXPAND
+    `checkd(nl, NEG);
+    `checkd(ok, 1);
+    `checkd(more_calls, 7);
+    c = new;
+    ok = c.cast_next(se);
+    `checkd(se, TEN);
+    `checkd(ok, 1);
+    `checkd(c.n, 1);
+    repeat (64) begin
+      se = SIXTEEN;
+      ok = $cast(se, $urandom % 4 + 9);
+      if (ok != 0) `checkd(se == TEN || se == ELEVEN, 1);
+      if (ok == 0) `checkd(se, SIXTEEN);
+    end
+  end
+
+  // Also where evaluated outside a procedure: a default argument, a static initializer of a
+  // function and of a module, and a default argument of a package function
+  int ctx_calls;
+  enum_t ctx_dst;
+  function automatic int ctx_step();
+    ++ctx_calls;
+    return 16;
+  endfunction
+  // Where a form has no place for a temporary here, it evaluates the source more than once
+  // verilator lint_off SIDEEFFECT
+  function automatic int ctx_default(int status = $cast(ctx_dst, ctx_step()));
+    return status;
+  endfunction
+  function automatic int ctx_static();
+    static int status = $cast(ctx_dst, ctx_step());
+    return status;
+  endfunction
+  // verilator lint_on SIDEEFFECT
+  int ctx_module = $cast(ctx_dst, ctx_step());
+  initial begin
+    `checkd(ctx_module, 1);
+    `checkd(ctx_static(), 1);
+    ctx_dst = TEN;
+    `checkd(ctx_default(), 1);
+    `checkd(ctx_dst, SIXTEEN);
+    `checkd(castdyn_pkg::pkg_default(), 1);
+    `checkd(castdyn_pkg::pkg_dst, castdyn_pkg::PA);
   end
 
   // Test loop
