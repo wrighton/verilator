@@ -458,6 +458,18 @@ List Of Warnings
    flopped outputs, creating the potential for reset glitches.
 
 
+.. option:: CLASSCONT
+
+   Warns when the right-hand side of a continuous assignment, including a
+   net declaration assignment, references a non-static class property. IEEE
+   1800-2023 6.21 restricts references to members of dynamic variables to
+   procedural blocks. For example, a continuous assignment that reads an
+   object through one handle may not update when the object is modified
+   through another handle.
+
+   Disabled by default. To enable it, pass ``-Wwarn-CLASSCONT``.
+
+
 .. option:: CLKDATA
 
    Historical, never issued since version 5.000.

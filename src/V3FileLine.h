@@ -412,6 +412,9 @@ public:
     static string globalWarnOffParse(const string& msgs, bool turnOff) {
         return defaultFileLine().warnOffParse(msgs, turnOff);
     }
+    static bool globalWarnIsOff(V3ErrorCode code) VL_MT_SAFE {
+        return defaultFileLine().warnIsOff(code);
+    }
     static void fileNameNumMapDumpJson(std::ostream& os) {
         singleton().fileNameNumMapDumpJson(os);
     }

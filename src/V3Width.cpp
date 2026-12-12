@@ -361,6 +361,36 @@ public:
 };
 
 //######################################################################
+// Check the resolved source expression without following references into subroutines.
+
+class WidthContAssignRhsVisitor final : public VNVisitorConst {
+    static bool isNonStaticProperty(const AstMemberRef* nodep) {
+        // A static property stays a member reference as a randomize() argument
+        return nodep->varp() && nodep->varp()->isClassMember()
+               && !nodep->varp()->lifetime().isStatic();
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (!isNonStaticProperty(nodep)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        nodep->v3warn(CLASSCONT, "Continuous assignment references non-static class property "
+                                     << nodep->prettyNameQ() << " (IEEE 1800-2023 6.21).");
+        // Report a chain of property accesses once, but check the operands below it
+        AstNodeExpr* fromp = nodep->fromp();
+        while (AstMemberRef* const refp = VN_CAST(fromp, MemberRef)) {
+            if (!isNonStaticProperty(refp)) break;
+            fromp = refp->fromp();
+        }
+        iterateConst(fromp);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    static void check(AstNodeExpr* rhsp) { WidthContAssignRhsVisitor{}.iterateConst(rhsp); }
+};
+
+//######################################################################
 
 class WidthVisitor final : public VNVisitor {
     // TYPES
@@ -7969,6 +7999,10 @@ class WidthVisitor final : public VNVisitor {
             // AstPattern needs to know the proposed data type of the lhs, so pass on the prelim
             // UINFOTREE(1, nodep, "", "assrhs");
             userIterateAndNext(nodep->rhsp(), WidthVP{nodep->dtypep(), PRELIM}.p());
+            // Each reference applies its own lint state, so only the global state gates the check
+            if (VN_IS(nodep, AssignW) && !FileLine::globalWarnIsOff(V3ErrorCode::CLASSCONT)) {
+                WidthContAssignRhsVisitor::check(nodep->rhsp());
+            }
             //
             // UINFOTREE(1, nodep, "", "assign");
             streamAssignLower(nodep);
