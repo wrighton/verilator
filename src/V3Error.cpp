@@ -171,8 +171,14 @@ void V3ErrorGuarded::v3errorEndGuts(const std::ostringstream& sstr, const string
         }
     }
     if (m_errorSuppressed) msg = firstLine;
-    // Suppress duplicate messages
-    if (!m_messages.insert(firstLine).second) return;
+    // Suppress duplicate messages. Columns past FileLine::COLUMN_MAX all show as it, so also
+    // tell messages apart by the stored column.
+    string dupKey = firstLine;
+#ifndef V3ERROR_NO_GLOBAL_
+    if (fileline && fileline->lastLineno())
+        dupKey += ' ' + std::to_string(fileline->firstColumn());
+#endif
+    if (!m_messages.insert(dupKey).second) return;
 
     msg = VString::replaceSubstr(msg, V3Error::warnMore(), warnMoreSpaces());
 
