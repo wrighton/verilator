@@ -865,6 +865,9 @@ module t (/*AUTOARG*/
   wire dump_forced_net;
   wire [1:0] dump_force_bus = {clk, in};
   dump_forced_inout dump_forced (.p(dump_forced_net));
+  // Input ports written by their module sharing a net, the net driven by each
+  emitv_shared_dut emitv_shared_d (.req());
+  assign emitv_shared_d.ha.i.vld = 2'b01;
   dump_forced_inout dump_selected (.p(dump_force_bus[1]));
   dump_forced_inout dump_open (.p());
   initial force dump_forced.p = 1'b0;
@@ -1107,6 +1110,28 @@ endfunction
 module dump_forced_inout(inout wire p);
   assign p = 1'b1;
 endmodule
+
+// The shared net's connections warn though its own warnings are off
+/* verilator lint_off MULTIDRIVEN */
+/* verilator lint_off UNOPTFLAT */
+interface emitv_shared_ifc (
+    input logic [1:0] vld
+);
+endinterface
+/* verilator lint_on UNOPTFLAT */
+/* verilator lint_on MULTIDRIVEN */
+module emitv_shared_dut (
+    input logic [1:0] req
+);
+endmodule
+interface emitv_shared_ha;
+  emitv_shared_ifc i (.vld(emitv_shared_dut.req));
+endinterface
+interface emitv_shared_hb;
+  emitv_shared_ifc i (.vld(emitv_shared_dut.req));
+endinterface
+bind emitv_shared_dut emitv_shared_ha ha ();
+bind emitv_shared_dut emitv_shared_hb hb ();
 
 class ClsForkLocal;
   task automatic fork_local;
