@@ -1,0 +1,37 @@
+%Warning-NONSTD: t/t_func_const_ref_cast_bad.v:27:14: Non-standard cast connected to const ref argument 'x', which requires a variable (IEEE 1800-2023 13.5.2)
+                                                    : ... note: In instance 't'
+                                                    : ... Suggest connecting a variable assigned the cast
+   27 |     s = f(int'(s));
+      |              ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_func_const_ref_cast_bad.v:28:11: Non-standard cast connected to const ref argument 'x', which requires a variable (IEEE 1800-2023 13.5.2)
+                                                    : ... note: In instance 't'
+                                                    : ... Suggest connecting a variable assigned the cast
+   28 |     s = f(type(s)'(s));
+      |           ^~~~
+%Warning-NONSTD: t/t_func_const_ref_cast_bad.v:29:17: Non-standard cast connected to const ref argument 'x', which requires a variable (IEEE 1800-2023 13.5.2)
+                                                    : ... note: In instance 't'
+                                                    : ... Suggest connecting a variable assigned the cast
+   29 |     s = fstr(int'(s));   
+      |                 ^
+%Error: t/t_func_const_ref_cast_bad.v:29:17: Ref argument requires matching types; port 'x' requires 'string' but connection is 'int'.
+                                           : ... note: In instance 't'
+   29 |     s = fstr(int'(s));   
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_const_ref_cast_bad.v:30:11: Expecting expression to be constant, but variable isn't const: 'w'
+                                           : ... note: In instance 't'
+   30 |     s = f(w'(s));   
+      |           ^
+%Error-UNSUPPORTED: t/t_func_const_ref_cast_bad.v:30:12: Unsupported: Cast to VARREF 'w'
+                                                       : ... note: In instance 't'
+   30 |     s = f(w'(s));   
+      |            ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Warning-NONSTD: t/t_func_const_ref_cast_bad.v:30:14: Non-standard cast connected to const ref argument 'x', which requires a variable (IEEE 1800-2023 13.5.2)
+                                                    : ... note: In instance 't'
+                                                    : ... Suggest connecting a variable assigned the cast
+   30 |     s = f(w'(s));   
+      |              ^
+%Error: Exiting due to

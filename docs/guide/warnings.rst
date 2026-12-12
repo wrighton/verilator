@@ -1719,6 +1719,17 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when a cast is connected to a ``const ref`` argument, such
+   as ``f(int'(x))``, which IEEE 1800-2023 13.5.2 does not allow, as the
+   argument requires a variable. Verilator passes a reference to a copy of
+   the cast's value. Where no copy can be made before the call, as outside
+   procedural code, in a constant expression, in a process forked outside a
+   task or function, in a default argument value, in a ``with`` clause, or
+   in a superclass constructor call, the argument instead references the
+   cast's operand, which must then be a variable. Instead assign the cast
+   to a variable and pass that variable, or declare the argument as an
+   input.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
