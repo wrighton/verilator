@@ -297,11 +297,18 @@ class WidthSelVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (VN_IS(ddtypep, BasicDType) && ddtypep->isString()) {
             // SELBIT(string, index) -> GETC(string, index)
+            AstNodeExpr* indexp = rhsp;
+            // An index with X or Z bits selects no character, as an invalid array index selects
+            // no element (IEEE 1800-2023 7.4.5)
+            const AstConst* const constp = VN_CAST(rhsp, Const);
+            if (constp && constp->num().isAnyXZ()) {
+                indexp = new AstConst{rhsp->fileline(), AstConst::Signed32{}, -1};
+            }
             AstNodeExpr* newp;
             if (fromp->isLValue()) {
-                newp = new AstGetcRefN{nodep->fileline(), fromp, rhsp};
+                newp = new AstGetcRefN{nodep->fileline(), fromp, indexp};
             } else {
-                newp = new AstGetcN{nodep->fileline(), fromp, rhsp};
+                newp = new AstGetcN{nodep->fileline(), fromp, indexp};
             }
             UINFO(6, "   new " << newp);
             nodep->replaceWith(newp);

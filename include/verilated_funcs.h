@@ -3724,6 +3724,16 @@ inline void VL_CONSTLO_W_8X(int lsb, WDataOutP obase,
 //======================================================================
 // Strings
 
+// Index wider than 32 bits as a signed 32-bit index: its value if that fits in 32 bits, else -1
+static inline IData VL_NARROWINDEX_Q(QData lhs) VL_PURE {
+    return (lhs >> 32) ? 0xFFFFFFFFU : static_cast<IData>(lhs);
+}
+static inline IData VL_NARROWINDEX_W(int words, WDataInP const lwp) VL_PURE {
+    for (int i = 1; i < words; ++i) {
+        if (lwp[i]) return 0xFFFFFFFFU;
+    }
+    return lwp[0];
+}
 extern std::string VL_PUTC_N(const std::string& lhs, IData rhs, CData ths) VL_PURE;
 extern CData VL_GETC_N(const std::string& lhs, IData rhs) VL_PURE;
 extern std::string VL_SUBSTR_N(const std::string& lhs, IData rhs, IData ths) VL_PURE;

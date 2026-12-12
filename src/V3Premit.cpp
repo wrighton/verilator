@@ -421,6 +421,14 @@ class PremitVisitor final : public VNVisitor {
         }
         checkNode(nodep);
     }
+    void visit(AstGetcRefN* nodep) override {
+        iterateAndNextNull(nodep->lhsp());
+        {  // Only the string is part of the assignment LHS
+            VL_RESTORER(m_assignLhs);
+            m_assignLhs = false;
+            iterateAndNextNull(nodep->rhsp());
+        }
+    }
     void visit(AstNodeCons* nodep) override {
         // Only lift whole values, as editing the parts of a constant would make it non-constant
         if (!m_inCons && nodep->isConstantTree()) {

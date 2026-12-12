@@ -420,6 +420,7 @@ module t (/*AUTOARG*/
     mod_res = mod_val % 5;
 
     if (str.len() > 0) $write("");  // AstLenN
+    if (str[{33'h0, cyc}] != 0) $write("");  // AstNarrowIndex
     sum = f(.v(1));  // Named argument
     r2i = int'(r);  // Real to integral: rounds
     if (r2i != 0) $write("");
