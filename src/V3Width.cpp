@@ -890,7 +890,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup && m_vup->prelim()) {
             // See similar handling in visit_cmp_eq_gt where created
             iterateCheckString(nodep, "LHS", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
+            iterateCheckCharIndex(nodep);
             nodep->dtypeSetBitSized(8, VSigning::UNSIGNED);
         }
     }
@@ -900,7 +900,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup && m_vup->prelim()) {
             // See similar handling in visit_cmp_eq_gt where created
             iterateCheckString(nodep, "LHS", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
+            iterateCheckCharIndex(nodep);
             nodep->dtypeSetBitSized(8, VSigning::UNSIGNED);
         }
     }
@@ -3219,6 +3219,11 @@ class WidthVisitor final : public VNVisitor {
                 nodep->v3warn(E_UNSUPPORTED, "Unsupported: $c can't generate wider than 64 bits");
             }
         }
+    }
+    void visit(AstNarrowIndex* nodep) override {
+        // Created here, already sized
+        assertAtExpr(nodep);
+        if (m_vup->prelim()) iterateCheckIntegralSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
     }
     void visit(AstCLog2* nodep) override {
         assertAtExpr(nodep);
@@ -15356,6 +15361,18 @@ class WidthVisitor final : public VNVisitor {
     void iterateCheckSigned32(AstNode* parentp, const char* side, AstNode* underp, Stage stage) {
         // Coerce child to signed32 if not already. Child is self-determined
         iterateCheckTypedSelfPrelim(parentp, side, underp, parentp->findIntDType(), stage);
+    }
+    void iterateCheckCharIndex(AstNodeBiop* nodep) {
+        // A string index wider than 32 bits keeps its full value (IEEE 1800-2023 6.16)
+        AstNodeExpr* const indexp = nodep->rhsp();
+        if (indexp->width() > 32 && indexp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            iterateCheckIntegralSelf(nodep, "RHS", indexp, SELF, BOTH);
+            VNRelinker relinkHandle;
+            AstNodeExpr* const widep = nodep->rhsp()->unlinkFrBack(&relinkHandle);
+            relinkHandle.relink(new AstNarrowIndex{widep->fileline(), widep});
+        } else {
+            iterateCheckSigned32(nodep, "RHS", indexp, BOTH);
+        }
     }
     void iterateCheckUInt32(AstNode* parentp, const char* side, AstNode* underp, Stage stage) {
         // Coerce child to unsigned32 if not already. Child is self-determined

@@ -207,6 +207,83 @@ module t (
     `checkd(c.count(), cyc[0] ? 11 : 0);
   end
 
+  // An index wider than 32 bits keeps its full value, so it selects a character only when the
+  // value is in range, and an index with X or Z bits selects none (IEEE 1800-2023 6.16)
+  localparam string INDEXED = "abc";
+  int index_calls = 0;
+  function automatic logic signed [64:0] counted_index(logic signed [64:0] index);
+    ++index_calls;
+    return index;
+  endfunction
+
+  always @(posedge clk) begin
+    string str;
+    string strs[2];
+    logic signed [64:0] wide;
+    logic signed [39:0] mid;
+    logic [99:0] wider;
+    byte b;
+    if (cyc == 12) begin
+      str = "abc";
+      wide = 65'h1_0000_0000 + 65'(cyc - 11);
+      `checkh(str[wide], 8'h0);
+      str[wide] = "X";
+      `checks(str, "abc");
+      wide = 65'(cyc - 10);
+      `checkh(str[wide], "c");
+      str[wide] = "C";
+      `checks(str, "abC");
+      wide = -65'sd1;
+      `checkh(str[wide], 8'h0);
+      mid = 40'(cyc - 11);
+      `checkh(str[mid], "b");
+      mid = 40'h1_0000_0000 + 40'(cyc - 11);
+      `checkh(str[mid], 8'h0);
+      mid = -40'(cyc - 11);
+      `checkh(str[mid], 8'h0);
+      mid = 40'(cyc - 11) << 31;
+      `checkh(str[mid], 8'h0);
+      wider = {68'(cyc - 11), 32'(cyc - 11)};
+      `checkh(str[wider], 8'h0);
+      wider = 100'(cyc - 11) << 31;
+      `checkh(str[wider], 8'h0);
+      wider = 100'(cyc - 12);
+      `checkh(str[wider], "a");
+      // A computed index
+      wide = 65'h1_0000_0000 + 65'(cyc - 11);
+      str[wide + 65'(cyc - 12)] = "Y";
+      `checks(str, "abC");
+      str[wide - 65'h1_0000_0000] = "Y";
+      `checks(str, "aYC");
+      str[1] = "b";
+      // The getc() and putc() index argument is an int (IEEE 1800-2023 6.16.2, 6.16.3)
+      // verilator lint_off WIDTHTRUNC
+      `checkh(str.getc(wide), "b");
+      str.putc(wide, "Y");
+      // verilator lint_on WIDTHTRUNC
+      `checks(str, "aYC");
+      str[1] = "b";
+      strs[1] = "def";
+      wide = 65'h1_0000_0000 + 65'(cyc - 12);
+      strs[1][wide] = "X";
+      `checks(strs[1], "def");
+      // The index is evaluated once
+      index_calls = 0;
+      b = str[counted_index(wide)];
+      `checkh(b, 8'h0);
+      str[counted_index(65'(cyc - 11))] = "B";
+      `checks(str, "aBC");
+      `checkd(index_calls, 2);
+      `checkh(str[2'bx1], 8'h0);
+      str[2'bz1] = "Z";
+      `checks(str, "aBC");
+      // Constant indexes
+      `checkh(INDEXED[65'h1_0000_0001], 8'h0);
+      `checkh(INDEXED[40'd1], "b");
+      `checkh(INDEXED[2'bx1], 8'h0);
+    end
+  end
+
   // Concatenations with formatted strings
   always @(posedge clk) begin
     string fmt;

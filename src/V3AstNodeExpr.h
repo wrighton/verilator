@@ -6533,6 +6533,24 @@ public:
     bool cleanLhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
 };
+class AstNarrowIndex final : public AstNodeUniop {
+    // Index wider than 32 bits as a signed 32-bit index: its value if that fits in 32 bits, else
+    // -1; a value of 2**31 or more is negative, so it selects no element either
+public:
+    AstNarrowIndex(FileLine* fl, AstNodeExpr* lhsp)
+        : ASTGEN_SUPER_NarrowIndex(fl, lhsp) {
+        dtypeSetInt();
+    }
+    ASTGEN_MEMBERS_AstNarrowIndex;
+    void numberOperate(V3Number& out, const V3Number& lhs) override {
+        out.setLong(lhs.fitsInUInt() ? lhs.toUInt() : 0xFFFFFFFFU);
+    }
+    string emitVerilog() override { return "%l"; }
+    string emitC() override { return "VL_NARROWINDEX_%lq(%lW, %li)"; }
+    bool cleanOut() const override { return true; }
+    bool cleanLhs() const override { return true; }
+    bool sizeMattersLhs() const override { return false; }
+};
 class AstNegate final : public AstNodeUniop {
     // @astgen makeDfgVertex
 public:

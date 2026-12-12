@@ -496,6 +496,10 @@ module t;
             if (((str).len() > 32'sh0)) begin
                 $write("");
             end
+            if (((str.getc({32'h1{{33'h0, cyc}}})) 
+                 != 32'sh0)) begin
+                $write("");
+            end
             sum = f(32'sh1);
             r2i = 32'(r);
             if ((r2i != 32'sh0)) begin
