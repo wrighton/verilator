@@ -4857,8 +4857,15 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     // Each variable and array element, but those in fixedp, already pinned
     std::vector<PinTerm> terms;
+    // The solve of the array sizes spreads also the variables that follow others: it keeps no
+    // value of theirs, so leaving them out there would change no result, only the cost
+    const std::unordered_set<const void*>* const definedp = m_sizeSolve ? nullptr : &definedVars();
     for (const auto& var : m_vars) {
         if (fixedp && fixedp->count(var.first)) continue;
+        // Nor a scalar that follows others (see definedVars); an array may have no element
+        if (definedp && !var.second->dimension() && definedp->count(var.second->datap(0))) {
+            continue;
+        }
         // Nor one with rand_mode off, which keeps its value (IEEE 1800-2023 18.8)
         if (isFrozenVar(var.first, *var.second)) continue;
         // The solve of the array sizes keeps only the sizes, and spreads no element: those it
@@ -4911,6 +4918,122 @@ bool VlRandomizerState::fastSameRanges(const FastRanges& ranges, const FastRange
         }
     }
     return true;
+}
+
+// The variables spread_defined marked that spreading leaves out, computed once per constraint
+// setup. Those aliases equate are one class. A class with a definition, a function of the
+// variables it reads, follows them, unless the definitions of the classes it reads,
+// transitively, read it back: those of a cycle would follow none, so they are spread. So is a
+// class with no definition. The ranges of a variable that follows are not targeted: they hold,
+// and its values are those of the solutions the variables it reads take.
+const std::unordered_set<const void*>& VlRandomizerState::definedVars() const {
+    if (m_definedValid) return m_definedCache;
+    m_definedValid = true;
+    std::unordered_set<const void*>& result = m_definedCache;
+    result.clear();
+    if (m_defined.empty()) return result;
+    // Each variable towards its class's representative, compressed as found
+    std::unordered_map<const void*, const void*> parents;
+    const auto classOf = [&](const void* varp) {
+        const void* rootp = varp;
+        for (auto it = parents.find(rootp); it != parents.end(); it = parents.find(rootp)) {
+            rootp = it->second;
+        }
+        while (varp != rootp) {
+            const void*& parentr = parents[varp];
+            varp = parentr;
+            parentr = rootp;
+        }
+        return rootp;
+    };
+    for (const Defined& defined : m_defined) {
+        const void* const fromp = classOf(defined.varp);
+        const void* const top = defined.alias ? classOf(defined.readps.front()) : fromp;
+        if (fromp != top) parents.emplace(fromp, top);
+    }
+    std::unordered_map<const void*, std::vector<const void*>> readps;  // Of each class defined
+    for (const Defined& defined : m_defined) {
+        if (defined.alias) continue;
+        std::vector<const void*>& reads = readps[classOf(defined.varp)];
+        for (const void* const readp : defined.readps) reads.push_back(classOf(readp));
+    }
+    std::unordered_set<const void*> following;  // The classes found to follow others
+    // Tarjan's strongly connected components of the classes defined, each read an edge, with
+    // a stack of the classes being visited and the next of their reads: a class in one alone,
+    // reading no class of its own, is on no cycle
+    std::unordered_map<const void*, std::pair<int, int>> order;  // Index, lowest index reached
+    std::vector<const void*> stack;
+    std::unordered_set<const void*> onStack;
+    std::unordered_set<const void*> selfRead;
+    std::vector<std::pair<const void*, size_t>> visiting;
+    const auto enter = [&](const void* classp) {
+        const int index = static_cast<int>(order.size());
+        order[classp] = {index, index};
+        stack.push_back(classp);
+        onStack.insert(classp);
+        visiting.emplace_back(classp, 0);
+    };
+    for (const auto& entry : readps) {
+        if (order.count(entry.first)) continue;
+        enter(entry.first);
+        while (!visiting.empty()) {
+            const void* const classp = visiting.back().first;
+            const std::vector<const void*>& reads = readps.find(classp)->second;
+            if (visiting.back().second < reads.size()) {
+                const void* const readp = reads[visiting.back().second++];
+                if (readp == classp) selfRead.insert(classp);
+                if (!readps.count(readp)) continue;
+                if (!order.count(readp)) {
+                    enter(readp);
+                } else if (onStack.count(readp)) {
+                    order[classp].second = std::min(order[classp].second, order[readp].first);
+                }
+                continue;
+            }
+            visiting.pop_back();
+            if (!visiting.empty()) {
+                std::pair<int, int>& parentr = order[visiting.back().first];
+                parentr.second = std::min(parentr.second, order[classp].second);
+            }
+            if (order[classp].second != order[classp].first) continue;
+            const bool alone = stack.back() == classp;
+            const void* memberp;
+            do {
+                memberp = stack.back();
+                stack.pop_back();
+                onStack.erase(memberp);
+            } while (memberp != classp);
+            if (alone && !selfRead.count(classp)) following.insert(classp);
+        }
+    }
+    // Nor does a class reading, directly or through others, one spread_opaque marked, which may
+    // read it back
+    std::unordered_map<const void*, std::vector<const void*>> readers;  // Of each class read
+    for (const auto& entry : readps) {
+        for (const void* const readp : entry.second) readers[readp].push_back(entry.first);
+    }
+    std::vector<const void*> pending;
+    std::unordered_set<const void*> reaching;  // The classes found reading one marked opaque
+    for (const void* const varp : m_opaque) {
+        const void* const classp = classOf(varp);
+        if (reaching.insert(classp).second) pending.push_back(classp);
+    }
+    while (!pending.empty()) {
+        const void* const classp = pending.back();
+        pending.pop_back();
+        following.erase(classp);
+        const auto it = readers.find(classp);
+        if (it == readers.end()) continue;
+        for (const void* const readerp : it->second) {
+            if (reaching.insert(readerp).second) pending.push_back(readerp);
+        }
+    }
+    for (const Defined& defined : m_defined) {
+        if (!following.count(classOf(defined.varp))) continue;
+        result.insert(defined.varp);
+        if (defined.alias) result.insert(defined.readps.front());
+    }
+    return result;
 }
 
 // Into targetsr, each scalar's values by its range constraints, as nextFast reads them, where
@@ -8895,6 +9018,10 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
                      from.m_failWarned);
     }
     m_fastDisabled = true;  // The merged constraints are solved, not sampled
+    // Its variables that may follow others (see definedVars), by their storage, as here
+    m_defined.insert(m_defined.end(), from.m_defined.begin(), from.m_defined.end());
+    m_opaque.insert(m_opaque.end(), from.m_opaque.begin(), from.m_opaque.end());
+    m_definedValid = false;
     auto& nested = m_nested[path];
     // The constraints of 'from' are kept as they are, in an SMT let binding the names of its
     // variables to their names here: those registered here for the same storage, else the
@@ -9419,6 +9546,9 @@ void VlRandomizerState::clearConstraints() {
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
     m_spreadAliases.clear();
+    m_defined.clear();
+    m_opaque.clear();
+    m_definedValid = false;
     m_spreadGuards.clear();
     m_rowGuards.clear();
     m_rowGuardNames.clear();
