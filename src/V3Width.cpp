@@ -10091,6 +10091,11 @@ class WidthVisitor final : public VNVisitor {
                 return true;
             } else if (AstNodeSel* selp = VN_CAST(nodep, NodeSel)) {
                 nodep = selp->fromp();
+            } else if (VN_IS(nodep, CMethodHard)
+                       && (VN_AS(nodep, CMethodHard)->method() == VCMethod::ARRAY_POP_FRONT
+                           || VN_AS(nodep, CMethodHard)->method() == VCMethod::ARRAY_POP_BACK)) {
+                // An element popped from a queue is scheduled as the queue
+                nodep = VN_AS(nodep, CMethodHard)->fromp();
             } else {
                 return false;
             }

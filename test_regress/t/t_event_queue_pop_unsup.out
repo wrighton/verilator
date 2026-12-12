@@ -1,0 +1,20 @@
+%Error-UNSUPPORTED: t/t_event_queue_pop_unsup.v:26:9: Assignment from event in statically scheduled context.
+                                                    : ... note: In instance 't'
+                                                    : Static event scheduling won't be able to handle this.
+                                                    : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.
+   26 |     c.y = mq.pop_front();
+      |         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_event_queue_pop_unsup.v:27:9: Assignment from event in statically scheduled context.
+                                                    : ... note: In instance 't'
+                                                    : Static event scheduling won't be able to handle this.
+                                                    : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.
+   27 |     c.y = p::pq.pop_back();
+      |         ^
+%Error-UNSUPPORTED: t/t_event_queue_pop_unsup.v:28:9: Assignment from event in statically scheduled context.
+                                                    : ... note: In instance 't'
+                                                    : Static event scheduling won't be able to handle this.
+                                                    : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.
+   28 |     c.y = u_sub.sq.pop_front();
+      |         ^
+%Error: Exiting due to
