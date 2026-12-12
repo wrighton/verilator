@@ -459,6 +459,34 @@ AstVarScope* SenExprBuilder::getCreateNullHit(AstNodeExpr* exprp) {
     return result.first->second;
 }
 
+bool SenExprBuilder::isImpureIndexSelect(AstNodeExpr* exprp) {
+    if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+        return isImpureIndexSelect(refp->fromp());
+    }
+    const AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    if (!selp) return false;
+    const bool fromImpure = isImpureIndexSelect(selp->fromp());
+    if (!fromImpure && !isSimpleExpr(selp->fromp())) return false;
+    return !selp->bitp()->isPure() || (fromImpure && isSimpleExpr(selp->bitp()));
+}
+
+void SenExprBuilder::hoistImpureIndices(AstNodeExpr* exprp, AstNodeStmt*& stmtsp) {
+    if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+        hoistImpureIndices(refp->fromp(), stmtsp);
+        return;
+    }
+    AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    if (!selp) return;
+    hoistImpureIndices(selp->fromp(), stmtsp);
+    AstNodeExpr* const indexp = selp->bitp();
+    if (indexp->isPure()) return;
+    FileLine* const flp = indexp->fileline();
+    AstVarScope* const tempp = createTemp(indexp);
+    indexp->replaceWith(new AstVarRef{flp, tempp, VAccess::READ});
+    stmtsp = AstNode::addNextNull(
+        stmtsp, new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, indexp});
+}
+
 AstNodeStmt* SenExprBuilder::newNullSafeCapturep(AstNodeExpr* exprp, AstVarScope* nullHitp,
                                                  AstVarScope* valuep) {
     FileLine* const flp = exprp->fileline();
@@ -719,8 +747,27 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             = m_captureEvents && v3Global.assignsEvents() && isFixedEvent(senp) ? getCaptured(senp)
                                                                                 : nullptr;
 
+        // The fired state a static trigger tests and the one it clears must be of the same
+        // event, so an index with side effects is evaluated once, before both, and only if
+        // it reads through no null reference. Then the event is not tested.
+        AstNodeExpr* selp = nullptr;  // The event read through the indices evaluated once
+        AstNodeExpr* indexGuardp = nullptr;  // The null checks of those indices
+        if (!m_captureEvents && isImpureIndexSelect(senp)) {
+            selp = senp->cloneTree(false);
+            AstNodeStmt* indexStmtsp = nullptr;
+            hoistImpureIndices(selp, indexStmtsp);
+            for (AstNode* nodep = indexStmtsp; nodep; nodep = nodep->nextp()) {
+                AstNodeExpr* const checkp = newNullGuard(VN_AS(nodep, Assign)->rhsp());
+                if (!checkp) continue;
+                indexGuardp = indexGuardp ? new AstLogAnd{flp, indexGuardp, checkp} : checkp;
+            }
+            if (indexGuardp) indexStmtsp = new AstIf{flp, indexGuardp, indexStmtsp};
+            m_results.m_preUpdates.push_back(indexStmtsp);
+        }
+        AstNodeExpr* const evalp = selp ? selp : senp;
+        const auto newIndexGuardp = [&]() { return indexGuardp->cloneTree(false); };
         AstNodeExpr* const eventp
-            = capturedp ? new AstVarRef{flp, capturedp, VAccess::READ} : getEvent(senp);
+            = capturedp ? new AstVarRef{flp, capturedp, VAccess::READ} : getEvent(evalp);
         AstCMethodHard* callp;
         if (m_captureEvents) {
             // A wait that starts wakes on the fires after it started or last evaluated its
@@ -752,13 +799,16 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             AstCMethodHard* const clearp
                 = new AstCMethodHard{flp, stateAccessp(clearFromp), VCMethod::EVENT_CLEAR_FIRED};
             clearp->dtypeSetVoid();
-            m_results.m_postUpdates.push_back(
-                wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp));
+            AstNodeStmt* clearStmtp = wrapStmtWithNullCheck(flp, clearp->makeStmt(), evalp);
+            if (indexGuardp) clearStmtp = new AstIf{flp, newIndexGuardp(), clearStmtp};
+            m_results.m_postUpdates.push_back(clearStmtp);
             // Get 'fired' state
             callp = new AstCMethodHard{flp, eventp, VCMethod::EVENT_IS_FIRED};
         }
         callp->dtypeSetBit();
-        AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
+        AstNodeExpr* firedp = wrapExprWithNullCheck(flp, callp, evalp);
+        if (indexGuardp) firedp = new AstLogAnd{flp, newIndexGuardp(), firedp};
+        if (selp) VL_DO_DANGLING(selp->deleteTree(), selp);
         // Do not trigger user named-event processes after $finish.
         AstNodeExpr* const notFinishp
             = new AstCExpr{flp,

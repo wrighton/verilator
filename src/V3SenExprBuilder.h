@@ -99,6 +99,12 @@ private:
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* createTemp(const string& name, AstNodeDType* dtypep) VL_MT_DISABLED;
     AstVarScope* getCreateNullHit(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether the event 'exprp' is selected through members and selects of simple expressions
+    // (see isSimpleExpr), apart from at least one index with side effects
+    static bool isImpureIndexSelect(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Move each index with side effects of the selects and members reaching the event 'exprp'
+    // into a temporary, assigned by a statement appended to 'stmtsp', in evaluation order
+    void hoistImpureIndices(AstNodeExpr* exprp, AstNodeStmt*& stmtsp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
     // A kept port is a copy of its connection, and so are the variables computed from it only
     // once the logic is first evaluated. A 'previous value' is initialized before that, so read
