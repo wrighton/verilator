@@ -12,7 +12,8 @@
 # Input arguments from environment variables:
 # TAMPER: bad_base | bad_digits | bad_index | bad_value | bare_hash | bin_literals
 #         | binary | bv_digits | bv_literals | bv_long | bv_overflow | bv_sort | bv_spaced
-#         | close_stdin_at | core_junk | crlf | csa_unsupported | die_assuming | die_at
+#         | close_stdin_at | core_junk | crlf | csa_unsupported | cut_poisons | die_assuming
+#         | die_at
 #         | die_status_at
 #         | die_lazy
 #         | diversity_model | dup_model | err_assume | err_cell | err_core | err_extra
@@ -38,8 +39,9 @@
 #         | select_arity | select_carry | select_digit | select_dup | select_empty
 #         | select_extra | select_lead | select_narrow | select_octal | select_prefix
 #         | select_scalar | select_unknown | select_whole | select_wide
-#         | short_model | stale_assume | success | unknown_limited | unknown_once | unknown_or
-#         | unknown_reason_once | unknown_thrice | unknown_twice
+#         | short_model | slow_match | stale_assume | strict_limit | success | unknown_limited
+#         | unknown_once
+#         | unknown_or | unknown_reason_once | unknown_thrice | unknown_twice
 #         | unknown_var | unsat_recheck | unsupported_once | upper_hex | value_digit
 #         | value_lead | value_narrow | value_wide | whole_asarray | whole_chain
 #         | whole_cycle | whole_dup_let | whole_error | whole_fail | whole_lambda
@@ -62,6 +64,8 @@
 #   core_junk        - prepend garbage to the core reply and close the pipe
 #   crlf             - end every line with CRLF
 #   csa_unsupported  - answer every check-sat-assuming with unsupported
+#   cut_poisons      - answer the Nth check under a resource limit with unknown, then every
+#                      later check with unknown until the next (reset), as z3 may
 #   die_at           - kill the solver at the Nth model reply and exit, closing every pipe end
 #   die_status_at    - kill the solver at the Nth status line and exit, closing every pipe end
 #   die_assuming     - kill the solver when a check-sat-assuming is sent and exit, closing
@@ -180,10 +184,23 @@
 #   select_whole     - replace the Nth array model reply with a whole array answered as a value
 #   select_wide      - replace the Nth array model reply with an index wider than the index's sort
 #   short_model      - replace the Nth model reply with one omitting a requested variable
+#   slow_match       - answer a check under a resource limit with unknown when it holds a
+#                      command with TAMPER_MATCH, or the name of a function defined so: an
+#                      assertion in scope, (=> L e) once L is asserted or assumed, or one
+#                      assumed; after a check answered so, every later check until the next
+#                      (reset), as z3 may
 #   stale_assume     - answer every unsat assumptions reply from the Nth with the literal __Va0
+#   strict_limit     - take back the resource limit at each (reset), as SMT-LIB has a solver do,
+#                      answer the Nth check under a limit (if N > 0), or one holding TAMPER_MATCH
+#                      as slow_match tells, with unknown; with an error, a check the runtime
+#                      last limited but that the (reset) left unlimited, and an unlimited
+#                      check-sat-assuming after a limited check since the last (reset), as checks
+#                      spreading a solution are; and with unsat, an unlimited check of the solver
+#                      of +verilator+solver+persist+check, which starts with a (reset)
 #   success          - echo a print-success line before every reply
-#   unknown_limited  - answer unknown to the first status after each resource limit of
-#                      TAMPER_LIMIT, as a check cut short by it
+#   unknown_limited  - answer every check under a resource limit with unknown; with
+#                      TAMPER_LIMIT, only the first status after each resource limit of
+#                      that value, as a check cut short by it
 #   unknown_once     - answer the Nth status with unknown
 #   unknown_or       - answer unknown to the first check of a disjunction of softs, which
 #                      the relaxation of many softs sends to drop those that conflict
@@ -216,14 +233,22 @@
 # TAMPER_AT: reply index to act on (default 3)
 # TAMPER_EXIT: exit status of die_assuming, die_at, die_status_at and model_trunc (default
 #   0); z3 exits with 101 when out of memory
-# TAMPER_LIMIT: the resource limit unknown_limited acts after (default any but 0)
+# TAMPER_LIMIT: the resource limit after which unknown_limited acts once (default every
+#   check under a limit)
 # TAMPER_MATCH: text a check-sat-assuming must hold for die_assuming to act (default any)
+# TAMPER_RESET_DEFAULTS: 1 to take the options back to their defaults at each (reset)
+# TAMPER_STATUSES: N,N...; answer the statuses of these numbers, from 1, with unknown, with
+#   mode none
+# TAMPER_SIZES_OVER: NAME|NAME=VALUE; answer the values of these sizes with VALUE until the
+#   runtime checks the sizes it keeps (__Vsz), and with slow_match cut every spreading check
+#   after that
 # TAMPER_ONCE: file marking that the tamper already acted. The runtime restarts
 #   a solver that died, which starts this wrapper again, so without the file a
 #   mode acts once per solver rather than once per simulation.
 
 # pylint: disable=C0103,C0114,C0302,consider-using-with
 
+import collections
 import os
 import re
 import shutil
@@ -235,6 +260,10 @@ import types
 
 mode = os.environ.get("TAMPER", "none")
 at = int(os.environ.get("TAMPER_AT", "3"))
+sizes_over = os.environ.get("TAMPER_SIZES_OVER", "")
+unknown_statuses = {int(n) for n in os.environ.get("TAMPER_STATUSES", "").split(",") if n}
+statuses = 0  # TAMPER_STATUSES: the statuses answered
+sizes_seen = {"seen": False}  # TAMPER_SIZES_OVER: the runtime checked the sizes it keeps
 once = os.environ.get("TAMPER_ONCE", "")
 exit_status = int(os.environ.get("TAMPER_EXIT", "0"))
 limit_value = os.environ.get("TAMPER_LIMIT", "")
@@ -390,10 +419,15 @@ CORE_MODES = ("core_junk", "err_core")
 STREAM_MODES = ("bin_literals", "bv_literals", "bv_spaced", "crlf", "csa_unsupported", "indent",
                 "limit_unsupported", "multiline", "success", "wide_core", "wide_core_cut")
 # Modes that read or change the commands on their way to the solver
-INPUT_MODES = ("csa_unsupported", "die_assuming", "die_lazy", "err_cell", "false_values",
-               "limit_unsupported", "unknown_limited", "unknown_or", "wide_core", "wide_core_cut")
+INPUT_MODES = ("csa_unsupported", "cut_poisons", "die_assuming", "die_lazy", "err_cell",
+               "false_values", "limit_unsupported", "slow_match", "strict_limit",
+               "unknown_limited", "unknown_or", "wide_core", "wide_core_cut")
+# Modes answering checks by the resource limit they are under
+LIMIT_MODES = ("cut_poisons", "slow_match", "strict_limit", "unknown_limited")
 # Echoed in place of a command, to mark where in the replies its answer belongs
 TAMPER_MARK = "vl_tamper"
+# Echoed in place of (get-unsat-assumptions) with the option off, for TAMPER_RESET_DEFAULTS
+UNSAT_MARK = "vl_tamper_unsat"
 
 
 def real_solver():
@@ -417,22 +451,30 @@ scopes = types.SimpleNamespace(count=0, pushed=False, cell_after=None)
 # wide_core: the literals of the last check-sat-assuming sent
 assumed = types.SimpleNamespace(literals=[])
 # Whether the solve has been sent a distinct, for die_lazy
-sent = types.SimpleNamespace(distinct=False)
+sent = types.SimpleNamespace(distinct=False, unsat_assumptions=False)
+# TAMPER_RESET_DEFAULTS: restore the options to their defaults at each (reset), as SMT-LIB 2.6
+# specifies, answering (get-unsat-assumptions) with an error while produce-unsat-assumptions
+# is not set again
+reset_defaults = os.environ.get("TAMPER_RESET_DEFAULTS", "") == "1"
 # unknown_or: whether the last command asserted a disjunction of softs, and whether the
 # status of its check is still to be answered; false_values: whether the last command was
 # that check, and whether values asked after it are still to be answered
 ors = types.SimpleNamespace(asserted=False, pending=False, checked=False, values=False)
-# unknown_limited: whether a limit was set whose first status is still to be answered
-limits = types.SimpleNamespace(pending=False)
+# LIMIT_MODES: the limit the runtime last set, the limit the solver has, the (reset)s sent, and
+# of each check sent, in order, those limits and (reset)s when it was sent; unknown_limited with
+# TAMPER_LIMIT: whether a limit was set whose first status is still to be answered
+limits = types.SimpleNamespace(runtime=0, solver=0, resets=0, checks=collections.deque(),
+                               checker=None, spreading=False, scopes=[[]],
+                               guarded={}, slow_names=set(), pending=False)
 
 
 def note_command(text):
     """Note from a command the state the reply modes act on: the push, pop and reset
     commands for err_cell, the literals assumed for wide_core, the disjunctions of softs
     for unknown_or and false_values, and the resource limits for unknown_limited"""
-    if mode == "unknown_limited" and text.startswith("(set-option :reproducible-resource-limit "):
-        value = text.split()[2].rstrip(")")
-        if value != "0" and (not limit_value or value == limit_value):
+    if (mode == "unknown_limited" and limit_value
+            and text.startswith("(set-option :reproducible-resource-limit ")):
+        if text.split()[2].rstrip(")") == limit_value:
             limits.pending = True
     # The runtime reads each status before it sends the next push, pop or reset,
     # so a status is read while the count is still that of its check-sat
@@ -452,6 +494,42 @@ def note_command(text):
     ors.asserted = text.startswith("(assert (or false (= #b1 ")
 
 
+def slow_holds(text):
+    """Whether a command holds TAMPER_MATCH or the name of a function defined so"""
+    return match in text or any(name in text for name in limits.slow_names)
+
+
+def slow_feed(text):
+    """Track for slow_match the assertions in scope, those guarded by a literal apart"""
+    if text.startswith("(push"):
+        limits.scopes.append([])
+    elif text.startswith("(pop") and len(limits.scopes) > 1:
+        limits.scopes.pop()
+    elif text.startswith("(define-fun ") and slow_holds(text):
+        limits.slow_names.add(text.split()[1])
+    elif text.startswith("(assert "):
+        guard = re.match(r"\(assert \(=> (\S+) ", text)
+        if guard:
+            limits.guarded[guard.group(1)] = text
+        else:
+            literal = re.match(r"\(assert (\S+)\)$", text.rstrip())
+            limits.scopes[-1].append(limits.guarded.get(literal.group(1), text) if literal else
+                                     text)
+
+
+def slow_check(text):
+    """Whether a check sent holds, for slow_match, a command with TAMPER_MATCH: alternatives
+    split by |, each of parts split by & all held, or, with a leading ~, none holding it"""
+    assumed = [limits.guarded.get(lit, lit) for lit in re.findall(r"[^\s()]+", text)[1:]]
+    held = assumed + [t for scope in limits.scopes for t in scope]
+    if any(name in t for t in held for name in limits.slow_names):
+        return True
+    return any(
+        all((not any(part[1:] in t for t in held)) if part.startswith("~") else any(
+            part in t for t in held) for part in alternative.split("&"))
+        for alternative in match.split("|"))
+
+
 def feed():
     """Pass the runtime's commands on, replacing check-sat-assuming with a marker echo
     for csa_unsupported, or the resource-limit option for limit_unsupported, and noting
@@ -460,10 +538,19 @@ def feed():
         text = cmd.lstrip()
         if mode == "csa_unsupported" and text.startswith("(check-sat-assuming"):
             cmd = '(echo "' + TAMPER_MARK + '")\n'
+        if "__Vsz" in text:
+            sizes_seen["seen"] = True
         if text.startswith("(reset)"):
             sent.distinct = False
+            sent.unsat_assumptions = False
         elif "(distinct " in text:
             sent.distinct = True
+        if text.startswith("(set-option :produce-unsat-assumptions true)"):
+            sent.unsat_assumptions = True
+        if (reset_defaults and text.startswith("(get-unsat-assumptions)")
+                and not sent.unsat_assumptions):
+            cmd = '(echo "' + UNSAT_MARK + '")\n'
+
         dies = mode == "die_assuming" or (mode == "die_lazy" and not sent.distinct)
         if (dies and text.startswith("(check-sat-assuming") and match in text
                 and not (once and os.path.exists(once))):
@@ -474,6 +561,28 @@ def feed():
             proc.wait()
             sys.stdout.flush()
             os._exit(exit_status)  # pylint: disable=protected-access
+        if limits.checker is None and text.startswith("("):
+            limits.checker = text.startswith("(reset)")
+        if text.startswith("(set-option :reproducible-resource-limit "):
+            limits.runtime = limits.solver = int(text.split()[-1].rstrip(")"))
+        if text.startswith("(reset)"):
+            limits.resets += 1
+            limits.spreading = False
+            limits.scopes = [[]]
+            limits.guarded = {}
+            limits.slow_names = set()
+            if mode == "strict_limit":
+                limits.solver = 0
+                cmd += "(set-option :reproducible-resource-limit 0)\n"
+        if mode in ("slow_match", "strict_limit") and match:
+            slow_feed(text)
+        if text.startswith("(check-sat"):
+            after = limits.spreading and text.startswith("(check-sat-assuming")
+            slow = bool(match) and slow_check(text)
+            slow |= bool(sizes_over and sizes_seen["seen"]
+                         and text.startswith("(check-sat-assuming") and "__Va" in text)
+            limits.checks.append((limits.runtime, limits.solver, limits.resets, after, slow))
+            limits.spreading |= limits.solver != 0
         if mode == "limit_unsupported" and text.startswith(
                 "(set-option :reproducible-resource-limit"):
             cmd = '(echo "' + TAMPER_MARK + '")\n'
@@ -598,6 +707,8 @@ def swallow(first):
 
 
 replies = 0
+limited_checks = 0  # LIMIT_MODES: checks under a resource limit answered
+poisoned = None  # cut_poisons: the (reset)s sent when the check answered unknown was
 seen_unsat = False
 done = bool(once) and os.path.exists(once)
 marker_next = False  # err_marker: the next status follows an error holding the marker
@@ -610,9 +721,15 @@ inside = False  # Inside an SMT string literal, where parens do not nest
 
 for line in proc.stdout:
     line = line.rstrip("\n")
+    if sizes_over and not sizes_seen["seen"]:
+        names, value = sizes_over.split("=")
+        line = re.sub(r"\((" + names + r") #x[0-9a-f]+\)", r"(\1 " + value + ")", line)
     if mode in ("csa_unsupported", "limit_unsupported") and line in (TAMPER_MARK,
                                                                      '"' + TAMPER_MARK + '"'):
         emit("unsupported")
+        continue
+    if line in (UNSAT_MARK, '"' + UNSAT_MARK + '"'):
+        emit('(error "produce-unsat-assumptions is not set")')
         continue
     # z3 prints an echoed string bare; SMT-LIB 2.6 section 4.2.9 keeps its quotes
     if mode in ("err_cell", "err_extra") and line == "vl_resync":
@@ -620,6 +737,33 @@ for line in proc.stdout:
     at_reply_start = depth == 0
     depth, inside = scan_depth(line, depth, inside)
     is_status = line in ("sat", "unsat", "unknown")
+    if is_status and unknown_statuses:
+        statuses += 1
+        if statuses in unknown_statuses:
+            emit("unknown")
+            continue
+    if mode in LIMIT_MODES and is_status:
+        runtime, solver, resets, after, slow = limits.checks.popleft()
+        limited_checks += solver != 0
+        if mode == "strict_limit" and (runtime or after) and not solver:
+            emit('(error "tamper: a check the runtime limited is not limited")')
+        elif mode in ("slow_match", "strict_limit") and slow and solver:
+            if mode == "slow_match":
+                poisoned = resets
+            emit("unknown")
+        elif mode == "strict_limit" and limits.checker and not solver:
+            emit("unsat")
+        elif mode == "unknown_limited" and (limits.pending if limit_value else solver):
+            limits.pending = False
+            emit("unknown")
+        elif solver and limited_checks == at and mode in ("cut_poisons", "strict_limit"):
+            poisoned = resets
+            emit("unknown")
+        elif mode in ("cut_poisons", "slow_match") and poisoned == resets:
+            emit("unknown")
+        else:
+            emit(line)
+        continue
     if mode in STATUS_MODES:
         counted = is_status
     elif mode in REPLY_MODES:
@@ -706,10 +850,6 @@ for line in proc.stdout:
     if cut_next and is_status:
         cut_next = False
         done = True
-        emit("unknown")
-        continue
-    if mode == "unknown_limited" and is_status and limits.pending:
-        limits.pending = False
         emit("unknown")
         continue
     if mode == "unknown_or" and is_status and ors.pending and not done:
