@@ -4345,19 +4345,34 @@ class WidthVisitor final : public VNVisitor {
             // TODO is from is a constant we could simplify, though normal constant
             // elimination should do much the same
             // Form: "( ((v > size) ? false : enum_valid[v[N:0]])
-            //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)"
+            //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)", where v is a
+            //          temporary assigned the source first if it has a side effect
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
-            AstNodeExpr* const testp = enumTestValid(nodep->fromp(), enumDtp);
+            // The source is tested and assigned, but evaluated once
+            AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
+            AstExprStmt* capturep = nullptr;
+            if (!fromp->isPure()) {
+                AstNodeDType* const tempDtp
+                    = fromp->dtypep()->widthSized()
+                          ? fromp->dtypep()
+                          : fromp->findLogicDType(fromp->width(), fromp->width(),
+                                                  fromp->dtypep()->numeric());
+                capturep = newEnumCapture(fromp, tempDtp);
+                fromp = capturep->resultp()->unlinkFrBack();
+            }
+            AstNodeExpr* const testp = enumTestValid(fromp, enumDtp);
             FileLine* const fl_novalue = new FileLine{fl};
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl,
-                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
-                                              nodep->fromp()->unlinkFrBack()},
+                new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
                                 newCastResultp(fl, true)},
                 newCastResultp(fl, false)};
+            if (capturep) {
+                capturep->resultp(VN_AS(newp, NodeExpr));
+                newp = capturep;
+            }
         } else if ((castable.isSameish() || castable.isCompatible())
                    // Unsupported: the static cast below has no lowering for unpacked arrays
                    && !VN_IS(toDtp, UnpackArrayDType)) {
@@ -14906,7 +14921,7 @@ class WidthVisitor final : public VNVisitor {
         return varp;
     }
 
-    AstExprStmt* newEnumCapture(AstNodeExpr* valuep, AstEnumDType* dtypep) {
+    AstExprStmt* newEnumCapture(AstNodeExpr* valuep, AstNodeDType* dtypep) {
         FileLine* const flp = valuep->fileline();
         AstVar* const varp = new AstVar{flp, VVarType::XTEMP, m_enumTempNames.get(valuep), dtypep};
         // Caller-local lifetime is assigned after default cloning during Begin lowering.
