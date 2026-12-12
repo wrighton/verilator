@@ -15,4 +15,12 @@
                                           : ... note: In instance 't'
    18 |     s.bad_no_such_method();   
       |       ^~~~~~~~~~~~~~~~~~
+%Error: t/t_string_type_methods_bad.v:25:5: Storing to parameter variable 'P' in a context that is determined only at runtime
+                                          : ... note: In instance 't'
+   25 |     P.putc(0, "X");   
+      |     ^
+%Error: t/t_string_type_methods_bad.v:26:5: Storing to parameter variable 'PA' in a context that is determined only at runtime
+                                          : ... note: In instance 't'
+   26 |     PA[1].putc(0, "Y");   
+      |     ^~
 %Error: Exiting due to
