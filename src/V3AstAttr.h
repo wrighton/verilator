@@ -1265,7 +1265,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_SELECTS_SKIP,                 "selectsSkip",            false,  CLEAN,  false,      "m") \
     macro(SCHED_WATCH_POLLS,                  "watchPolls",             false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr") \
-    macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r")
+    macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r") \
+    macro(FORCE_TOUCH,                        "touch",                  false,  CLEAN,  false,      "")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
 // listed last, not sorted, so the names generated for other waits, which hash the method
