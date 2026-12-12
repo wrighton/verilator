@@ -86,9 +86,25 @@ module t;
     h_q <= h_vif.w;
   end
 
+  // Outputs stay in order, also when one is in a list nested in a statement that ranks after
+  // the other
+  logic [14:0] o_p = 15'h0, o_q = 15'h0, o_v = 15'h0;
+  always @(posedge clk) begin
+    o_v = 15'(cyc * 3);
+    if (cyc == 3) begin
+      if (cyc[1]) begin
+        o_q <= o_v;
+        $write("A%0d ", cyc);
+      end
+      $write("B%0d\n", cyc);
+      o_p <= o_q;
+    end
+  end
+
   always @(posedge clk) begin
     m_din <= m_din + 16'h1111;
     if (cyc == 5 || cyc == 6) $write("t_q=%x h_q=%x\n", t_q, h_q);
+    if (cyc == 6) $write("o_p=%x o_q=%x\n", o_p, o_q);
     if (cyc == 6) begin
       $write("*-* All Finished *-*\n");
       $finish;
