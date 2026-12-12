@@ -194,6 +194,7 @@ class FileLine final {
 
     // CONSTANTS
     static constexpr unsigned SHOW_SOURCE_MAX_LENGTH = 400;  // Don't show source lines > this long
+    static constexpr int COLUMN_MAX = (1 << 24) - 1;  // Largest column the column fields hold
 
     // TYPES
     using fileNameIdx_t = FileLineSingleton::fileNameIdx_t;
@@ -211,8 +212,12 @@ class FileLine final {
     uint32_t m_tokenNum = 0;  // Token number in processing order
     int m_firstLineno = 0;  // `line corrected token's first line number
     // 64-bit word # 2
+    // Columns past COLUMN_MAX wrap, so they still tell apart points on a long line, e.g. for
+    // coverage, and set the sticky wrapped flag so diagnostics can report them saturated.
     uint32_t m_firstColumn : 24;  // `line corrected token's first column number
+    uint32_t m_firstColumnWrapped : 1;  // m_firstColumn wrapped past COLUMN_MAX
     uint32_t m_lastColumn : 24;  // `line corrected token's last column number
+    uint32_t m_lastColumnWrapped : 1;  // m_lastColumn wrapped past COLUMN_MAX
     uint16_t m_lastLinenoAdder = 0;  // Last line number as offset from m_firstLineno
     // 64-bit word # 3/4
     VFileContent* m_contentp = nullptr;  // Source text contents line is within
@@ -244,7 +249,9 @@ private:
         , m_waive{false}
         , m_contentLineno{0}
         , m_firstColumn{0}
-        , m_lastColumn{0} {}
+        , m_firstColumnWrapped{0}
+        , m_lastColumn{0}
+        , m_lastColumnWrapped{0} {}
 
 public:
     explicit FileLine(const string& filename)
@@ -253,7 +260,9 @@ public:
         , m_waive{false}
         , m_contentLineno{0}
         , m_firstColumn{0}
-        , m_lastColumn{0} {}
+        , m_firstColumnWrapped{0}
+        , m_lastColumn{0}
+        , m_lastColumnWrapped{0} {}
     explicit FileLine(const FileLine& from)
         : m_msgEnIdx{from.m_msgEnIdx}
         , m_filenameno{from.m_filenameno}
@@ -262,7 +271,9 @@ public:
         , m_tokenNum{from.m_tokenNum}
         , m_firstLineno{from.m_firstLineno}
         , m_firstColumn{from.m_firstColumn}
+        , m_firstColumnWrapped{from.m_firstColumnWrapped}
         , m_lastColumn{from.m_lastColumn}
+        , m_lastColumnWrapped{from.m_lastColumnWrapped}
         , m_lastLinenoAdder{from.m_lastLinenoAdder}
         , m_contentp{from.m_contentp}
         , m_parent{from.m_parent} {
@@ -276,7 +287,9 @@ public:
         , m_tokenNum{fromp->m_tokenNum}
         , m_firstLineno{fromp->m_firstLineno}
         , m_firstColumn{fromp->m_firstColumn}
+        , m_firstColumnWrapped{fromp->m_firstColumnWrapped}
         , m_lastColumn{fromp->m_lastColumn}
+        , m_lastColumnWrapped{fromp->m_lastColumnWrapped}
         , m_lastLinenoAdder{fromp->m_lastLinenoAdder}
         , m_contentp{fromp->m_contentp}
         , m_parent{fromp->m_parent} {
@@ -303,11 +316,15 @@ public:
         m_firstLineno = num;
         m_lastLinenoAdder = 0;
         m_firstColumn = 1;
+        m_firstColumnWrapped = 0;
         m_lastColumn = 1;
+        m_lastColumnWrapped = 0;
     }
     void column(int firstColumn, int lastColumn) {
         m_firstColumn = firstColumn;
+        m_firstColumnWrapped = firstColumn > COLUMN_MAX;
         m_lastColumn = lastColumn;
+        m_lastColumnWrapped = lastColumn > COLUMN_MAX;
     }
     void language(V3LangCode lang) const { singleton().numberToLang(filenameno(), lang); }
     void filename(const string& name) { m_filenameno = singleton().nameToNumber(name); }
@@ -327,11 +344,13 @@ public:
             ++m_lastLinenoAdder;
         }
         m_lastColumn = 1;
+        m_lastColumnWrapped = 0;
         ++m_contentLineno;
     }
     void startToken() {
         m_firstLineno = lastLineno();
         m_firstColumn = m_lastColumn;
+        m_firstColumnWrapped = m_lastColumnWrapped;
         m_lastLinenoAdder = 0;
     }
     // Advance last line/column based on given text
@@ -341,6 +360,13 @@ public:
     int firstColumn() const VL_MT_SAFE { return static_cast<int>(m_firstColumn); }
     int lastLineno() const VL_MT_SAFE { return m_firstLineno + m_lastLinenoAdder; }
     int lastColumn() const VL_MT_SAFE { return static_cast<int>(m_lastColumn); }
+    // Columns for diagnostics, saturated at COLUMN_MAX instead of wrapped
+    int firstColumnShown() const VL_MT_SAFE {
+        return m_firstColumnWrapped ? COLUMN_MAX : firstColumn();
+    }
+    int lastColumnShown() const VL_MT_SAFE {
+        return m_lastColumnWrapped ? COLUMN_MAX : lastColumn();
+    }
     VFileContent* contentp() const { return m_contentp; }
     // If not otherwise more specific, use last lineno for errors etc,
     // as the parser errors etc generally make more sense pointing at the last parse point
@@ -452,9 +478,11 @@ public:
     string warnContextSecondary() const { return warnContext(); }
     bool operator==(const FileLine& rhs) const {
         return (m_tokenNum == rhs.m_tokenNum && m_firstLineno == rhs.m_firstLineno
-                && m_firstColumn == rhs.m_firstColumn && m_lastLinenoAdder == rhs.m_lastLinenoAdder
-                && m_lastColumn == rhs.m_lastColumn && m_filenameno == rhs.m_filenameno
-                && m_msgEnIdx == rhs.m_msgEnIdx);
+                && m_firstColumn == rhs.m_firstColumn
+                && m_firstColumnWrapped == rhs.m_firstColumnWrapped
+                && m_lastLinenoAdder == rhs.m_lastLinenoAdder && m_lastColumn == rhs.m_lastColumn
+                && m_lastColumnWrapped == rhs.m_lastColumnWrapped
+                && m_filenameno == rhs.m_filenameno && m_msgEnIdx == rhs.m_msgEnIdx);
     }
     // Whether this is later in the source text than rhs, in the same file: read later by the
     // parser, following included files and not `line directives. A file shares its content
