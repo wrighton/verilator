@@ -1735,11 +1735,13 @@ class AstAssignW final : public AstNodeAssign {
     // Like assign, but wire/assign's in verilog, the only setting of the specified variable
     // @astgen op4 := strengthSpecp : Optional[AstStrengthSpec]
     bool m_declInit : 1;  // Lowered declaration initializer of the net
+    bool m_sharedPortDrive : 1;  // Drive of a net by a written input port sharing it (V3Width)
 public:
     AstAssignW(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                AstNode* timingControlp = nullptr)
         : ASTGEN_SUPER_AssignW(fl, lhsp, rhsp, timingControlp)
-        , m_declInit{false} {}
+        , m_declInit{false}
+        , m_sharedPortDrive{false} {}
     ASTGEN_MEMBERS_AstAssignW;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1747,11 +1749,17 @@ public:
         AstNode* const controlp = timingControlp() ? timingControlp()->cloneTree(false) : nullptr;
         AstAssignW* const clonep = new AstAssignW{fileline(), lhsp, rhsp, controlp};
         clonep->m_declInit = m_declInit;
+        clonep->m_sharedPortDrive = m_sharedPortDrive;
         return clonep;
     }
     // Set by the parser on the assign it creates for a net's declaration initializer
     void declInit(bool set) { m_declInit = set; }
     bool declInit() const { return m_declInit; }
+    void sharedPortDrive(bool set) { m_sharedPortDrive = set; }
+    bool sharedPortDrive() const { return m_sharedPortDrive; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_sharedPortDrive == VN_DBG_AS(samep, AssignW)->m_sharedPortDrive;
+    }
     bool isTimingControl() const override {
         return timingControlp() || lhsp()->exists([](const AstNodeVarRef* refp) {
             return refp->access().isWriteOrRW() && refp->varp()->delayp();
