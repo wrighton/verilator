@@ -9,7 +9,6 @@
 
 import re
 import shutil
-
 import vltest_bootstrap
 
 test.scenarios('simulator')
