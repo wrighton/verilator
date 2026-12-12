@@ -63,9 +63,9 @@ class V3DiagSarifImp final {
             .begin("region")
             .put("sourceLanguage", "systemverilog")
             .put("startLine", fl->firstLineno())
-            .put("startColumn", fl->firstColumn());
+            .put("startColumn", fl->firstColumnShown());
         if (fl->firstLineno() != fl->lastLineno()) of.put("endLine", fl->lastLineno());
-        of.put("endColumn", fl->lastColumn());
+        of.put("endColumn", fl->lastColumnShown());
         of.begin("snippit", '{');
         putText(of, fl->prettySource(), V3Error::stripMetaText(fl->warnContextPrimary(), false));
         of.end();  // snippit
