@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_cast_receiver_value_unsup.v:13:27: Unsupported: Non-variable on LHS of built-in method 'sum'
+                                                         : ... note: In instance 't'
+   13 |     constraint c {q_t'(x).sum() == 7;}
+      |                           ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
