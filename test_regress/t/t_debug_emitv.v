@@ -390,12 +390,14 @@ module t (/*AUTOARG*/
   int fo;
   int sum /*verilator forceable*/;
   real r;
+  real rm;
   string str;
   int mod_val;
   int mod_res;
   always_ff @ (posedge clk) begin
     cyc <= cyc + 1;
     r <= r + 0.01;
+    rm <= r * 1.5;
     fo = cyc;
     sub.inc(fo, sum);
     sum = sub.f(sum);
