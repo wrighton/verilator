@@ -781,8 +781,9 @@ class VlRandomizerState VL_NOT_FINAL {
         bool soft = false;  // Of a soft constraint, drawn while relaxation keeps that
         bool rangeMass = false;  // Items weigh as a whole (IEEE 1800-2023), else each value
         uint32_t softId = 0;  // Of its soft constraint, see m_softIds
-        const char* filename = "";  // Of the constraint, for the debug output
-        uint32_t linenum = 0;  // Of the constraint, for the debug output
+        const char* filename = "";  // Of the constraint, for messages
+        uint32_t linenum = 0;  // Of the constraint, for messages
+        uint32_t column = 0;  // Of the dist, telling two of a line apart in warnings
         std::vector<DistBucket> buckets;  // Of nonzero mass, in item order
         std::vector<std::string> varNames;  // The variables its term names, see distVarNames
         bool varNamesFound = false;  // varNames found, see preferredGroups
@@ -971,6 +972,8 @@ class VlRandomizerState VL_NOT_FINAL {
     mutable bool m_persisted = false;  // This call solved over the persistent base
     bool m_spreadFailed = false;  // A solver failure cut this call's spreading short
     bool m_warnedSpreadFailed = false;  // Warned of a spreading cut short
+    bool m_spreadCut = false;  // This call's solution is not spread, see resolveFresh
+    std::string classKey() const;  // Of this object's class, for warnings once per class
     bool m_warnedSpreadBroke = false;  // Warned of a spreading that broke the solver
     // The pause of spreading after it broke the solver. A copy of the object spreads afresh.
     struct SpreadPause final {
@@ -1004,6 +1007,7 @@ class VlRandomizerState VL_NOT_FINAL {
     uint64_t m_sizeLayerCall = 0;  // VlRandomizeCall::stamp() of the call that kept them
     // Of this final solve, those values as soft constraints (see relaxSoftConstraints)
     std::vector<std::string> m_keptLayerPins;
+    std::vector<bool> m_keptLayerPinKept;  // Of m_keptLayerPins, those the relaxation kept
     std::unordered_set<std::string> m_keptLayerVars;  // Of this final solve, those variables
     bool m_keepSizes = false;  // This solve keeps sizes over the limit, see boundSizes
     std::unordered_map<std::string, IData> m_sizeStarts;  // Size variables' values before
@@ -1335,6 +1339,8 @@ class VlRandomizerState VL_NOT_FINAL {
                           const std::vector<std::string>* layerVarsp = nullptr);
     // Fetch the model and write it into the registered variables.
     bool applyModel(VlSolverSession& sess);
+    // Read the model and write it into the variables; false if unreadable
+    bool applyModelImp(VlSolverSession& sess);
     // The variable holding an array's size when the size is random, else nullptr
     const VlRandomVar* sizeVarp(const VlRandomVar& varr) const;
     // The element name a select of varr with these index terms names, as ArrayInfo names it
@@ -1450,6 +1456,21 @@ class VlRandomizerState VL_NOT_FINAL {
                       const std::unordered_set<uint32_t>& preferred,
                       std::vector<std::string>& exprsr) const;
     uint64_t solverBits() const;
+    uint64_t boundedLimit() const;
+    // Start the session again with the constraints of uniqueExprs and the soft constraints and
+    // dist picks the relaxation kept, under the same limit, as after a check cut short
+    void emitRetained(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
+    // Call f(var, elements) for each variable to solve, with its elements, 1 for a scalar
+    template <typename T_Func>
+    void forEachSolved(T_Func f) const {
+        for (const auto& var : m_vars) {
+            f(*var.second, var.second->dimension()
+                               ? var.second->countMatchingElements(m_arr_vars, var.first)
+                               : 1);
+        }
+    }
+    void warnDistCut(VlSolverSession& sess, const std::vector<const DistSite*>& sites,
+                     size_t from);
     // Add constraints that the names of a variable registered under several have one value
     void addAliasExprs(std::vector<std::string>& exprsr) const;
     static std::string aliasExpr(const std::string& name, const std::string& otherName);
@@ -1612,8 +1633,8 @@ class VlRandomizerState VL_NOT_FINAL {
                     const std::unordered_map<const void*, FastTarget>& unguarded,
                     std::unordered_map<const void*, QData>& tiedr) const;
     // Move the solution towards random values the constraints allow; uniqueExprsp, for a
-    // flat solve, lets the solution be found again in a fresh session
-    void solveDiversity(VlRNG& rngr, VlSolverSession& sess,
+    // flat solve, lets the solution be found again in a fresh session. Whether it wrote values
+    bool solveDiversity(VlRNG& rngr, VlSolverSession& sess,
                         const std::set<std::string>* fixedp = nullptr,
                         const std::vector<std::string>* uniqueExprsp = nullptr);
     // Whether this solve draws a dist by weight, see solveDist
@@ -1623,12 +1644,24 @@ class VlRandomizerState VL_NOT_FINAL {
     // Record, into m_distValues, the value of site a dist drew
     void recordDistValue(const DistSite& site, const DistWords& value);
     // Draw the dists by weight against the solver (see solveDist)
+    // deferredr: the values of the draws are not written yet, but held by the solver's model,
+    // which the spreading starts from (see distWritten)
     VlSolverStatus solveDist(VlRNG& rngr, VlSolverSession& sess,
-                             std::vector<std::string>& assertedr);
+                             std::vector<std::string>& assertedr, bool& deferredr);
+    // The dists solveDist draws
+    std::vector<const DistSite*> distSites() const;
+    // Write the values of the draws solveDist left for a spreading that wrote none
+    void distWritten(VlSolverSession& sess, const std::vector<std::string>& asserted);
+    // The dists whose draws the values written before a later draw hold (see solveDist)
+    size_t m_distWitnessed = 0;
+    uint64_t m_modelWrites = 0;  // Models applyModel() wrote, see solveDiversity
     // The solver checks a solveDist() may still take, and the literals it declared
     struct DistChecks final {
         int left;
         int lits;
+        // The literal of the last draw kept, asserted before the next command, so its model,
+        // which holds every draw kept, can still be read while it is pending (see solveDist)
+        std::string pending;
     };
     // A first trial of a dist: a bucket and a value of it, of its words
     struct DistPick final {
@@ -1646,6 +1679,10 @@ class VlRandomizerState VL_NOT_FINAL {
                                     const std::vector<const DistSite*>& sites, DistChecks& checksr,
                                     std::vector<DistPick>& picksr,
                                     std::vector<std::string>& assertedr);
+    // Write the values of a model of the draws kept, after them; the session is built again
+    // if the check is cut short (see solveDist)
+    VlSolverStatus distWrite(VlSolverSession& sess, DistChecks& checksr,
+                             const std::vector<std::string>& asserted, bool& writtenr, bool defer);
     // Draw one dist, first trying replayp if given, see solveDist
     static VlSolverStatus distSample(VlRNG& rngr, VlSolverSession& sess, const DistSite& site,
                                      const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
@@ -1760,6 +1797,9 @@ class VlRandomizerState VL_NOT_FINAL {
     size_t prePinSums(VlRNG& rngr, VlSolverSession& sess);
     // The elements prePinSums kept, which no draw or spreading changes
     std::set<std::pair<const VlRandomVar*, int>> m_prePinned;
+    // Of each sum prePinSums kept, the assertion of its values, asserted again by a session
+    // built again (see emitFresh)
+    std::vector<std::string> m_prePinAsserts;
     std::unordered_set<std::string> m_prePinnedTerms;  // Their solver terms
     // Into totalsr, of the variable, or its element, each of groups sums to, its draw, where
     // the sums cannot wrap
@@ -2804,7 +2844,7 @@ public:
     // the solver (see solveDist): of solver term 'target' and 'width' bits, its items weighed
     // as a whole if 'rangeMass', else each value. Its buckets follow, see dist_bucket().
     void dist_add(bool isSoft, std::string target, const char* filename, uint32_t linenum,
-                  int width, bool rangeMass);
+                  int width, bool rangeMass, uint32_t column);
     // Add a bucket of the last dist: its mass, by which it is drawn, and its values, the
     // count of each piece from its first value, a second piece of none if it has one
     template <typename T_Mass, typename T_First0, typename T_Count0, typename T_First1,
