@@ -306,9 +306,11 @@ void FileLine::forwardToken(const char* textp, size_t size, bool trackLines) {
         if (*sp == '\n') {
             if (trackLines) linenoInc();
             m_lastColumn = 1;
+            m_lastColumnWrapped = 0;
         } else if (VL_UNCOVERABLE(*sp == '\r')) {  // Generally stripped by preproc
         } else {  // Tabs are considered one column; hence column means number of chars
             ++m_lastColumn;
+            if (VL_UNLIKELY(m_lastColumn == 0)) m_lastColumnWrapped = 1;
         }
     }
 }
@@ -368,7 +370,7 @@ string FileLine::asciiLineCol() const {
 }
 string FileLine::ascii() const {
     // For most errors especially in the parser the lastLineno is more accurate than firstLineno
-    return filename() + ":" + cvtToStr(lastLineno()) + ":" + cvtToStr(firstColumn());
+    return filename() + ":" + cvtToStr(lastLineno()) + ":" + std::to_string(firstColumnShown());
 }
 std::ostream& operator<<(std::ostream& os, FileLine* fileline) {
     os << fileline->ascii() << ": " << std::hex;
