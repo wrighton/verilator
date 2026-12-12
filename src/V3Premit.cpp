@@ -249,6 +249,45 @@ class PremitVisitor final : public VNVisitor {
             return refp->access().isReadOnly() && refp->varp()->user3();
         });
     }
+    // Whether evaluating 'exprp' may observe an element being inserted: other than a constant or
+    // the value of a variable
+    static bool mayObserveInsert(const AstNodeExpr* exprp) {
+        return !VN_IS(exprp, Const) && !VN_IS(exprp, VarRef);
+    }
+    // The positions in target 'lhsp' that C++ evaluates after an element is reached that writing
+    // it may insert, of an associative array or a queue: those selecting from that element, as the
+    // element is reached first. Returns whether the target is such an element, or a part of one,
+    // and sets 'callr' if it is a part select, written by one call taking the value too, whose
+    // arguments C++ evaluates in no set order.
+    static bool insertingTarget(AstNodeExpr* lhsp, std::vector<AstNodeExpr*>& afterps,
+                                bool& callr) {
+        callr = VN_IS(lhsp, Sel);
+        std::vector<AstNodeExpr*> posps;  // From the target down
+        size_t afterCount = 0;  // Of 'posps', those above the lowest inserting element
+        bool inserting = false;
+        AstNodeExpr* fromp = lhsp;
+        while (true) {
+            if (AstSel* const selp = VN_CAST(fromp, Sel)) {
+                posps.push_back(selp->lsbp());
+                fromp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
+                if (VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel) || VN_IS(selp, QueueSel)) {
+                    inserting = true;
+                    afterCount = posps.size();
+                }
+                posps.push_back(selp->bitp());
+                fromp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(fromp, StructSel)) {
+                fromp = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        for (size_t i = 0; i < afterCount; ++i) {
+            if (mayObserveInsert(posps[i])) afterps.push_back(posps[i]);
+        }
+        return inserting;
+    }
 
     // VISITORS
     void visit(AstCFunc* nodep) override {
@@ -298,13 +337,26 @@ class PremitVisitor final : public VNVisitor {
             }
         }
 
-        // If the RHS reads the LHS, we need a temporary unless the update is atomic
+        // If the RHS reads the LHS, we need a temporary unless the update is atomic. A target that
+        // writing may insert an element of is reached before the positions selecting from it, and
+        // written with the value by one call if a part, whose arguments C++ evaluates in no set
+        // order. So those positions and that value are evaluated first, into temporaries kept
+        // from substitution, which tracks variables, not what a handle refers to, before the
+        // element may be inserted, as an assignment
+        // evaluates its right-hand side and its target's indices before writing
+        // (IEEE 1800-2023 10.4.1).
         const bool isAtomic = VN_IS(nodep->lhsp(), VarRef) && !nodep->lhsp()->isWide();
-        if (!isAtomic && rhsReadsLhs(nodep)) {
-            createTemp(nodep->rhsp());
+        std::vector<AstNodeExpr*> afterps;
+        bool call = false;
+        const bool inserting = insertingTarget(nodep->lhsp(), afterps, call);
+        const bool valueFirst = inserting && call && mayObserveInsert(nodep->rhsp());
+        if (!isAtomic && (valueFirst || rhsReadsLhs(nodep))) {
+            AstVar* const varp = createTemp(nodep->rhsp());
+            if (inserting && call) varp->noSubst(true);
         } else {
             iterateAndNextNull(nodep->rhsp());
         }
+        for (AstNodeExpr* const posp : afterps) createTemp(posp)->noSubst(true);
 
         m_assignLhs = true;  // Restored by VL_RESTORER in START_STATEMENT_OR_RETURN
         iterateAndNextNull(nodep->lhsp());
