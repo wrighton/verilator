@@ -1,0 +1,27 @@
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:20:16: Continuous assignment references non-static class property 'n' (IEEE 1800-2023 6.21).
+                                                  : ... note: In instance 't'
+   20 |   assign a = c.n;
+      |                ^
+                    ... For warning description see https://verilator.org/warn/CLASSCONT?v=latest
+                    ... Use "/* verilator lint_off CLASSCONT */" and lint_on around source to disable this message.
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:21:21: Continuous assignment references non-static class property 'q' (IEEE 1800-2023 6.21).
+                                                  : ... note: In instance 't'
+   21 |   wire [31:0] b = c.q.size();
+      |                     ^
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:28:28: Continuous assignment references non-static class property 'n' (IEEE 1800-2023 6.21).
+                                                  : ... note: In instance 't'
+   28 |   wire [31:0] nested = d.c.n;
+      |                            ^
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:32:42: Continuous assignment references non-static class property 'n' (IEEE 1800-2023 6.21).
+                                                  : ... note: In instance 't'
+   32 |   wire [31:0] selected = handles[c.n[0]].n;
+      |                                          ^
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:32:36: Continuous assignment references non-static class property 'n' (IEEE 1800-2023 6.21).
+                                                  : ... note: In instance 't'
+   32 |   wire [31:0] selected = handles[c.n[0]].n;
+      |                                    ^
+%Warning-CLASSCONT: t/t_lint_classcont_bad.v:39:9: Continuous assignment references non-static class property 'n' (IEEE 1800-2023 6.21).
+                                                 : ... note: In instance 't'
+   39 |       c.n;
+      |         ^
+%Error: Exiting due to
