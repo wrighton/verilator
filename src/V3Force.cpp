@@ -61,6 +61,7 @@ struct RhsReadDeps final {
     const AstVarScope* m_writtenVscp = nullptr;  // Shadow written by the reading statement
     int m_lsb = 0;  // Lowest bit or array element the read selects
     int m_msb = std::numeric_limits<int>::max();  // Highest bit or element the read selects
+    bool m_continuous = false;  // Read by a continuous assignment
 };
 
 class ForceState final {
@@ -115,6 +116,10 @@ public:
 
     struct VarForceInfo final {
         AstVarScope* m_forceVecVscp = nullptr;  // Scope of the __VforceVec (VlForceVec) variable
+        // Scope of the __VforceDeps variable, made for the first read using it
+        mutable AstVarScope* m_forceDepsVscp = nullptr;
+        // Number of references to RHS shadows continuous reads of all forces made before it
+        mutable std::size_t m_contReadRefs = 0;
         AstVarScope* m_forceRdVscp = nullptr;  // Scope of the __VforceRd (read-back) variable
         AstVarScope* m_forceEnVscp = nullptr;  // Scope of the __VforceEn (force enable) variable
         AstVarScope* m_forceValVscp = nullptr;  // Scope of the __VforceVal (force value) variable
@@ -134,6 +139,8 @@ public:
         mutable std::vector<const ForceInfo*> m_forcesByRange;  // The forces, by ascending range
         mutable std::vector<int> m_maxMsbTree;  // Highest range end in each span of them
         mutable std::size_t m_indexedForces = 0;  // Number of forces the index was built from
+        mutable int m_maxForceLsb = 0;  // Highest range start of the forces
+        mutable int m_minForceMsb = 0;  // Lowest range end of the forces
 
     private:
         void buildRangeIndex() const {
@@ -153,6 +160,12 @@ public:
             // so a query skips a span of forces that cannot reach the read
             m_maxMsbTree.assign(4 * m_forcesByRange.size() + 4, -1);
             if (!m_forcesByRange.empty()) buildMaxMsb(1, 0, m_forcesByRange.size());
+            m_maxForceLsb = std::numeric_limits<int>::min();
+            m_minForceMsb = std::numeric_limits<int>::max();
+            for (const ForceInfo* const finfop : m_forcesByRange) {
+                m_maxForceLsb = std::max(m_maxForceLsb, finfop->m_rangeLsb);
+                m_minForceMsb = std::min(m_minForceMsb, finfop->m_rangeMsb);
+            }
         }
 
         // Fill the highest range end of 'node', covering the sorted forces 'begin' to 'end'
@@ -237,6 +250,12 @@ public:
             return indices;
         }
 
+        // Whether every force has a range that can supply some of bits or elements 'lsb' to 'msb'
+        bool allForcesInRange(int lsb, int msb) const {
+            buildRangeIndex();
+            return !m_forcesByRange.empty() && m_maxForceLsb <= msb && m_minForceMsb >= lsb;
+        }
+
         // The forces whose range can supply bits or elements 'lsb' to 'msb', in force order
         std::vector<const ForceInfo*> forcesInRange(int lsb, int msb) const {
             buildRangeIndex();
@@ -299,6 +318,7 @@ public:
 private:
     ForceHelperVarsByVar& m_forceHelperVarsByVar;
     std::vector<VarForceInfo> m_varInfos;  // Indexed by stable variable ID
+    mutable AstCDType* m_forceDepsDtypep = nullptr;  // The VlForceDeps type, once needed
     std::unordered_map<AstVarScope*, int> m_varToId;
     std::unordered_map<const AstVar*, AstVar*>
         m_forceVecVars;  // Shared declarations across scopes
@@ -591,18 +611,95 @@ public:
         return info;
     }
 
+    // The __VforceDeps of a variable, written after the RHS shadows of all its forces are read.
+    // Made for the first read using it, from the const reads, as the range index is.
+    // Continuous assignments reading what all forces may supply are ordered after the captures
+    // through it, written apart from the captures, so that a cycle through it also passes
+    // through a captured value, on which it can be broken.
+    // always_comb begin
+    //   (void)forceRHS[0], ..., (void)forceRHS[n - 1];
+    //   forceDeps.touch();
+    // end
+    AstVarScope* getForceDepsVscp(const VarForceInfo& info) const {
+        if (info.m_forceDepsVscp) return info.m_forceDepsVscp;
+        AstVar* const varp = info.m_varp;
+        AstScope* const scopep = info.m_scopep;
+        FileLine* const flp = varp->fileline();
+        if (!m_forceDepsDtypep) {
+            m_forceDepsDtypep = new AstCDType{flp, "VlForceDeps"};
+            v3Global.rootp()->typeTablep()->addTypesp(m_forceDepsDtypep);
+        }
+        AstVar* const depsVarp
+            = new AstVar{flp, VVarType::MEMBER,
+                         varp->name() + (doingAssign() ? "_VassignDeps" : "__VforceDeps") + "__"
+                             + scopep->nameDotless(),
+                         m_forceDepsDtypep};
+        depsVarp->funcLocal(false);
+        depsVarp->isInternal(true);
+        varp->addNextHere(depsVarp);
+        info.m_forceDepsVscp = new AstVarScope{flp, scopep, depsVarp};
+        scopep->addVarsp(info.m_forceDepsVscp);
+
+        AstCExpr* const readsp = new AstCExpr{flp};
+        readsp->dtypeSetVoid();
+        const char* sepp = "(void)(";
+        for (const ForceInfo* const finfop : forceInfosInIdOrder(info)) {
+            AstVarRef* const refp = new AstVarRef{flp, finfop->m_rhsVarVscp, VAccess::READ};
+            markNonReplaceable(refp);
+            readsp->add(sepp);
+            readsp->add(refp);
+            readsp->add(")");
+            sepp = ", (void)(";
+        }
+        AstNodeStmt* const stmtsp = readsp->makeStmt();
+        // touch() is a no-op at runtime, that writes __VforceDeps for scheduling
+        AstCMethodHard* const touchCallp = new AstCMethodHard{
+            flp, new AstVarRef{flp, info.m_forceDepsVscp, VAccess::WRITE}, VCMethod::FORCE_TOUCH};
+        touchCallp->dtypeSetVoid();
+        stmtsp->addNext(touchCallp->makeStmt());
+        AstSenTree* const senTreep = new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Combo{}}};
+        AstActive* const activep = new AstActive{flp, "force-deps-update", senTreep};
+        activep->senTreeStorep(activep->sentreep());
+        activep->addProcsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, stmtsp});
+        scopep->addBlocksp(activep);
+        return info.m_forceDepsVscp;
+    }
+
     // VlForceVec stores pointers to RHS shadows, so expose those reads to scheduling: of the
     // forces that may supply the selected bits or elements, except the shadow written by the
-    // reading statement itself, which it does not depend on
+    // reading statement itself, which it does not depend on. A lowered continuous assignment,
+    // which writes no shadow and has no statement to reorder its read with, reading what all
+    // forces may supply reads instead their __VforceDeps, so its cost does not grow with their
+    // number. As the update of __VforceDeps costs as much as several tens of references to
+    // shadows, the reads reference the shadows, as they did before, while that keeps them within
+    // 64 references.
     AstNodeExpr* addRhsValueReads(const VarForceInfo& varInfo, AstNodeExpr* exprp,
                                   const RhsReadDeps& deps = {}) const {
+        static constexpr std::size_t DEPS_MIN_REFS = 64;
+        const bool allForces = [&] {
+            if (!deps.m_continuous || !varInfo.allForcesInRange(deps.m_lsb, deps.m_msb)) {
+                return false;
+            }
+            if (varInfo.m_contReadRefs + varInfo.m_forces.size() > DEPS_MIN_REFS) return true;
+            varInfo.m_contReadRefs += varInfo.m_forces.size();
+            return false;
+        }();
         const std::vector<const ForceInfo*> forceps
-            = varInfo.forcesInRange(deps.m_lsb, deps.m_msb);
-        if (forceps.empty()) return exprp;
+            = allForces ? std::vector<const ForceInfo*>{}
+                        : varInfo.forcesInRange(deps.m_lsb, deps.m_msb);
+        if (!allForces && forceps.empty()) return exprp;
 
         AstCExpr* const cexprp = new AstCExpr{exprp->fileline(), AstCExpr::Pure{}};
         cexprp->dtypeFrom(exprp);
         cexprp->add("(");
+        if (allForces) {
+            AstVarRef* const refp
+                = new AstVarRef{exprp->fileline(), getForceDepsVscp(varInfo), VAccess::READ};
+            markNonReplaceable(refp);
+            cexprp->add("(void)(");
+            cexprp->add(refp);
+            cexprp->add("), ");
+        }
         for (const ForceInfo* const finfop : forceps) {
             UASSERT_OBJ(finfop->m_rhsVarVscp, exprp, "No RHS var for forced variable");
             if (finfop->m_rhsVarVscp == deps.m_writtenVscp) continue;
@@ -2052,12 +2149,19 @@ class ForceReplaceVisitor final : public VNVisitor {
     const AstSel* m_selp = nullptr;  // Bit select whose value is being read
     AstScope* m_scopep = nullptr;  // Current scope
     bool m_inLogic = false;  // Under logic
+    bool m_inContAssign = false;  // Under a continuous assignment
     V3SharedTmps m_memberTmps;  // Values of members read through virtual interfaces
 
     // METHODS
+    // Shadows a read of the current statement depends on, of all forces that may supply it
+    RhsReadDeps readDeps() const {
+        RhsReadDeps deps{m_writtenVscp};
+        deps.m_continuous = m_inContAssign;
+        return deps;
+    }
     // Shadows a select depends on: those supplying its bits if constant, otherwise all
     RhsReadDeps selDeps(const AstSel* selp) const {
-        RhsReadDeps deps{m_writtenVscp};
+        RhsReadDeps deps = readDeps();
         if (const AstConst* const lsbConstp = VN_CAST(selp->lsbp(), Const)) {
             deps.m_lsb = lsbConstp->toSInt();
             deps.m_msb = deps.m_lsb + selp->widthConst() - 1;
@@ -2069,11 +2173,11 @@ class ForceReplaceVisitor final : public VNVisitor {
         if (m_selp && m_selp->fromp() == refp && ForceState::isBitwiseDType(refp->varp())) {
             return selDeps(m_selp);
         }
-        return RhsReadDeps{m_writtenVscp};
+        return readDeps();
     }
     // Shadows an array element read of the given flattened index depends on
     RhsReadDeps indexDeps(const AstNodeExpr* indexExprp) const {
-        RhsReadDeps deps{m_writtenVscp};
+        RhsReadDeps deps = readDeps();
         if (const AstConst* const indexConstp = VN_CAST(indexExprp, Const)) {
             deps.m_lsb = deps.m_msb = indexConstp->toSInt();
         }
@@ -2151,6 +2255,8 @@ class ForceReplaceVisitor final : public VNVisitor {
     void visit(AstNodeProcedure* nodep) override { iterateLogic(nodep); }
     void visit(AstAlways* nodep) override {
         if (nodep->keyword() == VAlwaysKwd::CONT_ASSIGN) {
+            VL_RESTORER(m_inContAssign);
+            m_inContAssign = true;
             iterateChildren(nodep);
             return;
         }
@@ -2376,10 +2482,10 @@ class ForceReplaceVisitor final : public VNVisitor {
                 const bool partsForced = !ForceState::isBitwiseDType(nodep->varp())
                                          && !varInfop->m_pathIndices.empty();
                 AstNodeExpr* const readp
-                    = partsForced ? m_state.createForceComposedReadExpression(
-                                        *varInfop, nodep, RhsReadDeps{m_writtenVscp})
-                                  : m_state.createForceRdExpression(*varInfop, nodep->fileline(),
-                                                                    RhsReadDeps{m_writtenVscp});
+                    = partsForced
+                          ? m_state.createForceComposedReadExpression(*varInfop, nodep, readDeps())
+                          : m_state.createForceRdExpression(*varInfop, nodep->fileline(),
+                                                            readDeps());
                 nodep->replaceWith(readp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
@@ -2572,8 +2678,8 @@ class ForceReplaceVisitor final : public VNVisitor {
         const ForceState::VarForceInfo* const varInfop = m_state.getVarInfo(baseRefp->varScopep());
         if (!varInfop) return false;
         ForceState::markNonReplaceable(baseRefp);
-        baseRefp->replaceWith(m_state.createForceComposedReadExpression(
-            *varInfop, baseRefp, RhsReadDeps{m_writtenVscp}));
+        baseRefp->replaceWith(
+            m_state.createForceComposedReadExpression(*varInfop, baseRefp, readDeps()));
         VL_DO_DANGLING(pushDeletep(baseRefp), baseRefp);
         return true;
     }
