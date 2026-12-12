@@ -94,6 +94,7 @@ public:
         CASEX,          // Casex
         CASTCONST,      // Cast is constant
         CDCRSTLOGIC,    // Logic in async reset path. Historical, never issued.
+        CLASSCONT,      // Non-static class property read in a continuous assignment
         CLKDATA,        // Clock used as data. Historical, never issued.
         CMPCONST,       // Comparison is constant due to limited range
         COLONPLUS,      // :+ instead of +:
@@ -238,8 +239,8 @@ public:
             " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ASCRANGE", "ASSIGNDLY",
             "ASSIGNEQEXPR", "ASSIGNIN", "ASYNCABORT", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
             "BLKLOOPINIT", "BLKSEQ", "BSSPACE", "CASEINCOMPLETE", "CASEOVERLAP", "CASEWITHX",
-            "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLKDATA", "CMPCONST", "COLONPLUS", "COMBDLY",
-            "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
+            "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLASSCONT", "CLKDATA", "CMPCONST", "COLONPLUS",
+            "COMBDLY", "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
             "DEFOVERRIDE", "DEFPARAM", "DEPRECATED", "ENCAPSULATED", "ENDLABEL", "ENUMITEMWIDTH",
             "ENUMVALUE", "EOFNEWLINE", "FINALDLY", "FSMMULTI", "FUNCTIMECTL", "FUTURE", "GENCLK",
             "GENUNNAMED", "HIERBLOCK", "HIERPARAM", "IEEEMAYDEPRECATE", "IFDEPTH", "IGNOREDRETURN",
@@ -262,7 +263,8 @@ public:
     }
     // Warnings that default to off
     bool defaultsOff() const VL_MT_SAFE {
-        return (m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING || styleError());
+        return (m_e == CLASSCONT || m_e == IMPERFECTSCH || m_e == I_CELLDEFINE || m_e == I_ERRORING
+                || styleError());
     }
     // Insuppressible error codes that should always stop elaboration
     bool hardError() const VL_MT_SAFE {
