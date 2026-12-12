@@ -1271,6 +1271,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_WATCH_POLLS,                  "watchPolls",             false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr") \
     macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r") \
+    macro(FORCE_TOUCH,                        "touch",                  false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_FAST_WIDE_RANGE,         "fast_wide_range",        false,  CLEAN,  false,      "rr")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
