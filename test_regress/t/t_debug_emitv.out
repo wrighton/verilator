@@ -1837,6 +1837,7 @@ module t;
     wire logic dump_forced_net;
     wire logic [1:0]  dump_force_bus;
     assign dump_force_bus = {32'h1{{clk, in}}};
+    assign emitv_shared_d.ha.i.vld = 2'h1;
     initial begin
         force dump_forced.p = 1'h0;
     end
@@ -2407,6 +2408,11 @@ module dump_forced_inout;
     inout logic p;
     assign p = 1'h1;
 endmodule
+module emitv_shared_dut;
+    input logic [1:0]  req;
+    emitv_shared_ha ha ();
+    emitv_shared_hb hb ();
+endmodule
 module sub__Zz461fae86;
     input logic clk;
     logic [7:0]  xr_vec;
@@ -2759,6 +2765,14 @@ module dump_value_driver;
     input logic value;
     assign p = value;
 endmodule
+interface emitv_shared_ha;
+    assign emitv_shared_dut.req = i.vld;
+    emitv_shared_ifc i ();
+endinterface
+interface emitv_shared_hb;
+    assign emitv_shared_dut.req = i.vld;
+    emitv_shared_ifc i ();
+endinterface
 module defparam_leaf__P4;
     parameter bit signed [31:0]  P = 32'sh4;
 endmodule
@@ -2773,4 +2787,7 @@ interface \esc.ifc ;
     modport \mp.m  (
         input logic \sig.i 
     );
+endinterface
+interface emitv_shared_ifc;
+    input logic [1:0]  vld;
 endinterface
