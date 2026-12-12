@@ -506,6 +506,7 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_castTempNames;  // Copies of the values of casts
     const AstNode* m_receiverCastp = nullptr;  // Cast that is a method call's receiver
     AstNodeExpr* m_receiverValuep = nullptr;  // Value of that cast, which a method writing copies
+    AstNodeExpr* m_receiverRootp = nullptr;  // Expression the receiver is or selects from
     // Variable of the bits of an output stream connected to the instance array whose elements are
     // being connected, by the formal (see pinInstArrayStream)
     std::unordered_map<const AstVar*, AstVar*> m_arrayStreamVarps;
@@ -7947,13 +7948,29 @@ class WidthVisitor final : public VNVisitor {
         }
         return fromp;
     }
+    // The expression a method call's receiver is, or selects a member or an element of
+    static AstNodeExpr* receiverRootp(AstNodeExpr* fromp) {
+        while (true) {
+            if (AstMemberRef* const selp = VN_CAST(fromp, MemberRef)) {
+                fromp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(fromp, StructSel)) {
+                fromp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
+                fromp = selp->fromp();
+            } else {
+                return fromp;
+            }
+        }
+    }
 
     void visit(AstMethodCall* nodep) override {
         UINFO(5, "   METHODCALL " << nodep);
         if (nodep->didWidth()) return;
         UINFOTREE(9, nodep, "", "mts-in");
         VL_RESTORER(m_receiverValuep);
+        VL_RESTORER(m_receiverRootp);
         m_receiverValuep = nullptr;
+        m_receiverRootp = nullptr;
         // Should check types the method requires, but at present we don't do much
         {
             VL_RESTORER(m_fromParentp);
@@ -7961,6 +7978,10 @@ class WidthVisitor final : public VNVisitor {
             m_fromParentp = nodep;
             m_receiverCastp = receiverCastp(nodep->fromp());
             userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+            // A cast's value, unless solved in a constraint, or a constant outside a module
+            if (m_receiverCastp && !m_solverExpr && m_modep) {
+                m_receiverRootp = receiverRootp(nodep->fromp());
+            }
         }
         // Args are checked within each particular method's decode
         // Any AstWith is checked later when know types, in methodWithClause
@@ -8575,6 +8596,11 @@ class WidthVisitor final : public VNVisitor {
         } else if (VN_IS(childp, MethodCall)
                    && VN_IS(childp->dtypep()->skipRefp(), ClassRefDType)) {
             // NOP: the object a method returns a handle to (IEEE 1800-2023 18.6)
+        } else if (childp == m_receiverRootp) {
+            // The value of a cast, not a variable, of which a method writing writes a copy
+            if (access.isWriteOrRW()) {
+                methodCallLValueRecurse(nodep, copyCastValue(m_receiverRootp), access);
+            }
         } else {
             UINFO(1, "    Related node: " << childp);
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Non-variable on LHS of built-in method '"
