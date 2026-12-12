@@ -1736,12 +1736,17 @@ class AstAssignW final : public AstNodeAssign {
     // @astgen op4 := strengthSpecp : Optional[AstStrengthSpec]
     bool m_declInit : 1;  // Lowered declaration initializer of the net
     bool m_sharedPortDrive : 1;  // Drive of a net by a written input port sharing it (V3Width)
+    // Connection of such a port, by which it sees the net. Both read storage, not a force of
+    // the net, which V3Force applies to the port's reads instead
+    bool m_sharedPortIn : 1;
+
 public:
     AstAssignW(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                AstNode* timingControlp = nullptr)
         : ASTGEN_SUPER_AssignW(fl, lhsp, rhsp, timingControlp)
         , m_declInit{false}
-        , m_sharedPortDrive{false} {}
+        , m_sharedPortDrive{false}
+        , m_sharedPortIn{false} {}
     ASTGEN_MEMBERS_AstAssignW;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1749,16 +1754,20 @@ public:
         AstNode* const controlp = timingControlp() ? timingControlp()->cloneTree(false) : nullptr;
         AstAssignW* const clonep = new AstAssignW{fileline(), lhsp, rhsp, controlp};
         clonep->m_declInit = m_declInit;
+        clonep->m_sharedPortIn = m_sharedPortIn;
         clonep->m_sharedPortDrive = m_sharedPortDrive;
         return clonep;
     }
     // Set by the parser on the assign it creates for a net's declaration initializer
     void declInit(bool set) { m_declInit = set; }
     bool declInit() const { return m_declInit; }
+    void sharedPortIn(bool set) { m_sharedPortIn = set; }
+    bool sharedPortIn() const { return m_sharedPortIn; }
     void sharedPortDrive(bool set) { m_sharedPortDrive = set; }
     bool sharedPortDrive() const { return m_sharedPortDrive; }
     bool sameNode(const AstNode* samep) const override {
-        return m_sharedPortDrive == VN_DBG_AS(samep, AssignW)->m_sharedPortDrive;
+        const AstAssignW* const sp = VN_DBG_AS(samep, AssignW);
+        return m_sharedPortDrive == sp->m_sharedPortDrive && m_sharedPortIn == sp->m_sharedPortIn;
     }
     bool isTimingControl() const override {
         return timingControlp() || lhsp()->exists([](const AstNodeVarRef* refp) {

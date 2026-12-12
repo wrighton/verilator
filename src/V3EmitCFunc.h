@@ -1130,7 +1130,8 @@ public:
         iterateConst(nodep->fromp());
         putns(nodep, nodep->usePtr() ? "->" : ".");
         putns(nodep, nodep->name());
-        if (nodep->method() == VCMethod::FORCE_READ_SEL) {
+        if (nodep->method() == VCMethod::FORCE_READ_SEL
+            || nodep->method() == VCMethod::FORCE_READ_PART) {
             emitIQW(nodep);
             if (nodep->isWide()) puts("<" + cvtToStr(nodep->dtypep()->widthWords()) + ">");
         } else if (nodep->method() == VCMethod::ARRAY_SLICE

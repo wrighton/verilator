@@ -18323,6 +18323,8 @@ public:
         // The ports sharing each net, to tell of them once per net, in the order found
         std::unordered_map<const AstVar*, std::vector<const DriveConn*>> sharedConns;
         std::vector<const AstVar*> sharedNetps;
+        // The pins of the ports driving each shared net
+        std::unordered_map<const AstVar*, std::vector<AstPin*>> sharedPins;
         for (size_t i = 0; i < conns.size(); ++i) {
             const DriveConn& conn = conns[i];
             if (conns[driveChain(conns, i)].keep) continue;
@@ -18355,6 +18357,7 @@ public:
                           : new AstSel{flp, portp, conn.lsb, exprp->width()};
                 AstAssignW* const drivep = new AstAssignW{flp, exprp, rhsp};
                 drivep->sharedPortDrive(true);
+                sharedPins[conn.netp].push_back(conn.pinp);
                 conn.cellp->addNextHere(new AstAlways{drivep});
                 continue;
             }
@@ -18414,6 +18417,10 @@ public:
             }
             // Of a net only merged with the shared one, told of there
             if (sharingps.size() < 2) continue;
+            // The loop of each port, seeing the net and driving it, reads storage, and V3Force
+            // applies a force of the net to the reads of the ports instead (IEEE 1800-2023
+            // 23.3.3.1, 10.6.2)
+            for (AstPin* const pinp : sharedPins[netp]) pinp->setSharedWrittenPort();
             if (std::none_of(sharingps.begin(), sharingps.end(), [&](const DriveConn* connp) {
                     return m_assigninVarps.count(connp->pinp->modVarp());
                 })) {

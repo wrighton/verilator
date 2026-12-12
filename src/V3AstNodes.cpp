@@ -1055,11 +1055,13 @@ void AstAssignDly::dumpJson(std::ostream& str) const {
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_declInit) str << " [DECLINIT]";
+    if (m_sharedPortIn) str << " [SHAREDPORTIN]";
     if (m_sharedPortDrive) str << " [SHAREDPORTDRIVE]";
 }
 void AstAssignW::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
     dumpJsonBoolIf(str, "declInit", m_declInit);
+    dumpJsonBoolIf(str, "sharedPortIn", m_sharedPortIn);
     dumpJsonBoolIf(str, "sharedPortDrive", m_sharedPortDrive);
 }
 AstDelay* AstAssignW::getLhsNetDelay() const { return getLhsNetDelayRecurse(lhsp()); }
@@ -4601,6 +4603,7 @@ void AstPin::dump(std::ostream& str) const {
     if (svImplicit()) str << " [.SV]";
     if (explicitModport()) str << " [MODPORT]";
     if (returnWrittenInput()) str << " [RETURNWRITTENINPUT]";
+    if (sharedWrittenPort()) str << " [SHAREDWRITTENPORT]";
     if (eventExpr()) str << " [EVENTEXPR]";
     if (const char* const statusp = forcePinName(forcePin())) str << " forcePin=" << statusp;
 }
@@ -4613,6 +4616,7 @@ void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, svImplicit);
     dumpJsonBoolFuncIf(str, explicitModport);
     dumpJsonBoolFuncIf(str, returnWrittenInput);
+    dumpJsonBoolFuncIf(str, sharedWrittenPort);
     dumpJsonBoolFuncIf(str, eventExpr);
     if (const char* const statusp = forcePinName(forcePin()))
         dumpJsonStr(str, "forcePin", statusp);

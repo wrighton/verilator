@@ -49,7 +49,7 @@ inline bool isVlForceVec(const AstVarScope* vscp) {
 
 inline bool isForceReadMethod(VCMethod method) {
     return method == VCMethod::FORCE_READ || method == VCMethod::FORCE_READ_INDEX
-           || method == VCMethod::FORCE_READ_SEL;
+           || method == VCMethod::FORCE_READ_PART || method == VCMethod::FORCE_READ_SEL;
 }
 
 inline void collectForceReadEdgeIgnores(const AstNodeProcedure* nodep, VarScopeSet& out) {

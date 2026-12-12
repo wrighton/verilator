@@ -409,12 +409,21 @@ it, and the net takes the last write of any of them, so a port written
 through a virtual interface drives the net while the others observe it.
 Where several write at once, the net follows the last write rather than
 resolving to x, and :option:`ASSIGNIN`, where reported for these ports,
-names the ports sharing the net. Otherwise this fallback does not collapse
-two ports connected to overlapping bits of the same net, at any level of
-the ports they so drive, nor any of these ports. This is decided for a
-module port across all instances of the module, so overlapping bits in one
-instance also leave the connections of another instance not collapsed, even
-to disjoint bits.
+names the ports sharing the net. Where two or more of them are written, a
+force of the net is seen through each, and its release gives the net and
+the ports the last write of any of them, also one made while forced, as
+IEEE 1800-2023 10.6.2 gives the variable a release leaves driving a net;
+this models the shared net as that variable, not as a resolved net. A
+release keeps the forced value in the ports instead, as for a net not
+shared, where the net is an element of an array or is forceable, where a
+port sharing it is forced itself or is read through a virtual interface of
+its interface, and for a force of a net the shared net is connected to
+through a port. Otherwise this fallback does not collapse two ports
+connected to overlapping bits of the same net, at any level of the ports
+they so drive, nor any of these ports. This is decided for a module port
+across all instances of the module, so overlapping bits in one instance
+also leave the connections of another instance not collapsed, even to
+disjoint bits.
 
 A force or release of a non-port net with tracked tristate drive state also
 forces or releases whether each bit is high impedance (IEEE 1800-2023

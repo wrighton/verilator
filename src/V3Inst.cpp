@@ -608,7 +608,10 @@ public:
                                          pinexprp};
                 pinp->exprp(new AstVarRef{pinexprp->fileline(), newvarp, VAccess::READ});
             }
-            if (assignp) cellp->addNextHere(new AstAlways{assignp});
+            if (assignp) {
+                if (pinp->sharedWrittenPort()) assignp->sharedPortIn(true);
+                cellp->addNextHere(new AstAlways{assignp});
+            }
             // UINFOTREE(1, pinp, "", "out");
             // UINFOTREE(1, assignp, "", "aout");
         }

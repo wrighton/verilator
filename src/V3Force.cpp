@@ -328,6 +328,14 @@ private:
     std::unordered_set<AstVar*> m_clockedWrites;
     std::unordered_map<AstVar*, std::vector<ForceInfo*>> m_rhsDepToForces;
     std::unordered_map<AstScope*, ScopeVarCache> m_scopeVarCaches;
+    // Bits of a forced net a written input port sharing it drives (see V3Width), by port
+    struct SharedPortPart final {
+        AstVarScope* m_netVscp;  // The net
+        int m_netLsb;  // Of the bits of the net driven
+        int m_portLsb;  // Of the bits of the port driving them
+        int m_width;  // Of the bits
+    };
+    std::unordered_map<const AstVarScope*, std::vector<SharedPortPart>> m_sharedPorts;
     bool m_doingAssign = false;  // If true, we're processing procedural continuous assign
                                  // statements instead of force statements
     ProtectedVarRefSet& m_permanentlyProtected;
@@ -885,6 +893,114 @@ public:
     const VarForceInfo* getVarInfo(AstVarScope* vscp) const {
         const auto it = m_varToId.find(vscp);
         return it != m_varToId.end() ? &m_varInfos[it->second] : nullptr;
+    }
+
+    // Written input ports sharing a net drive it and see it through a loop of continuous
+    // assignments (see V3Width): the ports and the net are one net (IEEE 1800-2023 23.3.3.1),
+    // holding the last write of any of them. The loop reads storage, so a force of the net
+    // does not overwrite that; instead each port's reads see the force of the bits of the net
+    // it drives, and so does a release, at once. A net is kept as when not shared where that
+    // would not reach every read of a port: a port read through a virtual interface, forced
+    // itself, or a drive not of a variable or its constant select, or not bitwise, or of a
+    // forceable net.
+    void addSharedPorts(AstNetlist* netlistp) {
+        // The variable and constant LSB of a reference or a constant select of one
+        const auto baseOf = [](AstNodeExpr* exprp, int& lsbr) -> AstVarRef* {
+            lsbr = 0;
+            if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+                const AstConst* const lsbp = VN_CAST(selp->lsbp(), Const);
+                if (!lsbp) return nullptr;
+                lsbr = lsbp->toSInt();
+                exprp = selp->fromp();
+            }
+            return VN_CAST(exprp, VarRef);
+        };
+        std::vector<AstAssignW*> insp;  // The connections of the ports
+        std::vector<AstAssignW*> drivesp;  // The drives of the nets by the ports
+        netlistp->foreach([&](AstAssignW* assignp) {
+            if (assignp->sharedPortIn()) insp.push_back(assignp);
+            if (assignp->sharedPortDrive()) drivesp.push_back(assignp);
+        });
+        std::unordered_set<const AstVarScope*> keptps;  // Nets kept
+        for (AstAssignW* const drivep : drivesp) {
+            int lsb;
+            AstVarRef* const netRefp = baseOf(drivep->lhsp(), lsb);
+            AstVarRef* const portRefp = baseOf(drivep->rhsp(), lsb);
+            const VarForceInfo* const netInfop
+                = netRefp ? getVarInfo(netRefp->varScopep()) : nullptr;
+            if (!netRefp || !portRefp || getVarInfo(portRefp->varScopep())
+                || isMemberRead(portRefp->varp()) || (netInfop && netInfop->m_forceRdVscp)
+                || !isBitwiseDType(netRefp->varp()) || !isBitwiseDType(portRefp->varp())) {
+                drivep->lhsp()->foreach(
+                    [&](const AstVarRef* refp) { keptps.emplace(refp->varScopep()); });
+            }
+        }
+        // The port sees the net's storage
+        for (AstAssignW* const inp : insp) {
+            inp->rhsp()->foreach([&](AstVarRef* refp) {
+                if (!keptps.count(refp->varScopep())) markPermanentlyProtected(refp);
+            });
+        }
+        for (AstAssignW* const drivep : drivesp) {
+            int netLsb;
+            int portLsb;
+            AstVarRef* const netRefp = baseOf(drivep->lhsp(), netLsb);
+            AstVarRef* const portRefp = baseOf(drivep->rhsp(), portLsb);
+            if (!netRefp || keptps.count(netRefp->varScopep())) continue;
+            // The net is driven from the port's storage
+            markPermanentlyProtected(portRefp);
+            if (!getVarInfo(netRefp->varScopep())) continue;
+            m_sharedPorts[portRefp->varScopep()].push_back(
+                SharedPortPart{netRefp->varScopep(), netLsb, portLsb, drivep->lhsp()->width()});
+        }
+    }
+    // A read of a written input port sharing a forced net, with the force of the net's bits
+    // it drives; nullptr if it shares none. Its bits are the port's own storage, so a blocking
+    // write is seen at once, and the force only of the bits each part drives, with only the
+    // dependencies of those, so a read costs as one of the net's bits.
+    AstNodeExpr* createSharedPortRead(AstVarRef* refp, const RhsReadDeps& deps) const {
+        const auto it = m_sharedPorts.find(refp->varScopep());
+        if (it == m_sharedPorts.end()) return nullptr;
+        FileLine* const flp = refp->fileline();
+        AstVar* const portp = refp->varp();
+        const auto rawRead = [&](AstVarScope* vscp) {
+            AstVarRef* const rawp = new AstVarRef{flp, vscp, VAccess::READ};
+            markPermanentlyProtected(rawp);
+            return rawp;
+        };
+        // A port drives one part of a net, see V3Width
+        UASSERT_OBJ(it->second.size() == 1, refp, "Shared port driving several parts");
+        const SharedPortPart& part = it->second.front();
+        const bool wholePort = part.m_portLsb == 0 && part.m_width == portp->width();
+        // The port's own bits driving the net, with the forces of those net bits only
+        AstNodeExpr* basep = rawRead(refp->varScopep());
+        if (!wholePort) basep = new AstSel{flp, basep, part.m_portLsb, part.m_width};
+        const int lo = std::max(deps.m_lsb, part.m_portLsb);
+        const int hi = std::min(deps.m_msb, part.m_portLsb + part.m_width - 1);
+        RhsReadDeps partDeps = deps;
+        partDeps.m_lsb = part.m_netLsb + (lo <= hi ? lo - part.m_portLsb : 0);
+        partDeps.m_msb = part.m_netLsb + (lo <= hi ? hi - part.m_portLsb : part.m_width - 1);
+        const VarForceInfo& netInfo = *getVarInfo(part.m_netVscp);
+        AstCMethodHard* const resultp = new AstCMethodHard{
+            flp, new AstVarRef{flp, netInfo.m_forceVecVscp, VAccess::READ},
+            VCMethod::FORCE_READ_PART, addRhsValueReads(netInfo, basep, partDeps)};
+        resultp->addPinsp(makeConst32(flp, part.m_netLsb));
+        resultp->addPinsp(makeConst32(flp, part.m_width));
+        resultp->dtypeSetBitSized(part.m_width, VSigning::UNSIGNED);
+        if (wholePort) return resultp;
+        // The port's other bits, its own
+        AstNodeExpr* valuep = resultp;
+        const int msb = part.m_portLsb + part.m_width;
+        if (part.m_portLsb > 0) {
+            valuep = new AstConcat{flp, valuep,
+                                   new AstSel{flp, rawRead(refp->varScopep()), 0, part.m_portLsb}};
+        }
+        if (msb < portp->width()) {
+            valuep = new AstConcat{
+                flp, new AstSel{flp, rawRead(refp->varScopep()), msb, portp->width() - msb},
+                valuep};
+        }
+        return valuep;
     }
 
     AstVar* forceVecVarp(const AstVar* varp) const {
@@ -2455,6 +2571,14 @@ class ForceReplaceVisitor final : public VNVisitor {
 
     void visit(AstVarRef* nodep) override {
         if (m_state.isNotReplaceable(nodep)) return;
+        if (nodep->access().isReadOnly()) {
+            if (AstNodeExpr* const readp
+                = m_state.createSharedPortRead(nodep, varRefDeps(nodep))) {
+                nodep->replaceWith(readp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+        }
         // The array an ArraySel selects from is left to visit(AstArraySel), which builds
         // the force-aware read for the whole select. The index is an ordinary read and
         // must still be substituted here, so check which child this is.
@@ -2713,6 +2837,7 @@ static void forceAllImpl(AstNetlist* nodep, ForceState::ForceHelperVarsByVar& he
         { ForceDiscoveryVisitor{nodep, state}; }
         state.finalizeRhsVars();
         { ForceConvertVisitor{nodep, state}; }
+        state.addSharedPorts(nodep);
         { ForceReplaceVisitor{nodep, state}; }
     }
     V3Global::dumpCheckGlobalTree("force", 0, dumpTreeEitherLevel() >= 3);

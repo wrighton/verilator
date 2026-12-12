@@ -372,6 +372,34 @@ public:
         return result;
     }
 
+    /// Bits [lsb, lsb + width) of the forced value, given those bits of the value not forced
+    IData readPartI(IData val, int lsb, int width) const {
+        return static_cast<IData>(readPartQ(val, lsb, width));
+    }
+    QData readPartQ(QData val, int lsb, int width) const {
+        const int msb = lsb + width - 1;
+        for (auto it = std::lower_bound(m_entries.begin(), m_entries.end(), lsb,
+                                        [](const Entry& e, int bit) { return e.m_msb < bit; });
+             it != m_entries.end() && it->m_lsb <= msb; ++it) {
+            const int lo = std::max(it->m_lsb, lsb);
+            const int bits = std::min(it->m_msb, msb) - lo + 1;
+            val = applyBits(val, extractRhsChunk<ANY_WIDTH>(*it, lo - it->m_rhsLsb, bits),
+                            lo - lsb, bits);
+        }
+        return val & VL_MASK_Q(width);
+    }
+    template <std::size_t N_Words>
+    VlWide<N_Words> readPartW(const VlWide<N_Words>& val, int lsb, int width) const {
+        VlWide<N_Words> result = val;
+        const int msb = lsb + width - 1;
+        for (auto it = std::lower_bound(m_entries.begin(), m_entries.end(), lsb,
+                                        [](const Entry& e, int bit) { return e.m_msb < bit; });
+             it != m_entries.end() && it->m_lsb <= msb; ++it) {
+            applyEntry(result, *it, std::max(it->m_lsb, lsb), std::min(it->m_msb, msb), lsb);
+        }
+        return result;
+    }
+
     IData readSelI(int lbits, WDataInP valp, int lsb, int width) const {
         IData result;
         readSel(lbits, valp, WDataOutP::external(reinterpret_cast<EData*>(&result)), lsb, width);

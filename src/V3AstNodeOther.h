@@ -1952,6 +1952,7 @@ class AstPin final : public AstNode {
     bool m_svImplicit = false;  // Pin is SystemVerilog .name'ed, allow implicit
     bool m_explicitModport = false;  // Actual expression explicitly selected a modport
     bool m_returnWrittenInput = false;  // Width-proved original net destination for Tristate
+    bool m_sharedWrittenPort = false;  // Written input port sharing its net, see V3Width
     bool m_eventExpr = false;  // Connected to an event expression, which is not kept
     VForcePin m_forcePin = VForcePin::NONE;  // [Tristate..LinkDotScope] Force-domain status
 public:
@@ -1965,7 +1966,8 @@ public:
     void cloneRelink() override {}  // TODO V3Param shouldn't require avoiding cloneRelinkGen
     bool sameNode(const AstNode* samep) const override {
         const AstPin* const asamep = VN_DBG_AS(samep, Pin);
-        return explicitModport() == asamep->explicitModport() && forcePin() == asamep->forcePin();
+        return explicitModport() == asamep->explicitModport() && forcePin() == asamep->forcePin()
+               && sharedWrittenPort() == asamep->sharedWrittenPort();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1998,6 +2000,8 @@ public:
     void explicitModport(bool flag) { m_explicitModport = flag; }
     void setReturnWrittenInput() { m_returnWrittenInput = true; }
     bool returnWrittenInput() const { return m_returnWrittenInput; }
+    void setSharedWrittenPort() { m_sharedWrittenPort = true; }
+    bool sharedWrittenPort() const { return m_sharedWrittenPort; }
     bool eventExpr() const { return m_eventExpr; }
     void eventExpr(bool flag) { m_eventExpr = flag; }
     // V3Tristate proved the port, forced in its module, and the whole variable the pin connects
