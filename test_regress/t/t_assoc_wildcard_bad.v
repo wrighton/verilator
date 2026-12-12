@@ -90,4 +90,10 @@ module t;
       end while (mm.prev(id));
     end
   end
+
+  // A real pattern key, like a real index, is not integral (IEEE 1800-2023 7.8.1)
+  initial begin
+    int rw[*];
+    rw = '{2.0: 1};
+  end
 endmodule

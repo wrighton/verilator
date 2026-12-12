@@ -106,4 +106,8 @@
                                       : ... note: In instance 't'
    87 |     if (mm.last(id)) begin
       |            ^~~~
+%Error: t/t_assoc_wildcard_bad.v:97:12: Wildcard index must be integral (IEEE 1800-2023 7.8.1)
+                                      : ... note: In instance 't'
+   97 |     rw = '{2.0: 1};
+      |            ^~~
 %Error: Exiting due to

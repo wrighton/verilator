@@ -224,6 +224,24 @@ module t (
       z.delete(k);
       `checkh(z.exists(256), 0);
       `checkh(z.num(), 6);
+      z[{k, 32'd0}] = 18;
+      `checkh(z[64'h100_0000_0000], 18);
+      `checkh(z[0], 10);
+      `checkh(z.num(), 7);
+    end
+
+    begin
+      // Keys that differ only in zero bytes are distinct for exists() and delete()
+      int d[*];
+      int k;
+      k = cyc + 256;
+      d[1] = 1;
+      `checkh(d.exists(k), 0);
+      d[k] = 2;
+      d.delete(k);
+      `checkh(d.exists(1), 1);
+      `checkh(d.exists(k), 0);
+      `checkh(d.num(), 1);
     end
 
     $write("*-* All Finished *-*\n");
