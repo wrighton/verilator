@@ -100,6 +100,13 @@ using VlForceStorageType = typename VlForceStorageTypeOf<VlForceBaseType<T>>::ty
 // 1. Use addForce/release to update the active forces
 // 2. Call a generated read function that iterates entries and evaluates RHS
 
+// Written after the captured values of all forces of a variable are read, for continuous
+// assignments reading the variable to depend on instead of on each; holds nothing
+class VlForceDeps final {
+public:
+    void touch() {}
+};
+
 class VlForceVec final {
 private:
     struct Entry final {
