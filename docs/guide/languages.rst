@@ -88,6 +88,28 @@ the constraints but is not spread: every value, those of members that no
 constraint names included, keeps the solution's value, and the warning "Solver
 took too long spreading the solution" is given once per class.
 
+When the solver takes a resource limit and the solve has a hard constraint, the
+selection of the soft constraints, including the picks of ``dist`` constraints,
+is checked under the same resource limit, for a group of many soft constraints
+multiplied by one per 64 of them, up to 32; otherwise without one. A soft
+constraint the solver cannot decide within it, alone and in a fresh session,
+makes ``randomize()`` return 0 and leave the object as it was, with the warning
+"Solver took too long deciding this soft constraint", given once per
+constraint: IEEE 1800-2023 18.5.13 discards only a soft constraint that no
+solution satisfies, and not deciding in time is no proof of that, so returning
+0 is a simulator policy, not a finding that the constraints cannot be
+satisfied. :vlopt:`+verilator+solver+soft+drop` drops it and the soft
+constraints of lower priority instead. When the hard constraints with the soft
+constraints kept cannot be decided within the limit, the hard constraints are
+checked alone without a limit, and the solver's work for them (z3's
+``:rlimit-count``) sizes the limit of that call's remaining soft constraint
+checks: four times that work, at least the usual limit, multiplied as above
+for large groups, at most the solver's largest. The solve that follows the
+selection, of the hard constraints and the soft constraints kept, is made
+first under a limit and then, if cut short, without one; of a flat solve
+whose hard constraints that call found slow, without one at once; and not
+at all when a model of an earlier check already satisfies them.
+
 
 Verilog AMS Support
 -------------------
