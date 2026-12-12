@@ -567,15 +567,16 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
         // The value emitter writes constructor values, not text
         return VarResetCode{varNameProtected + suffix + " = ", consp};
     } else if (AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
-        // Access std::array as C array. A reset variable has no default the user gave it.
+        // Resetting drops a default a literal gave an earlier activation; delete() keeps it
         const string pre
             = constructing ? "" : varNameProtected + suffix + ".clearWithDefault();\n";
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefaultInit()", nullptr);
     } else if (AstWildcardArrayDType* const adtypep = VN_CAST(dtypep, WildcardArrayDType)) {
-        // Access std::array as C array
-        const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        // Resetting drops a default a literal gave an earlier activation; delete() keeps it
+        const string pre
+            = constructing ? "" : varNameProtected + suffix + ".clearWithDefault();\n";
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefaultInit()", nullptr);
