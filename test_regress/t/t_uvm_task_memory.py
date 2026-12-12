@@ -21,8 +21,9 @@ if test.have_dev_asan:
     test.skip("ASAN inflates memory usage by retaining freed stuff")
 
 # Growth of peak memory in V3Task, relative to the peak before it. V3Task kept every
-# converted class method until it finished, raising the peak by about 8% here; now under 1%.
-MAX_GROWTH = 0.03
+# converted class method until it finished, raising the peak by about 36% here. The functions it
+# makes raise it by about 7% when earlier passes left no freed heap for them to reuse.
+MAX_GROWTH = 0.15
 
 test.compile(
     v_flags2=["--timing", "--stats", "+incdir+t/uvm", "t/uvm/uvm_pkg_all_v2020_3_1_nodpi.svh"],

@@ -31,4 +31,12 @@
                                                       : ... note: In instance 't'
    16 |     @(posedge clk) a [= 1: 2] |-> b;
       |                               ^~~
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:59:17: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+                                                      : ... note: In instance 't'
+   59 |     x [-> 1: 2] |-> y;
+      |                 ^~~
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:67:7: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+                                                     : ... note: In instance 't'
+   67 |     x [-> 1: 2];
+      |       ^~~
 %Error: Exiting due to

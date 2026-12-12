@@ -6,6 +6,7 @@
 
 class Tracked;
 `ifdef VERILATOR
+  // verilator lint_off DEPRECATED
   `systemc_header
   inline unsigned& force_destructions() {
       static unsigned count = 0;

@@ -24,6 +24,7 @@ module t (
     $write("*-* All Finished *-*\n");
   end
 
+// verilator lint_off DEPRECATED
 `systemc_interface
   void poke(int v) { __PVT__x = v; }
 `verilog
