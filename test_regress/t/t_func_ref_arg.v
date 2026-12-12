@@ -121,6 +121,139 @@ module t (
   MyInt mi;
   int in_aa[int];
   sub sub_i (.in_aa(in_aa));
+
+  // The other arguments of a call are evaluated before an element passed by reference is inserted.
+  // The order is undefined (IEEE 1800-2023 13.5); these check the order Verilator chooses, so
+  // that the result does not depend on the C++ compiler.
+  class Elems;
+    int m[int];
+  endclass
+  int pop_q[$];
+  task automatic set_inc_first(ref int r, input int v);
+    r = v + 1;
+  endtask
+  task automatic set_inc_last(input int v, ref int r);
+    r = v + 1;
+  endtask
+  class Pusher;
+    task push_first(ref int a[$]);
+      set_ref_first(a[a.size()], pop_q.pop_front());
+    endtask
+    task push_last(ref int a[$]);
+      set_ref_last(pop_q.pop_front(), a[a.size()]);
+    endtask
+    task push_back_first(ref int a[$]);
+      set_inc_first(a[a.size()], pop_q.pop_back());
+    endtask
+    task push_back_last(ref int a[$]);
+      set_inc_last(pop_q.pop_back(), a[a.size()]);
+    endtask
+  endclass
+  int elem_keys;
+  function automatic int elem_key(int k);
+    ++elem_keys;
+    return k;
+  endfunction
+  task automatic set_ref_first(ref int r, input int v);
+    r = v;
+  endtask
+  task automatic set_ref_last(input int v, ref int r);
+    r = v;
+  endtask
+  task automatic set_ref_count(ref int r, input int vals[int]);
+    r = vals.num() + 10 * vals.exists(1);
+  endtask
+  task automatic set_count_ref(input int vals[int], ref int r);
+    r = vals.num() + 10 * vals.exists(2);
+  endtask
+  task automatic set_two_refs(ref int r1, ref int r2);
+    r1 = 7;
+    r2 = 8;
+  endtask
+  typedef struct {int x;} elem_s_t;
+  initial begin
+    int ea[int];
+    int wa[*];
+    int q[$];
+    set_ref_first(ea[elem_key(5)], ea.num() + 3);
+    `checkd(elem_keys, 1);
+    `checkd(ea[5], 3);
+    set_ref_last(ea.num() + 3, ea[elem_key(6)]);
+    `checkd(elem_keys, 2);
+    `checkd(ea[6], 4);
+    set_ref_first(wa[elem_key(2)], wa.num() + 3);
+    `checkd(elem_keys, 3);
+    `checkd(wa[2], 3);
+    set_ref_last(wa.num() + 3, wa[elem_key(3)]);
+    `checkd(elem_keys, 4);
+    `checkd(wa[3], 4);
+    q.push_back(1);
+    set_ref_first(q[q.size()], q.size() + 3);
+    `checkd(q.size(), 2);
+    `checkd(q[1], 4);
+    set_ref_last(q.size() + 3, q[q.size()]);
+    `checkd(q.size(), 3);
+    `checkd(q[2], 5);
+    // Also an array passed by value whole, a member of an element and an element of an element,
+    // and the index of another element passed by reference
+    begin
+      automatic int ca[int];
+      automatic elem_s_t sa[int];
+      automatic int ua[int][2];
+      set_ref_count(ca[1], ca);
+      `checkd(ca[1], 0);
+      set_count_ref(ca, ca[2]);
+      `checkd(ca[2], 1);
+      set_ref_first(sa[3].x, sa.num() + 3);
+      `checkd(sa[3].x, 3);
+      set_ref_last(sa.num() + 3, sa[4].x);
+      `checkd(sa[4].x, 4);
+      set_ref_first(ua[4][1], ua.num() + 3);
+      `checkd(ua[4][1], 3);
+      set_ref_last(ua.num() + 3, ua[5][0]);
+      `checkd(ua[5][0], 4);
+      set_two_refs(ca[10], ca[ca.num()]);
+      `checkd(ca.num(), 3);
+      `checkd(ca[2], 8);
+      set_two_refs(ca[ca.num()], ca[11]);
+      `checkd(ca.num(), 5);
+      `checkd(ca[3], 7);
+    end
+    // Also an argument with a side effect on the array, here passed by reference. Popping the
+    // front gives the same result in either order, but must not lose the element appended.
+    begin
+      automatic Pusher p = new;
+      pop_q = '{10, 20, 30};
+      p.push_first(pop_q);
+      `checkd(pop_q.size(), 3);
+      `checkd(pop_q[2], 10);
+      pop_q = '{10, 20, 30};
+      p.push_last(pop_q);
+      `checkd(pop_q.size(), 3);
+      `checkd(pop_q[2], 10);
+`ifdef VERILATOR
+      // The back is popped before binding, then its value plus one is appended
+      pop_q = '{10, 20, 30};
+      p.push_back_first(pop_q);
+      `checkd(pop_q.size(), 3);
+      `checkd(pop_q[2], 31);
+      pop_q = '{10, 20, 30};
+      p.push_back_last(pop_q);
+      `checkd(pop_q.size(), 3);
+      `checkd(pop_q[2], 31);
+`endif
+    end
+    // Also an array read through another handle
+    begin
+      automatic Elems x = new;
+      automatic Elems y = x;
+      set_ref_first(x.m[1], y.m.num() + 3);
+      `checkd(x.m[1], 3);
+      set_ref_last(y.m.num() + 3, x.m[2]);
+      `checkd(x.m[2], 4);
+    end
+  end
+
   initial begin
     a = 10;
     b = get_val_set_5(a);

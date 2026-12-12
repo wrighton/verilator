@@ -445,11 +445,69 @@ class PremitVisitor final : public VNVisitor {
         // A ref argument binds to its actual, so the actual must not be copied to a temporary.
         // Actuals match the argument variables in order, but either list may end first
         // (e.g. DPI and trace calls pass some arguments as text, or a result is returned).
+        std::vector<AstNodeExpr*> inputps;  // Actuals of input arguments
+        std::vector<AstNodeExpr*> refps;  // Actuals of ref arguments
         AstNode* argp = nodep->argsp();
         AstVar* portp = nodep->funcp()->argsp();
         for (; argp && portp; argp = argp->nextp(), portp = VN_AS(portp->nextp(), Var)) {
             const VDirection dir = portp->declDirection();
-            if (dir.isRef() || dir.isConstRef()) argp->user1(true);
+            if (dir.isRef() || dir.isConstRef()) {
+                argp->user1(true);
+                refps.push_back(VN_AS(argp, NodeExpr));
+            } else if (dir == VDirection::INPUT) {
+                inputps.push_back(VN_AS(argp, NodeExpr));
+            }
+        }
+        // An element passed by reference, or one containing it, of an associative array or a
+        // queue, may be inserted by binding to it in the call, which takes the other arguments
+        // too and which C++ evaluates in no set order. So that the result does not depend on the
+        // C++ compiler, as the order is undefined (IEEE 1800-2023 13.5), the input arguments and
+        // the indices of the elements passed by reference that may observe an element inserted,
+        // reading its array or calling something with a side effect, are evaluated first, into
+        // temporaries kept from substitution.
+        std::unordered_set<const AstVar*> arrayps;  // Arrays an element of which may be inserted
+        std::vector<AstNodeExpr*> indexps;  // Indices of the elements passed by reference
+        for (AstNodeExpr* exprp : refps) {
+            while (true) {
+                if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                    const bool inserts = VN_IS(selp, QueueSel) ? selp->isLValue()
+                                         : VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel)
+                                             ? selp->writesAccessor()
+                                             : false;
+                    if (inserts) {
+                        if (const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef)) {
+                            arrayps.emplace(refp->varp());
+                        } else if (const AstMemberRef* const memberp
+                                   = VN_CAST(selp->fromp(), MemberRef)) {
+                            arrayps.emplace(memberp->varp());
+                        }
+                    }
+                    indexps.push_back(selp->bitp());
+                    exprp = selp->fromp();
+                } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                    exprp = selp->fromp();
+                } else if (AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+                    exprp = methodp->fromp();
+                } else {
+                    break;
+                }
+            }
+        }
+        if (!arrayps.empty()) {
+            const auto observes = [&](AstNode* exprp) {
+                return !exprp->isPure() || exprp->exists([&](const AstNode* np) {
+                    const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
+                    const AstMemberRef* const memberp = VN_CAST(np, MemberRef);
+                    return (refp && arrayps.count(refp->varp()))
+                           || (memberp && arrayps.count(memberp->varp()));
+                });
+            };
+            for (AstNodeExpr* const exprp : inputps) {
+                if (observes(exprp)) createTemp(exprp)->noSubst(true);
+            }
+            for (AstNodeExpr* const exprp : indexps) {
+                if (observes(exprp)) createTemp(exprp)->noSubst(true);
+            }
         }
         iterateChildren(nodep);
     }
