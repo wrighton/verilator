@@ -27,7 +27,8 @@ def verilation(n):
     # Long blocks of statements writing a variable that later statements read, by blocking and by
     # nonblocking assignments, of nonblocking assignments alternating between two variables, each
     # reading the other, and of nonblocking assignments whose variables another one reads, joined
-    # only through a variable written by blocking assignments that they read
+    # only through a variable written by blocking assignments that they read, and of many
+    # branches, each holding nonblocking assignments reading each other's variables
     test.top_filename = f"{test.obj_dir}/t_{n}.v"
     with open(test.top_filename, "w", encoding="utf8") as f:
         f.write("module t(input logic clk, input logic [62:0] in, output logic [62:0] out);\n")
@@ -38,6 +39,8 @@ def verilation(n):
         f.write("  logic [62:0] s1;\n")
         f.write("  logic [62:0] s2;\n")
         f.write("  logic [62:0] s3;\n")
+        f.write("  logic [62:0] b1;\n")
+        f.write("  logic [62:0] b2;\n")
         f.write("  always_ff @(posedge clk) begin\n")
         f.write("    logic [62:0] v;\n")
         f.write("    v = r ^ in;\n")
@@ -64,8 +67,22 @@ def verilation(n):
             f.write(f"    s2 <= s1 ^ 63'({i});\n")
             f.write("    s3 <= m + s2;\n")
         f.write("  end\n")
-        f.write("  assign out = r ^ q ^ y ^ z ^ s3;\n")
+        f.write("  always_ff @(posedge clk) begin\n")
+        for i in range(n):
+            f.write(f"    if (in[{i % 63}]) begin\n")
+            f.write(f"      b1 <= (b2 << 3) ^ in ^ 63'({i});\n")
+            f.write(f"      b2 <= (b1 << 1) + in + 63'({i});\n")
+            f.write("    end\n")
+        f.write("  end\n")
+        f.write("  assign out = r ^ q ^ y ^ z ^ s3 ^ b1 ^ b2;\n")
         f.write("endmodule\n")
+    # Each blocking write of v and of m, and each write of a or q and each branch but the last,
+    # comes ahead of a reader; two counted for each pair of alternating assignments, each group
+    # joined through m and each branch
+    return compile_counted(6 * n - 2, 6 * n)
+
+
+def compile_counted(ignored, crossed):
     # Without splitting, so each block is reordered whole
     test.compile(verilator_flags2=[
         "--stats", "-fno-split", "--debug", "--debugi 0", "--dumpi-tree 0", "--no-debug-check"
@@ -75,16 +92,12 @@ def verilation(n):
     # Read anew, as test.file_contents() keeps the contents of the first compile
     with open(test.stats, 'r', encoding="utf8") as fh:
         stats = fh.read()
-    # Each blocking write of v and of m, and each write of a or q but the last, comes ahead of a
-    # reader
-    ignored = re.search(r'Optimizations, Reorder, edges into writers ahead of readers\s+(\d+)',
-                        stats)
-    if not ignored or int(ignored.group(1)) != 4 * n:
-        test.error(f"Expected {4 * n} edges into writers ahead of readers in " + test.stats)
-    # Two for each pair of alternating assignments and for each group joined through m
-    crossed = re.search(r'Optimizations, Reorder, edges across colors in cycles\s+(\d+)', stats)
-    if not crossed or int(crossed.group(1)) != 4 * n:
-        test.error(f"Expected {4 * n} edges across colors in cycles in " + test.stats)
+    got = re.search(r'Optimizations, Reorder, edges into writers ahead of readers\s+(\d+)', stats)
+    if not got or int(got.group(1)) != ignored:
+        test.error(f"Expected {ignored} edges into writers ahead of readers in " + test.stats)
+    got = re.search(r'Optimizations, Reorder, edges across colors in cycles\s+(\d+)', stats)
+    if not got or int(got.group(1)) != crossed:
+        test.error(f"Expected {crossed} edges across colors in cycles in " + test.stats)
     return test.op_count_read(test.stats)
 
 
