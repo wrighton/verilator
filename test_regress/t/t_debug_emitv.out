@@ -336,6 +336,7 @@ module t;
     int fo;
     int sum;
     real r;
+    real rm;
     string str;
     int mod_val;
     int mod_res;
@@ -343,6 +344,7 @@ module t;
         begin
             cyc <= (cyc + 32'sh1);
             r <= (r + 0.01);
+            rm <= (r * 1.5);
             fo = cyc;
             sub.inc(fosum);
             sum = sub.f(sum);
@@ -485,7 +487,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1d7, SUB_B, 2'h1);
+                               32'sh1d9, SUB_B, 2'h1);
                         $stop;
                     end
                 end
