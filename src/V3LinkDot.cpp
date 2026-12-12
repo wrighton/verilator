@@ -1774,6 +1774,27 @@ public:
         }
         return false;
     }
+    // Whether a class 'classp' extends may declare a member 'name': the class template it extends,
+    // or one that one extends, declares one (the names a template declares do not depend on its
+    // parameters), or a class it extends is not known yet, e.g. a type parameter
+    static bool baseMayDeclare(const AstClass* classp, const string& name) {
+        std::set<const AstClass*> visited;
+        std::vector<const AstClass*> todo{classp};
+        while (!todo.empty()) {
+            const AstClass* const clsp = todo.back();
+            todo.pop_back();
+            if (!visited.insert(clsp).second) continue;
+            for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
+                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                const AstNodeDType* const dtypep
+                    = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
+                const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
+                if (!refp || getNodeSym(refp->classp())->findIdFlat(name)) return true;
+                todo.push_back(refp->classp());
+            }
+        }
+        return false;
+    }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
 
@@ -1832,9 +1853,12 @@ public:
                 if (foundp && !checkIfClassOrPackage(foundp)) foundp = nullptr;
                 if (!foundp && deferOuterClassesp) {
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
-                    // An inherited typedef may shadow a name in the next lexical scope.
+                    // An inherited typedef may shadow a name in the next lexical scope, if a
+                    // class it extends may declare one (else resolved now, as deferring it past
+                    // V3Param leaves the class it may name unspecialized)
                     if (classp && nodep->name() != classp->name()
-                        && deferOuterClassesp->count(classp)) {
+                        && deferOuterClassesp->count(classp)
+                        && baseMayDeclare(classp, nodep->name())) {
                         return nullptr;
                     }
                 }
