@@ -497,11 +497,15 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
         CONST_BITOP_RETURN_IF(!m_leafp, nodep);
         const AstConst* const constp = VN_CAST(nodep->rhsp(), Const);
         CONST_BITOP_RETURN_IF(!constp, nodep->rhsp());
+        const bool polarity = m_polarity;
         m_lsb += constp->toUInt();
         incrOps(nodep, __LINE__);
         iterateConst(nodep->lhsp());
         m_leafp->updateBitRange(nodep);
         m_lsb -= constp->toUInt();
+        // In an Xor tree a Not below flips the parity of the whole tree, which is wrong where the
+        // shift moves the bits it inverts out, so such a term is not optimized
+        CONST_BITOP_RETURN_IF(m_polarity != polarity, nodep);
     }
     void visit(AstNot* nodep) override {
         CONST_BITOP_RETURN_IF(nodep->widthMin() != 1, nodep);
@@ -537,6 +541,7 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
     void visit(AstRedXor* nodep) override {
         Restorer restorer{*this};
         CONST_BITOP_RETURN_IF(!VN_IS(m_rootp, Xor), nodep);
+        CONST_BITOP_RETURN_IF(m_lsb, nodep);  // The result of RedXor is 1 bit width
         AstNode* lhsp = nodep->lhsp();
         const AstCCast* const castp = VN_CAST(lhsp, CCast);
         if (castp) lhsp = castp->lhsp();
