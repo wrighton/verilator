@@ -3192,11 +3192,17 @@ class WidthVisitor final : public VNVisitor {
         if (const auto* const pinp = VN_CAST(nodep->backp(), Pin)) {
             if (pinp->param()) return;  // Ok, leave
         }
-        AstNode* basep = nodep;  // '$', or the '$ - k' it is in
+        AstNode* basep = nodep;  // '$', or the '$ - k', '$ + k' or 'k + $' it is in
         AstNode* backp = nodep->backp();
         // Only '$ - k' is relative to the back, not 'k - $'
         if (const AstSub* const subp = VN_CAST(backp, Sub)) {
             if (subp->lhsp() == nodep) {
+                basep = backp;
+                backp = backp->backp();
+            }
+        } else if (const AstAdd* const addp = VN_CAST(backp, Add)) {
+            // '$ + $' is relative to the back only once
+            if (addp->lhsp() == nodep || !VN_IS(addp->lhsp(), Unbounded)) {
                 basep = backp;
                 backp = backp->backp();
             }
