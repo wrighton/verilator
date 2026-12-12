@@ -18371,7 +18371,9 @@ public:
                     = conn.lsb == 0 && exprp->width() == conn.pinp->modVarp()->width()
                           ? portp
                           : new AstSel{flp, portp, conn.lsb, exprp->width()};
-                conn.cellp->addNextHere(new AstAlways{new AstAssignW{flp, exprp, rhsp}});
+                AstAssignW* const drivep = new AstAssignW{flp, exprp, rhsp};
+                drivep->sharedPortDrive(true);
+                conn.cellp->addNextHere(new AstAlways{drivep});
                 continue;
             }
             AstNodeExpr* const pinExprp = VN_AS(conn.pinp->exprp(), NodeExpr);
