@@ -2191,6 +2191,13 @@ public:
         if (VL_UNLIKELY(index < 0 || index >= m_deque.size())) return atDefault();
         return m_deque[index];
     }
+    // Changing the state, not the value, of an element, e.g. an event's fired state: no element
+    // is appended, an index out of range has the state of the default value read for it
+    T_Value& atState(int32_t index) {
+        if (VL_UNLIKELY(index < 0 || index >= m_deque.size())) return atDefault();
+        return m_deque[index];
+    }
+    T_Value& atStateBack(int32_t index) { return atState(m_deque.size() - 1 - index); }
     // Access with an index counted from end (e.g. q[$])
     T_Value& atWriteAppendBack(int32_t index) { return atWriteAppend(m_deque.size() - 1 - index); }
     // Element passed to a ref argument
