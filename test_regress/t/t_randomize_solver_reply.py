@@ -97,7 +97,9 @@ runs = [
     ('unknown_once', 9, 16),  # unknown answers a spreading check
     ('unknown_reason_once', 2, 15),  # the same with its reason, as cvc5 gives under a limit
     ('unknown_reason_once', 9, 16),
-    ('unknown_twice', 2, 14),  # both the Packet hard check and Softy soft check must fail
+    # The Packet hard check fails; Softy's soft check, limited, is cut short alone, then
+    # decided alone as the first check of a session built again
+    ('unknown_twice', 2, 15),
     ('unknown_var', 1, 15),  # a variable that was never requested
     ('unknown_var', 4, 16),  # a spreading query answered with too many values
     ('unsupported_once', 2, 15),  # command not supported, so no status ever comes
@@ -160,8 +162,8 @@ test.file_grep_not(solver_log, r'\(= a +#b0\)')
 # the solver leaves unsettled keeps the base solution, so every call still passes; the
 # count of check-sat-assuming rounds shows where each call's rounds stopped.
 # Status 1 answers the check-sat sent when the session opens; status 2 is the soft
-# relaxation's check of call 1, whose model the call reads. To re-derive a TAMPER_AT, log the
-# untampered +MODE=pins conversation and count the replies its mode counts.
+# relaxation's check of call 1, under the limit, whose model the call reads. To re-derive a
+# TAMPER_AT, log the untampered +MODE=pins conversation and count the replies its mode counts.
 pin_runs = [
     # Untampered: calls 1 to 4 each settle after 4 rounds: the pin of the variable conflicts,
     # and so does its check of whether it can change at all
@@ -256,10 +258,14 @@ test.execute(logfile=test.obj_dir + '/sim_wide_csa.log',
 # Check compatible soft constraints in both solve owners, also after a chunk was kept.
 for phased in (0, 1):
     for kept in (0, 1):
-        soft_runs = [('none', 0, 1), ('unknown_once', 2, 0), ('unsupported_once', 2, 0)]
+        # Unknown to a check of the softs, under a resource limit, is a check cut short: a chunk
+        # of two is halved, each soft then checked alone and kept; a soft cut short alone is
+        # kept if it holds in the model of the softs kept, else checked alone again in a
+        # session built again, which decides it
+        soft_runs = [('none', 0, 1), ('unknown_once', 2, 1), ('unsupported_once', 2, 0)]
         if kept:
             # Status 3 kept the highest-priority soft; status 4 checks the next one.
-            soft_runs.append(('unknown_once', 4, 0))
+            soft_runs.append(('unknown_once', 4, 1))
         for mode, at, expected in soft_runs:
             tag = str(phased) + '_' + str(kept) + '_' + mode + '_' + str(at)
             test.execute(logfile=test.obj_dir + '/sim_soft_' + tag + '.log',
@@ -442,7 +448,7 @@ for mode in ('cut_consts', 'dist', 'phased', 'spread', 'weighted', 'widephase'):
 test.execute(logfile=test.obj_dir + '/sim_widephase.log',
              all_run_flags=['+MODE=widephase', '+verilator+solver+persist'],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=cut_poisons TAMPER_AT=1')
+             'TAMPER=slow_match TAMPER_MATCH="(bvxor ((_ extract"')
 test.file_grep(test.obj_dir + '/sim_widephase.log', r'NPASS=(\d+)', 3)
 
 # Calls after which a check the call can do without is answered unknown, as limited, with the
@@ -454,7 +460,8 @@ persist = ['+verilator+solver+persist']
 for mode, flags, tamper, at, npass in [
     ('spread', [], 'unknown_limited', 0, 3),
     ('spread', persist + ['+verilator+solver+persist+check'], 'strict_limit', 0, 3),
-    ('spread', persist, 'cut_poisons', 1, 3),
+        # The 2nd limited check: the 1st checks Spread's soft
+    ('spread', persist, 'cut_poisons', 2, 3),
 ]:
     tag = mode + '_' + tamper + ('_persist' if flags else '')
     logfile = test.obj_dir + '/sim_' + tag + '.log'
