@@ -3388,6 +3388,14 @@ class ConstVisitor final : public VNVisitor {
             && VN_AS(nodep->lhsp(), VarRef)->sameNoLvalue(VN_AS(nodep->rhsp(), VarRef))
             && !VN_IS(nodep, AssignDly)) {
             // X = X.  Quite pointless, though X <= X may override another earlier assignment
+            // The drive of a net by a port sharing it gives the net its own value where the port
+            // has no other writer, so is no loop
+            if (const AstAssignW* const assignwp = VN_CAST(nodep, AssignW)) {
+                if (assignwp->sharedPortDrive()) {
+                    VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                    return true;
+                }
+            }
             if (VN_IS(nodep, AssignW)) {
                 if (!v3Global.opt.pedantic())
                     nodep->v3error(

@@ -1055,10 +1055,12 @@ void AstAssignDly::dumpJson(std::ostream& str) const {
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_declInit) str << " [DECLINIT]";
+    if (m_sharedPortDrive) str << " [SHAREDPORTDRIVE]";
 }
 void AstAssignW::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
     dumpJsonBoolIf(str, "declInit", m_declInit);
+    dumpJsonBoolIf(str, "sharedPortDrive", m_sharedPortDrive);
 }
 AstDelay* AstAssignW::getLhsNetDelay() const { return getLhsNetDelayRecurse(lhsp()); }
 void AstAssocArrayDType::dump(std::ostream& str) const {
