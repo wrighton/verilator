@@ -13089,6 +13089,34 @@ class WidthVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(repp->srcp(), Const);
         return constp && constp->num().isFromString();
     }
+    // Whether an argument, as parsed, is a cast, or a member or element of one, so is not a
+    // variable. A property of the class object a cast handle selects is a variable.
+    static bool isCastValue(const AstNodeExpr* exprp) {
+        bool castMember = false;  // Whether a member of the cast is selected
+        while (true) {
+            if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                castMember = true;
+                exprp = refp->fromp();
+            } else if (const AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+                castMember = false;
+                exprp = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        if (castMember) {
+            const AstNode* dtypep = nullptr;
+            if (const AstCast* const castp = VN_CAST(exprp, Cast)) dtypep = castp->subDTypep();
+            if (const AstCastParse* const castp = VN_CAST(exprp, CastParse)) {
+                dtypep = castp->dtp();
+            }
+            // A type not linked yet, as of 'type(...)', is not known to be a class
+            const AstNodeDType* const castDTypep = VN_CAST(dtypep, NodeDType);
+            if (castDTypep && VN_IS(castDTypep->skipRefOrNullp(), ClassRefDType)) return false;
+        }
+        return VN_IS(exprp, Cast) || VN_IS(exprp, CastParse) || VN_IS(exprp, CastSize)
+               || VN_IS(exprp, ConstCast) || VN_IS(exprp, Signed) || VN_IS(exprp, Unsigned);
+    }
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -13124,6 +13152,18 @@ class WidthVisitor final : public VNVisitor {
                 // expressions. Other non-variables are found in V3Task, after which calls are
                 // already lifted into temporaries. A member of a call result, e.g. a class
                 // property, is not walked over.
+                // A cast is not a variable (IEEE 1800-2023 13.5.2). A const ref argument it
+                // connects reads a copy of its value, as the operand may change in the call.
+                const bool castToConstRef = portp->isConstRef() && isCastValue(pinp);
+                if (castToConstRef) {
+                    pinp->v3warn(NONSTD, "Non-standard cast connected to const ref argument "
+                                             << portp->prettyNameQ()
+                                             << ", which requires a variable (IEEE 1800-2023"
+                                                " 13.5.2)\n"
+                                             << pinp->warnMore()
+                                             << "... Suggest connecting a variable assigned the"
+                                                " cast");
+                }
                 if ((portp->isRef() || portp->isConstRef())
                     && VN_IS(pinp->baseFromp(false), NodeFTaskRef)) {
                     pinp->v3error("Ref argument " << portp->prettyNameQ()
@@ -13197,6 +13237,11 @@ class WidthVisitor final : public VNVisitor {
                 }
                 // AstPattern requires assignments to pass datatype on PRELIM
                 VL_DO_DANGLING(userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p()), pinp);
+                // Not in a parameter value, which is constant, nor for a cast an error left
+                // untyped
+                if (castToConstRef && !inParamValue() && argp->exprp()->dtypep()) {
+                    copyCastValue(argp->exprp());
+                }
             }
         } while (false);
         // Stage 2

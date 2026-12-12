@@ -5,7 +5,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // A cast to string passed to a constant reference argument. IEEE 1800-2023 13.5.2 requires a
-// variable there; Verilator accepts the cast, which must still only read its operand.
+// variable there; Verilator accepts the cast with a NONSTD warning, which must still only
+// read its operand.
 
 // verilog_format: off
 `define stop $stop

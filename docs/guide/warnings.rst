@@ -1827,6 +1827,12 @@ List Of Warnings
    allow. Verilator uses it as the initial value of the net. Instead use a
    continuous assignment, or declare the port as a variable.
 
+   Also warns when a cast is connected to a ``const ref`` argument, such
+   as ``f(int'(x))``, which IEEE 1800-2023 13.5.2 does not allow, as the
+   argument requires a variable. Verilator passes a reference to a copy of
+   the cast's value. Instead pass the variable, or declare the argument as
+   an input.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
