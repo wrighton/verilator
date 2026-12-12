@@ -617,6 +617,20 @@ class WidthSelVisitor final : public VNVisitor {
             // e.g. "q[$ - 1]", where 1 is subnodep
             AstNodeExpr* subrhsp = VN_CAST(nodep, Sub)->rhsp()->unlinkFrBack();
             return subrhsp;
+        } else if (AstAdd* const addp = VN_CAST(nodep, Add)) {
+            // e.g. "q[$ + 1]" or "q[1 + $]": the index with '$' as 0 is how far past the back it
+            // is. Negate it as a signed value, so an unsigned 'k' in '$ + k' counts past the back.
+            AstNode* const unboundedp = isUnbounded(addp->lhsp())   ? addp->lhsp()
+                                        : isUnbounded(addp->rhsp()) ? addp->rhsp()
+                                                                    : nullptr;
+            if (!unboundedp) return nullptr;
+            unboundedp->replaceWith(
+                new AstConst{unboundedp->fileline(), AstConst::StringToParse{}, "0"});
+            VL_DO_DANGLING(pushDeletep(unboundedp), unboundedp);
+            AstSigned* const offsetp = new AstSigned{nodep->fileline(), addp->cloneTree(false)};
+            offsetp->dtypeFrom(addp);
+            offsetp->dtypeChgSigned();
+            return new AstNegate{nodep->fileline(), offsetp};
         } else {
             return nullptr;
         }
