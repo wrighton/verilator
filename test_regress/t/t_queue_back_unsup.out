@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_queue_back_unsup.v:12:9: Unsupported: Unbounded ('$') outside of queue or string operations
+                                               : ... note: In instance 't'
+   12 |     q[$+$] = 1;   
+      |         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_queue_back_unsup.v:13:15: Unsupported: Unbounded ('$') outside of queue or string operations
+                                                : ... note: In instance 't'
+   13 |     q = q[0:$+$];   
+      |               ^
+%Error: Exiting due to
