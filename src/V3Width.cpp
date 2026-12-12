@@ -2412,7 +2412,12 @@ class WidthVisitor final : public VNVisitor {
             if (varp->isParam()) return;  // Ok, leave
         }
         AstNode* backp = nodep->backp();
-        if (VN_IS(backp, Sub)) backp = backp->backp();
+        if (VN_IS(backp, Sub)) {
+            backp = backp->backp();
+        } else if (const AstAdd* const addp = VN_CAST(backp, Add)) {
+            // '$ + k' or 'k + $', but '$ + $' is relative to the back only once
+            if (addp->lhsp() == nodep || !VN_IS(addp->lhsp(), Unbounded)) backp = backp->backp();
+        }
         if (const auto* const selp = VN_CAST(backp, SelExtract)) {
             if (VN_IS(selp->fromp()->dtypep()->skipRefp(), QueueDType)) return;
         }
