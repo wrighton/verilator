@@ -365,6 +365,52 @@ module t (
       $finish;
     end
   end
+
+  // Test: real operands, where a different order of the operations would round differently
+  real ro;
+  real rcancel;
+  real rtwice;
+  real rleft;
+  real rright;
+  real rprod;
+  assign ro = real'(cyc[1:0]);
+  assign rcancel = 1.0e16 + (-1.0e16 + ro);
+  assign rtwice = ro + (ro + (1.0e16 - ro));
+  assign rleft = (1.0e16 + ro) + ro;
+  assign rright = ro + (1.0e16 + ro);
+  assign rprod = 1.0e308 * (10.0 * (ro / 16.0));
+  always @(posedge clk) begin
+    case (cyc[1:0])
+      2'd0: begin
+        `checkh($realtobits(rcancel), 64'h0000000000000000);
+        `checkh($realtobits(rtwice), 64'h4341c37937e08000);
+        `checkh($realtobits(rleft), 64'h4341c37937e08000);
+        `checkh($realtobits(rright), 64'h4341c37937e08000);
+        `checkh($realtobits(rprod), 64'h0000000000000000);
+      end
+      2'd1: begin
+        `checkh($realtobits(rcancel), 64'h0000000000000000);
+        `checkh($realtobits(rtwice), 64'h4341c37937e08000);
+        `checkh($realtobits(rleft), 64'h4341c37937e08000);
+        `checkh($realtobits(rright), 64'h4341c37937e08000);
+        `checkh($realtobits(rprod), 64'h7fd640306766bac8);
+      end
+      2'd2: begin
+        `checkh($realtobits(rcancel), 64'h4000000000000000);
+        `checkh($realtobits(rtwice), 64'h4341c37937e08001);
+        `checkh($realtobits(rleft), 64'h4341c37937e08002);
+        `checkh($realtobits(rright), 64'h4341c37937e08002);
+        `checkh($realtobits(rprod), 64'h7fe640306766bac8);
+      end
+      default: begin
+        `checkh($realtobits(rcancel), 64'h4010000000000000);
+        `checkh($realtobits(rtwice), 64'h4341c37937e08002);
+        `checkh($realtobits(rleft), 64'h4341c37937e08004);
+        `checkh($realtobits(rright), 64'h4341c37937e08004);
+        `checkh($realtobits(rprod), 64'h7ff0000000000000);
+      end
+    endcase
+  end
 endmodule
 
 module sub_cast_bug374 (
