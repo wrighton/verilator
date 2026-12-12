@@ -1,0 +1,10 @@
+%Error: t/t_opt_similar_dtype_bad.v:41:10: Ref argument requires matching types; port 'x' requires 'struct Pair.s_t' but connection is 'struct Pair.s_t'.
+                                         : ... note: In instance 't'
+   41 |     take(m);
+      |          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_opt_similar_dtype_bad.v:42:16: Ref argument requires matching types; port 'y' requires 'struct Pair.s_t' but connection is 'struct Pair.s_t'.
+                                         : ... note: In instance 't'
+   42 |     take_mixed(s);
+      |                ^
+%Error: Exiting due to
