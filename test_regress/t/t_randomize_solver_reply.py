@@ -159,8 +159,8 @@ test.file_grep_not(solver_log, r'\(= a +#b0\)')
 # 4 randomize calls through the diversity pin rounds, alone, from a fixed seed. A round
 # the solver leaves unsettled keeps the base solution, so every call still passes; the
 # count of check-sat-assuming rounds shows where each call's rounds stopped.
-# Status 1 answers the check-sat sent when the session opens; statuses 2 and 3 are the
-# soft relaxation and the base check-sat of call 1. To re-derive a TAMPER_AT, log the
+# Status 1 answers the check-sat sent when the session opens; status 2 is the soft
+# relaxation's check of call 1, whose model the call reads. To re-derive a TAMPER_AT, log the
 # untampered +MODE=pins conversation and count the replies its mode counts.
 pin_runs = [
     # Untampered: calls 1 to 4 each settle after 4 rounds: the pin of the variable conflicts,
@@ -168,10 +168,10 @@ pin_runs = [
     (None, 0, 16),
     # A solver without a resource limit spreads the same way, with no limit
     ('limit_unsupported', 0, 16),
-    # Status 4: the first pin round of call 1, answered unknown, so call 1 finds its solution
+    # Status 3: the first pin round of call 1, answered unknown, so call 1 finds its solution
     # again in a fresh session, with the soft: the random hashes conflict with the pin, so it
     # is found without them, in one more check
-    ('unknown_once', 4, 14),
+    ('unknown_once', 3, 14),
     # Unsat-assumptions reply 1: the first pin round of call 1, an error leaving no core, so
     # call 1 finds its solution again likewise
     ('err_assume', 1, 14),
@@ -207,12 +207,12 @@ for mode, at, nrounds in pin_runs:
 
 # A spreading check cut short ends the spreading, wherever it is made; the Verilog checks the
 # values hold the constraints, and the solver's log which checks follow, as the paths differ in
-# work only. Bits status 7 is the first of the one-by-one checks of the elements drawn 1, after
-# the four conflicts of the round; Either status 11 is the check of a part dropped as a guess;
-# Consts status 12 is the check of whether the value can change at all. No further spreading
+# work only. Bits status 6 is the first of the one-by-one checks of the elements drawn 1, after
+# the four conflicts of the round; Either status 10 is the check of a part dropped as a guess;
+# Consts status 11 is the check of whether the value can change at all. No further spreading
 # check follows, and the solution stands without a warning.
-for mode, at, tamper in [('bits', 7, 'unknown_once'), ('either', 11, 'unknown_once'),
-                         ('consts', 12, 'unknown_once'), ('consts', 12, 'unknown_twice')]:
+for mode, at, tamper in [('bits', 6, 'unknown_once'), ('either', 10, 'unknown_once'),
+                         ('consts', 11, 'unknown_once'), ('consts', 11, 'unknown_twice')]:
     logfile = test.obj_dir + '/sim_cut_' + mode + '_' + tamper + '.log'
     solver_log = test.obj_dir + '/solver_cut_' + mode + '_' + tamper + '.log'
     test.execute(logfile=logfile,
@@ -238,7 +238,7 @@ solver_log = test.obj_dir + '/solver_cut_fresh.log'
 test.execute(logfile=logfile,
              all_run_flags=['+MODE=cut_bits', '+verilator+solver+file+' + solver_log],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=unknown_thrice TAMPER_AT=7')
+             'TAMPER=unknown_thrice TAMPER_AT=6')
 test.file_grep(logfile, r'NPASS=(\d+)', 1)
 test.file_grep(
     solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n(  .*\n)*?  \(reset\)\n'
