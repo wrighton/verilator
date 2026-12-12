@@ -372,6 +372,7 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
     V3UniqueNames m_bitstreamTempNames;  // Impure values in bit-stream casts
+    V3UniqueNames m_castTempNames;  // Copies of the values of casts
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     std::unordered_map<const AstModport*, std::unordered_set<string>>
         m_modportNames;  // Names listed by each modport
@@ -9054,6 +9055,34 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    // Whether an argument, as parsed, is a cast, or a member or element of one, so is not a
+    // variable. A property of the class object a cast handle selects is a variable.
+    static bool isCastValue(const AstNodeExpr* exprp) {
+        bool castMember = false;  // Whether a member of the cast is selected
+        while (true) {
+            if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                castMember = true;
+                exprp = refp->fromp();
+            } else if (const AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+                castMember = false;
+                exprp = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        if (castMember) {
+            const AstNode* dtypep = nullptr;
+            if (const AstCast* const castp = VN_CAST(exprp, Cast)) dtypep = castp->subDTypep();
+            if (const AstCastParse* const castp = VN_CAST(exprp, CastParse)) {
+                dtypep = castp->dtp();
+            }
+            // A type not linked yet, as of 'type(...)', is not known to be a class
+            const AstNodeDType* const castDTypep = VN_CAST(dtypep, NodeDType);
+            if (castDTypep && VN_IS(castDTypep->skipRefOrNullp(), ClassRefDType)) return false;
+        }
+        return VN_IS(exprp, Cast) || VN_IS(exprp, CastParse) || VN_IS(exprp, CastSize)
+               || VN_IS(exprp, Signed) || VN_IS(exprp, Unsigned);
+    }
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -9076,6 +9105,18 @@ class WidthVisitor final : public VNVisitor {
                 AstArg* const argp = tconnect.second;
                 AstNodeExpr* pinp = argp->exprp();
                 if (!pinp) continue;  // Argument error we'll find later
+                // A cast is not a variable (IEEE 1800-2023 13.5.2). A const ref argument it
+                // connects reads a copy of its value, as the operand may change in the call.
+                const bool castToConstRef = portp->isConstRef() && isCastValue(pinp);
+                if (castToConstRef) {
+                    pinp->v3warn(NONSTD, "Non-standard cast connected to const ref argument "
+                                             << portp->prettyNameQ()
+                                             << ", which requires a variable (IEEE 1800-2023"
+                                                " 13.5.2)\n"
+                                             << pinp->warnMore()
+                                             << "... Suggest connecting a variable assigned the"
+                                                " cast");
+                }
                 // Prelim may cause the node to get replaced; we've lost our
                 // pointer, so need to iterate separately later
                 if (portp->attrSFormat()
@@ -9111,6 +9152,7 @@ class WidthVisitor final : public VNVisitor {
                          && !VN_IS(pinp, SFormatF)  // Already generates a string
                          && !VN_IS(portp->dtypep(), UnpackArrayDType)  // Unpacked array must match
                          && !portp->isDpiOpenArray()  // As must DPI open array
+                         && !castToConstRef  // As must a cast to a const ref
                          && !(VN_IS(pinp, VarRef) && VN_AS(pinp, VarRef)->varp()->basicp()
                               && VN_AS(pinp, VarRef)->varp()->basicp()->keyword()
                                      == VBasicDTypeKwd::STRING)) {
@@ -9126,6 +9168,13 @@ class WidthVisitor final : public VNVisitor {
                 }
                 // AstPattern requires assignments to pass datatype on PRELIM
                 VL_DO_DANGLING(userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p()), pinp);
+                // Not in a parameter value, which is constant, nor in a value of a function
+                // evaluated outside it, nor for a cast an error left untyped
+                if (castToConstRef && !inParamValue()
+                    && !(m_ftaskp && m_ftaskp == m_valueOutsideFTaskp)
+                    && argp->exprp()->dtypep()) {
+                    copyCastValue(argp->exprp());
+                }
             }
         } while (false);
         // Stage 2
@@ -9611,6 +9660,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER_COPY(m_enumTempNames);
             VL_RESTORER_COPY(m_insideTempNames);
             VL_RESTORER_COPY(m_bitstreamTempNames);
+            VL_RESTORER_COPY(m_castTempNames);
             VL_RESTORER(m_modep);
             m_modep = nodep;
             // Collect local variables for ASSIGNIN hierarchical reference check
@@ -10456,6 +10506,20 @@ class WidthVisitor final : public VNVisitor {
         }
         iterate(varp);
         return varp;
+    }
+
+    // Replace 'valuep', the value of a cast, with a copy, which a variable of the cast type
+    // assigned the operand holds (IEEE 1800-2023 6.24.1)
+    void copyCastValue(AstNodeExpr* const valuep) {
+        FileLine* const fl = valuep->fileline();
+        AstVar* const varp = makeTempVarp(m_castTempNames.get(valuep), valuep, valuep->dtypep());
+        VNRelinker relinker;
+        valuep->unlinkFrBack(&relinker);
+        AstExprStmt* const newp = new AstExprStmt{
+            fl, new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, valuep},
+            new AstVarRef{fl, varp, VAccess::READ}};
+        relinker.relink(newp);
+        userIterate(newp, WidthVP{SELF, BOTH}.p());
     }
 
     AstExprStmt* newEnumCapture(AstNodeExpr* valuep, AstEnumDType* dtypep) {
@@ -12502,6 +12566,7 @@ public:
         : m_enumTempNames{"__Venum"}
         , m_insideTempNames{"__VInside"}
         , m_bitstreamTempNames{"__Vbitstream"}
+        , m_castTempNames{"__Vcast"}
         , m_paramsOnly{paramsOnly}
         , m_doGenerate{doGenerate} {}
     AstNode* mainAcceptEdit(AstNode* nodep) {
