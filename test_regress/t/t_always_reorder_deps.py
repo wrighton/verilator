@@ -19,6 +19,8 @@ test.execute()
 if test.vlt_all:
     # Edges into the writers of the variables and expected values ahead of their last readers
     test.file_grep(test.stats,
-                   r'Optimizations, Reorder, edges into writers ahead of readers\s+(\d+)', 12)
+                   r'Optimizations, Reorder, edges into writers ahead of readers\s+(\d+)', 18)
+    # Two for each pair of nonblocking assignments reading each other's variables
+    test.file_grep(test.stats, r'Optimizations, Reorder, edges across colors in cycles\s+(\d+)', 6)
 
 test.passes()
