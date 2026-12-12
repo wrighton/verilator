@@ -73,6 +73,21 @@ weight instead. A ``\`begin_keywords`` directive selects only keywords, not
 these semantics. In either, a ``dist`` whose items all have a weight of
 zero has no member, so the constraint is not satisfied.
 
+``randomize()`` draws the values of ``dist`` constraints by their weights with
+solver checks under a resource limit, where the solver takes one. When the
+solver cannot draw a ``dist`` within it, the ``dist`` keeps the value of the
+solution found before, which satisfies the hard constraints and the soft
+constraints kept but is not drawn by the weights, a deviation from IEEE
+1800-2023 18.5.3, and a warning, "Solver took too long drawing this dist by its
+weights", is given once per ``dist``. This is a simulator policy for a slow
+draw, not a finding that the weighted values are infeasible.
+
+When the solver cannot spread a solution within the limit, nor find it again
+with random hashes, ``randomize()`` returns the solution found, which satisfies
+the constraints but is not spread: every value, those of members that no
+constraint names included, keeps the solution's value, and the warning "Solver
+took too long spreading the solution" is given once per class.
+
 
 Verilog AMS Support
 -------------------
