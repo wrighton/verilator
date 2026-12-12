@@ -1,0 +1,21 @@
+%Warning-EOFNEWLINE: obj_vlt/t_preproc_long_column_bad/in.v:3:16777215: Missing newline at end of file (POSIX 3.206).
+                                                                      : ... Suggest add newline.
+                     ... For warning description see https://verilator.org/warn/EOFNEWLINE?v=latest
+                     ... Use "/* verilator lint_off EOFNEWLINE */" and lint_on around source to disable this message.
+%Warning-MODDUP: obj_vlt/t_preproc_long_column_bad/in.v:3:16777215: Duplicate declaration of module: 't'
+                 obj_vlt/t_preproc_long_column_bad/in.v:1:16777215: ... Location of original declaration
+                 ... For warning description see https://verilator.org/warn/MODDUP?v=latest
+                 ... Use "/* verilator lint_off MODDUP */" and lint_on around source to disable this message.
+%Warning-USERWARN: obj_vlt/t_preproc_long_column_bad/in.v:2:3: reset
+                                                             : ... note: In instance 't'
+    2 |   $warning("reset");
+      |   ^~~~~~~~
+                   ... For warning description see https://verilator.org/warn/USERWARN?v=latest
+                   ... Use "/* verilator lint_off USERWARN */" and lint_on around source to disable this message.
+%Warning-USERWARN: obj_vlt/t_preproc_long_column_bad/in.v:3:16777215: zero
+                                                                    : ... note: In instance 't'
+%Warning-USERWARN: obj_vlt/t_preproc_long_column_bad/in.v:3:16777215: same
+                                                                    : ... note: In instance 't'
+%Warning-USERWARN: obj_vlt/t_preproc_long_column_bad/in.v:3:16777215: same
+                                                                    : ... note: In instance 't'
+%Error: Exiting due to
