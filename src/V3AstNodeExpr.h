@@ -4956,6 +4956,27 @@ public:
 };
 
 // === AstNodeBiCom ===
+class AstAddD final : public AstNodeBiCom {
+public:
+    AstAddD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
+        : ASTGEN_SUPER_AddD(fl, lhsp, rhsp) {
+        dtypeSetDouble();
+    }
+    ASTGEN_MEMBERS_AstAddD;
+    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
+        out.opAddD(lhs, rhs);
+    }
+    string emitVerilog() override { return "%k(%l %f+ %r)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { return "+"; }
+    bool cleanOut() const override { return true; }
+    bool cleanLhs() const override { return false; }
+    bool cleanRhs() const override { return false; }
+    bool sizeMattersLhs() const override { return false; }
+    bool sizeMattersRhs() const override { return false; }
+    int instrCount() const override { return INSTR_COUNT_DBL; }
+    bool doubleFlavor() const override { return true; }  // LCOV_EXCL_LINE
+};
 class AstEq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
 public:
@@ -5082,6 +5103,27 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     int instrCount() const override { return widthInstrs() + INSTR_COUNT_BRANCH; }
+};
+class AstMulD final : public AstNodeBiCom {
+public:
+    AstMulD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
+        : ASTGEN_SUPER_MulD(fl, lhsp, rhsp) {
+        dtypeSetDouble();
+    }
+    ASTGEN_MEMBERS_AstMulD;
+    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
+        out.opMulD(lhs, rhs);
+    }
+    string emitVerilog() override { return "%k(%l %f* %r)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { return "*"; }
+    bool cleanOut() const override { return true; }
+    bool cleanLhs() const override { return false; }
+    bool cleanRhs() const override { return false; }
+    bool sizeMattersLhs() const override { return true; }
+    bool sizeMattersRhs() const override { return true; }
+    int instrCount() const override { return INSTR_COUNT_DBL; }
+    bool doubleFlavor() const override { return true; }  // LCOV_EXCL_LINE
 };
 class AstNeq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
@@ -5210,27 +5252,6 @@ public:
     bool sizeMattersLhs() const override { return true; }
     bool sizeMattersRhs() const override { return true; }
 };
-class AstAddD final : public AstNodeBiComAsv {
-public:
-    AstAddD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_AddD(fl, lhsp, rhsp) {
-        dtypeSetDouble();
-    }
-    ASTGEN_MEMBERS_AstAddD;
-    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
-        out.opAddD(lhs, rhs);
-    }
-    string emitVerilog() override { return "%k(%l %f+ %r)"; }
-    string emitC() override { V3ERROR_NA_RETURN(""); }
-    string emitSimpleOperator() override { return "+"; }
-    bool cleanOut() const override { return true; }
-    bool cleanLhs() const override { return false; }
-    bool cleanRhs() const override { return false; }
-    bool sizeMattersLhs() const override { return false; }
-    bool sizeMattersRhs() const override { return false; }
-    int instrCount() const override { return INSTR_COUNT_DBL; }
-    bool doubleFlavor() const override { return true; }
-};
 class AstAnd final : public AstNodeBiComAsv {
     // @astgen makeDfgVertex
 public:
@@ -5274,27 +5295,6 @@ public:
     bool sizeMattersLhs() const override { return true; }
     bool sizeMattersRhs() const override { return true; }
     int instrCount() const override { return widthInstrs() * INSTR_COUNT_INT_MUL; }
-};
-class AstMulD final : public AstNodeBiComAsv {
-public:
-    AstMulD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_MulD(fl, lhsp, rhsp) {
-        dtypeSetDouble();
-    }
-    ASTGEN_MEMBERS_AstMulD;
-    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
-        out.opMulD(lhs, rhs);
-    }
-    string emitVerilog() override { return "%k(%l %f* %r)"; }
-    string emitC() override { V3ERROR_NA_RETURN(""); }
-    string emitSimpleOperator() override { return "*"; }
-    bool cleanOut() const override { return true; }
-    bool cleanLhs() const override { return false; }
-    bool cleanRhs() const override { return false; }
-    bool sizeMattersLhs() const override { return true; }
-    bool sizeMattersRhs() const override { return true; }
-    int instrCount() const override { return INSTR_COUNT_DBL; }
-    bool doubleFlavor() const override { return true; }
 };
 class AstMulS final : public AstNodeBiComAsv {
     // @astgen makeDfgVertex
