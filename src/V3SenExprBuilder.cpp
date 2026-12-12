@@ -624,18 +624,24 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
 
 AstNodeExpr* SenExprBuilder::stateAccessp(AstNodeExpr* exprp) {
     AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
-    // An element of a queue or dynamic array, and what it is selected from, is accessed as it
-    // was. So is a member of a struct, or any other select than of an array.
-    if (!selp || VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel)) return exprp;
-    if (!VN_IS(selp, AssocSel) && !VN_IS(selp, WildcardSel)) {
+    // A member of a struct, or any other select than of an array, is accessed as it was
+    if (!selp) return exprp;
+    VCMethod method;
+    if (VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel)) {
+        method = VCMethod::ASSOC_AT_STATE;
+    } else if (const AstQueueSel* const qselp = VN_CAST(selp, QueueSel)) {
+        method = qselp->fromBack() ? VCMethod::DYN_AT_STATE_BACK : VCMethod::DYN_AT_STATE;
+    } else if (VN_IS(selp, DynArraySel)) {
+        method = VCMethod::DYN_AT_STATE;
+    } else {
         VNRelinker relinker;
         AstNodeExpr* const fromp = selp->fromp()->unlinkFrBack(&relinker);
         relinker.relink(stateAccessp(fromp));
         return exprp;
     }
     AstNodeExpr* const fromp = stateAccessp(selp->fromp()->unlinkFrBack());
-    AstCMethodHard* const newp = new AstCMethodHard{
-        selp->fileline(), fromp, VCMethod::ASSOC_AT_STATE, selp->bitp()->unlinkFrBack()};
+    AstCMethodHard* const newp
+        = new AstCMethodHard{selp->fileline(), fromp, method, selp->bitp()->unlinkFrBack()};
     newp->dtypeFrom(selp);
     VL_DO_DANGLING(selp->deleteTree(), selp);
     return newp;
@@ -746,7 +752,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                 // An event member itself is not written, only the container selected from
                 if (refp != clearFromp) refp->access(VAccess::WRITE);
             }
-            // Waiting on an event does not create the element of an associative array holding
+            // Waiting on an event does not create or append the element of an array holding
             // it: the element whose fired state was read, or the default value read for it, is
             // cleared
             AstCMethodHard* const clearp
