@@ -41,10 +41,35 @@ class Item;
   constraint c_late {soft dmax == 0;}
 endclass
 
+class Obj;
+  rand bit [7:0] v;
+  rand bit [7:0] u;  // In no constraint
+endclass
+
+// The solver's own sampling ties each u to a random value after the relaxation
+class Owner;
+  rand Obj objs[2];
+  rand bit [7:0] s;
+  constraint c_objs {foreach (objs[i]) objs[i].v < 8'd100;}
+  constraint c_s {soft s == 8'd7;}
+  function new;
+    foreach (objs[i]) objs[i] = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     Item it;
     int randomize_result;
+    if ($test$plusargs("SAMPLED")) begin
+      automatic Owner ow = new;
+      automatic int ok = ow.randomize();
+      `checkd(ok, 1);
+      `checkd(ow.s, 8'd7);
+      foreach (ow.objs[i]) `checkd(ow.objs[i].v < 8'd100, 1'b1);
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
     it = new;
     repeat (2) begin
       randomize_result = it.randomize();
