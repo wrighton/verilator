@@ -176,15 +176,47 @@ AstVarScope* SenExprBuilder::createTemp(AstNodeExpr* exprp) {
     } else {
         name = m_prevNames.get(exprp);
     }
+    return createTemp(name, exprp->dtypep());
+}
+
+AstVarScope* SenExprBuilder::createTemp(const string& name, AstNodeDType* dtypep) {
     // Not shared between instances, as the users might move the variables into processes
     FileLine* const flp = m_scopep->fileline();
-    AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, exprp->dtypep()};
+    AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, dtypep};
     varp->isInternal(true);
     m_scopep->modp()->addStmtsp(varp);
     AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
     m_scopep->addVarsp(vscp);
     m_results.m_vars.push_back(varp);
     return vscp;
+}
+
+bool SenExprBuilder::isImpureIndexSelect(AstNodeExpr* exprp) {
+    if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+        return isImpureIndexSelect(refp->fromp());
+    }
+    const AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    if (!selp) return false;
+    const bool fromImpure = isImpureIndexSelect(selp->fromp());
+    if (!fromImpure && !isSimpleExpr(selp->fromp())) return false;
+    return !selp->bitp()->isPure() || (fromImpure && isSimpleExpr(selp->bitp()));
+}
+
+void SenExprBuilder::hoistImpureIndices(AstNodeExpr* exprp, AstNodeStmt*& stmtsp) {
+    if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+        hoistImpureIndices(refp->fromp(), stmtsp);
+        return;
+    }
+    AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    if (!selp) return;
+    hoistImpureIndices(selp->fromp(), stmtsp);
+    AstNodeExpr* const indexp = selp->bitp();
+    if (indexp->isPure()) return;
+    FileLine* const flp = indexp->fileline();
+    AstVarScope* const tempp = createTemp(indexp);
+    indexp->replaceWith(new AstVarRef{flp, tempp, VAccess::READ});
+    stmtsp = AstNode::addNextNull(
+        stmtsp, new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, indexp});
 }
 
 AstNodeStmt* SenExprBuilder::guardStmt(AstNodeStmt* stmtp) {
@@ -294,9 +326,46 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
     case VEdgeType::ET_EVENT: {
         UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
 
+        // The fired state tested and the one cleared must be of the same event, so an index
+        // with side effects is evaluated once, before both. An index read through a null
+        // reference is not evaluated, and then neither is the event.
+        AstNodeExpr* eventp = nullptr;  // The event read through the indices evaluated once
+        AstVarScope* evaluatedp = nullptr;
+        if (isImpureIndexSelect(senp)) {
+            eventp = senp->cloneTree(false);
+            AstNodeStmt* indexStmtsp = nullptr;
+            hoistImpureIndices(eventp, indexStmtsp);
+            bool nullable = false;
+            for (AstNode* nodep = indexStmtsp; nodep; nodep = nodep->nextp()) {
+                nullable |= hasNullableBase(nodep);
+            }
+            if (nullable) {
+                evaluatedp = createTemp(m_prevNames.get("evaluated"), senp->findBitDType());
+                const auto wrEvaluatedp = [flp, evaluatedp](bool value) {
+                    return new AstAssign{flp, new AstVarRef{flp, evaluatedp, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::BitTrue{}, value}};
+                };
+                indexStmtsp->addNext(wrEvaluatedp(true));
+                AstJumpBlock* const blockp = new AstJumpBlock{flp, indexStmtsp};
+                GuardVisitor{*this, blockp};
+                indexStmtsp = wrEvaluatedp(false);
+                indexStmtsp->addNext(blockp);
+            }
+            m_results.m_preUpdates.push_back(indexStmtsp);
+            for (AstNode* nodep = indexStmtsp; nodep; nodep = nodep->nextp()) {
+                m_results.m_destructivePostUpdates.push_back(VN_AS(nodep, NodeStmt));
+            }
+        }
+        // A simple expression, read directly (see getCurr)
+        const auto eventCurrp = [&]() { return eventp ? eventp->cloneTree(false) : currp(); };
+        const auto ifEvaluated = [flp, evaluatedp](AstNodeStmt* stmtp) -> AstNodeStmt* {
+            if (!evaluatedp) return stmtp;
+            return new AstIf{flp, new AstVarRef{flp, evaluatedp, VAccess::READ}, stmtp};
+        };
+
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
-        AstNodeExpr* const clearFromp = currp();
+        AstNodeExpr* const clearFromp = eventCurrp();
         AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
         if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
             refp->access(VAccess::WRITE);
@@ -307,14 +376,19 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         AstCMethodHard* const clearp
             = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
         clearp->dtypeSetVoid();
-        AstNodeStmt* const clearStmtp = guardStmt(clearp->makeStmt());
+        AstNodeStmt* const clearStmtp = ifEvaluated(guardStmt(clearp->makeStmt()));
         m_results.m_postUpdates.push_back(clearStmtp);
         m_results.m_destructivePostUpdates.push_back(clearStmtp);
 
         // Get 'fired' state
-        AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, eventCurrp(), VCMethod::EVENT_IS_FIRED};
+        if (eventp) VL_DO_DANGLING(eventp->deleteTree(), eventp);
         callp->dtypeSetBit();
-        AstNodeExpr* const firedp = guardExpr(callp);
+        AstNodeExpr* firedp = guardExpr(callp);
+        if (evaluatedp) {
+            firedp = new AstLogAnd{flp, new AstVarRef{flp, evaluatedp, VAccess::READ}, firedp};
+        }
         // Do not trigger user named-event processes after $finish.
         AstNodeExpr* const notFinishp
             = new AstCExpr{flp,

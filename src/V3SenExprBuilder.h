@@ -35,7 +35,8 @@ public:
         std::vector<AstNodeStmt*> m_preUpdates;  // Pre update assignments
         std::vector<AstNodeStmt*> m_postUpdates;  // Post update assignments
         // Aliases of destructive post updates (for example event clearFired) that may need
-        // to run once before entering a fresh dynamic wait loop.
+        // to run once before entering a fresh dynamic wait loop, preceded by aliases of the
+        // pre updates computing the indices they read.
         std::vector<AstNodeStmt*> m_destructivePostUpdates;
         std::vector<AstVar*> m_vars;  // Created temporary variables
     };
@@ -67,6 +68,13 @@ private:
     AstNodeStmt* guardStmt(AstNodeStmt* stmtp) VL_MT_DISABLED;
 
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstVarScope* createTemp(const string& name, AstNodeDType* dtypep) VL_MT_DISABLED;
+    // Whether the event 'exprp' is selected through members and selects of simple expressions
+    // (see isSimpleExpr), apart from at least one index with side effects
+    static bool isImpureIndexSelect(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Move each index with side effects of the selects and members reaching the event 'exprp'
+    // into a temporary, assigned by a statement appended to 'stmtsp', in evaluation order
+    void hoistImpureIndices(AstNodeExpr* exprp, AstNodeStmt*& stmtsp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
