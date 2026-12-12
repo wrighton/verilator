@@ -2642,6 +2642,14 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->maxCountp(), WidthVP{SELF, BOTH}.p());
             if (!svaCountsRefFormal(nodep->countp(), nodep->maxCountp())) {
                 V3AssertCommon::checkSvaRepetition(nodep, nodep, nodep == m_emptyRepOkp);
+                // b[*1] is b (IEEE 1800-2023 16.9.2)
+                const AstConst* const countp = VN_CAST(nodep->countp(), Const);
+                if (countp && countp->toUInt() == 1 && !nodep->maxCountp() && !nodep->unbounded()
+                    && nodep->exprp()->width() == 1) {
+                    nodep->replaceWith(nodep->exprp()->unlinkFrBack());
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    return;
+                }
             }
             nodep->dtypeSetBit();
         }
@@ -2670,8 +2678,6 @@ class WidthVisitor final : public VNVisitor {
                 nodep->dtypeSetBit();
                 return;
             }
-                } else if (minConstp && maxConstp->toSInt() == minConstp->toSInt()) {
-                    pushDeletep(nodep->maxCountp()->unlinkFrBack());
             if (loUnbounded) {
                 // Only the high bound may be $ (cycle_delay_const_range_expression).
                 nodep->loBoundp()->v3error("always range low bound must be a constant expression"
@@ -9345,16 +9351,6 @@ class WidthVisitor final : public VNVisitor {
 
             classp = refp->classp();
             UASSERT_OBJ(classp, nodep, "Unlinked");
-            if (classp->name() == "process") {
-                // Only process::self() may create std::process objects
-                const AstPackage* const packagep = getItemPackage(classp);
-                if (packagep && packagep->name() == "std"
-                    && (!m_ftaskp || m_containingClassFinder.find(m_ftaskp) != classp)) {
-                    nodep->v3error("Cannot create objects of class 'process' with new"
-                                   " (IEEE 1800-2023 9.7)\n"
-                                   << nodep->warnMore() << "... Suggest use process::self()");
-                }
-            }
             if (AstNodeFTask* const ftaskp
                 = VN_CAST(m_memberMap.findMember(classp, "new"), Func)) {
                 nodep->taskp(ftaskp);

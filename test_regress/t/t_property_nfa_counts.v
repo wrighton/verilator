@@ -189,6 +189,34 @@ module t (
   assert property (@(posedge clk) p_goto_chain(inst_b, 1'b0))
   else inst_goto_fail++;
 
+  // Equal range bounds are the exact count
+  int inst_goto_eq_fail = 0, inst_nc_fail = 0, inst_nc_eq_fail = 0;
+  property p_goto_eq(x, y);
+    x [->2:2] |-> y;
+  endproperty
+  property p_goto_eq_chain(x, y);
+    p_goto_eq(x, y);
+  endproperty
+  property p_nc(x, y);
+    x [=2] |-> y;
+  endproperty
+  property p_nc_chain(x, y);
+    p_nc(x, y);
+  endproperty
+  property p_nc_eq(x, y);
+    x [=2:2] |-> y;
+  endproperty
+  property p_nc_eq_chain(x, y);
+    p_nc_eq(x, y);
+  endproperty
+
+  assert property (@(posedge clk) p_goto_eq_chain(inst_b, 1'b0))
+  else inst_goto_eq_fail++;
+  assert property (@(posedge clk) p_nc_chain(inst_b, 1'b0))
+  else inst_nc_fail++;
+  assert property (@(posedge clk) p_nc_eq_chain(inst_b, 1'b0))
+  else inst_nc_eq_fail++;
+
   // Single-cycle property operands of 'and' fail once per failing attempt
   wire sc_a = cyc % 3 != 0;
   wire sc_b = cyc % 4 < 2;
@@ -252,6 +280,9 @@ module t (
       `checkd(throughout_or_fail, 3);
       `checkd(inst_or_fail, 1);
       `checkd(inst_goto_fail, 3);
+      `checkd(inst_goto_eq_fail, 3);
+      `checkd(inst_nc_fail, 3);
+      `checkd(inst_nc_eq_fail, 3);
       `checkd(sc_and_fail, 8);
       `checkd(sc_and_range_fail, 8);
       `checkd(proc_range_pass, 8);

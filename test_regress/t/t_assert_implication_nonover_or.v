@@ -95,10 +95,12 @@ module t (
   // same whether or not the abort condition is sampled. w is false in cycles 10 and 11
   logic r = 0, s = 0, w = 1;
   int fail_reject = 0, fail_accept = 0, fail_throughout = 0;
+  // verilator lint_off ASYNCABORT
   assert property (@(posedge clk) reject_on (r) (q || c))
   else fail_reject = fail_reject + 1;
   assert property (@(posedge clk) accept_on (s) (q || c))
   else fail_accept = fail_accept + 1;
+  // verilator lint_on ASYNCABORT
   assert property (@(posedge clk) w throughout (q || c))
   else fail_throughout = fail_throughout + 1;
   // As implication bodies, checked in cycles 5, 6, 9, 10 and 13
@@ -106,10 +108,12 @@ module t (
   int fail_impl_and = 0, fail_impl_reject = 0, fail_impl_accept = 0, fail_impl_throughout = 0;
   assert property (@(posedge clk) g |=> p and (q || c))
   else fail_impl_and = fail_impl_and + 1;
+  // verilator lint_off ASYNCABORT
   assert property (@(posedge clk) g |=> reject_on (r) (q || c))
   else fail_impl_reject = fail_impl_reject + 1;
   assert property (@(posedge clk) g |=> accept_on (s) (q || c))
   else fail_impl_accept = fail_impl_accept + 1;
+  // verilator lint_on ASYNCABORT
   assert property (@(posedge clk) g |=> w throughout (q || c))
   else fail_impl_throughout = fail_impl_throughout + 1;
 

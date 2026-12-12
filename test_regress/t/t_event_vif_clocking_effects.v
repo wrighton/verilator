@@ -829,6 +829,7 @@ module t;
         ++m_n[f];
       end
     endtask
+// verilator lint_off DEPRECATED
 `systemc_interface
     void unused() {}
 `verilog

@@ -845,7 +845,7 @@ class VlRandomizerState VL_NOT_FINAL {
     KeptValues m_solution;  // The solved values, see keep_solution
     std::vector<std::function<void()>> m_solutionNative;  // Those of native arrays, sampled
     KeptValues m_prior;  // The values before the solve, see keep_prior
-    std::map<std::string, std::set<uint64_t>> m_priorRandc;  // m_randcUsedValues then
+    std::map<std::string, std::set<std::string>> m_priorRandc;  // m_randcUsedValues then
     KeptValues m_roundValues;  // The values before a function-call solve round first set them
     std::unordered_set<std::string> m_roundKept;  // Variables in m_roundValues
     // Array size variables, by registered name, which a solve of array sizes alone sets
@@ -939,9 +939,9 @@ class VlRandomizerState VL_NOT_FINAL {
     // Enum domain per variable: a Bool SMT term over '__Ve', asserted for each element.
     // A string literal from the generated code, so the pointer stays valid.
     std::map<std::string, const char*> m_enumDomains;
-    // Previously used values per randc variable element, keyed by its solver term
-    // (exclusion-based cycling)
-    std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
+    // SMT literals of previously used values per randc variable element, keyed by its solver
+    // term (exclusion-based cycling)
+    std::map<std::string, std::set<std::string>> m_randcUsedValues;
     std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
     // Per randc var, hash of its constraints when its history was valid
     std::unordered_map<std::string, size_t> m_randcConstraintHashes;
@@ -1407,7 +1407,7 @@ class VlRandomizerState VL_NOT_FINAL {
     // the values for them, each array and all together
     void addUniqueSizeBounds(std::vector<std::string>& exprs) const;
     // The values the randc element of a solver term may not take in this solve
-    const std::set<uint64_t>* randcExcludedValues(const std::string& term) const;
+    const std::set<std::string>* randcExcludedValues(const std::string& term) const;
     // Emit randc exclusion constraints; false if none
     bool emitRandcExclusions(std::ostream& os) const;
     // Variables and elements of arrays whose values the solver sampler draws, see checkFree

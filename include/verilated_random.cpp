@@ -1860,6 +1860,14 @@ static std::string randcElementTerm(const VlRandomVar& var, int j) {
     return termOs.str();
 }
 
+// The SMT literal of value val of a randc element of width w < 64, as recordRandcValues records
+// it by VlRandomVar::emitConcreteValue
+static std::string randcLiteral(uint64_t val, int w) {
+    std::string literal = "#b";
+    for (int i = w - 1; i >= 0; --i) literal += ((val >> i) & 1) ? '1' : '0';
+    return literal;
+}
+
 // Restart the cycle of each randc var whose constraints changed (IEEE 1800-2023 18.4.2): those
 // naming it or the array it is an element of, the uniqueness constraints, and its own
 // registration, or keep it if keep. While its rand_mode is off its value is state in their text,
@@ -2086,7 +2094,8 @@ VlSolverStatus VlRandomizerState::checkFree(VlRNG& rngr, VlSolverSession& sess,
 }
 
 // The values the randc element of a solver term may not take in this solve, or nullptr if none
-const std::set<uint64_t>* VlRandomizerState::randcExcludedValues(const std::string& term) const {
+const std::set<std::string>*
+VlRandomizerState::randcExcludedValues(const std::string& term) const {
     if (m_randcSuppressed.count(term)) return nullptr;
     const auto usedIt = m_randcUsedValues.find(term);
     return usedIt == m_randcUsedValues.end() ? nullptr : &usedIt->second;
@@ -2101,12 +2110,11 @@ bool VlRandomizerState::emitRandcExclusions(std::ostream& os) const {
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.elementCount(); ++j) {
             const std::string term = randcElementTerm(var, j);
-            const std::set<uint64_t>* const usedp = randcExcludedValues(term);
+            const std::set<std::string>* const usedp = randcExcludedValues(term);
             if (!usedp) continue;
             excluded = true;
-            for (const uint64_t val : *usedp) {
-                os << "(assert (not (=" << term << " (_ bv" << val << " " << var.width()
-                   << "))))\n";
+            for (const std::string& val : *usedp) {
+                os << "(assert (not (=" << term << ' ' << val << ")))\n";
             }
         }
     }
@@ -2130,8 +2138,9 @@ void VlRandomizerState::recordRandcValues() {
         if (varIt == m_vars.end() || isFrozenVar(name, *varIt->second)) continue;
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.elementCount(); ++j) {
-            m_randcUsedValues[randcElementTerm(var, j)].insert(
-                readVarValueU64(var.datap(j), var.width()));
+            std::ostringstream val;
+            var.emitConcreteValue(val, j);
+            m_randcUsedValues[randcElementTerm(var, j)].insert(val.str());
         }
     }
 }
@@ -2193,7 +2202,7 @@ bool VlRandomizerState::restartUnheldRandc(VlSolverSession& sess, std::vector<bo
 bool VlRandomizerState::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     std::vector<std::string> terms;  // Terms with exclusions, the i-th one's hold if __Vr<i>
-    std::vector<const std::set<uint64_t>*> useds;  // Their used values
+    std::vector<const std::set<std::string>*> useds;  // Their used values
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end() || isFrozenVar(name, *varIt->second)) continue;
@@ -2201,7 +2210,7 @@ bool VlRandomizerState::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES
         const int w = var.width();
         for (int j = 0; j < var.elementCount(); ++j) {
             const std::string term = randcElementTerm(var, j);
-            const std::set<uint64_t>* const usedp = randcExcludedValues(term);
+            const std::set<std::string>* const usedp = randcExcludedValues(term);
             if (!usedp) continue;
             os << "(declare-fun __Vr" << terms.size() << " () Bool)\n";
             os << "(assert (= __Vr" << terms.size();
@@ -2210,13 +2219,13 @@ bool VlRandomizerState::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES
             if (w < 64 && (1ULL << w) - usedp->size() < usedp->size()) {
                 os << " (or false";
                 for (uint64_t val = 0; val < (1ULL << w); ++val) {
-                    if (usedp->count(val)) continue;
+                    if (usedp->count(randcLiteral(val, w))) continue;
                     os << " (=" << term << " (_ bv" << val << ' ' << w << "))";
                 }
             } else {
                 os << " (and true";
-                for (const uint64_t val : *usedp) {
-                    os << " (not (=" << term << " (_ bv" << val << ' ' << w << ")))";
+                for (const std::string& val : *usedp) {
+                    os << " (not (=" << term << ' ' << val << "))";
                 }
             }
             os << ")))\n";

@@ -15,6 +15,6 @@ test.compile(verilator_flags2=["--binary", "--stats"])
 
 test.execute()
 
-test.file_grep(test.stats, r'Param, Module specializations\s+(\d+)', 9)
+test.file_grep(test.stats, r'Param, Specializations cloned\s+(\d+)', 10)
 
 test.passes()

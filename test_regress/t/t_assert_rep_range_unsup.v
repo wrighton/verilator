@@ -53,4 +53,22 @@ module t;
   assert property (p_cons_range_multi);
   a_cons_range_seq :
   assert property (p_cons_range_seq);
+
+  // A goto repetition range through a property instance chain
+  property p_goto_range_impl(x, y);
+    x [-> 1: 2] |-> y;
+  endproperty
+  property p_goto_range_impl_chain(x, y);
+    p_goto_range_impl(x, y);
+  endproperty
+  a_goto_range_impl_chain :
+  assert property (@(posedge clk) p_goto_range_impl_chain(a, b));
+  property p_goto_range(x);
+    x [-> 1: 2];
+  endproperty
+  property p_goto_range_chain(x);
+    p_goto_range(x);
+  endproperty
+  a_goto_range_chain :
+  assert property (@(posedge clk) p_goto_range_chain(b));
 endmodule

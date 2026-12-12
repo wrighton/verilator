@@ -54,6 +54,7 @@ interface AssertCtlIface;
 endinterface
 
 module t;
+  parameter int LEVELS = 0;
   bit clk = 0;
   bit [6:0] stimulus = 7'b1;
   int imm_passes = 0;
@@ -148,7 +149,7 @@ module t;
   initial begin
     assert_ctl_class = new;
 
-    $assertcontrol(4, 16, 1);
+    $assertcontrol(4, 16, 1,);
     $assertcontrol(5, 16, 1);
     $assertcontrol(3 * `IMPURE_ONE, 2 * `IMPURE_ONE);
 
@@ -228,7 +229,7 @@ module t;
     assert (1) imm_passes++;
     else `stop;
     `checkd(imm_passes, 6);
-    $assertpassoff(0);
+    $assertpassoff(LEVELS);
     assert (1) imm_passes++;
     else `stop;
     `checkd(imm_passes, 6);

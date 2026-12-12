@@ -1,0 +1,42 @@
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:101:30: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data'.
+                                                                    : ... note: In instance 't'
+  101 |   localparam type Q = type(u.data);
+      |                              ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:112:32: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data'.
+                                                                    : ... note: In instance 't'
+  112 |   localparam type QT = type(ut.data);
+      |                                ^~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:123:32: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data'.
+                                                                    : ... note: In instance 't'
+  123 |   localparam type QC = type(uc.data);
+      |                                ^~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:131:32: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data'.
+                                                                    : ... note: In instance 't'
+  131 |   localparam type QP = type(up.data);
+      |                                ^~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:139:33: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data_fn'.
+                                                                    : ... note: In instance 't'
+  139 |   localparam type QU1 = type(uu.data_fn);
+      |                                 ^~~~~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:140:33: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data_lp'.
+                                                                    : ... note: In instance 't'
+  140 |   localparam type QU2 = type(uu.data_lp);
+      |                                 ^~~~~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:141:33: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data_pkg'.
+                                                                    : ... note: In instance 't'
+  141 |   localparam type QU3 = type(uu.data_pkg);
+      |                                 ^~~~~~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:142:33: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data_pkg_fixed'.
+                                                                    : ... note: In instance 't'
+  142 |   localparam type QU4 = type(uu.data_pkg_fixed);
+      |                                 ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:150:32: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data'.
+                                                                    : ... note: In instance 't'
+  150 |   localparam type QF = type(uf.data);
+      |                                ^~~~
+%Error-UNSUPPORTED: t/t_interface_typedef_query_class_unsup.v:151:33: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'data2'.
+                                                                    : ... note: In instance 't'
+  151 |   localparam type QF2 = type(uf.data2);
+      |                                 ^~~~~
+%Error: Exiting due to
