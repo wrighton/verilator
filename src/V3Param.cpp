@@ -397,6 +397,8 @@ class ParamProcessor final {
     // Each class reference being specialized, and struct and union deparamTypeClasses() is in,
     // to the number of class references being specialized when it was entered
     std::unordered_map<const AstNodeDType*, int> m_deparamTypesInProgress;
+    // Class references being deparameterized, see classRefDeparam()
+    std::unordered_set<const AstNode*> m_deparamClassRefps;
     int m_deparamClassDepth = 0;  // Number of class references being specialized
     // The class reference whose specialization is being made, so whose parameters are named
     const AstClassRefDType* m_selfClassRefp = nullptr;
@@ -3751,11 +3753,24 @@ private:
             }
         }
     }
+    // Report a class reference reached again through its own parameter values, which so need
+    // the specialization it makes
+    static void classRefSelfUnsupported(AstNode* nodep) {
+        // Name the typedef of the specialization, if any, as the reference is to that
+        const AstTypedef* const tdefp = VN_CAST(nodep->backp(), Typedef);
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: Class parameter value referring to the"
+                                     " specialization it makes: "
+                                         << (tdefp ? tdefp->prettyNameQ() : nodep->prettyNameQ())
+                                         << ".");
+        V3Error::abortIfErrors();
+    }
     AstNodeModule* classRefDeparam(AstClassOrPackageRef* nodep, AstNodeModule* srcModp) {
         relinkClassPins(nodep->paramsp(), srcModp);
         resolveDefaultParams(nodep);
+        if (!m_deparamClassRefps.emplace(nodep).second) classRefSelfUnsupported(nodep);
         AstNodeModule* const newModp
             = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(), nullptr, false);
+        m_deparamClassRefps.erase(nodep);
         if (!newModp) return nullptr;
         nodep->classOrPackagep(newModp);  // Might be unchanged if not cloned (newModp == srcModp)
 
@@ -3774,9 +3789,7 @@ private:
         const bool givesNoValue = resolveDefaultParams(nodep);
         // Being specialized, see deparamTypeClasses()
         if (!m_deparamTypesInProgress.emplace(nodep, m_deparamClassDepth).second) {
-            // Through a class-scoped name in its own parameter values, so with no value
-            nodep->v3fatal("Class parameter value refers to the specialization it makes: "
-                           << nodep->prettyNameQ() << ".");
+            classRefSelfUnsupported(nodep);  // Through a class-scoped name in its own values
         }
         AstNodeModule* newModp;
         {
