@@ -10455,7 +10455,8 @@ class WidthVisitor final : public VNVisitor {
         {
             VL_RESTORER_COPY(m_withArgps);
             m_withArgps[valueArgp->name()] = valueArgp;
-            iterateCheckTyped(withp, "element", withp->exprp(), elemDtp, FINAL);
+            // Extend each item element as assigned, by its own signedness (IEEE 1800-2023 10.7).
+            iterateCheckAssign(withp, "element", withp->exprp(), FINAL, elemDtp);
         }
         AstCMethodHard* const mapp = new AstCMethodHard{fl, valuep, VCMethod::ARRAY_MAP};
         mapp->withp(withp);
