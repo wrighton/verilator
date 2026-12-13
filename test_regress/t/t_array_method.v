@@ -442,6 +442,36 @@ module t;
       `checkh(sw[2], 65'sd7);
     end
 
+    begin
+      // The first element of a descending array is that of its left bound
+      typedef int d_t[5:3];
+      int da[2:0];
+      int db[3:1];
+      d_t dt;
+      int dqi[$];
+      int dqv[$];
+      da = '{6, 9, 7};
+      dqi = da.find_first_index with (item != 9);
+      `checkp(dqi, "'{'h2}");
+      dqi = da.find_last_index with (item != 9);
+      `checkp(dqi, "'{'h0}");
+      dqv = da.find_first with (item != 9);
+      `checkp(dqv, "'{'h6}");
+      dqv = da.find_last with (item != 9);
+      `checkp(dqv, "'{'h7}");
+      db = '{11, 4, 13};
+      dqi = db.find_first_index with (item != 4);
+      `checkp(dqi, "'{'h3}");
+      dqi = db.find_last_index with (item != 4);
+      `checkp(dqi, "'{'h1}");
+      dqi = db.find_first_index with (item.index < 3);
+      `checkp(dqi, "'{'h2}");
+      dt = '{8, 2, 5};
+      dqi = dt.find_first_index with (item < 6);
+      `checkp(dqi, "'{'h4}");
+      dqv = dt.find_last with (item < 6);
+      `checkp(dqv, "'{'h5}");
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
