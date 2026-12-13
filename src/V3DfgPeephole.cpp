@@ -1042,14 +1042,38 @@ class V3DfgPeephole final : public DfgVisitor {
                 DfgVertex* const rFromp = rSelp->fromp();
                 if (lFromp->dtype() == rFromp->dtype() && lFromp->width() <= VL_QUADSIZE  //
                     && lSelp->lsb() == rSelp->lsb()) {
-                    APPLYING(PUSH_BITWISE_THROUGH_SEL) {
-                        Bitwise* const bwp
-                            = make<Bitwise>(vtxp->fileline(), lSelp->fromp()->dtype(),
-                                            lSelp->fromp(), rSelp->fromp());
-                        DfgVertex* resp = make<DfgSel>(vtxp, bwp, lSelp->lsb());
-                        if (extrap) resp = make<Bitwise>(vtxp, resp, extrap);
-                        replace(resp);
-                        return true;
+                    // A RHS operation with other uses is kept, so only push through it if the
+                    // pushed operation then reduces, as with the same or complementary sources,
+                    // or already exists. Otherwise the rewrite only adds vertices, and in a chain
+                    // of named partial results 'w[k] = w[k-1] OP x[k][i]', every step would pull
+                    // up all earlier selects again, which is quadratic in the length of the chain.
+                    Bitwise* existingp = nullptr;
+                    bool pushable = true;
+                    if (extrap && rhsp->hasMultipleSinks()) {
+                        const DfgNot* const lNotp = lFromp->cast<DfgNot>();
+                        const DfgNot* const rNotp = rFromp->cast<DfgNot>();
+                        pushable = lFromp == rFromp  //
+                                   || (lNotp && lNotp->srcp() == rFromp)  //
+                                   || (rNotp && rNotp->srcp() == lFromp);
+                        if (!pushable) {
+                            existingp = getVertex<Bitwise>(lFromp->dtype(), lFromp, rFromp);
+                            if (!existingp) {
+                                existingp = getVertex<Bitwise>(lFromp->dtype(), rFromp, lFromp);
+                            }
+                            pushable = existingp != nullptr;
+                        }
+                    }
+                    if (pushable) {
+                        APPLYING(PUSH_BITWISE_THROUGH_SEL) {
+                            Bitwise* const bwp
+                                = existingp ? existingp
+                                            : make<Bitwise>(vtxp->fileline(), lFromp->dtype(),
+                                                            lFromp, rFromp);
+                            DfgVertex* resp = make<DfgSel>(vtxp, bwp, lSelp->lsb());
+                            if (extrap) resp = make<Bitwise>(vtxp, resp, extrap);
+                            replace(resp);
+                            return true;
+                        }
                     }
                 }
             }
