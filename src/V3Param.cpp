@@ -394,6 +394,8 @@ class ParamProcessor final {
     // search may have passed only when expanding generate constructs, which forget them first,
     // or once done naming.
     VDTypeNameScopes::SearchCache m_scopeCache;
+    // Types typedefs resolve to for widthing a copy, see closedTypedefType
+    mutable std::unordered_map<const AstTypedef*, AstNodeDType*> m_closedTypedefTypes;
     // Each class reference being specialized, and struct and union deparamTypeClasses() is in,
     // to the number of class references being specialized when it was entered
     std::unordered_map<const AstNodeDType*, int> m_deparamTypesInProgress;
@@ -2345,6 +2347,29 @@ private:
         any_overridesr = true;
     }
 
+    // The type that typedef reference 'refp' names, if a basic type of a range reading no value
+    // parameter nor function, or another type, also through a chain of typedefs, so the same in
+    // every specialization and widthed as a copy without widthing the template's. Found once
+    // for each typedef.
+    AstNodeDType* closedTypedefType(const AstRefDType* refp) const {
+        AstTypedef* const typedefp = refp->typedefp();
+        if (!typedefp) return nullptr;
+        const auto it = m_closedTypedefTypes.find(typedefp);
+        if (it != m_closedTypedefTypes.end()) return it->second;
+        AstNodeDType* resultp = nullptr;
+        AstNodeDType* const dtypep = typedefp->subDTypep();
+        if (const AstRefDType* const subRefp = VN_CAST(dtypep, RefDType)) {
+            AstNodeDType* const subp = closedTypedefType(subRefp);
+            resultp = subp ? subp : dtypep;
+        } else if (VN_IS(dtypep, BasicDType) && !dtypep->exists([](const AstNode* np) {
+                       return VN_IS(np, NodeVarRef) || VN_IS(np, NodeFTaskRef);
+                   })) {
+            resultp = dtypep;
+        }
+        m_closedTypedefTypes.emplace(typedefp, resultp);
+        return resultp;
+    }
+
     // Return a parameter's value widthed to the parameter's type, or nullptr if not computable
     AstConst* newWidthedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
                                    const AstNodeModule* srcModp) const {
@@ -2406,7 +2431,12 @@ private:
                 std::vector<std::pair<AstRefDType*, AstNodeDType*>> toReplace;
                 cloneVarp->foreach([&](AstRefDType* refp) {
                     AstParamTypeDType* const ptdp = VN_CAST(refp->refDTypep(), ParamTypeDType);
-                    if (!ptdp) return;
+                    if (!ptdp) {
+                        if (AstNodeDType* const localp = closedTypedefType(refp)) {
+                            toReplace.emplace_back(refp, localp);
+                        }
+                        return;
+                    }
                     AstPin* overridePinp = nullptr;
                     for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) {
                         if (pp->modPTypep() == ptdp) {
