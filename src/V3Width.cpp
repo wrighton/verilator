@@ -13841,10 +13841,11 @@ class WidthVisitor final : public VNVisitor {
                 FileLine* const fl = nodep->fileline();
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
-                // A signed offset, as the sum is widthed again, and keeps the int signed
-                AstNodeExpr* const newp
+                // An int sum of an int offset, so of item.index's type and width in any context
+                AstNodeExpr* const sump
                     = new AstAdd{fl, nodep, new AstConst{fl, AstConst::Signed32{}, lo}};
-                newp->dtypeFrom(nodep);
+                sump->dtypeFrom(nodep);
+                AstNodeExpr* const newp = new AstCast{fl, sump, nodep->dtypep()};
                 relinker.relink(newp);
             }
         } else {
