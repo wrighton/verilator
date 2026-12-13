@@ -805,11 +805,21 @@ class UnknownVisitor final : public VNVisitor {
         iterateAndNextNull(nodep->valuep());
     }
     // A nonexistent element of an associative array reads the default of its type, X for a
-    // 4-state one (IEEE 1800-2023 7.8.6), which V3EmitC gives as --x-assign gives X. Marked
-    // before KnownVisitor makes element types 2-state.
+    // 4-state one, also for each 4-state member of an unpacked struct or element of a fixed
+    // array (IEEE 1800-2023 7.8.6, Table 7-1), which V3EmitC gives as --x-assign gives X.
+    // Marked before KnownVisitor makes element types 2-state.
     static bool isXDefault(const AstNodeDType* subDTypep) {
         const AstNodeDType* const dtypep = subDTypep->skipRefp();
-        return dtypep->isIntegralOrPacked() && dtypep->isFourstate();
+        if (dtypep->isIntegralOrPacked()) return dtypep->isFourstate();
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            return isXDefault(adtypep->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                if (isXDefault(itemp->subDTypep())) return true;
+            }
+        }
+        return false;
     }
     void visit(AstAssocArrayDType* nodep) override {
         if (isXDefault(nodep->subDTypep())) nodep->xDefault(true);
