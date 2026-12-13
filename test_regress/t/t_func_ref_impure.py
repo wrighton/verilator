@@ -11,7 +11,15 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--binary"])
+test.compile(verilator_flags2=["--binary", "--stats"])
+
+if test.vlt_all:
+    test.file_grep(
+        test.stats,
+        r'Optimizations, Function ref arguments of array elements keeping shape\s+(\d+)', 23)
+    test.file_grep(
+        test.stats,
+        r'Optimizations, Function ref arguments of array elements, tasks summarized\s+(\d+)', 8)
 
 test.execute()
 

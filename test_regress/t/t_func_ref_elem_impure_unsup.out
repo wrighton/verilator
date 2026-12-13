@@ -1,0 +1,195 @@
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:47:18: Unsupported: External variable referenced by non-inlined function/task: 't.grow'
+   47 |   task automatic grow(const ref int v);
+      |                  ^~~~
+               t/t_func_ref_elem_impure_unsup.v:48:5: ... Location of the external reference: 't.q'
+   48 |     q.push_front(1);
+      |     ^
+               ... For error description see https://verilator.org/warn/IMPURE?v=latest
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:55:18: Unsupported: External variable referenced by non-inlined function/task: 't.clearAndAdd'
+   55 |   task automatic clearAndAdd(const ref int v);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:57:5: ... Location of the external reference: 't.acc'
+   57 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:60:18: Unsupported: External variable referenced by non-inlined function/task: 't.hierClear'
+   60 |   task automatic hierClear(const ref int v);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:61:7: ... Location of the external reference: 't.q'
+   61 |     t.q.delete();
+      |       ^
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:65:18: Unsupported: External variable referenced by non-inlined function/task: 't.both'
+   65 |   task automatic both(const ref int v, ref int whole[$]);
+      |                  ^~~~
+               t/t_func_ref_elem_impure_unsup.v:66:5: ... Location of the external reference: 't.acc'
+   66 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:68:18: Unsupported: External variable referenced by non-inlined function/task: 't.outArg'
+   68 |   task automatic outArg(const ref int v, output int whole[$]);
+      |                  ^~~~~~
+               t/t_func_ref_elem_impure_unsup.v:69:5: ... Location of the external reference: 't.acc'
+   69 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:72:18: Unsupported: External variable referenced by non-inlined function/task: 't.pushAndAdd'
+   72 |   task automatic pushAndAdd(const ref int v, ref int target[$]);
+      |                  ^~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:74:5: ... Location of the external reference: 't.acc'
+   74 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:79:18: Unsupported: External variable referenced by non-inlined function/task: 't.popAndAdd'
+   79 |   task automatic popAndAdd(const ref int v, ref int target[$]);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:81:5: ... Location of the external reference: 't.acc'
+   81 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:89:18: Unsupported: External variable referenced by non-inlined function/task: 't.renewAndAdd'
+   89 |   task automatic renewAndAdd(const ref int v, ref int target[]);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:91:5: ... Location of the external reference: 't.acc'
+   91 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:97:18: Unsupported: External variable referenced by non-inlined function/task: 't.outHandle'
+   97 |   task automatic outHandle(const ref int v, output int whole[$]);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:98:5: ... Location of the external reference: 't.acc'
+   98 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:101:18: Unsupported: External variable referenced by non-inlined function/task: 't.waits'
+  101 |   task automatic waits(const ref int v);
+      |                  ^~~~~
+               t/t_func_ref_elem_impure_unsup.v:103:5: ... Location of the external reference: 't.acc'
+  103 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:106:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsDpi'
+  106 |   task automatic callsDpi(const ref int v);
+      |                  ^~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:107:5: ... Location of the external reference: 't.acc'
+  107 |     acc += v + dpi_get();
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:112:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsDpiIndirect'
+  112 |   task automatic callsDpiIndirect(const ref int v);
+      |                  ^~~~~~~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:114:5: ... Location of the external reference: 't.acc'
+  114 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:116:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsMethod'
+  116 |   task automatic callsMethod(const ref int v);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:118:5: ... Location of the external reference: 't.acc'
+  118 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:120:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsVif'
+  120 |   task automatic callsVif(const ref int v, input virtual elem_if vh);
+      |                  ^~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:122:5: ... Location of the external reference: 't.acc'
+  122 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:124:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsStatic'
+  124 |   task automatic callsStatic(const ref int v);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:126:5: ... Location of the external reference: 't.acc'
+  126 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:129:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsCStmt'
+  129 |   task automatic callsCStmt(const ref int v);
+      |                  ^~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:131:5: ... Location of the external reference: 't.acc'
+  131 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:133:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsCExpr'
+  133 |   task automatic callsCExpr(const ref int v);
+      |                  ^~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:134:5: ... Location of the external reference: 't.acc'
+  134 |     acc += v + $c("0");
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:141:18: Unsupported: External variable referenced by non-inlined function/task: 't.callsRecursive'
+  141 |   task automatic callsRecursive(const ref int v);
+      |                  ^~~~~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:142:5: ... Location of the external reference: 't.acc'
+  142 |     acc += v + fact(3);
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:145:18: Unsupported: External variable referenced by non-inlined function/task: 't.viaHandle'
+  145 |   task automatic viaHandle(const ref int v);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:146:5: ... Location of the external reference: 't.holder'
+  146 |     holder.cq.delete();
+      |     ^~~~~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:149:18: Unsupported: External variable referenced by non-inlined function/task: 't.viaIface'
+  149 |   task automatic viaIface(const ref int v);
+      |                  ^~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:150:5: ... Location of the external reference: 't.acc'
+  150 |     acc += v + eif.n;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:153:18: Unsupported: External variable referenced by non-inlined function/task: 't.member'
+  153 |   task automatic member(const ref int v);
+      |                  ^~~~~~
+               t/t_func_ref_elem_impure_unsup.v:154:5: ... Location of the external reference: 't.acc'
+  154 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:157:18: Unsupported: External variable referenced by non-inlined function/task: 't.writable'
+  157 |   task automatic writable(ref int v);
+      |                  ^~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:158:5: ... Location of the external reference: 't.acc'
+  158 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:160:18: Unsupported: External variable referenced by non-inlined function/task: 't.writableDyn'
+  160 |   task automatic writableDyn(ref int v);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:161:5: ... Location of the external reference: 't.acc'
+  161 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:164:18: Unsupported: External variable referenced by non-inlined function/task: 't.viaRef'
+  164 |   task automatic viaRef(const ref int v);
+      |                  ^~~~~~
+               t/t_func_ref_elem_impure_unsup.v:165:5: ... Location of the external reference: 't.acc'
+  165 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:170:18: Unsupported: External variable referenced by non-inlined function/task: 't.viaConstRef'
+  170 |   task automatic viaConstRef(const ref int v);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:171:5: ... Location of the external reference: 't.acc'
+  171 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:177:18: Unsupported: External variable referenced by non-inlined function/task: 't.vifDelete'
+  177 |   task automatic vifDelete(const ref int v, input virtual elem_if vh);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:179:5: ... Location of the external reference: 't.acc'
+  179 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:181:18: Unsupported: External variable referenced by non-inlined function/task: 't.vifRenew'
+  181 |   task automatic vifRenew(const ref int v, input virtual elem_if vh);
+      |                  ^~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:183:5: ... Location of the external reference: 't.acc'
+  183 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:225:18: Unsupported: External variable referenced by non-inlined function/task: 't.renewSecond'
+  225 |   task automatic renewSecond(const ref int v, const ref int w);
+      |                  ^~~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:226:5: ... Location of the external reference: 't.d'
+  226 |     d = new[1];
+      |     ^
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:245:18: Unsupported: External variable referenced by non-inlined function/task: 't.writesMany'
+  245 |   task automatic writesMany(const ref int v);
+      |                  ^~~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:247:5: ... Location of the external reference: 't.acc'
+  247 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:272:18: Unsupported: External variable referenced by non-inlined function/task: 't.bothInner'
+  272 |   task automatic bothInner(const ref int v, ref int whole[$]);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:273:5: ... Location of the external reference: 't.acc'
+  273 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:275:18: Unsupported: External variable referenced by non-inlined function/task: 't.bothOuter'
+  275 |   task automatic bothOuter(const ref int v, ref int whole[$]);
+      |                  ^~~~~~~~~
+               t/t_func_ref_elem_impure_unsup.v:276:5: ... Location of the external reference: 't.acc'
+  276 |     acc += v;
+      |     ^~~
+%Error-IMPURE: t/t_func_ref_elem_impure_unsup.v:14:18: Unsupported: External variable referenced by non-inlined function/task: 'padd'
+                                                     : ... note: In instance 'pkg'
+   14 |   task automatic padd(const ref int v);
+      |                  ^~~~
+               t/t_func_ref_elem_impure_unsup.v:15:5: ... Location of the external reference: 'pacc'
+   15 |     pacc += v;
+      |     ^~~~
+%Error: Exiting due to
