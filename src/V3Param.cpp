@@ -2244,6 +2244,11 @@ private:
         return match;
     }
 
+    // Whether untyped parameter 'varp', declared without a type or range, gives its signing, so
+    // is of that signing and of the width of its value (IEEE 1800-2023 6.20.2).
+    static bool signingOnlyParam(const AstVar* varp) {
+        return !VN_AS(varp->childDTypep(), BasicDType)->isNosign();
+    }
     // Whether the constant pin value 'exprp' is the default 'origp' of its parameter 'modvarp',
     // so need not specialize. A real is compared by its bits, as it names a specialization so.
     static bool isDefaultParamValue(const AstVar* modvarp, AstConst* exprp, AstConst* origp) {
@@ -2262,11 +2267,18 @@ private:
             origBits.opRealToBits(origp->num());
             return pinBits.isCaseEq(origBits);
         }
-        return exprp->sameTree(origp)
-               || (!modvarp->untypedParam()
-                   && ((exprp->num().width() == origp->num().width()
-                        && ParameterizedHierBlocks::areSame(exprp, origp))
-                       || paramConstsEqualAtMaxWidth(exprp, origp)));
+        if (exprp->sameTree(origp)) return true;
+        const bool sameWidth = exprp->num().width() == origp->num().width();
+        if (!modvarp->untypedParam()) {
+            return (sameWidth && ParameterizedHierBlocks::areSame(exprp, origp))
+                   || paramConstsEqualAtMaxWidth(exprp, origp);
+        }
+        // Of the given signing and the width of an integral value (IEEE 1800-2023 6.20.2).
+        const auto integral = [](const AstConst* constp) {
+            return !constp->num().isDouble() && !constp->num().isString();
+        };
+        return signingOnlyParam(modvarp) && integral(exprp) && integral(origp) && sameWidth
+               && ParameterizedHierBlocks::areSame(exprp, origp);
     }
     static bool paramConstsEqualAtMaxWidth(AstConst* exprp, AstConst* origp) {
         // Return true if two integer constants are equal after sign-extending
@@ -2784,9 +2796,10 @@ private:
                                   + paramValueNumber(namingExprp));
                     any_overridesr = true;
                 } else {
-                    // A parameter declared without a type takes the signedness of its value
-                    // (IEEE 1800-2023 6.20.2), so an unsigned value is named apart
-                    const bool unsignedName = modvarp->untypedParam() && !namingExprp->isSigned();
+                    // A parameter declared without a type or signing takes the signing of its
+                    // value (IEEE 1800-2023 6.20.2), so an unsigned value is named apart.
+                    const bool unsignedName = modvarp->untypedParam() && !signingOnlyParam(modvarp)
+                                              && !namingExprp->isSigned();
                     longnamer += ("_" + paramSmallName(srcModp, modvarp)
                                   + namingExprp->num().ascii(false) + (unsignedName ? "u" : ""));
                     any_overridesr = true;
