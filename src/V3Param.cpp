@@ -220,20 +220,16 @@ public:
                     UASSERT_OBJ(paramIt != paramsIt->second.end(), modvarp, "must be registered");
                     // An untyped parameter takes the type of its value
                     const bool untyped = m_untypedParams.count(paramIt->second);
-                    AstConst* const defValuep = VN_CAST(paramIt->second->valuep(), Const);
-                    if (defValuep && areSame(constp, defValuep)
-                        && (!untyped || constp->sameValueType(defValuep))) {
-                        UINFO(5, "Setting default value of " << constp << " to " << modvarp);
-                        continue;  // Skip this parameter because setting the same value
-                    }
                     const auto pIt = vlstd::as_const(params).find(modvarp->name());
                     UINFO(5, "Comparing " << modvarp->name() << " " << constp);
-                    if (pIt == params.end() || paramIdx >= params.size()
-                        || !areSame(constp, pIt->second.get())) {
+                    if (pIt == params.end() || paramIdx >= params.size()) {
                         found = false;
                         break;
                     }
-                    if (untyped && !constp->sameValueType(pIt->second.get())) {
+                    AstConst* const libValuep = pIt->second.get();
+                    // As of the library's value, which is of the parameter's type
+                    if ((untyped && !constp->sameValueType(libValuep))
+                        || !sameValueAs(constp, libValuep, libValuep)) {
                         found = false;
                         break;
                     }
@@ -253,39 +249,33 @@ public:
 
         return modIt->second;
     }
-    static bool areSame(AstConst* pinValuep, AstConst* hierOptParamp) {
-        if (pinValuep->isString()) {
-            return pinValuep->num().toString() == hierOptParamp->num().toString();
-        }
-
-        if (hierOptParamp->isDouble()) {
-            double var;
-            if (pinValuep->isDouble()) {
-                var = pinValuep->num().toDouble();
-            } else {  // Cast from integer to real
-                V3Number varNum{pinValuep, V3Number::Double{}, 0.0};
-                varNum.opIToRD(pinValuep->num());
-                var = varNum.toDouble();
-            }
-            // Exact, as a different value is a different parameter value; hierarchical block
-            // values are passed as hexadecimal floating point, so are exact too
-            return var == hierOptParamp->num().toDouble();
-        }
-        // Now integer type is assumed
-        // Bitwidth of hierOptParamp is accurate because V3Width already calculated in the
-        // previous run. Bitwidth of pinValuep is before width analysis, so pinValuep is casted
-        // to hierOptParamp width.
-        V3Number varNum{pinValuep, hierOptParamp->num().width()};
-        if (pinValuep->isDouble()) {  // Need to cast to int
-            // Parameter is actually an integral type, but passed value is floating point.
+    // Value 'valuep' as assigned to a parameter of the type of constant 'typep'
+    static V3Number valueAsOf(AstConst* valuep, const AstConst* typep) {
+        V3Number num = typep->isDouble() ? V3Number{valuep, V3Number::Double{}, 0.0}
+                                         : V3Number{valuep, typep->num().width()};
+        if (typep->isDouble()) {
+            // A value of a real parameter is a real, as given to its pin, see convertHierPins
+            num.opAssign(valuep->num());
+        } else if (valuep->isDouble()) {
             // Conversion from real to integer uses rounding in V3Width.cpp
-            varNum.opRToIRoundS(pinValuep->num());
-        } else if (pinValuep->isSigned()) {
-            varNum.opExtendS(pinValuep->num(), pinValuep->num().width());
+            num.opRToIRoundS(valuep->num());
+        } else if (valuep->num().autoExtend()) {  // A fill, of the width
+            num.opRepl(valuep->num(), num.width());
+        } else if (valuep->isSigned()) {
+            num.opExtendS(valuep->num(), valuep->num().width());
         } else {
-            varNum.opAssign(pinValuep->num());
+            num.opAssign(valuep->num());
         }
-        return varNum.isCaseEq(hierOptParamp->num());
+        return num;
+    }
+    // Whether values 'valuep' and 'otherp' are the same as assigned to a parameter of the type
+    // of constant 'typep', a real by its bits, as a library is made for each, so +0.0 and -0.0
+    // are apart
+    static bool sameValueAs(AstConst* valuep, AstConst* otherp, const AstConst* typep) {
+        if (valuep->isString() || otherp->isString() || typep->isString()) {
+            return valuep->num().toString() == otherp->num().toString();
+        }
+        return valueAsOf(valuep, typep).isCaseEq(valueAsOf(otherp, typep));
     }
 };
 
@@ -473,22 +463,71 @@ class ParamProcessor final {
     std::unordered_set<const AstParamTypeDType*> m_defaultsNamingModuleDecls;
     // Whether the defaults as written of a module's or class's parameters are circular somewhere
     std::unordered_map<const AstNodeModule*, bool> m_defaultsCircular;
+    // The values of the parameters and localparams of a module for the pins 'paramsp' of a
+    // reference to it, each found when first read, see paramEnvValue
+    struct ParamEnv final {
+        const AstNodeModule* const m_modp;  // The module
+        std::unordered_map<const AstVar*, AstPin*> m_pinOf;  // The value pin of each parameter
+        AstPin* m_typePinsp = nullptr;  // Copies of the type pins; owned
+        std::unordered_set<const AstVar*> m_ownParams;  // Its parameters and localparams
+        // The value of each found, nullptr if not known here, or while being found; owned
+        std::unordered_map<const AstVar*, AstConst*> m_valueOf;
+        ParamEnv(AstPin* paramsp, const AstNodeModule* modp)
+            : m_modp{modp} {
+            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                if (!pinp->exprp()) continue;
+                if (pinp->modVarp()) m_pinOf.emplace(pinp->modVarp(), pinp);
+                if (!pinp->modPTypep()) continue;
+                AstPin* const copyp = pinp->cloneTree(false);
+                if (m_typePinsp) {
+                    m_typePinsp->addNext(copyp);
+                } else {
+                    m_typePinsp = copyp;
+                }
+            }
+            for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (varp && varp->isParam()) m_ownParams.emplace(varp);
+            }
+        }
+        ~ParamEnv() {
+            if (m_typePinsp) VL_DO_DANGLING(m_typePinsp->deleteTree(), m_typePinsp);
+            for (const auto& itr : m_valueOf) {
+                if (itr.second) itr.second->deleteTree();
+            }
+        }
+        VL_UNCOPYABLE(ParamEnv);
+    };
     // What is known of the parameters of the module a reference names, for all its pins, so is
     // found once for it: whether each kept parameter reads one that differs (see
-    // readsChangedParam), and a pin with the value of each declared with a type (see
-    // newDependentDefaultValue)
+    // readsChangedParam), and the values of its parameters (see newDependentDefaultValue)
     struct RefParams final {
         std::unordered_map<const AstNode*, bool> m_changed;  // See readsChangedParam
-        AstPin* m_valuesp = nullptr;  // The pins of the values, see newOwnParamValues; owned
-        bool m_valuesMade = false;  // Whether m_valuesp was made
-        std::unordered_set<const AstVar*> m_uncomputable;  // Of those, the values not computable
-        RefParams() = default;
-        ~RefParams() {
-            if (m_valuesp) VL_DO_DANGLING(m_valuesp->deleteTree(), m_valuesp);
-        }
-        VL_UNCOPYABLE(RefParams);
+        std::unique_ptr<ParamEnv> m_envp;  // The values, made when first read
     };
     RefParams* m_refParamsp = nullptr;  // For the reference being named
+    // The values given to the value pins of a reference to a hierarchical block, see
+    // convertHierPins: by parameter, its value, or nullptr if of the default
+    struct HierPins final {
+        bool m_made = false;  // Whether found
+        std::unordered_map<const AstVar*, AstConst*> m_values;  // Owned
+        std::unordered_map<string, string> m_names;  // The name of each value, by parameter
+        HierPins() = default;
+        HierPins(HierPins&& other) noexcept { *this = std::move(other); }
+        HierPins& operator=(HierPins&& other) noexcept {
+            std::swap(m_made, other.m_made);
+            std::swap(m_values, other.m_values);
+            std::swap(m_names, other.m_names);
+            return *this;
+        }
+        ~HierPins() {
+            for (const auto& itr : m_values) {
+                if (itr.second) itr.second->deleteTree();
+            }
+        }
+    };
+    // Of each block and the values of its pins, see convertHierPins
+    std::unordered_map<string, HierPins> m_hierPins;
     // Enum of each enum item passed, see enumOf, and items found final, also only for searches in
     // a container, see TemplateSearch::recordFinal. Kept while the module ParamVisitor visits
     // does not change, as it deletes and moves nodes only in the module it visits, and an item's
@@ -1192,6 +1231,243 @@ private:
         return m_allModuleNames.find(modName) != m_allModuleNames.end();
     }
 
+    // Value 'valuep' as parameter 'modvarp' of hierarchical block 'modp' with pins 'paramsp'
+    // takes it: of the parameter's type, or of the type it gives an untyped parameter (IEEE
+    // 1800-2023 6.20.2); nullptr if not known here
+    AstConst* newHierParamValuep(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
+                                 const AstNodeModule* modp) const {
+        AstConst* const constp = VN_CAST(valuep, Const);
+        // Not widthed, see newOwnParamValues
+        if (isString(modvarp->subDTypep())) {
+            return constp ? new AstConst{constp->fileline(), AstConst::String{},
+                                         constp->num().toString()}
+                          : nullptr;
+        }
+        if (!modvarp->untypedParam()) {
+            return newWidthedParamValue(writtenParamp(modvarp), valuep, paramsp, modp);
+        }
+        // A default not folded yet is folded as of its own type
+        AstConst* const foldedp
+            = constp ? nullptr
+                     : newWidthedParamValue(writtenParamp(modvarp), valuep, paramsp, modp);
+        AstConst* const untypedp = constp ? constp : foldedp;
+        if (!untypedp) return nullptr;
+        // A fill is of the width of where it is read, as is the parameter (IEEE 1800-2023 5.7.1)
+        if (untypedp->num().isOpaque() || untypedp->num().autoExtend()) {
+            return foldedp ? foldedp : untypedp->cloneTree(false);
+        }
+        // Of the signing declared, if any (IEEE 1800-2023 6.20.2), not known once elaborated
+        const AstBasicDType* const declp
+            = VN_CAST(writtenParamp(modvarp)->childDTypep(), BasicDType);
+        // Of 32 bits if unsized, and still unsized, as in expressions, unless truncated or wider
+        V3Number num{untypedp, untypedp->untypedParamWidth()};
+        num.opAssign(untypedp->num());
+        num.width(num.width(), untypedp->num().sized() || untypedp->width() > num.width()
+                                   || num.width() > VL_IDATASIZE);
+        num.isSigned(declp && !declp->isNosign() ? declp->isSigned() : untypedp->isSigned());
+        if (foldedp) VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        return declp ? new AstConst{valuep->fileline(), num} : nullptr;
+    }
+    // The value of package parameter 'varp', folded as of its type, as its declaration widths
+    // it, and not its value; nullptr if not integral of its type, or not folded
+    static AstConst* newPackageParamValuep(AstVar* varp) {
+        V3Const::constifyParamsEdit(varp);
+        AstConst* const constp = VN_CAST(varp->valuep(), Const);
+        AstNodeDType* const dtypep = varp->dtypep();
+        if (!constp || !dtypep || constp->num().isOpaque() || dtypep->isDouble()
+            || dtypep->isString() || constp->width() != dtypep->width()) {
+            return nullptr;
+        }
+        AstConst* const valuep = constp->cloneTree(false);
+        V3Number num{valuep, valuep->width(), valuep->num()};
+        num.isSigned(dtypep->isSigned());
+        valuep->num() = num;
+        valuep->dtypep(dtypep);
+        return valuep;
+    }
+    // Whether each parameter that 'nodep' reads has a value in 'env': of the module, or of a
+    // package. Those of the module are added to 'readsr'.
+    bool paramEnvReadsKnown(ParamEnv& env, const AstNode* nodep, std::vector<AstVar*>& readsr) {
+        return !nodep->exists([&](const AstNode* np) {
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                AstVar* const varp = refp->varp();
+                const bool pkgParam = varp->isParam() && VN_IS(refp->classOrPackagep(), Package);
+                if (!env.m_ownParams.count(varp) && !pkgParam) return true;
+                if (!paramEnvValue(env, varp)) return true;
+                readsr.push_back(varp);
+                return false;
+            }
+            return VN_IS(np, NodeFTaskRef) || VN_IS(np, Dot);
+        });
+    }
+    // Pins with the values in 'env' of the parameters that 'nodesp' read, and the type pins, for
+    // newWidthedParamValue, owned by the caller; set 'knownr' false if a value is not known
+    AstPin* newEnvPins(ParamEnv& env, const std::vector<const AstNode*>& nodesp, bool& knownr) {
+        std::vector<AstVar*> reads;
+        knownr = true;
+        for (const AstNode* const nodep : nodesp) {
+            if (nodep && !paramEnvReadsKnown(env, nodep, reads)) knownr = false;
+        }
+        AstPin* pinsp = env.m_typePinsp ? env.m_typePinsp->cloneTree(true) : nullptr;
+        if (!knownr) return pinsp;
+        std::unordered_set<const AstVar*> added;
+        for (AstVar* const varp : reads) {
+            if (!added.insert(varp).second) continue;
+            AstPin* const pinp = new AstPin{varp->fileline(), 0, varp->name(),
+                                            env.m_valueOf[varp]->cloneTree(false)};
+            pinp->modVarp(varp);
+            if (pinsp) {
+                pinsp->addNext(pinp);
+            } else {
+                pinsp = pinp;
+            }
+        }
+        return pinsp;
+    }
+    // The value in 'env' of parameter or localparam 'varp', of its pin or default, as it takes
+    // it from the values it reads, so whatever the order of the pins, or of a package's
+    // parameter, of its value; nullptr if not known here
+    AstConst* paramEnvValue(ParamEnv& env, AstVar* varp) {
+        // Also ends a circular default, an error reported later
+        if (!env.m_valueOf.emplace(varp, nullptr).second) return env.m_valueOf[varp];
+        if (!env.m_ownParams.count(varp)) return env.m_valueOf[varp] = newPackageParamValuep(varp);
+        const auto it = env.m_pinOf.find(varp);
+        AstNode* const srcp
+            = it == env.m_pinOf.end() ? writtenDefaultp(varp) : it->second->exprp();
+        if (!srcp || (it != env.m_pinOf.end() && !VN_IS(srcp, Const))) return nullptr;
+        bool known;
+        AstPin* const pinsp = newEnvPins(env, {writtenParamp(varp)->childDTypep(), srcp}, known);
+        AstConst* const valuep
+            = known ? newHierParamValuep(varp, srcp, pinsp, env.m_modp) : nullptr;
+        if (pinsp) VL_DO_DANGLING(pinsp->deleteTree(), pinsp);
+        return env.m_valueOf[varp] = valuep;
+    }
+    // A name of value 'constp' distinct from that of any other value of any width, signedness
+    // or kind, but not of whether sized, as that is not of its type (IEEE 1800-2023 6.20.2), or
+    // if 'asInteger' of any other two-state integral value as an integer, which is the same for
+    // values that any conversion makes the same
+    string hierValueName(AstConst* constp, bool asInteger = false) {
+        if (constp->num().isString() || constp->num().isDouble()) {
+            return paramValueString(constp);
+        }
+        // A fill is of the parameter's width, so not a value of any width
+        if (constp->num().autoExtend()) return "fill:" + constp->num().ascii(false);
+        if (asInteger && !constp->num().isFourState()) {
+            V3Number num{constp, constp->width() + 1};
+            if (constp->isSigned()) {
+                num.opExtendS(constp->num(), constp->width());
+            } else {
+                num.opAssign(constp->num());
+            }
+            if (!num.isNegative()) return num.ascii(false);
+            V3Number magnitude{constp, num.width()};
+            magnitude.opNegate(num);
+            return "-" + magnitude.ascii(false);
+        }
+        return std::to_string(constp->width()) + (constp->isSigned() ? "s'" : "u'")
+               + constp->num().ascii(false);
+    }
+    // Give the value pins 'paramsp' of hierarchical block 'modp' the values their parameters
+    // take from them, so equal values share a library and its values are found, and return the
+    // names of those values by parameter. Each is taken with the values it reads, see
+    // paramEnvValue. A pin proven of the default value is given none, as the default's library
+    // has no value for it, so has no name.
+    std::unordered_map<string, string> convertHierPins(AstPin* paramsp,
+                                                       const AstNodeModule* modp) {
+        // Pins of the same values in the same order give the same, so are found once
+        string key = modp->name();
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            if (pinp->modPTypep() && pinp->exprp()) {
+                key.clear();  // Unsupported, see checkSupportedParam
+                break;
+            }
+            const AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
+            if (!pinp->modVarp() || !pinp->modVarp()->isGParam() || !exprp) continue;
+            key += "\n" + pinp->modVarp()->name() + (exprp->isSigned() ? "=s" : "=u")
+                   + paramValueString(exprp);
+        }
+        HierPins* const cachedp = key.empty() ? nullptr : &m_hierPins[key];
+        if (!cachedp || !cachedp->m_made) {
+            HierPins made = newHierPins(paramsp, modp);
+            if (!cachedp) {
+                applyHierPins(made, paramsp);
+                return made.m_names;
+            }
+            *cachedp = std::move(made);
+        }
+        applyHierPins(*cachedp, paramsp);
+        return cachedp->m_names;
+    }
+    // Give the pins 'paramsp' the values 'hierPins', see convertHierPins
+    void applyHierPins(const HierPins& hierPins, AstPin* paramsp) {
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
+            if (!pinp->modVarp() || !exprp) continue;
+            const auto it = hierPins.m_values.find(pinp->modVarp());
+            if (it == hierPins.m_values.end()) continue;
+            if (!it->second) {
+                VL_DO_DANGLING(m_deleter.pushDeletep(exprp->unlinkFrBack()), exprp);
+            } else {
+                exprp->replaceWith(it->second->cloneTree(false));
+                VL_DO_DANGLING(m_deleter.pushDeletep(exprp), exprp);
+            }
+        }
+    }
+    // The values to give the pins 'paramsp' of hierarchical block 'modp', see convertHierPins
+    HierPins newHierPins(AstPin* paramsp, const AstNodeModule* modp) {
+        ParamEnv env{paramsp, modp};
+        HierPins hierPins;
+        hierPins.m_made = true;
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            AstVar* const varp = pinp->modVarp();
+            AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
+            if (!varp || !varp->isGParam() || !exprp) continue;
+            AstConst* const valuep = paramEnvValue(env, varp);
+            AstNode* const defaultp = writtenDefaultp(varp);
+            AstConst* const defConstp = VN_CAST(defaultp, Const);
+            string name;
+            string defaultName;
+            if (!valuep) {
+                // As integers, which any conversion keeps equal
+                name = hierValueName(exprp, true);
+                if (defConstp) defaultName = hierValueName(defConstp, true);
+            } else {
+                name = hierValueName(valuep);
+                if (!varp->untypedParam() && defConstp && defConstp->isDouble()
+                    && !valuep->isDouble()) {
+                    // Rounded as assigned to the type, here without the warning the
+                    // default's own elaboration gives
+                    if (ParameterizedHierBlocks::sameValueAs(valuep, defConstp, valuep)) {
+                        defaultName = name;
+                    }
+                } else if (defaultp) {
+                    bool known;
+                    AstPin* const pinsp = newEnvPins(env, {defaultp}, known);
+                    if (AstConst* const defValuep
+                        = known ? newHierParamValuep(varp, defaultp, pinsp, modp) : nullptr) {
+                        defaultName = hierValueName(defValuep);
+                        VL_DO_DANGLING(defValuep->deleteTree(), defValuep);
+                    }
+                    if (pinsp) VL_DO_DANGLING(pinsp->deleteTree(), pinsp);
+                }
+            }
+            if (name == defaultName) {
+                hierPins.m_values.emplace(varp, nullptr);
+                continue;
+            }
+            hierPins.m_names.emplace(varp->name(), name);
+            // Exported as written if so of the value, see newHierParamValuep
+            if (valuep
+                && !(exprp->width() == valuep->width() && exprp->isSigned() == valuep->isSigned()
+                     && (!varp->untypedParam() || exprp->num().sized() == valuep->num().sized())
+                     && exprp->num().isDouble() == valuep->num().isDouble()
+                     && exprp->num().isString() == valuep->num().isString()
+                     && exprp->num().isCaseEq(valuep->num()))) {
+                hierPins.m_values.emplace(varp, valuep->cloneTree(false));
+            }
+        }
+        return hierPins;
+    }
     string parameterizedHierBlockName(AstNodeModule* modp, AstPin* paramPinsp) {
         // Create a unique name in the following steps
         //  - Make a long name that includes all parameters, that appear
@@ -1199,22 +1475,23 @@ private:
         //  - Hash the long name to get valid Verilog symbol
         UASSERT_OBJ(modp->hierBlock(), modp, "should be used for hierarchical block");
 
+        // Type parameter pins, and value parameter pins of no constant
         std::map<string, AstNode*> pins;
-        // Untyped parameters given a value by a pin
-        std::unordered_set<string> untypedPins;
 
         for (AstPin* const pinp : VNList<AstPin>{paramPinsp}) {
             if (!pinp->exprp()) continue;  // An empty override keeps the default
             checkSupportedParam(modp, pinp);
-            if (const AstVar* const varp = pinp->modVarp()) {
-                if (varp->isGParam()) {
+            if (AstVar* const varp = pinp->modVarp()) {
+                if (varp->isGParam() && !VN_IS(pinp->exprp(), Const)) {
                     pins.emplace(varp->name(), pinp->exprp());
-                    if (varp->untypedParam()) untypedPins.emplace(varp->name());
                 }
             } else if (VN_IS(pinp->exprp(), BasicDType) || VN_IS(pinp->exprp(), NodeDType)) {
                 pins.emplace(pinp->name(), pinp->exprp());
             }
         }
+
+        // Names of the values of value parameter pins
+        const std::unordered_map<string, string> valueNames = convertHierPins(paramPinsp, modp);
 
         const auto pair = m_defaultParameterValues.emplace(
             std::piecewise_construct, std::forward_as_tuple(modp), std::forward_as_tuple());
@@ -1256,26 +1533,18 @@ private:
 
         string longname = modp->origName();
         for (auto&& defaultValue : paramsIt->second) {
+            // This longname is not valid as verilog symbol, but ok, because it will be hashed
+            longname += "_" + defaultValue.first + "=";
+            const auto nameIt = valueNames.find(defaultValue.first);
+            if (nameIt != valueNames.end()) {
+                longname += nameIt->second;
+                continue;
+            }
             const auto pinIt = pins.find(defaultValue.first);
             // If the pin does not have a value assigned, use the default one.
             const AstNode* const nodep = pinIt == pins.end() ? defaultValue.second : pinIt->second;
-            // This longname is not valid as verilog symbol, but ok, because it will be hashed
-            longname += "_" + defaultValue.first + "=";
-            // constp can be nullptr
-
-            if (const AstConst* const p = VN_CAST(nodep, Const)) {
-                // Treat modules parameterized with the same values but with different type as the
-                // same, unless the parameter takes the type of the value, which is not that of
-                // the default
-                const AstConst* const defValuep = VN_CAST(defaultValue.second, Const);
-                if (untypedPins.count(defaultValue.first)
-                    && !(defValuep && p->sameValueType(defValuep))) {
-                    longname += cvtToStr(p->untypedParamWidth()) + (p->isSigned() ? "s'" : "'")
-                                + p->num().ascii(false);
-                } else {
-                    longname += p->num().ascii(false);
-                }
-            } else if (nodep) {
+            // A value parameter of its default value is named by nothing
+            if (nodep && !VN_IS(nodep, Const)) {
                 std::stringstream type;
                 V3EmitV::verilogForTree(nodep, type);
                 longname += type.str();
@@ -1670,18 +1939,14 @@ private:
             if (pinp->exprp()) {
                 if (AstVar* const modvarp = pinp->modVarp()) {
                     AstNode* const newp = pinp->exprp();  // Const or ConsArray
-                    AstConst* const exprp = VN_CAST(newp, Const);
-                    AstConst* const origp = VN_CAST(modvarp->valuep(), Const);
-                    // An untyped parameter takes the type of its value
-                    const bool overridden
-                        = !(origp && exprp && ParameterizedHierBlocks::areSame(exprp, origp)
-                            && (!modvarp->untypedParam() || exprp->sameValueType(origp)));
                     // Remove any existing parameter
                     if (modvarp->valuep()) modvarp->valuep()->unlinkFrBack()->deleteTree();
                     // Set this parameter to value requested by cell
                     UINFO(9, "       set param " << modvarp << " = " << newp);
                     modvarp->valuep(newp->cloneTree(false));
-                    modvarp->overriddenParam(overridden);
+                    // A hierarchical block's pin of the default value has none, see
+                    // convertHierPins
+                    modvarp->overriddenParam(true);
                 } else if (AstParamTypeDType* const modptp = pinp->modPTypep()) {
                     AstNodeDType* const dtypep = VN_AS(pinp->exprp(), NodeDType);
                     UASSERT_OBJ(dtypep, pinp, "unlinked param dtype");
@@ -2272,7 +2537,7 @@ private:
         if (exprp->sameTree(origp)) return true;
         const bool sameWidth = exprp->num().width() == origp->num().width();
         if (!modvarp->untypedParam()) {
-            return (sameWidth && ParameterizedHierBlocks::areSame(exprp, origp))
+            return (sameWidth && ParameterizedHierBlocks::sameValueAs(exprp, origp, origp))
                    || paramConstsEqualAtMaxWidth(exprp, origp);
         }
         // Of the given signing and the width of an integral value (IEEE 1800-2023 6.20.2).
@@ -2280,7 +2545,7 @@ private:
             return !constp->num().isDouble() && !constp->num().isString();
         };
         return signingOnlyParam(modvarp) && integral(exprp) && integral(origp) && sameWidth
-               && ParameterizedHierBlocks::areSame(exprp, origp);
+               && ParameterizedHierBlocks::sameValueAs(exprp, origp, origp);
     }
     static bool paramConstsEqualAtMaxWidth(AstConst* exprp, AstConst* origp) {
         // Return true if two integer constants are equal after sign-extending
@@ -2636,71 +2901,23 @@ private:
         });
     }
 
-    // Return pins with the value of each parameter of 'srcModp' reading others and declared with
-    // a type, for a cell with pins 'paramsp': each takes the value of its pin or default in that
-    // type, so is read so, in the order declared, each reading the values of those before it.
-    // Parameters whose value is not computable are added to uncomputabler.
-    AstPin* newOwnParamValues(AstPin* paramsp, const AstNodeModule* srcModp,
-                              std::unordered_set<const AstVar*>& uncomputabler) {
-        const std::unordered_set<const AstVar*>& ownParams = m_ownParams[srcModp];
-        AstPin* pinsp = nullptr;
-        std::unordered_map<const AstVar*, AstPin*> pinOf;
-        const auto addPin = [&](AstPin* pinp) {
-            if (pinsp) {
-                pinsp->addNext(pinp);
-            } else {
-                pinsp = pinp;
-            }
-            if (pinp->modVarp()) pinOf.emplace(pinp->modVarp(), pinp);
-        };
-        for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) addPin(pp->cloneTree(false));
-        for (AstNode* stmtp = srcModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            AstVar* const varp = VN_CAST(stmtp, Var);
-            // A string is not read as a number, so is left to its default or pin (see below)
-            if (!varp || !ownParams.count(varp) || varp->untypedParam()
-                || isString(varp->subDTypep())) {
-                continue;
-            }
-            const auto it = pinOf.find(varp);
-            AstPin* const pinp = it == pinOf.end() ? nullptr : it->second;
-            AstNode* const valuep = pinp ? pinp->exprp() : writtenDefaultp(varp);
-            if (!valuep) continue;
-            AstConst* const typedp
-                = newWidthedParamValue(writtenParamp(varp), valuep, pinsp, srcModp);
-            if (!typedp) {
-                uncomputabler.emplace(varp);
-                continue;
-            }
-            if (pinp) {
-                AstNode* const oldp = pinp->exprp()->unlinkFrBack();
-                VL_DO_DANGLING(oldp->deleteTree(), oldp);
-                pinp->exprp(typedp);
-            } else {
-                AstPin* const newp = new AstPin{varp->fileline(), 0, varp->name(), typedp};
-                newp->modVarp(varp);
-                addPin(newp);
-            }
-        }
-        return pinsp;
-    }
-
     // Return the value of the default of 'modvarp', reading other parameters of its module, for
-    // a cell with pins 'paramsp', or nullptr if not computable, from the values of the others
-    // (see newOwnParamValues), found once for all the pins of the reference being named
+    // a cell with pins 'paramsp', or nullptr if not computable, from the values of those it
+    // reads (see paramEnvValue), found once for all the pins of the reference being named
     AstConst* newDependentDefaultValue(AstVar* modvarp, AstPin* paramsp,
                                        const AstNodeModule* srcModp) {
         RefParams localParams;
         RefParams& refParams = m_refParamsp ? *m_refParamsp : localParams;
-        if (!refParams.m_valuesMade) {
-            refParams.m_valuesp = newOwnParamValues(paramsp, srcModp, refParams.m_uncomputable);
-            refParams.m_valuesMade = true;
-        }
-        // Not computable if another value is not
-        if (refParams.m_uncomputable.size() > refParams.m_uncomputable.count(modvarp)) {
-            return nullptr;
-        }
-        return newWidthedParamValue(writtenParamp(modvarp), writtenDefaultp(modvarp),
-                                    refParams.m_valuesp, srcModp);
+        if (!refParams.m_envp) refParams.m_envp.reset(new ParamEnv{paramsp, srcModp});
+        AstNode* const defaultp = writtenDefaultp(modvarp);
+        bool known;
+        AstPin* const pinsp = newEnvPins(*refParams.m_envp,
+                                         {writtenParamp(modvarp)->childDTypep(), defaultp}, known);
+        AstConst* const valuep
+            = known ? newWidthedParamValue(writtenParamp(modvarp), defaultp, pinsp, srcModp)
+                    : nullptr;
+        if (pinsp) VL_DO_DANGLING(pinsp->deleteTree(), pinsp);
+        return valuep;
     }
 
     // The default 'defaultValuep' of 'modvarp' as a constant, also a cast without other
@@ -3629,6 +3846,8 @@ private:
 
         AstNodeModule* newModp = nullptr;
         if (m_hierBlocks.hierSubRun() && m_hierBlocks.isHierBlock(srcModp->origName())) {
+            // Pin values as the libraries are named by them, unless named here already
+            if (!srcModp->hierBlock()) convertHierPins(paramsp, srcModp);
             AstNodeModule* const paramedModp
                 = m_hierBlocks.findByParams(srcModp->origName(), paramsp, m_modp);
             // The library wrapper already represents the selected parameter values.

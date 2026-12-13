@@ -15,4 +15,11 @@ test.compile(verilator_flags2=['--binary', '--hierarchical'])
 
 test.execute()
 
+# Equal values as of the type they give the parameter share a library
+for name, count in (('mid', 1), ('wide_u', 1), ('ms', 2), ('ms2', 2), ('msg', 2), ('msg2', 2),
+                    ('lint_eq', 1), ('lint_equ', 1), ('lint_o8', 1), ('wide_big', 1)):
+    libs = test.glob_some(test.obj_dir + '/V' + name + '_*__hierMkArgs.f')
+    if len(libs) != count:
+        test.error(name + ' has ' + str(len(libs)) + ' libraries, expected ' + str(count))
+
 test.passes()
