@@ -1716,6 +1716,14 @@ void AstNode::dtypeChgWidth(int width, int widthMin) {
     UASSERT_OBJ(dtypep(), this, "No dtype when changing width");
     dtypeChgWidthSigned(width, widthMin, dtypep()->numeric());
 }
+// Basic type 'dtypep' with the signedness of 'basicp', which may differ from the keyword's, as in
+// 'integer unsigned'
+static AstNodeDType* withSigning(AstNodeDType* dtypep, const AstBasicDType* basicp) {
+    if (dtypep->isSigned() == basicp->isSigned()) return dtypep;
+    return v3Global.rootp()->typeTablep()->findLogicBitDType(
+        basicp->fileline(), VN_AS(dtypep, BasicDType)->keyword(), basicp->width(),
+        basicp->widthMin(), basicp->numeric());
+}
 AstNodeDType* AstNode::findStatesCounterpart(const bool isFourstate) const {
     UASSERT_OBJ(dtypep(), this, "No dtype when changing logic");
     if (isFourstate == dtypep()->isFourstate()) return dtypep();
@@ -1738,9 +1746,9 @@ AstNodeDType* AstNode::findStatesCounterpart(const bool isFourstate) const {
             return findLogicDType(basicp->width(), basicp->widthMin(), basicp->numeric());
         }
         case VBasicDTypeKwd::TIME2STATE: return findTimeDType();
-        case VBasicDTypeKwd::TIME: return findTime2StateDType();
+        case VBasicDTypeKwd::TIME: return withSigning(findTime2StateDType(), basicp);
         case VBasicDTypeKwd::INTEGER2STATE: return findIntegerDType();
-        case VBasicDTypeKwd::INTEGER: return findInteger2StateDType();
+        case VBasicDTypeKwd::INTEGER: return withSigning(findInteger2StateDType(), basicp);
         case VBasicDTypeKwd::LOGIC: {
             if (basicp->isRanged()) {
                 return findLogic2StateRangeDType(basicp->declRange(), basicp->widthMin(),
