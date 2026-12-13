@@ -7411,6 +7411,20 @@ class WidthVisitor final : public VNVisitor {
         } else if (AstCMethodHard* newp = methodCallArray(nodep, adtypep)) {
             newp->protect(false);
             newp->didWidth(true);
+            // The first element of a descending array is the last stored (IEEE 1800-2023 7.12.1)
+            if (!adtypep->declRange().ascending()) {
+                switch (newp->method()) {
+                case VCMethod::ARRAY_FIND_FIRST: newp->method(VCMethod::ARRAY_FIND_LAST); break;
+                case VCMethod::ARRAY_FIND_LAST: newp->method(VCMethod::ARRAY_FIND_FIRST); break;
+                case VCMethod::ARRAY_FIND_FIRST_INDEX:
+                    newp->method(VCMethod::ARRAY_FIND_LAST_INDEX);
+                    break;
+                case VCMethod::ARRAY_FIND_LAST_INDEX:
+                    newp->method(VCMethod::ARRAY_FIND_FIRST_INDEX);
+                    break;
+                default: break;
+                }
+            }
             const int lo = indexLo(newp->fromp());
             if (lo
                 && (newp->method() == VCMethod::ARRAY_FIND_INDEX
