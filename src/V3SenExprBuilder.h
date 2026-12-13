@@ -117,6 +117,11 @@ private:
     AstNodeExpr* getEvent(AstNodeExpr* senp) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* getCaptured(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstVarScope* getCapturedElement(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Collect the indices of the element 'exprp' (see isFixedElement), and the conditions
+    // guarding them, which select the event read at an index out of range otherwise
+    static void collectSelectors(AstNodeExpr* exprp,
+                                 std::vector<AstNodeExpr*>& selectorps) VL_MT_DISABLED;
     // Whether an expression names one event object throughout a wait: a variable, or a member of
     // a fork's dynamic scope
     static bool isFixedEvent(const AstNodeExpr* exprp) VL_MT_DISABLED;
@@ -124,6 +129,16 @@ private:
     // array it is selected from through such arrays and arrays of fixed size accessed without
     // creating it: a missing element's state is that of the array's default value
     static AstNodeExpr* stateAccessp(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether an expression computes its value from variables by operators without effects, so
+    // changes only with the variables
+    static bool isComputedFromVars(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether an expression may be the event V3Unknown reads at an index out of range: a module
+    // temporary, as that event, a clocking block event or a sequence event is, or an element of
+    // an array of it
+    static bool isNeverFiredEvent(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether an expression is an element of a fixed array of fixed events, at indices computed
+    // from variables by operators, also guarded by a check of the indices against the bounds
+    static bool isFixedElement(const AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
 public:
