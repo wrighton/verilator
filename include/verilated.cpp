@@ -5162,7 +5162,7 @@ void Verilated::queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE
 // Elements of dynamically sized containers passed to ref arguments (see verilated_types.h)
 
 void VlRefPinBase::release() VL_MT_UNSAFE {
-    if (--m_keptp->m_pins == 0) delete m_keptp;
+    if (m_keptp && --m_keptp->m_pins == 0) delete m_keptp;
 }
 
 // Pins of each element of a container with many pins, and its slots by address
