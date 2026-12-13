@@ -13,6 +13,6 @@ test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=["--binary"], threads=2 if test.vltmt else 1)
 
-test.execute()
+test.execute(expect_filename=test.golden_filename)
 
 test.passes()

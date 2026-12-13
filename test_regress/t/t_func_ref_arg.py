@@ -13,6 +13,6 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=["--timing"])
 
-test.execute()
+test.execute(expect_filename=test.golden_filename if test.vlt_all else None)
 
 test.passes()

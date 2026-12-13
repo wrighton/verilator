@@ -1088,6 +1088,7 @@ void AstAssocSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 void AstAttrOf::dump(std::ostream& str) const {
@@ -2464,6 +2465,7 @@ void AstDynArraySel::dump(std::ostream& str) const {
 }
 void AstDynArraySel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 void AstElabDisplay::dump(std::ostream& str) const {
@@ -4399,10 +4401,12 @@ void AstNodeReadWriteMem::dumpJson(std::ostream& str) const {
 void AstNodeSel::dump(std::ostream& str) const {
     Super::dump(str);
     if (writer()) str << (writerPure() ? " [WRITERPURE]" : " [WRITER]");
+    if (refCopySite()) str << " [REFCOPY" << refCopySite() << "]";
 }
 void AstNodeSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 AstVar* AstNodeStmt::controlVarp() const {
@@ -4814,6 +4818,7 @@ void AstQueueSel::dump(std::ostream& str) const {
 void AstQueueSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromBack);
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 void AstRSProdList::dump(std::ostream& str) const {
@@ -6487,6 +6492,7 @@ void AstWildcardSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 void AstWith::dump(std::ostream& str) const {

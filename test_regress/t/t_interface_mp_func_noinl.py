@@ -14,6 +14,6 @@ test.top_filename = "t/t_interface_mp_func.v"
 
 test.compile(v_flags2=["-fno-inline"])
 
-test.execute()
+test.execute(expect_filename=test.golden_filename if test.vlt_all else None)
 
 test.passes()
