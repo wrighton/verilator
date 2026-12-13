@@ -34,6 +34,9 @@ public:
     static AstNode* widthGenerateParamsEdit(AstNode* nodep) VL_MT_DISABLED;
     static AstNode* selectNonConstantRecurse(AstNode* nodep, bool inSel = false) VL_MT_DISABLED;
     static void streamAssignLowerEdit(AstNodeAssign* nodep) VL_MT_DISABLED;
+    // Report an empty queue '{}' with no unpacked array target (IEEE 1800-2023 10.10, A.8.1), as
+    // an unsupported error, else, if 'hard', as an error that cannot be disabled
+    static void reportEmptyQueue(AstNode* nodep, bool hard = false) VL_MT_DISABLED;
 
     // For use only in WidthVisitor
     // Replace AstSelBit, etc with AstSel/AstArraySel
