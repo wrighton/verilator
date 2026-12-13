@@ -38,6 +38,12 @@ if test.vltmt:
                    r'Optimizations, Thread schedule count\s+(\d+)', 2)
     test.file_grep(test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
                    r'Optimizations, Thread schedule total tasks\s+(\d+)', 3)
+    total_cost = int(
+        test.file_grep(
+            test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
+            r'MTask graph, final, total graph cost\s+(\d+)')[0])
+    if total_cost < 50000:
+        test.error(f"Total graph cost {total_cost} below 50000")
 
 test.execute(all_run_flags=[
     "+verilator+prof+exec+start+2",
