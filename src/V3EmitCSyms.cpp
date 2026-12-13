@@ -1090,6 +1090,7 @@ void EmitCSyms::emitSymHdr() {
         } else {
             puts("std::vector<VlEvent*> __Vm_triggeredEvents;\n");
         }
+        puts("QData __Vm_triggeredTime = 0;  // Time step of __Vm_triggeredEvents\n");
     }
     if (v3Global.hasClasses()) puts("VlDeleter __Vm_deleter;\n");
     puts("bool& __Vm_didInit;\n");

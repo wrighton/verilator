@@ -530,7 +530,16 @@ class EmitCModel final : public EmitCFunc {
             puts(flags + "[0] = 1;\n");  // Always index 0
         }
 
-        if (v3Global.hasEvents()) puts("vlSymsp->clearTriggeredEvents();\n");
+        if (v3Global.hasEvents()) {
+            // Events stay triggered for the rest of the time step (IEEE 1800-2023 15.5.3). A
+            // time of zero may be a host giving the model no time, as another simulator gives a
+            // --lib-create library, so each evaluation at time zero starts a time step.
+            puts("const QData __Vtime = vlSymsp->_vm_contextp__->time();\n");
+            puts("if (__Vtime == 0 || vlSymsp->__Vm_triggeredTime != __Vtime) {\n");
+            puts("vlSymsp->__Vm_triggeredTime = __Vtime;\n");
+            puts("vlSymsp->clearTriggeredEvents();\n");
+            puts("}\n");
+        }
         if (v3Global.hasClasses()) puts("vlSymsp->__Vm_deleter.deleteAll();\n");
 
         puts("}\n");
