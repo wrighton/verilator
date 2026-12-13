@@ -653,6 +653,82 @@ bool SenExprBuilder::isFixedEvent(const AstNodeExpr* exprp) {
     return false;
 }
 
+bool SenExprBuilder::isComputedFromVars(AstNodeExpr* exprp) {
+    // Some operators have effects, as $urandom_range
+    return exprp->isPure() && exprp->forall([](const AstNode* nodep) {
+        return VN_IS(nodep, VarRef) || VN_IS(nodep, Const) || VN_IS(nodep, NodeUniop)
+               || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
+    });
+}
+
+bool SenExprBuilder::isNeverFiredEvent(const AstNodeExpr* exprp) {
+    // A module temporary, which a user cannot declare, or an element of an array of it
+    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+        return refp->varp()->varType() == VVarType::MODULETEMP;
+    }
+    const AstCond* const condp = VN_CAST(exprp, Cond);
+    if (!condp) return false;
+    const AstArraySel* const selp = VN_CAST(condp->thenp(), ArraySel);
+    return selp && VN_IS(selp->fromp(), ConsArray) && isNeverFiredEvent(condp->elsep());
+}
+
+bool SenExprBuilder::isFixedElement(const AstNodeExpr* exprp) {
+    // An index out of range selects the event V3Unknown reads instead
+    if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+        return isComputedFromVars(condp->condp()) && isFixedElement(condp->thenp())
+               && isNeverFiredEvent(condp->elsep());
+    }
+    const AstArraySel* const selp = VN_CAST(exprp, ArraySel);
+    return selp && isComputedFromVars(selp->bitp())
+           && (isFixedEvent(selp->fromp()) || isFixedElement(selp->fromp()));
+}
+
+void SenExprBuilder::collectSelectors(AstNodeExpr* exprp, std::vector<AstNodeExpr*>& selectorps) {
+    // Not the indices of the event read at an index out of range
+    if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+        selectorps.push_back(condp->condp());
+        collectSelectors(condp->thenp(), selectorps);
+    } else if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+        selectorps.push_back(selp->bitp());
+        collectSelectors(selp->fromp(), selectorps);
+    }
+}
+
+AstVarScope* SenExprBuilder::getCapturedElement(AstNodeExpr* exprp) {
+    const auto pair = m_captured.emplace(*exprp, nullptr);
+    if (!pair.second) return pair.first->second;
+    FileLine* const flp = exprp->fileline();
+    AstVarScope* const vscp = createTemp(exprp);
+    pair.first->second = vscp;
+    // The element is selected by copies of its indices, and of the conditions guarding them,
+    // taken again when one of them changes value
+    AstNodeExpr* const elemp = exprp->cloneTree(false);
+    std::vector<AstNodeExpr*> selectorps;
+    collectSelectors(elemp, selectorps);
+    AstNodeStmt* capturesp = nullptr;
+    AstNodeExpr* changedp = nullptr;
+    for (AstNodeExpr* const selectorp : selectorps) {
+        if (VN_IS(selectorp, Const)) continue;
+        AstVarScope* const copyp = createTemp(selectorp);
+        AstNodeExpr* const neqp = AstNeq::newTyped(flp, selectorp->cloneTree(false),
+                                                   new AstVarRef{flp, copyp, VAccess::READ});
+        changedp = changedp ? new AstLogOr{flp, changedp, neqp} : neqp;
+        changedp->dtypeSetBit();
+        capturesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            capturesp, new AstAssign{flp, new AstVarRef{flp, copyp, VAccess::WRITE},
+                                     selectorp->cloneTree(false)});
+        selectorp->replaceWith(new AstVarRef{flp, copyp, VAccess::READ});
+        VL_DO_DANGLING(selectorp->deleteTree(), selectorp);
+    }
+    capturesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        capturesp, new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, elemp});
+    if (changedp) {
+        m_results.m_preUpdates.push_back(new AstIf{flp, changedp, capturesp->cloneTree(true)});
+    }
+    m_results.m_inits.push_back(capturesp);
+    return vscp;
+}
+
 AstVarScope* SenExprBuilder::getCaptured(AstNodeExpr* exprp) {
     const auto pair = m_captured.emplace(*exprp, nullptr);
     if (pair.second) {
@@ -712,12 +788,20 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         }
 
         // Assigning an event variable affects only waits started after the assignment (IEEE
-        // 1800-2023 15.5.5.1), so a dynamic wait reads a copy of the event taken when it starts.
-        // Events are only assigned if assignable. One reached through a class handle, or selected
-        // from an array, whose index may be lowered or change, is still read through it.
-        AstVarScope* const capturedp
-            = m_captureEvents && v3Global.assignsEvents() && isFixedEvent(senp) ? getCaptured(senp)
-                                                                                : nullptr;
+        // 1800-2023 15.5.5.1), so a dynamic wait reads a copy of the event taken when it starts,
+        // or, for an element of a fixed array at indices computed from variables by operators,
+        // taken again when an index changes value, as the wait follows the indices. Events are
+        // only assigned if assignable. One reached through a class handle, selected otherwise, as
+        // by a conditional operator, or an element of a queue, dynamic or associative array, is
+        // read through it.
+        AstVarScope* capturedp = nullptr;
+        if (m_captureEvents && v3Global.assignsEvents()) {
+            if (isFixedEvent(senp)) {
+                capturedp = getCaptured(senp);
+            } else if (isFixedElement(senp)) {
+                capturedp = getCapturedElement(senp);
+            }
+        }
 
         AstNodeExpr* const eventp
             = capturedp ? new AstVarRef{flp, capturedp, VAccess::READ} : getEvent(senp);
