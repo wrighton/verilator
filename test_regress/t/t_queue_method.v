@@ -316,6 +316,36 @@ module t;
     qv = qe.map() with (item * 2);
     `checkh(qv.size, 0);
 
+    begin
+      // A NaN is equal to no value, so is unique
+      real nan;
+      real rq[$];
+      real rqv[$];
+      int nq[$];
+      int nqv[$];
+      real dr[];
+      real drv[$];
+      nan = $bitstoreal(64'h7ff8_0000_0000_0001);
+      rq = '{nan, 1.5, nan, 1.5};
+      rqv = rq.unique;
+      `checkh(rqv.size(), 3);
+      `checkh(rqv.find with (item != item).size(), 2);
+      `checkh(rqv.find with (item == 1.5).size(), 1);
+      nqv = rq.unique_index;
+      nqv.sort;
+      `checkh(nqv == '{0, 1, 2} || nqv == '{0, 2, 3}, 1'b1);
+      nq = '{4, 7, 9};
+      nqv = nq.unique with (item < 8 ? nan : 2.5);
+      nqv.sort;
+      `checkp(nqv, "'{'h4, 'h7, 'h9}");
+      nqv = nq.unique_index with (item < 8 ? nan : 2.5);
+      nqv.sort;
+      `checkp(nqv, "'{'h0, 'h1, 'h2}");
+      dr = '{nan, 3.0, nan};
+      drv = dr.unique;
+      `checkh(drv.size(), 3);
+      `checkh(drv.find with (item == 3.0).size(), 1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
