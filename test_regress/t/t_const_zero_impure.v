@@ -86,6 +86,24 @@ module t;
     r = fc().b && 1'b0;
     `checkd(r, 1'b0);
     `checkd(cnt, 15);
+    begin
+      // OR terms masked away entirely, with side effects
+      int cnt0;
+      logic [7:0] v;
+      cnt0 = cnt;
+      for (int k = 0; k < 3; ++k) begin
+        v = 8'(k);
+        u = 8'h07 & ((f() << 4) | v);
+        `checkd(u, v);
+        u = 8'h07 & (v | (f() << 3));
+        `checkd(u, v);
+        u = 8'h01 & ((f() << 2) | (f() << 4));
+        `checkd(u, 8'd0);
+        u = 8'h07 & ((f() << 64'h1_0000_0000) | v);
+        `checkd(u, v);
+      end
+      `checkd(cnt, cnt0 + 15);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

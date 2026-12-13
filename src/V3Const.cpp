@@ -1407,8 +1407,9 @@ class ConstVisitor final : public VNVisitor {
             return false;
         };
 
-        const bool orLIsRedundant = checkBottomClear(orp->lhsp());
-        const bool orRIsRedundant = checkBottomClear(orp->rhsp());
+        // A term with side effects is kept, even if all its bits are masked
+        const bool orLIsRedundant = orp->lhsp()->isPure() && checkBottomClear(orp->lhsp());
+        const bool orRIsRedundant = orp->rhsp()->isPure() && checkBottomClear(orp->rhsp());
 
         if (orLIsRedundant && orRIsRedundant) {
             nodep->replaceWithKeepDType(
