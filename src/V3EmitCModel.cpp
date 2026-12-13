@@ -542,8 +542,13 @@ class EmitCModel final : public EmitCFunc {
         }
 
         if (v3Global.hasEvents()) {
-            putsDecoration(nullptr, "// Events fired before this evaluation are not triggered\n");
-            puts("vlSymsp->__Vm_evalStamp += 2;\n");
+            puts("vlSymsp->startStep();\n");
+            puts("vlSymsp->__Vm_eventStamp += 2;\n");
+            puts("vlSymsp->__Vm_evalStamp = vlSymsp->__Vm_eventStamp;\n");
+            // A time of zero may be a host giving the model no time, as another simulator gives
+            // a --lib-create library, so each evaluation at time zero starts a time step
+            puts("if (vlSymsp->_vm_contextp__->time() == 0) ");
+            puts("vlSymsp->__Vm_stepStamp = vlSymsp->__Vm_eventStamp;\n");
         }
 
         puts("}\n");
@@ -640,6 +645,7 @@ class EmitCModel final : public EmitCFunc {
         // ::final
         puts("\nVL_ATTR_COLD void " + EmitCUtil::topClassName() + "::final() {\n");
         puts("contextp()->executingFinal(true);\n");
+        if (v3Global.hasEvents()) puts("vlSymsp->startStep();\n");
         puts("evalFinal();\n");
         puts("contextp()->executingFinal(false);\n");
         puts("}\n");

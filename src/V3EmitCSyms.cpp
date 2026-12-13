@@ -1190,7 +1190,10 @@ void EmitCSyms::emitSymHdr() {
         }
     }
     if (v3Global.hasEvents()) {
-        puts("QData __Vm_evalStamp = 2;  // Stamp of the current evaluation, see VlEvent\n");
+        puts("QData __Vm_eventStamp = 2;  // Stamp of events fired now, see VlEvent\n");
+        puts("QData __Vm_evalStamp = 2;  // Stamp the last evaluation started with\n");
+        puts("QData __Vm_stepStamp = 2;  // Stamp the time step started with\n");
+        puts("QData __Vm_stepTime = 0;  // Time of the time step\n");
         if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
             puts("QData __Vm_waitSeq = 1;  // Sequence waits take, see VlEvent::firedSince\n");
         }
@@ -1284,11 +1287,21 @@ void EmitCSyms::emitSymHdr() {
 
     if (v3Global.hasEvents()) {
         const std::string eventType = v3Global.assignsEvents() ? "VlAssignableEvent" : "VlEvent";
+        // Events stay triggered for the rest of the time step (IEEE 1800-2023 15.5.3). Called
+        // where the host enters the model, not at each event, as getting the time is a call.
+        putsDecoration(nullptr, "// Events fired before are not triggered if the time changed\n");
+        puts("void startStep() {\n");
+        puts("const QData time = _vm_contextp__->time();\n");
+        puts("if (__Vm_stepTime == time) return;\n");
+        puts("__Vm_stepTime = time;\n");
+        puts("__Vm_eventStamp += 2;\n");
+        puts("__Vm_stepStamp = __Vm_eventStamp;\n");
+        puts("}\n");
         puts("VL_ATTR_ALWINLINE void fireEvent(" + eventType + "& event) { ");
         if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
             puts("event.stampWaitSeq(__Vm_waitSeq); ");
         }
-        puts("event.fire(__Vm_evalStamp); }\n");
+        puts("event.fire(__Vm_eventStamp); }\n");
     }
 
     if (v3Global.needTraceDumper()) {

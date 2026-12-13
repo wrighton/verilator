@@ -158,6 +158,7 @@ AstVar* V3AssertCommon::newSequenceEvent(FileLine* flp, AstNode* scopep, const s
     AstVar* const eventp = new AstVar{flp, VVarType::MODULETEMP, name,
                                       scopep->findBasicDType(VBasicDTypeKwd::EVENT)};
     eventp->lifetime(VLifetime::STATIC_EXPLICIT);
+    eventp->sequenceEvent(true);
     addToScope(scopep, eventp);
     v3Global.setHasEvents();
     if (!schemaRefp) return eventp;

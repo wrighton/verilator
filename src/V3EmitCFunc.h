@@ -588,6 +588,12 @@ public:
             iterateAndNextConstNull(nodep->varsp());
         }
 
+        // The host may call these after it changed the time, before it evaluates the model
+        if (v3Global.hasEvents() && (nodep->dpiExportImpl() || nodep->funcPublic())
+            && !VN_IS(m_modp, Class)) {
+            puts("vlSymsp->startStep();\n");
+        }
+
         if (nodep->stmtsp()) {
             putsDecoration(nodep, "// Body\n");
             iterateAndNextConstNull(nodep->stmtsp());
@@ -1226,7 +1232,13 @@ public:
             UASSERT_OBJ(npins == 2 || npins == 6, nodep, "Unexpected hard()/soft() pin layout");
         }
         puts("(");
-        if (nodep->method() == VCMethod::EVENT_IS_TRIGGERED) puts("vlSymsp->__Vm_evalStamp");
+        if (nodep->method() == VCMethod::EVENT_IS_TRIGGERED) {
+            // A sequence samples its operands at each evaluation, not each time step, so its end
+            // points hold only until the next one
+            const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
+            const bool sequence = refp && refp->varp()->sequenceEvent();
+            puts(sequence ? "vlSymsp->__Vm_evalStamp" : "vlSymsp->__Vm_stepStamp");
+        }
         bool comma = false;
         int argNum = 0;
         for (AstNode* const subnodep : nodep->pinspList()) {

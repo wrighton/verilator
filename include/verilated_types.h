@@ -719,10 +719,10 @@ class VlEventBase VL_NOT_FINAL {
 public:
     virtual ~VlEventBase() = default;
 
-    // 'evalStamp' is the stamp of the model's current evaluation, see VlEvent
-    virtual void fire(QData evalStamp) = 0;
+    // 'stamp' is the model's current stamp, 'sinceStamp' the oldest one asked about, see VlEvent
+    virtual void fire(QData stamp) = 0;
     virtual bool isFired() const = 0;
-    virtual bool isTriggered(QData evalStamp) const = 0;
+    virtual bool isTriggered(QData sinceStamp) const = 0;
     virtual void clearFired() = 0;
 };
 
@@ -804,13 +804,15 @@ private:
 
 class VlEvent final : public VlEventBase {
     // MEMBERS
-    // Bit 0: fired on this scheduling iteration. Other bits: stamp of the model evaluation it was
-    // last fired in. The model increases the stamp by 2 at the start of each evaluation, so the
-    // event is triggered until then, while its stamp is not less than the current one. Clearing
-    // visits no event, and a copy keeps the triggered state. MTasks running in parallel may
-    // fire, copy or read the triggered state of the same event, reached through class handles,
-    // all firing it with the same stamp, so those are relaxed atomic accesses. Only clearing and
-    // reading the fired bit happen in the serial scheduling steps alone.
+    // Bit 0: fired on this scheduling iteration. Other bits: the model's stamp when last fired.
+    // The model increases the stamp by 2 at the start of each evaluation and each time step. The
+    // event is triggered while its stamp is not less than the one the time step started with, and
+    // traced while not less than the one the last evaluation started with. Each evaluation at time
+    // zero starts a time step. Clearing visits no event, and a copy keeps the triggered state.
+    // MTasks running in parallel may fire, copy or read the triggered state of the same event,
+    // reached through class handles, all firing it with the same stamp, so those are relaxed
+    // atomic accesses. Only clearing and reading the fired bit happen in the serial scheduling
+    // steps alone.
     alignas(8) QData m_state = 0;
     VlEventWaitLink* m_waitp = nullptr;  // Wait list of processes waiting, if any
     // The model's wait sequence when last fired, see firedSince(). Atomic, as processes running
@@ -839,16 +841,16 @@ public:
 
     friend class VlAssignableEvent;
     // METHODS
-    VL_ATTR_ALWINLINE void fire(QData evalStamp) override {
-        VL_ATOMIC_STORE_RELAXED(m_state, evalStamp | 1);
+    VL_ATTR_ALWINLINE void fire(QData stamp) override {
+        VL_ATOMIC_STORE_RELAXED(m_state, stamp | 1);
         if (VL_UNLIKELY(m_waitp)) m_waitp->notify();
     }
     /// Wait list of the timing scheduler that firing notifies, if any
     VlEventWaitLink* waitp() const { return m_waitp; }
     void waitp(VlEventWaitLink* waitp) { m_waitp = waitp; }
     VL_ATTR_ALWINLINE bool isFired() const override { return m_state & 1; }
-    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
+    VL_ATTR_ALWINLINE bool isTriggered(QData sinceStamp) const override {
+        return VL_ATOMIC_LOAD_RELAXED(m_state) >= sinceStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
     // A dynamic wait takes the model's wait sequence, which then increases, when it starts and
@@ -893,12 +895,12 @@ public:
     // METHODS
     // Firing a null event has no effect, and it is never triggered (IEEE 1800-2023 15.5.3,
     // 15.5.5.2)
-    VL_ATTR_ALWINLINE void fire(QData evalStamp) override {
-        if (VL_LIKELY(get())) (*this)->fire(evalStamp);
+    VL_ATTR_ALWINLINE void fire(QData stamp) override {
+        if (VL_LIKELY(get())) (*this)->fire(stamp);
     }
     VL_ATTR_ALWINLINE bool isFired() const override { return get() && ((*this)->m_state & 1); }
-    VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return get() && (*this)->isTriggered(evalStamp);
+    VL_ATTR_ALWINLINE bool isTriggered(QData sinceStamp) const override {
+        return get() && (*this)->isTriggered(sinceStamp);
     }
     VL_ATTR_ALWINLINE void clearFired() override {
         if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
