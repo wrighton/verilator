@@ -1,0 +1,8 @@
+%Error: t/t_unpacked_concat_sign_bad.v:22:11: element expects a CLASSREFDTYPE 'Der', got CLASSREFDTYPE 'Base'
+   22 |     dq = {bq};
+      |           ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_sign_bad.v:25:11: element expects a CLASSREFDTYPE 'Impl', got CLASSREFDTYPE 'Ifc'
+   25 |     iq = {fq};
+      |           ^~
+%Error: Exiting due to
