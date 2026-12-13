@@ -28,6 +28,8 @@
 #include "V3Os.h"
 #include "V3Stats.h"
 
+#include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -1213,11 +1215,11 @@ void addTriggerCosts(AstExecGraph* const execGraphp) {
     const uint32_t nTriggers
         = VN_AS(execGraphp->triggerp()->varp()->dtypep(), UnpackArrayDType)->elementsConst()
           * VL_QUADSIZE;
-    std::vector<uint32_t> costs(nTriggers, 0);
+    std::vector<uint64_t> costs(nTriggers, 0);
     for (AstCCall* const callp : execGraphp->callspList()) {
         callp->funcp()->foreach([&](AstIf* ifp) {
             if (const AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered)) {
-                const uint32_t cost = V3InstrCount::count(ifp, false);
+                const uint64_t cost = V3InstrCount::count(ifp, false);
                 for (const uint32_t index : trigp->indices()) costs.at(index) += cost;
             }
         });
@@ -1229,7 +1231,11 @@ void addTriggerCosts(AstExecGraph* const execGraphp) {
     netlistp->typeTablep()->addTypesp(dtypep);
     AstConsArray* const consp = new AstConsArray{flp, dtypep, new AstConst{flp, 0}};
     for (uint32_t index = 0; index < nTriggers; ++index) {
-        if (costs[index]) consp->valuep(index, new AstConst{flp, costs[index]});
+        if (costs[index]) {
+            const uint32_t clamped = static_cast<uint32_t>(
+                std::min<uint64_t>(costs[index], std::numeric_limits<uint32_t>::max()));
+            consp->valuep(index, new AstConst{flp, clamped});
+        }
     }
     execGraphp->triggerCostsp(V3ConstPool::find(consp));
     VL_DO_DANGLING(consp->deleteTree(), consp);

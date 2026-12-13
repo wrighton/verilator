@@ -3124,7 +3124,7 @@ void AstNetlist::addEvalStats(const std::string& phase) {
         AstCFunc* const funcp = m_evalFuncps[i];
         if (!funcp) continue;
         const uint32_t nodes = funcp->nodeCount();
-        const uint32_t instr = V3InstrCount::count(funcp, false);
+        const uint64_t instr = V3InstrCount::count(funcp, false);
         V3Stats::addStat("Size of eval, nodes - '" + eval.tag() + "', " + phase, nodes);
         V3Stats::addStat("Size of eval, instr - '" + eval.tag() + "', " + phase, instr);
     }
