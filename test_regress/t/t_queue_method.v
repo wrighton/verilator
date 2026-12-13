@@ -296,6 +296,56 @@ module t;
     qv = qe.map() with (item * 2);
     `checkh(qv.size, 0);
 
+    // A pushed or inserted value is converted as assigned to an element, so extended by its
+    // own signedness (IEEE 1800-2023 7.10.2, 10.7)
+    begin
+      byte sbyte;
+      logic signed [6:0] s7;
+      logic [6:0] u7;
+      bit [7:0] ubyte;
+      logic [31:0] lq[$];
+      bit [32:0] bq[$];
+      int iq[$];
+      sbyte = -3;
+      s7 = -7'sd2;
+      u7 = 7'd125;
+      ubyte = 8'hfd;
+      lq.push_back(sbyte);
+      lq.push_front(sbyte);
+      lq.insert(1, sbyte);
+      lq.insert(3, ubyte);
+      bq.push_back(s7);
+      bq.push_front(ubyte);
+      bq.push_back(u7 + u7);
+      bq.insert(0, u7 + u7);
+      iq.push_back(u7 + u7);
+      iq.insert(0, s7);
+      `checkh(lq[0], 32'hffff_fffd);
+      `checkh(lq[1], 32'hffff_fffd);
+      `checkh(lq[2], 32'hffff_fffd);
+      `checkh(lq[3], 32'h0000_00fd);
+      `checkh(bq[0], 33'd250);
+      `checkh(bq[1], 33'h0_0000_00fd);
+      `checkh(bq[2], 33'h1_ffff_fffe);
+      `checkh(bq[3], 33'd250);
+      `checkh(iq[0], -2);
+      `checkh(iq[1], 250);
+    end
+    begin
+      // A wider-than-64-bit element type with an offset range, with a value that is not constant
+      typedef logic [80:10] wide_t;
+      wide_t wq[$];
+      wide_t expected;
+      byte value;
+      value = byte'($urandom) | 8'h80;
+      expected = wide_t'(value);
+      wq.push_back(value);
+      wq.insert(0, value);
+      `checkh(wq[0], expected);
+      `checkh(wq[1], expected);
+      `checkh(wq[1][80:41], 40'hff_ffff_ffff);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
