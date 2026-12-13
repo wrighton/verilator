@@ -23,17 +23,17 @@ module t (
   logic [3:0] clks;
   logic [3:0] q;
   always @(posedge clk) begin
-    for (int i = 0; i < 4; i++) q[i] <= $rose(d, clks[i]);
+    for (int i = 0; i < 4; i++) q[i] <= $rose(d, @(clks[i]));
     for (int i = 0; i < 4; i++) q[i] <= $past(d, 1, , @(posedge clks[i]));
     for (int i = 0; i < 4; i++) q[i] <= $stable(d, @(negedge clks[i]));
-    for (int i = 0; i < 4; i++) q[i] <= $fell(d, clks[1]);  // Legal
+    for (int i = 0; i < 4; i++) q[i] <= $fell(d, @(clks[1]));  // Legal
   end
   always @(posedge clk) begin
     automatic logic c = clks[0];
-    q[0] <= $fell(d, c);
+    q[0] <= $fell(d, @(c));
   end
   task automatic stable_on(input logic c, output logic o);
-    o = $stable(d, c);
+    o = $stable(d, @(c));
   endtask
 
   sub sub_i (.d);
@@ -44,6 +44,6 @@ module automatic sub (
     input d
 );
   function logic rose_on(input logic c);
-    return $rose(d, c);
+    return $rose(d, @(c));
   endfunction
 endmodule
