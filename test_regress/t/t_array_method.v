@@ -472,6 +472,55 @@ module t;
       dqv = dt.find_last with (item < 6);
       `checkp(dqv, "'{'h5}");
     end
+
+    begin
+      // A NaN is equal to no value, so is unique
+      real nan;
+      real rf[3];
+      real rfv[$];
+      int nfi[$];
+      int f[3];
+      int fv[$];
+      real rd[3:1];
+      real ra[1:3];
+      nan = $bitstoreal(64'hfff8_0000_0000_0000);
+      rf = '{nan, nan, 6.25};
+      rfv = rf.unique;
+      `checkh(rfv.size(), 3);
+      `checkh(rfv.find with (item == 6.25).size(), 1);
+      nfi = rf.unique_index;
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h0);
+      `checkh(nfi[1], 'h1);
+      `checkh(nfi[2], 'h2);
+      f = '{4, 7, 9};
+      fv = f.unique with (item < 8 ? nan : 2.5);
+      fv.sort;
+      `checkh(fv.size(), 3);
+      `checkh(fv[0], 'h4);
+      `checkh(fv[1], 'h7);
+      `checkh(fv[2], 'h9);
+      nfi = f.unique_index with (item < 8 ? nan : 2.5);
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h0);
+      `checkh(nfi[1], 'h1);
+      `checkh(nfi[2], 'h2);
+      ra = '{nan, 1.0, nan};
+      rfv = ra.unique;
+      `checkh(rfv.size(), 3);
+      nfi = ra.unique_index;
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h1);
+      `checkh(nfi[1], 'h2);
+      `checkh(nfi[2], 'h3);
+      rd = '{nan, 2.0, 2.0};
+      rfv = rd.unique;
+      `checkh(rfv.size(), 2);
+      `checkh(rfv.find with (item != item).size(), 1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
