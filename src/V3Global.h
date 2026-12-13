@@ -120,6 +120,7 @@ class V3Global final {
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
     bool m_waitsDynamicEvents = false;  // Design has dynamic waits on events, see SenExprBuilder
+    bool m_triggersEventSeqs = false;  // Static event triggers read the wait sequence, see V3Sched
     // A static #0 delay, if one decided to support #0 delays without an option saying to
     FileLine* m_zeroDelayFlp = nullptr;
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
@@ -236,6 +237,8 @@ public:
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
     bool waitsDynamicEvents() const { return m_waitsDynamicEvents; }
     void setWaitsDynamicEvents() { m_waitsDynamicEvents = true; }
+    bool triggersEventSeqs() const { return m_triggersEventSeqs; }
+    void setTriggersEventSeqs() { m_triggersEventSeqs = true; }
     FileLine* zeroDelayFlp() const { return m_zeroDelayFlp; }
     void zeroDelayFlp(FileLine* flp) { m_zeroDelayFlp = flp; }
     bool hasForceableSignals() const { return m_hasForceableSignals; }

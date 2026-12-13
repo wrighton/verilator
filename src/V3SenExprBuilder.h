@@ -58,6 +58,16 @@ private:
     // The copies of events a dynamic wait reads, taken when it starts
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_captured;
     bool m_captureEvents = false;  // Whether waits read the events they started on, see setter
+    // The wait sequence each static event trigger consumed, see newConsumeStmtp
+    std::unordered_map<VNRef<const AstSenItem>, AstVarScope*> m_consumedSeqs;
+    // The wait sequence after which fires set the static event triggers built, see setter
+    AstVarScope* m_eventSeqAfterp = nullptr;
+    // The wait sequence of the last fire with the condition true of each static 'iff' event
+    // trigger that every fire latches the condition of, see setIffLatched
+    std::unordered_map<VNRef<const AstSenItem>, AstVarScope*> m_iffLatchedSeqs;
+    bool m_samplesIff = false;  // Whether a static event trigger samples its condition, see setter
+    // Event variables whose static triggers are one term without a condition, see setter
+    std::unordered_set<const AstVarScope*> m_plainEvents;
 
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
@@ -99,6 +109,13 @@ private:
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
     AstVarScope* createTemp(const string& name, AstNodeDType* dtypep) VL_MT_DISABLED;
     AstVarScope* getCreateNullHit(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstVarScope* getConsumedSeq(const AstSenItem* senItemp) VL_MT_DISABLED;
+    AstVarScope* getIffLatchedSeq(const AstSenItem* senItemp) VL_MT_DISABLED;
+    bool isIffLatched(const AstSenItem* senItemp) const VL_MT_DISABLED;
+    static AstNodeExpr* newNotFinishp(FileLine* flp) VL_MT_DISABLED;
+    // Returns a statement clearing the 'fired' state of 'clearFromp', the event of 'senItemp'
+    AstNodeStmt* newClearFiredStmtp(const AstSenItem* senItemp,
+                                    AstNodeExpr* clearFromp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
     // A kept port is a copy of its connection, and so are the variables computed from it only
     // once the logic is first evaluated. A 'previous value' is initialized before that, so read
@@ -178,6 +195,36 @@ public:
     // Set that the expressions built are for waits that start, as of dynamic triggers, which
     // wait on the events their expressions hold when they start, for fires after they start
     void captureEvents(bool flag) { m_captureEvents = flag; }
+    // Set the variable holding the wait sequence after which fires set the static event triggers
+    // built: that the previous computation of the triggers took, for a computation, or the last,
+    // for a wait starting (see VlEvent::firedSince)
+    void eventSeqAfterp(AstVarScope* vscp) { m_eventSeqAfterp = vscp; }
+    // Returns a statement making the static event trigger 'senItemp' consume the fires so far, for
+    // a wait starting on it
+    AstNodeStmt* newConsumeStmtp(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Returns a statement clearing the 'fired' state of the event of the static event trigger
+    // 'senItemp', for a wait starting on it, or nullptr if no trigger reads that state (see
+    // setSamplesIff)
+    AstNodeStmt* newClearStmtp(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Returns the statement that, right after a fire of the event of the static 'iff' event
+    // trigger 'senItemp', latches whether its condition qualifies the occurrence (IEEE 1800-2023
+    // 9.4.2.3), see setIffLatched
+    AstNodeStmt* newIffLatchStmtsp(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Set that every fire of the event of the static 'iff' event trigger 'senItemp' latches its
+    // condition, so the trigger reads only the latched occurrences. Call before building the
+    // trigger or the latches.
+    void setIffLatched(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Set that a static event trigger samples its 'iff' condition with the trigger, on the
+    // 'fired' state of its event
+    void setSamplesIff() { m_samplesIff = true; }
+    // Set that the triggers without a condition naming the event variable 'vscp' read the
+    // 'fired' state of the event, cleared once evaluated, rather than the fires after their last
+    // evaluation. The variable is waited on only directly, so these all see the same
+    // occurrences, and a statically scheduled wait starting on it, with a condition or not,
+    // evaluates them first.
+    void setPlainEvent(const AstVarScope* vscp) { m_plainEvents.insert(vscp); }
+    // Whether 'senItemp' is a static trigger on an event set by setPlainEvent
+    bool isPlainEventTrigger(const AstSenItem* senItemp) const VL_MT_DISABLED;
 
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module
