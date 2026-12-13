@@ -2057,8 +2057,13 @@ class ConstVisitor final : public VNVisitor {
             return false;
         };
 
-        const bool orLIsRedundant = checkBottomClear(orp->lhsp());
-        const bool orRIsRedundant = checkBottomClear(orp->rhsp());
+        // A term with side effects is kept, even if all its bits are masked, unless they are
+        // only unseeded $random draws, as in replaceValChkPure
+        const auto isRedundant = [&](AstNodeExpr* termp) {
+            return (termp->isPure() || onlyRandomDraws(termp)) && checkBottomClear(termp);
+        };
+        const bool orLIsRedundant = isRedundant(orp->lhsp());
+        const bool orRIsRedundant = isRedundant(orp->rhsp());
 
         if (orLIsRedundant && orRIsRedundant) {
             nodep->replaceWithKeepDType(
