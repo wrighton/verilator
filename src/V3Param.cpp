@@ -1187,7 +1187,22 @@ private:
         }
 
         if (AstClass* const newClassp = VN_CAST(newModp, Class)) {
-            replaceRefsRecurse(newModp->stmtsp(), newClassp, VN_AS(srcModp, Class));
+            AstClass* const srcClassp = VN_AS(srcModp, Class);
+            replaceRefsRecurse(newModp->stmtsp(), newClassp, srcClassp);
+            // A specialization of the class itself named in its base classes keeps the pins of
+            // srcModp's formals; specializing it from this clone would nest clones without
+            // bound. A reference without parameters names this specialization (IEEE 1800-2023
+            // 8.25.1), so stays.
+            for (AstClassExtends* const extendsp : newClassp->extendspList()) {
+                extendsp->foreach([&](AstClassRefDType* refp) {
+                    if (refp->classp() == newClassp && refp->paramsp()) refp->classp(srcClassp);
+                });
+                extendsp->foreach([&](AstClassOrPackageRef* refp) {
+                    if (refp->classOrPackageSkipp() == newClassp && refp->paramsp()) {
+                        refp->classOrPackagep(srcClassp);
+                    }
+                });
+            }
         }
 
         // Keep tree sorted by level. Note: Different parameterizations of the same recursive

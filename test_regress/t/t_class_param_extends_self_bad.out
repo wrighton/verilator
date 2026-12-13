@@ -1,0 +1,11 @@
+%Error: t/t_class_param_extends_self_bad.v:27:11: Attempting to extend class 'RecursiveDefaultCls#(7)' from itself
+   27 | ) extends RecursiveDefaultCls #(7);
+      |           ^~~~~~~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_param_extends_self_bad.v:16:11: Attempting to extend class 'RecursiveValueCls#(11)' from itself
+   16 | ) extends RecursiveValueCls #(N);
+      |           ^~~~~~~~~~~~~~~~~
+%Error: t/t_class_param_extends_self_bad.v:22:11: Attempting to extend class 'RecursiveTypeCls#(byte)' from itself
+   22 | ) extends RecursiveTypeCls #(T);
+      |           ^~~~~~~~~~~~~~~~
+%Error: Exiting due to
