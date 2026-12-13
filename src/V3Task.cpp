@@ -1167,10 +1167,11 @@ class TaskVisitor final : public VNVisitor {
                 break;
             }
         }
+        // An element only read, by a const ref, is pinned by a read-only accessor
         if (AstDynArraySel* const selp = VN_CAST(pinp, DynArraySel)) {
-            if (selp->isLValue()) selp->refPin(true);
+            selp->refPin(true);
         } else if (AstQueueSel* const selp = VN_CAST(pinp, QueueSel)) {
-            if (selp->isLValue()) selp->refPin(true);
+            selp->refPin(true);
         } else if (AstAssocSel* const selp = VN_CAST(pinp, AssocSel)) {
             selp->refPin(true);
         } else if (AstWildcardSel* const selp = VN_CAST(pinp, WildcardSel)) {

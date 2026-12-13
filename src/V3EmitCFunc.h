@@ -994,11 +994,13 @@ public:
     }
     void visit(AstDynArraySel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
+        // An element only read by a const ref is pinned without making it writable
+        const bool constPin = nodep->refPin() && !nodep->isLValue();
         // Out of range writes go to a temporary (IEEE 1800-2023 7.4.6)
         std::string atFunc = nodep->writesAccessor() ? ".atWrite" : ".at";
         // A pin, a temporary of the call's full-expression, keeps the element passed by
         // reference while the call runs (IEEE 1800-2023 13.5.2)
-        if (nodep->refPin()) atFunc = ".atWriteRef";
+        if (nodep->refPin()) atFunc = constPin ? ".atRef" : ".atWriteRef";
         putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
         puts(nodep->refPin() ? ").elem()" : ")");
