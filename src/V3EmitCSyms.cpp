@@ -1198,6 +1198,11 @@ void EmitCSyms::emitSymHdr() {
                     [](const ScopeModPair& itpair) { return instByPointer(itpair.second); })) {
         puts("size_t __Vm_classPackagesMade = 0;  // Class packages held by pointer made\n");
     }
+    if (const size_t sites = v3Global.refCopySites()) {
+        // One bit for each source line, see VlAssocArray::copyWarning
+        puts("std::atomic<uint32_t> __Vm_refCopyWarned[" + std::to_string((sites + 31) / 32)
+             + "]{};  // Run-time warnings given of missing elements passed as copies\n");
+    }
     if (v3Global.opt.systemC()) puts("sc_core::sc_event __Vm_wakeEvent;\n");
 
     if (v3Global.opt.mtasks()) {

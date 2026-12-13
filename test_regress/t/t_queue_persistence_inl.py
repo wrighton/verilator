@@ -17,6 +17,6 @@ if not test.have_coroutines:
 
 test.compile(verilator_flags2=["--binary"])
 
-test.execute()
+test.execute(expect_filename=test.golden_filename if test.vlt_all else None)
 
 test.passes()

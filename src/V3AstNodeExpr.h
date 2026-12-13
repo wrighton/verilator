@@ -191,6 +191,9 @@ class AstNodeSel VL_NOT_FINAL : public AstNodeBiop {
     // QueueSel, WildcardSel), otherwise by the access of the reference only
     bool m_writer = false;  // Writable accessor although only read, e.g. creating an element
     bool m_writerPure = false;  // m_writer cannot insert, or only V3Task makes it impure
+    // Nonzero, the number of the source line, as V3Global::refCopySite, warning at run time of a
+    // missing element this select pins, or one it is selected from, read as a copy
+    uint32_t m_refCopySite = 0;
 
 protected:
     AstNodeSel(VNType t, FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
@@ -212,6 +215,8 @@ public:
         m_writer = flag;
         m_writerPure = flag && pure;
     }
+    uint32_t refCopySite() const { return m_refCopySite; }
+    void refCopySite(uint32_t site) { m_refCopySite = site; }
     // Whether the writable accessor is used
     bool writesAccessor() const { return m_writer || isLValue(); }
 };
@@ -5508,6 +5513,7 @@ public:
     }
     bool sameNode(const AstNode* samep) const override {
         return m_refPin == VN_DBG_AS(samep, AssocSel)->m_refPin
+               && refCopySite() == VN_DBG_AS(samep, AssocSel)->refCopySite()
                && sameAccessor(VN_DBG_AS(samep, AssocSel));
     }
     bool refPin() const { return m_refPin; }
@@ -5540,6 +5546,7 @@ public:
     bool isPure() override { return AstNodeSel::isPure() && !impureAccessor(); }
     bool sameNode(const AstNode* samep) const override {
         return m_refPin == VN_DBG_AS(samep, DynArraySel)->m_refPin
+               && refCopySite() == VN_DBG_AS(samep, DynArraySel)->refCopySite()
                && sameAccessor(VN_DBG_AS(samep, DynArraySel));
     }
     int instrCount() const override { return widthInstrs(); }
@@ -5577,6 +5584,7 @@ public:
     bool sameNode(const AstNode* samep) const override {
         return m_fromBack == VN_DBG_AS(samep, QueueSel)->m_fromBack
                && m_refPin == VN_DBG_AS(samep, QueueSel)->m_refPin
+               && refCopySite() == VN_DBG_AS(samep, QueueSel)->refCopySite()
                && sameAccessor(VN_DBG_AS(samep, QueueSel));
     }
     int instrCount() const override { return widthInstrs(); }
@@ -5616,6 +5624,7 @@ public:
     }
     bool sameNode(const AstNode* samep) const override {
         return m_refPin == VN_DBG_AS(samep, WildcardSel)->m_refPin
+               && refCopySite() == VN_DBG_AS(samep, WildcardSel)->refCopySite()
                && sameAccessor(VN_DBG_AS(samep, WildcardSel));
     }
     bool refPin() const { return m_refPin; }
