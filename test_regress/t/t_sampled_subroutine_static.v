@@ -51,7 +51,7 @@ module t;
   endfunction
   // Argument in the clocking event
   task static rose_on(input bit c, output bit o);
-    o = $rose(cnt[0], c);
+    o = $rose(cnt[0], @(c));
   endtask
   // Never called
   task static stable_arg(input bit [6:0] data, output bit o);
