@@ -607,11 +607,19 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
         return varNameProtected + suffix + " = nullptr;\n";
     } else if (const AstDynArrayDType* const adtypep = VN_CAST(dtypep, DynArrayDType)) {
         const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        // The array's default fills the elements it creates, so is not the X default of an
+        // associative array entry holding it (IEEE 1800-2023 7.5.1)
+        VL_RESTORER(m_xAssignDefault);
+        m_xAssignDefault = false;
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefaultInit()", nullptr);
     } else if (const AstQueueDType* const adtypep = VN_CAST(dtypep, QueueDType)) {
         const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        // The queue's default fills the elements it creates, so is not the X default of an
+        // associative array entry holding it (IEEE 1800-2023 7.10)
+        VL_RESTORER(m_xAssignDefault);
+        m_xAssignDefault = false;
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefaultInit()", nullptr);
@@ -667,6 +675,9 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
             literal += emitVarResetRecurse(varp, constructing,
                                            varNameProtected + suffix + "." + itemp->nameProtect(),
                                            itemp->dtypep(), depth + 1, "", itemp->valuep());
+            // The X default of an unpacked union is that of its first member (Table 7-1), which
+            // a later member, sharing its storage, would overwrite
+            if (m_xAssignDefault && VN_IS(sdtypep, UnionDType)) break;
         }
         return literal;
     } else if (basicp && basicp->keyword() == VBasicDTypeKwd::STRING) {
@@ -700,17 +711,19 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
         if (constructing || !m_renewEvents) return "VlAssignableEvent{};\n";
         return varNameProtected + suffix
                + (varp->eventsUnshared() ? ".renewUnshared();\n" : ".renew();\n");
-    } else if (basicp && m_xAssignDefault && !valuep && v3Global.opt.xAssign() != "unique") {
-        // The X default of an associative array's 4-state elements: all ones with
-        // --x-assign 1, else zero. With --x-assign unique it is random, as an X value, below.
+    } else if (basicp && m_xAssignDefault && dtypep->mimicsFourstate() && !valuep
+               && v3Global.opt.xAssign() != "unique") {
+        // The X default of an associative array's 4-state elements, or members of them: all
+        // ones with --x-assign 1, else zero. With --x-assign unique it is random, as an X
+        // value, below.
         splitSizeInc(1);
         V3Number num{dtypep, dtypep->widthMin()};
         if (v3Global.opt.xAssign() == "1") num.setAllBits1();
         if (!dtypep->isWide()) return varNameProtected + suffix + " = " + num.emitC() + ";\n";
         string out;
         for (int w = 0; w < dtypep->widthWords(); ++w) {
-            out += varNameProtected + suffix + "[" + cvtToStr(w)
-                   + "] = " + cvtToStr(num.edataWord(w)) + "U;\n";
+            out += varNameProtected + suffix + "[" + std::to_string(w)
+                   + "] = " + std::to_string(num.edataWord(w)) + "U;\n";
         }
         return out;
     } else if (basicp) {
@@ -721,7 +734,8 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
                         "Array initializer item cast changes width");
             valuep = castp->lhsp();
         }
-        const bool xAssignUnique = m_xAssignDefault && !valuep && !varp->isFuncLocal();
+        const bool xAssignUnique
+            = m_xAssignDefault && dtypep->mimicsFourstate() && !valuep && !varp->isFuncLocal();
         const bool zeroReset
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
                || varp->isFuncLocal()  // Randomization too slow

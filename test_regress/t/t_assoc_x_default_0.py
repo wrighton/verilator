@@ -9,10 +9,10 @@
 
 import vltest_bootstrap
 
-test.scenarios('simulator')
+test.scenarios('vlt_all')
 test.top_filename = "t/t_assoc_x_default.v"
 
-test.compile(verilator_flags2=["--binary --x-assign 0"])
+test.compile(verilator_flags2=["--binary --x-assign 0 --x-initial 0"])
 
 test.execute()
 
