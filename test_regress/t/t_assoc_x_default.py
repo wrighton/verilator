@@ -9,9 +9,9 @@
 
 import vltest_bootstrap
 
-test.scenarios('simulator')
+test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=["--binary --x-assign 1 +define+X_ONE"])
+test.compile(verilator_flags2=["--binary --x-assign 1 --x-initial 0 +define+X_ONE"])
 
 test.execute()
 
