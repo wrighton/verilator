@@ -301,6 +301,28 @@ module t;
     qv = q.map(el) with (el.index * 10);
     `checkp(qv, "'{'ha, 'h14, 'h1e}");
 
+    begin
+      // A NaN is equal to no value, so is unique
+      real nan;
+      real ra[int];
+      real rav[$];
+      int nai[$];
+      nan = $bitstoreal(64'h7ff8_0000_0000_0000);
+      ra[3] = nan;
+      ra[5] = nan;
+      ra[9] = 0.5;
+      rav = ra.unique;
+      `checkh(rav.size(), 3);
+      `checkh(rav.find with (item == 0.5).size(), 1);
+      rav = ra.unique with (item);
+      `checkh(rav.size(), 3);
+      nai = ra.unique_index;
+      nai.sort;
+      `checkp(nai, "'{'h3, 'h5, 'h9}");
+      nai = ra.unique_index with (item);
+      nai.sort;
+      `checkp(nai, "'{'h3, 'h5, 'h9}");
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
