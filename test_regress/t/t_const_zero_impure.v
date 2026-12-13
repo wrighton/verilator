@@ -191,6 +191,11 @@ module t;
       `checkd(i, 0);
       `checkd(cnt, cnt0 + 1);
       `checkd(got, r2);
+      void'($urandom(5));
+      i = 7 & (($random << 4) | 5);
+      got = $urandom;
+      `checkd(i, 5);
+      `checkd(got, r1);
     end
 `endif
     begin
@@ -200,6 +205,24 @@ module t;
       u = add(f(), 8'd3) * 8'd0;
       `checkd(u, 8'd0);
       `checkd(cnt, cnt0 + 1);
+    end
+    begin
+      // OR terms masked away entirely, with side effects
+      int cnt0;
+      logic [7:0] v;
+      cnt0 = cnt;
+      for (int k = 0; k < 3; ++k) begin
+        v = 8'(k);
+        u = 8'h07 & ((f() << 4) | v);
+        `checkd(u, v);
+        u = 8'h07 & (v | (f() << 3));
+        `checkd(u, v);
+        u = 8'h01 & ((f() << 2) | (f() << 4));
+        `checkd(u, 8'd0);
+        u = 8'h07 & ((f() << 64'h1_0000_0000) | v);
+        `checkd(u, v);
+      end
+      `checkd(cnt, cnt0 + 15);
     end
     $write("*-* All Finished *-*\n");
     $finish;
