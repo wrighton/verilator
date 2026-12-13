@@ -146,6 +146,37 @@ module t;
       `checkh(p, 4'd1);
     end
 
+    begin
+      // A NaN is equal to no value, so is unique
+      real nan;
+      real rf[3];
+      real rfv[$];
+      int nfi[$];
+      int f[3];
+      int fv[$];
+      real rd[3:1];
+      nan = $bitstoreal(64'hfff8_0000_0000_0000);
+      rf = '{nan, nan, 6.25};
+      rfv = rf.unique;
+      `checkh(rfv.size(), 3);
+      `checkh(rfv.find with (item == 6.25).size(), 1);
+      nfi = rf.unique_index;
+      nfi.sort;
+      `checkp(nfi, "'{'h0, 'h1, 'h2}");
+      f = '{4, 7, 9};
+      fv = f.unique with (item < 8 ? nan : 2.5);
+      fv.sort;
+      `checkp(fv, "'{'h4, 'h7, 'h9}");
+      nfi = f.unique_index with (item < 8 ? nan : 2.5);
+      nfi.sort;
+      `checkp(nfi, "'{'h0, 'h1, 'h2}");
+      fv = f.unique with (real'(item) / 8.0);
+      `checkh(fv.size(), 3);
+      rd = '{nan, 2.0, 2.0};
+      rfv = rd.unique;
+      `checkh(rfv.size(), 2);
+      `checkh(rfv.find with (item != item).size(), 1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
