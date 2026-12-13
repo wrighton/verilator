@@ -1,10 +1,126 @@
+%Error: t/t_assignment_compatibility_bad.v:201:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'int'
+        ... Right-hand index type: signed 'int'
+                                                 : ... Left-hand data type: 'int$[int]$[byte]'
+                                                 : ... Right-hand data type: 'int$[int]$[byte]'
+  201 |     unsignNestA = signNestA;
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assignment_compatibility_bad.v:202:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: signed 'int'
+        ... Right-hand index type: unsigned 'int'
+                                                 : ... Left-hand data type: 'int$[int]$[byte]'
+                                                 : ... Right-hand data type: 'int$[int]$[byte]'
+  202 |     signNestA = unsignNestA;
+      |               ^
+%Error: t/t_assignment_compatibility_bad.v:203:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'integer'
+        ... Right-hand index type: signed 'integer'
+                                                 : ... Left-hand data type: 'int$[integer]$[]'
+                                                 : ... Right-hand data type: 'int$[integer]$[]'
+  203 |     unsignNestD = signNestD;
+      |                 ^
+%Error: t/t_assignment_compatibility_bad.v:204:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'time'
+        ... Right-hand index type: signed 'time'
+                                                 : ... Left-hand data type: 'int$[time]$[$]'
+                                                 : ... Right-hand data type: 'int$[time]$[$]'
+  204 |     unsignNestQ = signNestQ;
+      |                 ^
+%Error: t/t_assignment_compatibility_bad.v:205:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'time'
+        ... Right-hand index type: signed 'time'
+                                                 : ... Left-hand data type: 'int$[time]$[$:3]'
+                                                 : ... Right-hand data type: 'int$[time]$[$:3]'
+  205 |     unsignNestB = signNestB;
+      |                 ^
+%Error: t/t_assignment_compatibility_bad.v:206:18: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'integer'
+        ... Right-hand index type: signed 'integer'
+                                                 : ... Left-hand data type: 'int$[integer]$[]$[0:1]'
+                                                 : ... Right-hand data type: 'int$[integer]$[]$[0:1]'
+  206 |     unsignNestUD = signNestUD;
+      |                  ^
+%Error: t/t_assignment_compatibility_bad.v:207:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                                 : ... note: In instance 't.u_sub'
+        ... Left-hand index type: unsigned 'integer'
+        ... Right-hand index type: signed 'integer'
+                                                 : ... Left-hand data type: 'int$[integer]$[]'
+                                                 : ... Right-hand data type: 'int$[integer]$[0:1]'
+  207 |     unsignNestD = signNestU;
+      |                 ^
+%Error: t/t_assignment_compatibility_bad.v:208:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Port index type: unsigned 'int'
+        ... Argument index type: signed 'int'
+                                                 : ... Port data type: 'int$[int]$[byte]'
+                                                 : ... Argument data type: 'int$[int]$[byte]'
+  208 |     count = countA(signNestA);
+      |                    ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:209:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Port index type: unsigned 'integer'
+        ... Argument index type: signed 'integer'
+                                                 : ... Port data type: 'int$[integer]$[]'
+                                                 : ... Argument data type: 'int$[integer]$[]'
+  209 |     count = countD(signNestD);
+      |                    ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:210:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Port index type: unsigned 'time'
+        ... Argument index type: signed 'time'
+                                                 : ... Port data type: 'int$[time]$[$]'
+                                                 : ... Argument data type: 'int$[time]$[$]'
+  210 |     count = countQ(signNestQ);
+      |                    ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:211:13: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Argument index type: signed 'integer'
+        ... Port index type: unsigned 'integer'
+                                                 : ... Argument data type: 'int$[integer]$[]'
+                                                 : ... Port data type: 'int$[integer]$[0:1]'
+  211 |     copyOut(signNestD);
+      |             ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:212:15: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Argument index type: signed 'integer'
+        ... Port index type: unsigned 'integer'
+                                                 : ... Argument data type: 'int$[integer]$[]'
+                                                 : ... Port data type: 'int$[integer]$[0:1]'
+  212 |     copyInOut(signNestD);
+      |               ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:213:14: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Argument index type: signed 'time'
+        ... Port index type: unsigned 'time'
+                                                 : ... Argument data type: 'int$[time]$[$]'
+                                                 : ... Port data type: 'int$[time]$[0:1]'
+  213 |     copyOutQ(signNestQ);
+      |              ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:214:13: Ref argument requires matching types; port 'x' requires 'int$[integer]$[]' but connection is 'int$[integer]$[]'.
+                                                 : ... note: In instance 't.u_sub'
+  214 |     copyRef(signNestD);
+      |             ^~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:215:16: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                                 : ... note: In instance 't.u_sub'
+        ... Port index type: unsigned 'integer'
+        ... Argument index type: signed 'integer'
+                                                 : ... Port data type: 'int$[integer]$[]'
+                                                 : ... Argument data type: 'int$[integer]$[0:1]'
+  215 |     copyInOutD(signNestU);
+      |                ^~~~~~~~~
 %Error: t/t_assignment_compatibility_bad.v:35:24: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'logic$[0:2]'
                                                 : ... Right-hand data type: 'logic$[0:1]'
    35 |   logic unpackedF[3] = unpackedA;
       |                        ^~~~~~~~~
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_assignment_compatibility_bad.v:36:31: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'bit$[0:1]' (2-state)

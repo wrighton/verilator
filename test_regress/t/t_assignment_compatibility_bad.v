@@ -154,4 +154,64 @@ endmodule
 module sub_queue (
     input int queueP[$]
 );
+
+  // Index types differing only in signedness, under an associative, dynamic or queue
+  // dimension
+  typedef int sint_t[int];
+  typedef int uint_t[int unsigned];
+  typedef int sinteger_t[integer];
+  typedef int uinteger_t[integer unsigned];
+  typedef int stime_t[time signed];
+  typedef int utime_t[time];
+  sint_t signNestA[byte];
+  uint_t unsignNestA[byte];
+  sinteger_t signNestD[];
+  uinteger_t unsignNestD[];
+  stime_t signNestQ[$];
+  utime_t unsignNestQ[$];
+  stime_t signNestB[$:3];
+  utime_t unsignNestB[$:3];
+  sinteger_t signNestUD[2][];
+  uinteger_t unsignNestUD[2][];
+  sinteger_t signNestU[2];
+  function automatic int countA(uint_t x[byte]);
+    return x.size();
+  endfunction
+  function automatic int countD(uinteger_t x[]);
+    return x.size();
+  endfunction
+  function automatic int countQ(utime_t x[$]);
+    return x.size();
+  endfunction
+  task automatic copyOut(output uinteger_t x[2]);
+    x[0][5] = 2;
+  endtask
+  task automatic copyInOut(inout uinteger_t x[2]);
+    x[0][5] = 2;
+  endtask
+  task automatic copyOutQ(output utime_t x[2]);
+    x[0][5] = 2;
+  endtask
+  task automatic copyRef(ref uinteger_t x[]);
+  endtask
+  task automatic copyInOutD(inout uinteger_t x[]);
+  endtask
+  initial begin
+    int count;
+    unsignNestA = signNestA;
+    signNestA = unsignNestA;
+    unsignNestD = signNestD;
+    unsignNestQ = signNestQ;
+    unsignNestB = signNestB;
+    unsignNestUD = signNestUD;
+    unsignNestD = signNestU;
+    count = countA(signNestA);
+    count = countD(signNestD);
+    count = countQ(signNestQ);
+    copyOut(signNestD);
+    copyInOut(signNestD);
+    copyOutQ(signNestQ);
+    copyRef(signNestD);
+    copyInOutD(signNestU);
+  end
 endmodule
