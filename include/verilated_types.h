@@ -1046,6 +1046,20 @@ public:
 template <typename T_Class>
 class VlClassRef;
 
+// Whether 'value' is a NaN, which unique() and unique_index() take as equal to no value, so as
+// always new
+template <typename T_Value>
+inline bool vl_unique_nan(const T_Value&) {
+    return false;
+}
+template <>
+inline bool vl_unique_nan(const double& value) {
+    // By its bits, as a floating-point comparison of a signaling NaN raises an exception
+    uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
+}
+
 // Return index of the first element with the smallest (or largest) 'with' value
 template <typename T_Array, typename T_Func>
 IData vl_with_extreme_index(const T_Array& array, IData size, T_Func with_func, bool largest) {
@@ -2458,10 +2472,14 @@ public:
         VlQueue out;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -2473,10 +2491,14 @@ public:
         std::set<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(index++, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -2486,10 +2508,14 @@ public:
         IData index = 0;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -2502,10 +2528,14 @@ public:
         std::set<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -3131,10 +3161,14 @@ public:
         VlQueue<T_Value> out;
         std::set<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
+            if (vl_unique_nan(i.second)) {
                 out.push_back(i.second);
+            } else {
+                const auto it = saw.find(i.second);
+                if (it == saw.end()) {
+                    saw.insert(it, i.second);
+                    out.push_back(i.second);
+                }
             }
         }
         return out;
@@ -3146,10 +3180,14 @@ public:
         std::set<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(i.first, i.second);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i.second);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i.second);
+                }
             }
         }
         return out;
@@ -3158,10 +3196,14 @@ public:
         VlQueue<T_Key> out;
         std::set<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
+            if (vl_unique_nan(i.second)) {
                 out.push_back(i.first);
+            } else {
+                const auto it = saw.find(i.second);
+                if (it == saw.end()) {
+                    saw.insert(it, i.second);
+                    out.push_back(i.first);
+                }
             }
         }
         return out;
@@ -3173,10 +3215,14 @@ public:
         std::set<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(i.first, i.second);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i.first);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i.first);
+                }
             }
         }
         return out;
@@ -3600,10 +3646,14 @@ public:
         VlQueue<T_Value> out;
         std::set<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -3615,10 +3665,14 @@ public:
         std::set<decltype(with_func(0, m_storage[0]))> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index++, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -3628,10 +3682,14 @@ public:
         IData index = 0;
         std::set<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -3644,10 +3702,14 @@ public:
         std::set<decltype(with_func(0, m_storage[0]))> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
