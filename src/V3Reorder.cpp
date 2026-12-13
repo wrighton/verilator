@@ -250,6 +250,7 @@ class ReorderVisitor final : public VNVisitor {
     const char* m_noReorderWhy = nullptr;  // Reason we can't reorder
     std::vector<ReorderLogicVertex*> m_stmtStackps;  // Current statements being tracked
     VDouble0 m_statIgnoredEdges;  // Edges into writers ahead of the last reader ignored
+    VDouble0 m_statIgnoredCrossEdges;  // Edges into writers of another color in cycles ignored
     // The variables a fire of each event variable reads, see V3Sched::eventIffReads
     const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
 
@@ -306,6 +307,8 @@ class ReorderVisitor final : public VNVisitor {
         const auto orderOf = [](const V3GraphVertex* vtxp) {
             return vtxp->as<ReorderLogicVertex>()->nodep()->user4();
         };
+        // Edges from a delayed assignment into writers of another color than its variable
+        std::vector<ReorderEdge*> crossps;
         for (V3GraphVertex& vtx : m_graphp->vertices()) {
             // The variable, whose readers all have its color
             const V3GraphVertex* varp = nullptr;
@@ -326,7 +329,10 @@ class ReorderVisitor final : public VNVisitor {
             for (V3GraphEdge& edge : vtx.outEdges()) {
                 ReorderEdge* const edgep = edge.as<ReorderEdge>();
                 if (edgep->ignoreThisStep() || !edge.top()->is<ReorderLogicVertex>()) continue;
-                if (edge.top()->color() != varp->color()) continue;
+                if (edge.top()->color() != varp->color()) {
+                    crossps.push_back(edgep);
+                    continue;
+                }
                 if (orderOf(edge.top()) >= lastRead) continue;
                 edgep->setIgnoreThisStep();
                 ++m_statIgnoredEdges;
@@ -340,6 +346,21 @@ class ReorderVisitor final : public VNVisitor {
             const uint32_t color = vtxp->color();
             if (lastOfColor[color]) new ReorderStrictEdge{m_graphp, lastOfColor[color], vtxp};
             lastOfColor[color] = vtxp;
+        }
+
+        // An edge from a delayed assignment into a writer of another color only asks for the
+        // writer after the readers of the variable. Where these close cycles through statements
+        // of several colors, ignore them all rather than let acyclic() cut them one at a time.
+        // Like the loops above, this visits the graph of the whole always block for each block.
+        if (!crossps.empty()) {
+            m_graphp->stronglyConnected(&ReorderEdge::followCyclic);
+            for (ReorderEdge* const edgep : crossps) {
+                // Vertices in no cycle have color 0
+                const uint32_t color = edgep->top()->color();
+                if (!color || edgep->fromp()->color() != color) continue;
+                edgep->setIgnoreThisStep();
+                ++m_statIgnoredCrossEdges;
+            }
         }
 
         // And a real ordering to get the statements into something reasonable
@@ -609,6 +630,8 @@ public:
     ~ReorderVisitor() override {
         V3Stats::addStat("Optimizations, Reorder, edges into writers ahead of readers",
                          m_statIgnoredEdges);
+        V3Stats::addStat("Optimizations, Reorder, edges across colors in cycles",
+                         m_statIgnoredCrossEdges);
     }
 };
 
