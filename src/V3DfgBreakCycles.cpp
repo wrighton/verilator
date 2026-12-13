@@ -241,6 +241,20 @@ class TraceDriver final : public DfgVisitor {
     // (measured break-even with GCC -Os: between 256 and 320 bits).
     static constexpr uint32_t CHUNK_MIN_WIDTH = 320;
     size_t m_nChunked = 0;  // Number of ranges traced in chunks
+    // Maximum depth of nested 'trace' calls. A deeper trace is deferred to 'apply', with a
+    // temporary standing for its result, so long chains of logic do not overflow the C++ stack.
+    static constexpr size_t MAX_TRACE_DEPTH = 256;
+    size_t m_traceDepth = 0;  // Depth of nested 'trace' calls
+    // A trace deferred at 'MAX_TRACE_DEPTH': the temporary standing for its result, and the
+    // traced vertex and range
+    struct Deferred final {
+        DfgVertexVar* m_tmpp;  // Temporary standing for the result
+        DfgVertex* m_vtxp;  // Traced vertex
+        uint32_t m_msb;  // MSB of the traced range
+        uint32_t m_lsb;  // LSB of the traced range
+    };
+    std::vector<Deferred> m_deferred;  // Deferred traces to resolve in 'apply'
+    size_t m_nDeferred = 0;  // Number of deferred traces, for statistics
 
 #ifdef VL_DEBUG
     std::ofstream m_lineCoverageFile;  // Line coverage file, just for testing
@@ -277,12 +291,12 @@ class TraceDriver final : public DfgVisitor {
         }
     }
 
-    // Create temporary capable of holding the result of 'vtxp'
-    DfgVertexVar* createTmp(const char* prefix, DfgVertex* vtxp) {
+    // Create temporary of type 'dtype', in the scope of 'vtxp'
+    DfgVertexVar* createTmp(const char* prefix, DfgVertex* vtxp, const DfgDataType& dtype) {
         FileLine* const flp = vtxp->fileline();
         DfgVertex::ScopeCache scopeCache;
         AstScope* const scopep = vtxp->scopep(scopeCache);
-        DfgVertexVar* const varp = m_dfg.makeNewVar(flp, prefix, vtxp->dtype(), scopep);
+        DfgVertexVar* const varp = m_dfg.makeNewVar(flp, prefix, dtype, scopep);
         varp->vscp()->varp()->isInternal(true);
         varp->tmpForp(varp->vscp());
         m_sccInfo.add(*varp, 0);
@@ -303,6 +317,8 @@ class TraceDriver final : public DfgVisitor {
         const uint32_t startLsb = lsb;
         const size_t pendingBegin = m_pendingps.size();
         DfgVertex* resp = nullptr;
+        VL_RESTORER(m_traceDepth);
+        ++m_traceDepth;
 
         while (true) {
             ++m_nVisited;
@@ -325,7 +341,8 @@ class TraceDriver final : public DfgVisitor {
                     // If the result is a splice, we need to insert a temporary for it
                     // as a splice cannot be fed into arbitray logic
                     if (DfgVertexSplice* const splicep = respr->cast<DfgVertexSplice>()) {
-                        DfgVertexVar* const tmpp = createTmp("TraceDriver", splicep);
+                        DfgVertexVar* const tmpp
+                            = createTmp("TraceDriver", splicep, splicep->dtype());
                         // Note: we can't do 'splicep->replaceWith(tmpp)', as other
                         // variable sinks of the splice might have a defaultp driver.
                         tmpp->srcp(splicep);
@@ -355,6 +372,13 @@ class TraceDriver final : public DfgVisitor {
                 // If already traced this vtxp/msb/lsb, just use the result.
                 // This is important to avoid combinatorial explosion when the
                 // same sub-expression is needed multiple times.
+            } else if (m_traceDepth > MAX_TRACE_DEPTH && !m_splicep) {
+                // Too deep, defer to 'apply'. Splices are traced in the context of their sink.
+                ++m_nDeferred;
+                DfgVertexVar* const tmpp
+                    = createTmp("TraceDriver", vtxp, DfgDataType::packed(msb - lsb + 1));
+                m_deferred.push_back({tmpp, vtxp, msb, lsb});
+                respr = tmpp;
             } else {
                 // Otherwise visit the vertex to trace it
                 VL_RESTORER(m_msb);
@@ -1008,6 +1032,7 @@ public:
     }
     ~TraceDriver() {
         V3Stats::addStatSum("Optimizations, DFG, BreakCycles, vertices traced", m_nVisited);
+        V3Stats::addStatSum("Optimizations, DFG, BreakCycles, traces deferred", m_nDeferred);
     }
 
     // Forget the trees of Concats, after the graph or its components changed
@@ -1023,7 +1048,16 @@ public:
     DfgVertex* apply(DfgVertex& vtx, uint32_t lsb, uint32_t width) {
         VL_RESTORER(m_component);
         m_component = m_sccInfo.get(vtx);
-        return trace(&vtx, lsb + width - 1, lsb);
+        DfgVertex* const resp = trace(&vtx, lsb + width - 1, lsb);
+        // Resolve the deferred traces, each from depth 0. The temporary is cached as the result
+        // of the deferred trace, so remove it from the cache to trace the vertex.
+        while (!m_deferred.empty()) {
+            const Deferred deferred = m_deferred.back();
+            m_deferred.pop_back();
+            m_cache.erase({deferred.m_vtxp, deferred.m_msb, deferred.m_lsb});
+            deferred.m_tmpp->srcp(trace(deferred.m_vtxp, deferred.m_msb, deferred.m_lsb));
+        }
+        return resp;
     }
 
     size_t nChunked() const { return m_nChunked; }
@@ -1172,10 +1206,10 @@ class IndependentBits final : public DfgVisitor {
     struct VertexState final {
         size_t m_rpoNumber = 0;  // Reverse Postorder Number of vertex
         bool m_isOnWorkList = false;  // Whether the vertex is on the work list
-        // Bits of a packed bit-local vertex (see 'isBitLocal') to recompute when visited, as
-        // only these can change. Empty if 'm_dirtyLsb > m_dirtyMsb'.
-        uint32_t m_dirtyLsb = 1;  // LSB of bits to recompute
-        uint32_t m_dirtyMsb = 0;  // MSB of bits to recompute
+        // Bits of a packed bit-local vertex (see 'isBitLocal'), or elements of an array one, to
+        // recompute when visited, as only these can change. Empty if 'm_dirtyLsb > m_dirtyMsb'.
+        uint32_t m_dirtyLsb = 1;  // LSB (lowest element) to recompute
+        uint32_t m_dirtyMsb = 0;  // MSB (highest element) to recompute
     };
 
     // STATE
@@ -1202,6 +1236,8 @@ class IndependentBits final : public DfgVisitor {
         // holds 1 + the maximum MSB of the selects below it, or 0 if there are none.
         std::vector<uint32_t> m_maxMsbP1s;
         size_t m_nLeaves = 1;  // Number of leaves in the tree, a power of 2
+        // ArraySels at a constant index, by increasing index
+        std::vector<std::pair<uint32_t, DfgVertex*>> m_elemSels;
         std::vector<DfgVertex*> m_others;  // The other sinks
     };
     // A subtree of a 'SinkIndex' tree: its node, first select, and number of selects
@@ -1212,11 +1248,19 @@ class IndependentBits final : public DfgVisitor {
     };
     std::vector<SubTree> m_subTrees;  // Subtrees to search in 'enqueueSinks', kept to reuse
     size_t m_nExamined = 0;  // Number of sinks examined when enqueueing sinks, for statistics
+    size_t m_nElemsComputed = 0;  // Number of array elements computed, for statistics
     std::unordered_map<const DfgVertex*, SinkIndex> m_sinkIndex;  // Built when first needed
-    // The bits of the visited vertex to compute. Visitors of bit-local vertices compute only
-    // these, the others compute all bits.
-    uint32_t m_lsb = 0;  // LSB of bits to compute
-    uint32_t m_msb = 0;  // MSB of bits to compute
+    // The drivers of a SpliceArray by increasing element, and the elements driven by each, so
+    // only changed elements of an array driven element by element are computed
+    struct SpliceDrivers final {
+        std::vector<std::pair<uint32_t, const DfgVertex*>> m_byElem;  // Drivers, by element
+        std::unordered_map<const DfgVertex*, std::vector<uint32_t>> m_elems;  // Driven elements
+    };
+    std::unordered_map<const DfgVertex*, SpliceDrivers> m_spliceDrivers;  // Built when needed
+    // The bits (elements if an array) of the visited vertex to compute. Visitors of bit-local
+    // vertices compute only these, the others compute all of them.
+    uint32_t m_lsb = 0;  // LSB (lowest element) to compute
+    uint32_t m_msb = 0;  // MSB (highest element) to compute
 
 #ifdef VL_DEBUG
     std::ofstream m_lineCoverageFile;  // Line coverage file, just for testing
@@ -1286,8 +1330,8 @@ class IndependentBits final : public DfgVisitor {
         dst.opSelInto(tmp, static_cast<int>(m_lsb), width);
     }
 
-    // Copy 'm_msb:m_lsb' of the mask of the driver 'srcp' into the same bits of 'm', which is
-    // packed, or all of it if not packed
+    // Copy bits (elements if an array) 'm_msb:m_lsb' of the mask of the driver 'srcp' into the
+    // same bits (elements) of 'm'
     void propagateFromDriver(BitMask& m, const DfgVertex* srcp) {
         // If there is no driver, we are done
         if (!srcp) return;
@@ -1302,28 +1346,54 @@ class IndependentBits final : public DfgVisitor {
             return;
         }
         if (const DfgSpliceArray* const splicep = srcp->cast<DfgSpliceArray>()) {
-            splicep->foreachDriver([&](const DfgVertex& src, uint32_t lo) {
-                if (const DfgUnitArray* const uap = src.cast<DfgUnitArray>()) {
-                    m.sub().at(lo) = MASK(uap->srcp());
+            const std::vector<std::pair<uint32_t, const DfgVertex*>>& drivers
+                = spliceDrivers(*splicep).m_byElem;
+            auto it = std::lower_bound(drivers.begin(), drivers.end(), m_lsb,
+                                       [](const std::pair<uint32_t, const DfgVertex*>& driver,
+                                          uint32_t elem) { return driver.first < elem; });
+            for (; it != drivers.end() && it->first <= m_msb; ++it) {
+                if (const DfgUnitArray* const uap = it->second->cast<DfgUnitArray>()) {
+                    m.sub().at(it->first) = MASK(uap->srcp());
+                    ++m_nElemsComputed;
                 } else {
-                    // m.sub().at(lo) = Can't happen MASK(&src);
+                    // m.sub().at(it->first) = Can't happen MASK(it->second);
                 }
-                return false;
-            });
+            }
             return;
         }
         // Otherwise, we just use the mask of the single driver
         copyFrom(m, srcp);
     }
 
-    // Copy 'm_msb:m_lsb' of the mask of 'srcp' into the same bits of 'm', which is packed, or
-    // all of it if not packed
+    // Copy bits (elements if an array) 'm_msb:m_lsb' of the mask of 'srcp' into the same bits
+    // (elements) of 'm'
     void copyFrom(BitMask& m, const DfgVertex* srcp) {
         if (srcp->isPacked()) {
             copyRange(m.num(), MASK(srcp).num(), m_msb, m_lsb, 0);
         } else {
-            m = MASK(srcp);
+            // 'srcp' can be the vertex of 'm', as an array can drive itself
+            std::vector<BitMask>& dst = m.sub();
+            const std::vector<BitMask>& src = MASK(srcp).sub();
+            for (uint32_t i = m_lsb; i <= m_msb; ++i) dst[i] = src[i];
+            m_nElemsComputed += m_msb - m_lsb + 1;
         }
+    }
+
+    // The drivers of 'splice', see 'm_spliceDrivers'
+    const SpliceDrivers& spliceDrivers(const DfgSpliceArray& splice) {
+        const auto pair = m_spliceDrivers.emplace(&splice, SpliceDrivers{});
+        SpliceDrivers& drivers = pair.first->second;
+        if (!pair.second) return drivers;
+        splice.foreachDriver([&](const DfgVertex& src, uint32_t lo) {
+            drivers.m_byElem.emplace_back(lo, &src);
+            drivers.m_elems[&src].push_back(lo);
+            return false;
+        });
+        std::stable_sort(
+            drivers.m_byElem.begin(), drivers.m_byElem.end(),
+            [](const std::pair<uint32_t, const DfgVertex*>& a,
+               const std::pair<uint32_t, const DfgVertex*>& b) { return a.first < b.first; });
+        return drivers;
     }
 
     // VISITORS
@@ -1581,10 +1651,11 @@ class IndependentBits final : public DfgVisitor {
 
 #undef MASK
 
-    // Whether each bit of the vertex depends only on bits of its sources at fixed positions,
-    // so after a source changed, only the corresponding bits of the vertex can change
+    // Whether each bit of the packed vertex, or element of the array vertex, depends only on
+    // bits (elements) of its sources at fixed positions, so after a source changed, only the
+    // corresponding bits (elements) of the vertex can change
     static bool isBitLocal(const DfgVertex& vtx) {
-        if (!vtx.isPacked()) return false;
+        if (!vtx.isPacked()) return vtx.is<DfgSpliceArray>() || vtx.is<DfgVarArray>();
         switch (vtx.type()) {
         case VDfgType::And:
         case VDfgType::Concat:
@@ -1636,6 +1707,15 @@ class IndependentBits final : public DfgVisitor {
             m_subTrees.push_back({2 * subTree.m_node + 1, subTree.m_first + half, half});
             m_subTrees.push_back({2 * subTree.m_node, subTree.m_first, half});
         }
+        // ArraySels of the changed elements
+        auto it = std::lower_bound(index.m_elemSels.begin(), index.m_elemSels.end(), lsb,
+                                   [](const std::pair<uint32_t, DfgVertex*>& sel, uint32_t elem) {
+                                       return sel.first < elem;
+                                   });
+        for (; it != index.m_elemSels.end() && it->first <= msb; ++it) {
+            ++m_nExamined;
+            enqueueSink(vtx, *it->second, msb, lsb);
+        }
         for (DfgVertex* const sinkp : index.m_others) {
             ++m_nExamined;
             enqueueSink(vtx, *sinkp, msb, lsb);
@@ -1649,13 +1729,21 @@ class IndependentBits final : public DfgVisitor {
         if (!pair.second) return index;
         vtx.foreachSink([&](DfgVertex& sink) {
             if (!m_sccInfo.get(sink)) return false;
+            const DfgArraySel* const aselp = sink.cast<DfgArraySel>();
+            const DfgConst* const idxp = aselp ? aselp->bitp()->cast<DfgConst>() : nullptr;
             if (DfgSel* const selp = sink.cast<DfgSel>()) {
                 index.m_sels.push_back(selp);
+            } else if (idxp && aselp->fromp() == &vtx) {
+                index.m_elemSels.emplace_back(idxp->toU32(), &sink);
             } else {
                 index.m_others.push_back(&sink);
             }
             return false;
         });
+        std::stable_sort(
+            index.m_elemSels.begin(), index.m_elemSels.end(),
+            [](const std::pair<uint32_t, DfgVertex*>& a,
+               const std::pair<uint32_t, DfgVertex*>& b) { return a.first < b.first; });
         std::stable_sort(index.m_sels.begin(), index.m_sels.end(),
                          [](const DfgSel* ap, const DfgSel* bp) { return ap->lsb() < bp->lsb(); });
         while (index.m_nLeaves < index.m_sels.size()) index.m_nLeaves *= 2;
@@ -1697,6 +1785,12 @@ class IndependentBits final : public DfgVisitor {
                     if (&src == &vtx) addDirty(state, msb + lo, lsb + lo);
                     return false;
                 });
+            } else if (const DfgSpliceArray* const splicep = sink.cast<DfgSpliceArray>()) {
+                const SpliceDrivers& drivers = spliceDrivers(*splicep);
+                const auto it = drivers.m_elems.find(&vtx);
+                UASSERT_OBJ(it != drivers.m_elems.end(), &vtx, "Sink splice should be driven");
+                // Element 'i' of the driver is element 'lo + i' of the splice
+                for (const uint32_t lo : it->second) addDirty(state, msb + lo, lsb + lo);
             } else if (const DfgCond* const condp = sink.cast<DfgCond>()) {
                 if (condp->condp() == &vtx) {
                     addDirty(state, sink.width() - 1, 0);
@@ -1753,18 +1847,32 @@ class IndependentBits final : public DfgVisitor {
         }
     }
 
-    // Visit 'vtx' to compute its mask, all of it, or bits 'm_msb:m_lsb' if bit-local. Returns
-    // true if the mask changed, and sets 'm_msb:m_lsb' to the bits that changed if packed.
+    // Visit 'vtx' to compute its mask, all of it, or bits (elements if an array) 'm_msb:m_lsb'
+    // if bit-local. Returns true if the mask changed, and sets 'm_msb:m_lsb' to the bits
+    // (elements) that changed.
     bool updateMask(DfgVertex& vtx) {
         BitMask& currMask = mask(vtx);
         if (!vtx.isPacked()) {
-            const BitMask prevMask = currMask;
+            // Compare elements 'm_msb:m_lsb', all of them unless bit-local
+            const std::vector<BitMask>& curr = currMask.sub();
+            const std::vector<BitMask> prev{curr.begin() + m_lsb, curr.begin() + m_msb + 1};
             iterate(&vtx);
-            if (prevMask == currMask) return false;
-            // Check the mask only ever expands (no bit goes 1 -> 0)
-            if (VL_UNLIKELY(v3Global.opt.debugCheck())) {
-                UASSERT_OBJ(!currMask.isContractionOf(prevMask), &vtx, "Mask should only expand");
+            uint32_t lsb = m_msb + 1;
+            uint32_t msb = m_lsb;
+            for (uint32_t i = m_lsb; i <= m_msb; ++i) {
+                const BitMask& prevElem = prev[i - m_lsb];
+                if (prevElem == curr[i]) continue;
+                // Check the mask only ever expands (no bit goes 1 -> 0)
+                if (VL_UNLIKELY(v3Global.opt.debugCheck())) {
+                    UASSERT_OBJ(!curr[i].isContractionOf(prevElem), &vtx,
+                                "Mask should only expand");
+                }
+                lsb = std::min(lsb, i);
+                msb = i;
             }
+            if (lsb > msb) return false;
+            m_lsb = lsb;
+            m_msb = msb;
             return true;
         }
         V3Number& num = currMask.num();
@@ -1860,7 +1968,7 @@ class IndependentBits final : public DfgVisitor {
             if (!m_sccInfo.get(*vtxp)) continue;
             if (m_innerConcats.count(vtxp)) continue;
             m_lsb = 0;
-            m_msb = vtxp->isPacked() ? vtxp->width() - 1 : 0;
+            m_msb = vtxp->size() - 1;
             iterate(vtxp);
             UINFO(9, "Initial independent bits of " << vtxp << " " << vtxp->typeName()
                                                     << " are: " << mask(*vtxp).toString());
@@ -1883,7 +1991,7 @@ class IndependentBits final : public DfgVisitor {
                 m_msb = state.m_dirtyMsb;
             } else {
                 m_lsb = 0;
-                m_msb = currp->isPacked() ? currp->width() - 1 : 0;
+                m_msb = currp->size() - 1;
             }
             state.m_dirtyLsb = 1;
             state.m_dirtyMsb = 0;
@@ -1909,6 +2017,8 @@ public:
         IndependentBits independentBits{dfg, sccInfo};
         V3Stats::addStatSum("Optimizations, DFG, BreakCycles, sinks examined",
                             independentBits.m_nExamined);
+        V3Stats::addStatSum("Optimizations, DFG, BreakCycles, array elements computed",
+                            independentBits.m_nElemsComputed);
         return std::move(independentBits.m_vtxp2Mask);
     }
 };
