@@ -37,7 +37,14 @@ module t (
   /*verilator lint_off ASCRANGE*/
   logic [2:8] ascending_out2;
   /*verilator lint_on ASCRANGE*/
+  // Ports of declared signedness, extended into wider nets
+  logic [79:0] time_signed_wide1;
+  logic [79:0] time_signed_wide2;
+  logic [47:0] integer_unsigned_wide1;
+  logic [47:0] integer_unsigned_wide2;
 
+  // Outputs extended into the wider nets above
+  /*verilator lint_off WIDTH*/
   sub sub1 (
       .in(in1),
       .in_small(in_small1),
@@ -46,7 +53,9 @@ module t (
       .ascending_in(ascending_in),
       .descending_out(descending_out),
       .descending_in(descending_in),
-      .ascending_out(ascending_out)
+      .ascending_out(ascending_out),
+      .time_signed_out(time_signed_wide1),
+      .integer_unsigned_out(integer_unsigned_wide1)
   );
   sub sub2 (
       .in(in2),
@@ -56,8 +65,11 @@ module t (
       .ascending_in(ascending_in),
       .descending_out(descending_out2),
       .descending_in(descending_in),
-      .ascending_out(ascending_out2)
+      .ascending_out(ascending_out2),
+      .time_signed_out(time_signed_wide2),
+      .integer_unsigned_out(integer_unsigned_wide2)
   );
+  /*verilator lint_on WIDTH*/
 
   always_ff @(posedge clk) begin
     cyc <= cyc + 1;
@@ -67,6 +79,10 @@ module t (
     `checkh(ascending_out, {descending_in[4], descending_in[10:5]});
     `checkh(descending_out2, descending_out);
     `checkh(ascending_out2, ascending_out);
+    `checkh(time_signed_wide1, 80'hffff_ffff_ffff_ffff_fffe);
+    `checkh(time_signed_wide2, 80'hffff_ffff_ffff_ffff_fffe);
+    `checkh(integer_unsigned_wide1, 48'h0000_ffff_fffd);
+    `checkh(integer_unsigned_wide2, 48'h0000_ffff_fffd);
     if (out1 == signed'(-3)
             && out2 == signed'(-4)
             && out_small1 == signed'(1'b1)
@@ -94,11 +110,15 @@ module sub (
     output logic [10:4] descending_out,
     input logic [10:4] descending_in,
     /*verilator lint_off ASCRANGE*/
-    output logic [2:8] ascending_out
+    output logic [2:8] ascending_out,
     /*verilator lint_on ASCRANGE*/
+    output time signed time_signed_out,
+    output integer unsigned integer_unsigned_out
 );  /*verilator hier_block*/
   assign out = -in;
   assign out_small = -in_small;
   assign descending_out = {ascending_in[3:8], ascending_in[2]};
   assign ascending_out = {descending_in[4], descending_in[10:5]};
+  assign time_signed_out = -64'sd2;
+  assign integer_unsigned_out = -32'sd3;
 endmodule
