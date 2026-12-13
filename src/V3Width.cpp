@@ -2203,12 +2203,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             const AstWildcardArrayDType* const adtypep
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), WildcardArrayDType);
-            const AstBasicDType* const basicp = nodep->bitp()->dtypep()->skipRefp()->basicp();
-            if (!basicp
-                || (basicp->keyword() != VBasicDTypeKwd::STRING
-                    && !basicp->keyword().isIntNumeric())) {
-                nodep->v3error("Wildcard index must be integral (IEEE 1800-2023 7.8.1)");
-            }
+            checkWildcardKey(nodep, nodep->bitp());
             userIterateAndNext(nodep->bitp(), WidthVP{SELF, BOTH}.p());
             // An index with X or Z bits has no key form; V3Unknown reads it as invalid
             const AstConst* const constp = VN_CAST(nodep->bitp(), Const);
@@ -8421,6 +8416,16 @@ class WidthVisitor final : public VNVisitor {
         if (!constp || !constp->num().isFourState()) convertWildcardKey(nodep->argsp()->exprp());
         return nodep->argsp()->exprp();
     }
+    // Whether 'keyp' can index a wildcard associative array, else reported on 'errp'
+    static bool checkWildcardKey(AstNode* errp, const AstNodeExpr* keyp) {
+        const AstBasicDType* const basicp = keyp->dtypep()->skipRefp()->basicp();
+        if (basicp
+            && (basicp->keyword() == VBasicDTypeKwd::STRING || basicp->keyword().isIntNumeric())) {
+            return true;
+        }
+        errp->v3error("Wildcard index must be integral (IEEE 1800-2023 7.8.1)");
+        return false;
+    }
     // Convert widthed wildcard associative array index 'keyp' to the key string
     void convertWildcardKey(AstNodeExpr* keyp) {
         // Not a string conversion, which drops all zero bytes (IEEE 1800-2023 7.8.1)
@@ -10166,8 +10171,10 @@ class WidthVisitor final : public VNVisitor {
         // from the member again rather than from what iterateCheck returns.
         if (keyDTypep) {
             iterateCheck(patp, "key", constp, CONTEXT_DET, FINAL, keyDTypep, EXTEND_EXP, false);
-        } else {
+        } else if (checkWildcardKey(patp->keyp(), constp)) {
             convertWildcardKey(constp);
+        } else {
+            return nullptr;
         }
         AstNodeExpr* const convp = patp->keyExprp();
         // Fold the conversion, so the key is a Const again
