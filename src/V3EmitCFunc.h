@@ -130,6 +130,9 @@ class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for AstJumpBlocks
     bool m_createdScopeHash = false;  // Already created a scope hash
     bool m_xAssignDefault = false;  // Resetting the default of an associative array's elements
+    // Pinned select warning at run time of a missing associative array element read as a copy,
+    // while selecting the element it is selected from
+    const AstNodeSel* m_refCopySelp = nullptr;
 
 protected:
     VL_DEFINE_DEBUG_FUNCTIONS;
@@ -973,9 +976,14 @@ public:
     }
     void visit(AstAssocSel* nodep) override { emitAssocSel(nodep); }
     void visit(AstDynArraySel* nodep) override {
-        iterateAndNextConstNull(nodep->fromp());
         // An element only read by a const ref is pinned without making it writable
         const bool constPin = nodep->refPin() && !nodep->writesAccessor();
+        // A missing associative array element it is selected from is warned of
+        iterateRefFrom(nodep->fromp(), constPin                  ? nodep
+                                       : nodep->writesAccessor() ? nullptr
+                                                                 : m_refCopySelp);
+        VL_RESTORER(m_refCopySelp);
+        m_refCopySelp = nullptr;
         // Out of range writes go to a temporary (IEEE 1800-2023 7.4.6)
         const std::string atFunc = constPin                  ? ".atRef("
                                    : nodep->refPin()         ? ".atWriteRef("
@@ -986,10 +994,16 @@ public:
         puts(")");
     }
     void visit(AstQueueSel* nodep) override {
-        iterateAndNextConstNull(nodep->fromp());
+        // Only read by a const ref, so pinned without being made writable, not appended
+        const bool constPin = nodep->refPin() && !nodep->isLValue();
+        // A missing associative array element it is selected from is warned of
+        iterateRefFrom(nodep->fromp(), constPin                  ? nodep
+                                       : nodep->writesAccessor() ? nullptr
+                                                                 : m_refCopySelp);
+        VL_RESTORER(m_refCopySelp);
+        m_refCopySelp = nullptr;
         std::string atFunc = ".at";
-        if (nodep->refPin() && !nodep->isLValue()) {
-            // Only read by a const ref, so pinned without being made writable, not appended
+        if (constPin) {
             putns(nodep, nodep->fromBack() ? ".atBackRef(" : ".atRef(");
             iterateAndNextConstNull(nodep->bitp());
             puts(")");
@@ -1013,13 +1027,40 @@ public:
         puts(")");
     }
     void visit(AstWildcardSel* nodep) override { emitAssocSel(nodep); }
-    // Associative or wildcard array element; a pin of an element only read does not create it
+    // Iterate 'fromp', which an element pinned without being created, or one it is selected
+    // from, is selected from, so a missing associative array element is warned of as 'selp' does
+    void iterateRefFrom(AstNodeExpr* fromp, const AstNodeSel* selp) {
+        VL_RESTORER(m_refCopySelp);
+        m_refCopySelp
+            = (VN_IS(fromp, AssocSel) || VN_IS(fromp, WildcardSel) || VN_IS(fromp, DynArraySel)
+               || VN_IS(fromp, QueueSel) || VN_IS(fromp, StructSel) || VN_IS(fromp, ArraySel))
+                  ? selp
+                  : nullptr;
+        iterateAndNextConstNull(fromp);
+    }
+    // Associative or wildcard array element; a pin of an element only read does not create it,
+    // nor the elements it is selected from
     void emitAssocSel(AstNodeSel* nodep) {
-        iterateAndNextConstNull(nodep->fromp());
+        const AstNodeSel* const warnSelp = nodep->refPin() ? nodep : m_refCopySelp;
+        const bool copyWarn = warnSelp && warnSelp->refCopySite() && !nodep->writesAccessor();
+        iterateRefFrom(nodep->fromp(), copyWarn ? warnSelp : nullptr);
+        VL_RESTORER(m_refCopySelp);
+        m_refCopySelp = nullptr;
         std::string atFunc = nodep->writesAccessor() ? ".atWrite" : ".at";
-        if (nodep->refPin()) atFunc += "Ref";
+        if (nodep->refPin()) {
+            atFunc += "Ref";
+        } else if (copyWarn) {
+            atFunc += "RefFrom";
+        }
         putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
+        if (copyWarn) {
+            // A missing element is read as a copy, warned of at run time once for the line
+            puts(", vlSymsp->__Vm_refCopyWarned, " + std::to_string(warnSelp->refCopySite() - 1)
+                 + ", ");
+            putsQuoted(protect(warnSelp->fileline()->filename()));
+            puts(", " + std::to_string(warnSelp->fileline()->lineno()));
+        }
         puts(")");
     }
     void visit(AstCCall* nodep) override {
@@ -1963,7 +2004,7 @@ public:
         if (dereferenceCovergroupRef) puts(")");
     }
     void visit(AstStructSel* nodep) override {
-        iterateAndNextConstNull(nodep->fromp());
+        iterateRefFrom(nodep->fromp(), m_refCopySelp);
         putnbs(nodep, ".");
         puts(nodep->nameProtect());
     }
@@ -2205,12 +2246,14 @@ public:
             return;
         }
         // ArraySel or WordSel
-        iterateAndNextConstNull(nodep->fromp());
+        iterateRefFrom(nodep->fromp(), m_refCopySelp);
         // Special case constant index for readability
         if (AstConst* const idxp = VN_CAST(nodep->bitp(), Const)) {
             puts("[" + std::to_string(idxp->toUInt()) + "U]");
             return;
         }
+        VL_RESTORER(m_refCopySelp);
+        m_refCopySelp = nullptr;
         putbs("[");
         iterateAndNextConstNull(nodep->bitp());
         puts("]");

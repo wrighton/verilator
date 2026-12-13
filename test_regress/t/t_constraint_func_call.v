@@ -62,10 +62,24 @@ class ConstraintFirstTest;
   endfunction
 endclass
 
+// A missing element passed to a const ref in a constraint is read as its default value, which
+// is not warned of
+class ConstraintMissingTest;
+  rand int x;
+  int n[int];
+
+  function int get_val(const ref int v);
+    return v;
+  endfunction
+
+  constraint c {x == get_val(n[9]);}
+endclass
+
 module t;
   FuncConstraintTest fct;
   AssocConstRefTest act;
   ConstraintFirstTest cft;
+  ConstraintMissingTest cmt;
   int rand_ok;
   bit [7:0] min_val;
   bit [7:0] max_val;
@@ -89,7 +103,7 @@ module t;
     act.m[1] = 0;
     act.m[2] = 0;
     repeat (10) begin
-      rand_ok = act.randomize() with { y == get_val(m[2]); };
+      rand_ok = act.randomize() with {y == get_val(m[2]);};
       `checkd(rand_ok, 1)
       `checkd(act.x, act.m[1] + 1)
       `checkd(act.y, act.m[2])
@@ -98,6 +112,20 @@ module t;
     cft = new;
     `checkd(cft.get_m(5), 0);
     `checkd(cft.m.exists(5), 1);
+
+`ifdef VERILATOR
+    cmt = new;
+    rand_ok = cmt.randomize() with {x == get_val(n[8]);};
+    `checkd(rand_ok, 1)
+    `checkd(cmt.x, 0)
+    `checkd(cmt.n.exists(9), 0)
+    `checkd(cmt.n.exists(8), 0)
+    // Nor an expression of one
+    rand_ok = cmt.randomize() with {x == get_val(n[10] + 0);};
+    `checkd(rand_ok, 1)
+    rand_ok = cmt.randomize() with {x == get_val(signed'(n[11]));};
+    `checkd(rand_ok, 1)
+`endif
 
     $write("*-* All Finished *-*\n");
     $finish;
