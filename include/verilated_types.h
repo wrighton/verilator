@@ -956,6 +956,27 @@ T_Value vl_signed_extreme(T_Iter beginit, T_Iter endit, bool largest) {
     return bestKey ^ sign;
 }
 
+// The values unique() and unique_index() saw. A NaN is equal to no value, so is always new
+template <typename T_Value>
+class VlUniqueSaw final {
+    std::set<T_Value> m_saw;  // Values seen, but NaNs
+    static bool isNan(const T_Value&) { return false; }
+
+public:
+    // Whether 'value' was not seen before, as it is now
+    bool insert(const T_Value& value) {
+        if (isNan(value)) return true;
+        const auto it = m_saw.find(value);
+        if (it != m_saw.end()) return false;
+        m_saw.insert(it, value);
+        return true;
+    }
+};
+template <>
+inline bool VlUniqueSaw<double>::isNan(const double& value) {
+    return std::isnan(value);
+}
+
 //===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
@@ -1280,40 +1301,28 @@ public:
     VL_ATTR_NOINLINE void shuffle() { std::shuffle(m_deque.begin(), m_deque.end(), VlURNG{}); }
     VL_ATTR_NOINLINE VlQueue<T_Value, 0> unique() const {
         VlQueue out;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
-                out.push_back(i);
-            }
+            if (saw.insert(i)) { out.push_back(i); }
         }
         return out;
     }
     template <typename T_Func>
     VlQueue unique(T_Func with_func) const {
         VlQueue out;
-        std::set<decltype(with_func(0, m_deque[0]))> saw;
+        VlUniqueSaw<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(0, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(i);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(i); }
         }
         return out;
     }
     VL_ATTR_NOINLINE VlQueue<IData, 0> unique_index() const {
         VlQueue<IData, 0> out;
         IData index = 0;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
-                out.push_back(index);
-            }
+            if (saw.insert(i)) { out.push_back(index); }
             ++index;
         }
         return out;
@@ -1323,14 +1332,10 @@ public:
     VlQueue<IData, 0> unique_index(T_Func with_func) const {
         VlQueue<IData, 0> out;
         IData index = 0;
-        std::set<decltype(with_func(0, m_deque[0]))> saw;
+        VlUniqueSaw<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(index);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(index); }
             ++index;
         }
         return out;
@@ -1744,13 +1749,9 @@ public:
     // Methods
     VlQueue<T_Value> unique() const {
         VlQueue<T_Value> out;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
-                out.push_back(i.second);
-            }
+            if (saw.insert(i.second)) { out.push_back(i.second); }
         }
         return out;
     }
@@ -1759,26 +1760,18 @@ public:
         VlQueue<T_Value> out;
         T_Key default_key;
         using WithType = decltype(with_func(m_map.begin()->first, m_map.begin()->second));
-        std::set<WithType> saw;
+        VlUniqueSaw<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(default_key, i.second);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(i.second);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(i.second); }
         }
         return out;
     }
     VlQueue<T_Key> unique_index() const {
         VlQueue<T_Key> out;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
-                out.push_back(i.first);
-            }
+            if (saw.insert(i.second)) { out.push_back(i.first); }
         }
         return out;
     }
@@ -1786,14 +1779,10 @@ public:
     VlQueue<T_Key> unique_index(T_Func with_func) const {
         VlQueue<T_Key> out;
         using WithType = decltype(with_func(m_map.begin()->first, m_map.begin()->second));
-        std::set<WithType> saw;
+        VlUniqueSaw<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(i.first, i.second);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(i.first);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(i.first); }
         }
         return out;
     }
@@ -2226,40 +2215,28 @@ public:
     void shuffle() { std::shuffle(std::begin(m_storage), std::end(m_storage), VlURNG{}); }
     VlQueue<T_Value> unique() const {
         VlQueue<T_Value> out;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
-                out.push_back(i);
-            }
+            if (saw.insert(i)) { out.push_back(i); }
         }
         return out;
     }
     template <typename T_Func>
     VlQueue<T_Value> unique(T_Func with_func) const {
         VlQueue<T_Value> out;
-        std::set<T_Value> saw;
+        VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(0, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(i);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(i); }
         }
         return out;
     }
     VlQueue<T_Key> unique_index() const {
         VlQueue<T_Key> out;
         IData index = 0;
-        std::set<T_Value> saw;
+        VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
-                out.push_back(index);
-            }
+            if (saw.insert(i)) { out.push_back(index); }
             ++index;
         }
         return out;
@@ -2268,14 +2245,10 @@ public:
     VlQueue<T_Key> unique_index(T_Func with_func) const {
         VlQueue<T_Key> out;
         IData index = 0;
-        std::set<T_Value> saw;
+        VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
-                out.push_back(index);
-            }
+            if (saw.insert(i_mapped)) { out.push_back(index); }
             ++index;
         }
         return out;
