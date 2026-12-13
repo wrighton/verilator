@@ -1191,9 +1191,10 @@ void EmitCSyms::emitSymHdr() {
     }
     if (v3Global.hasEvents()) {
         puts("QData __Vm_evalStamp = 2;  // Stamp of the current evaluation, see VlEvent\n");
+        if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
+            puts("QData __Vm_waitSeq = 1;  // Sequence waits take, see VlEvent::firedSince\n");
+        }
         if (v3Global.waitsDynamicEvents()) {
-            puts("QData __Vm_waitSeq = 1;  // Sequence dynamic waits take, see "
-                 "VlEvent::firedSince\n");
             puts("QData __Vm_waitSeqEvaluated = 0;  // Taken by the trigger evaluation before\n");
         }
     }
@@ -1273,7 +1274,9 @@ void EmitCSyms::emitSymHdr() {
     if (v3Global.hasEvents()) {
         const std::string eventType = v3Global.assignsEvents() ? "VlAssignableEvent" : "VlEvent";
         puts("VL_ATTR_ALWINLINE void fireEvent(" + eventType + "& event) { ");
-        if (v3Global.waitsDynamicEvents()) puts("event.stampWaitSeq(__Vm_waitSeq); ");
+        if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
+            puts("event.stampWaitSeq(__Vm_waitSeq); ");
+        }
         puts("event.fire(__Vm_evalStamp); }\n");
     }
 
