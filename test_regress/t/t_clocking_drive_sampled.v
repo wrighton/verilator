@@ -26,11 +26,11 @@ module t;
   endclocking
 
   always @(posedge clk) begin
-    cb.o_rose <= $rose(a, clk);
+    cb.o_rose <= $rose(a, @(clk));
     cb.o_rose_gclk <= $rose_gclk(a);
     cb.o_stable_gclk <= $stable_gclk(a);
     cb.o_past_gclk <= $past_gclk(a);
-    ref_rose <= $rose(a, clk);
+    ref_rose <= $rose(a, @(clk));
     ref_rose_gclk <= $rose_gclk(a);
     ref_stable_gclk <= $stable_gclk(a);
     ref_past_gclk <= $past_gclk(a);
