@@ -1,0 +1,45 @@
+%Warning-WIDTHEXPAND: t/t_assoc_index_width.v:30:18: Operator ADD expects 32 bits on the RHS, but RHS's VARREF 'b' generates 8 bits.
+                                                   : ... note: In instance 't'
+   30 |     r = intMap[i + b];
+      |                  ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_assoc_index_width.v:32:12: Operator ASSOCSEL expects 8 bits on the Associative select, but Associative select's VARREF 'i' generates 32 bits.
+                                                  : ... note: In instance 't'
+   32 |     byteMap[i] = 3;
+      |            ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_assoc_index_width.v:33:16: Operator ASSOCSEL expects 8 bits on the Associative select, but Associative select's ADD generates 32 bits.
+                                                  : ... note: In instance 't'
+   33 |     r = byteMap[i + 1];
+      |                ^
+%Warning-WIDTHTRUNC: t/t_assoc_index_width.v:34:17: Operator METHODCALL 'exists' expects 8 bits on the argument, but argument's VARREF 'i' generates 32 bits.
+                                                  : ... note: In instance 't'
+   34 |     r = byteMap.exists(i);
+      |                 ^~~~~~
+%Warning-WIDTHTRUNC: t/t_assoc_index_width.v:35:13: Operator METHODCALL 'delete' expects 8 bits on the argument, but argument's VARREF 'i' generates 32 bits.
+                                                  : ... note: In instance 't'
+   35 |     byteMap.delete(i);
+      |             ^~~~~~
+%Warning-WIDTHEXPAND: t/t_assoc_index_width.v:37:35: Operator ADD expects 32 bits on the RHS, but RHS's VARREF 'b' generates 8 bits.
+                                                   : ... note: In instance 't'
+   37 |     r = strMap[$sformatf("%0d", i + b)];
+      |                                   ^
+%Warning-WIDTHTRUNC: t/t_assoc_index_width.v:40:16: Operator FUNCREF 'nibble' expects 4 bits on the Function Argument, but Function Argument's VARREF 'wide8' generates 8 bits.
+                                                  : ... note: In instance 't'
+   40 |     longKeyMap[nibble(wide8)] = 2;
+      |                ^~~~~~
+%Warning-WIDTHEXPAND: t/t_assoc_index_width.v:42:24: Operator EQ expects 8 bits on the RHS, but RHS's VARREF 'narrow4' generates 4 bits.
+                                                   : ... note: In instance 't'
+   42 |     longKeyMap[{(wide8 == narrow4), 4'b0}] = 3;
+      |                        ^~
+%Warning-WIDTHEXPAND: t/t_assoc_index_width.v:43:23: Operator EQ expects 8 bits on the RHS, but RHS's VARREF 'narrow4' generates 4 bits.
+                                                   : ... note: In instance 't'
+   43 |     longKeyMap[(wide8 == narrow4)] = 4;
+      |                       ^~
+%Warning-WIDTHEXPAND: t/t_assoc_index_width.v:44:34: Operator EQ expects 8 bits on the RHS, but RHS's VARREF 'narrow4' generates 4 bits.
+                                                   : ... note: In instance 't'
+   44 |     r = longKeyMap.exists((wide8 == narrow4));
+      |                                  ^~
+%Error: Exiting due to
