@@ -5699,6 +5699,15 @@ class ConstVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (stmtDisplayDisplay(nodep)) return;
     }
+    // Whether every node of the trees of 'nodep' and its nexts is pure. A node formatting values,
+    // like AstSFormatArg or AstSFormatF, is itself pure, so its operands are checked: its isPure()
+    // is left true, as an impure one gives a V3Broken internal error in passes that unwrap it.
+    static bool allPure(AstNode* nodep) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (nodep->exists([](AstNode* np) { return !np->isPure(); })) return false;
+        }
+        return true;
+    }
     bool stmtDisplayDisplay(AstDisplay* nodep) {
         // DISPLAY(SFORMAT(text1)),DISPLAY(SFORMAT(text2)) -> DISPLAY(SFORMAT(text1+text2))
         if (!m_modp) return false;  // Don't optimize under single statement
@@ -5713,6 +5722,8 @@ class ConstVisitor final : public VNVisitor {
         if ((prevp->filep() && !nodep->filep()) || (!prevp->filep() && nodep->filep())
             || (prevp->filep() && nodep->filep() && !prevp->filep()->sameTree(nodep->filep())))
             return false;
+        // Each display evaluates its own file descriptor, so one with side effects is not shared
+        if (!allPure(prevp->filep()) || !allPure(nodep->filep())) return false;
         if (!prevp->fmtp() || prevp->fmtp()->nextp() || !nodep->fmtp() || nodep->fmtp()->nextp())
             return false;
         AstSFormatF* const pformatp = prevp->fmtp();
@@ -5725,8 +5736,8 @@ class ConstVisitor final : public VNVisitor {
         // right line numbers, nor scopeNames as might be different scopes (late in process)
         if (!m_doCpp && pformatp->exprsp()) return false;
         if (!m_doCpp && nformatp->exprsp()) return false;
-        if (pformatp->exprsp() && !pformatp->exprsp()->isPureAndNext()) return false;
-        if (nformatp->exprsp() && !nformatp->exprsp()->isPureAndNext()) return false;
+        // Each argument is evaluated with every other merged one, so none may change another
+        if (!allPure(pformatp->exprsp()) || !allPure(nformatp->exprsp())) return false;
         // Avoid huge merges
         static constexpr int DISPLAY_MAX_MERGE_LENGTH = 500;
         if (pformatp->text().length() + nformatp->text().length() > DISPLAY_MAX_MERGE_LENGTH)
