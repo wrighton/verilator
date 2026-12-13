@@ -1666,7 +1666,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             const AstAssocArrayDType* const adtypep
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
-            iterateCheckTyped(nodep, "Associative select", nodep->bitp(), adtypep->keyDTypep(),
+            iterateCheckIndex(nodep, "Associative select", nodep->bitp(), adtypep->keyDTypep(),
                               BOTH);
             nodep->dtypeFrom(adtypep->subDTypep());
         }
@@ -5784,8 +5784,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "exists") {  // function int exists(input index)
             // IEEE really should have made this a "bit" return
             methodOkArguments(nodep, 1, 1);
-            iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(), BOTH);
-            AstNodeExpr* const index_exprp = methodCallAssocIndexExpr(nodep, adtypep);
+            iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(), BOTH);
+            AstNodeExpr* const index_exprp = methodArg(nodep, 0);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ASSOC_EXISTS, index_exprp->unlinkFrBack()};
             newp->dtypeSetBitUnsized(32, 1, VSigning::SIGNED);
@@ -5797,9 +5797,9 @@ class WidthVisitor final : public VNVisitor {
                                           VCMethod::ASSOC_CLEAR};
                 newp->dtypeSetVoid();
             } else {
-                iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(),
+                iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(),
                                   BOTH);
-                AstNodeExpr* const index_exprp = methodCallAssocIndexExpr(nodep, adtypep);
+                AstNodeExpr* const index_exprp = methodArg(nodep, 0);
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::ASSOC_ERASE, index_exprp->unlinkFrBack()};
                 newp->dtypeSetVoid();
@@ -7224,16 +7224,15 @@ class WidthVisitor final : public VNVisitor {
             return nullptr;
         }
         bool keySigned = false;  // Signedness of the key, before conversion
-        // An integral key is evaluated in the context of the key type, as an index converted to
-        // it (IEEE 1800-2023 7.8.4), but not truncated before checking it for X or Z
+        // An integral key is converted as an index (IEEE 1800-2023 7.8.4), but not truncated
+        // before checking it for X or Z
         if (keyDTypep->skipRefp()->isIntegralOrPacked() && patp->keyExprp()) {
             userIterate(patp->keyExprp(), WidthVP{keyDTypep, PRELIM}.p());
             keySigned = patp->keyExprp()->isSigned();
             const int width = std::max(patp->keyExprp()->width(), keyDTypep->width());
             AstNodeDType* const contextDTypep
                 = keyDTypep->findBitOrLogicDType(width, width, keyDTypep->numeric(), true);
-            iterateCheck(patp, "key", patp->keyExprp(), CONTEXT_DET, FINAL, contextDTypep,
-                         EXTEND_EXP, false);
+            iterateCheckIndex(patp, "key", patp->keyExprp(), contextDTypep, FINAL, CONTEXT_DET);
         }
         AstConst* const constp = patternConstKeyp(patp);
         if (!constp) return nullptr;
@@ -10868,6 +10867,35 @@ class WidthVisitor final : public VNVisitor {
             underp = iterateCheck(parentp, side, underp, SELF, FINAL, expDTypep, EXTEND_EXP);
         }
         (void)underp;  // cppcheck
+    }
+    // Convert an integral associative array index narrower than its index type 'keyDTypep' to it
+    // as by assigning it to a variable of that type (IEEE 1800-2023 7.8.4, 6.24.1), without width
+    // warnings, as the extension loses nothing. Other indexes, which a conversion would truncate
+    // or not change, and streaming concatenations, which are not implicitly cast (11.4.14), are
+    // checked as operands determined as 'determ'.
+    void iterateCheckIndex(AstNode* parentp, const char* side, AstNode* indexp,
+                           AstNodeDType* keyDTypep, Stage stage, Determ determ = SELF) {
+        if (stage & PRELIM) {
+            indexp = userIterateSubtreeReturnEdits(indexp, WidthVP{keyDTypep, PRELIM}.p());
+        }
+        if (stage & FINAL) {
+            const bool extend = keyDTypep->skipRefp()->isIntegralOrPacked()
+                                && indexp->dtypep()->skipRefp()->isIntegralOrPacked()
+                                && !VN_IS(indexp, NodeStream)
+                                && indexp->width() < keyDTypep->width();
+            // A real index is not implicitly converted to an enum index type (6.19.3). A select's
+            // index is checked when the select is visited again, converted to an integer.
+            if (indexp->isDouble() && VN_IS(parentp, MethodCall)
+                && !parentp->fileline()->warnIsOff(V3ErrorCode::ENUMVALUE)) {
+                checkEnum(indexp, parentp, keyDTypep, indexp->dtypep(), VN_AS(indexp, NodeExpr));
+            }
+            // A narrower index is converted like a cast (7.8.4), without width warnings
+            VL_RESTORER(m_underCast);
+            if (extend) m_underCast = true;
+            indexp = iterateCheck(parentp, side, indexp, extend ? ASSIGN : determ, FINAL,
+                                  keyDTypep, extend ? EXTEND_LHS : EXTEND_EXP);
+        }
+        (void)indexp;  // cppcheck
     }
     void iterateCheckTypedSelfPrelim(AstNode* parentp, const char* side, AstNode* underp,
                                      AstNodeDType* expDTypep, Stage stage) {
