@@ -11430,6 +11430,13 @@ class WidthVisitor final : public VNVisitor {
                                                                << pinDTypep->prettyDTypeNameQ());
                     continue;
                 }
+                // An input is copied to the port, an output back to the argument
+                if (portp->isInput() || portp->isInout()) {
+                    checkArgAssocIndexTypes(pinp, portDTypep, pinDTypep, "Port", "Argument");
+                }
+                if (portp->isWritable() && !portp->isRef()) {
+                    checkArgAssocIndexTypes(pinp, pinDTypep, portDTypep, "Argument", "Port");
+                }
                 if (!portp->basicp() || portp->basicp()->isOpaque()) {
                     // Output args: at return caller = callee, reverse direction.
                     pinp = checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
@@ -13184,6 +13191,59 @@ class WidthVisitor final : public VNVisitor {
                || VN_IS(nodep, StructSel) || VN_IS(nodep, NodeSel) || VN_IS(nodep, SliceSel)
                || VN_IS(nodep, NodeFTaskRef);
     }
+    // Whether associative arrays have equivalent index types (IEEE 1800-2023 7.9.9). Integral
+    // index types differing only in signedness (or an enum and its base type) are also accepted,
+    // as simulators disagree on them (see t_cast_types), unless under an associative, dynamic
+    // or queue dimension ('wholeCopy'), as such a copy has no conversion between their keys.
+    bool assocIndexEquivalent(const AstAssocArrayDType* lhsp, const AstAssocArrayDType* rhsp,
+                              bool wholeCopy) {
+        const AstNodeDType* const lKeyp = lhsp->keyDTypep()->skipRefp();
+        const AstNodeDType* const rKeyp = rhsp->keyDTypep()->skipRefp();
+        const bool signOnly = !wholeCopy && lKeyp->isIntegralOrPacked()
+                              && rKeyp->isIntegralOrPacked() && lKeyp->width() == rKeyp->width()
+                              && lKeyp->isFourstate() == rKeyp->isFourstate();
+        return signOnly || isEquivalentDType(lKeyp, rKeyp);
+    }
+    // Index types of associative arrays differing in signedness, to tell them apart
+    static string assocIndexTypes(const AstAssocArrayDType* lhsp, const AstAssocArrayDType* rhsp,
+                                  const string& lhsName, const string& rhsName) {
+        const AstNodeDType* const lKeyp = lhsp->keyDTypep()->skipRefp();
+        const AstNodeDType* const rKeyp = rhsp->keyDTypep()->skipRefp();
+        if (!lKeyp->isIntegralOrPacked() || !rKeyp->isIntegralOrPacked()
+            || lKeyp->isSigned() == rKeyp->isSigned()) {
+            return "";
+        }
+        const auto describe = [](const AstNodeDType* keyp) {
+            return string{keyp->isSigned() ? "signed " : "unsigned "} + keyp->prettyDTypeNameQ();
+        };
+        return "\n" + V3Error::warnMore() + "... " + lhsName + " index type: " + describe(lKeyp)
+               + "\n" + V3Error::warnMore() + "... " + rhsName + " index type: " + describe(rKeyp);
+    }
+    // Check that the copy of a by-value argument from 'srcDtp' to 'dstDtp' has no associative
+    // arrays with index types differing only in signedness under an associative, dynamic or
+    // queue dimension of 'dstDtp', as for an assignment (IEEE 1800-2023 7.9.10). Index types
+    // differing otherwise are not checked here. An inout reports one of its two copies, as
+    // repeated messages are dropped.
+    void checkArgAssocIndexTypes(const AstNode* pinp, const AstNodeDType* dstDtp,
+                                 const AstNodeDType* srcDtp, const string& dstName,
+                                 const string& srcName) {
+        bool wholeCopy = false;
+        for (const AstNodeDType *dstp = dstDtp, *srcp = srcDtp;
+             dstp->isNonPackedArray() && srcp->isNonPackedArray();
+             dstp = dstp->subDTypep()->skipRefp(), srcp = srcp->subDTypep()->skipRefp()) {
+            const AstAssocArrayDType* const dAssocp = VN_CAST(dstp, AssocArrayDType);
+            const AstAssocArrayDType* const sAssocp = VN_CAST(srcp, AssocArrayDType);
+            if (dAssocp && sAssocp && wholeCopy && assocIndexEquivalent(dAssocp, sAssocp, false)
+                && !assocIndexEquivalent(dAssocp, sAssocp, true)) {
+                pinp->v3error("Illegal argument: Associative array index types are not "
+                              "equivalent (IEEE 1800-2023 7.9.10)"
+                              << assocIndexTypes(dAssocp, sAssocp, dstName, srcName)
+                              << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+                return;
+            }
+            if (!VN_IS(dstp, UnpackArrayDType)) wholeCopy = true;
+        }
+    }
     // Check that unpacked array types are assignment compatible (IEEE 1800-2023 7.6)
     void checkUnpackedArrayAssignmentCompatible(const AstNode* nodep, const AstNode* lhsp,
                                                 const AstNode* rhsp) {
@@ -13227,6 +13287,7 @@ class WidthVisitor final : public VNVisitor {
 
         const AstNodeDType* lhsDtpIterp = lhsDtp;
         const AstNodeDType* rhsDtpIterp = rhsDtp;
+        bool wholeCopy = false;  // Under an associative, dynamic or queue dimension
         for (uint32_t dim = 0; dim < rhsDim.second; dim++) {
             // Associative arrays are compatible only with each other
             if (VN_IS(lhsDtpIterp, AssocArrayDType) ^ VN_IS(rhsDtpIterp, AssocArrayDType)) {
@@ -13238,21 +13299,18 @@ class WidthVisitor final : public VNVisitor {
             // ... and only with the same index type
             if (const AstAssocArrayDType* const lhsAssocp
                 = VN_CAST(lhsDtpIterp, AssocArrayDType)) {
-                const AstNodeDType* const lKeyp = lhsAssocp->keyDTypep()->skipRefp();
-                const AstNodeDType* const rKeyp
-                    = VN_AS(rhsDtpIterp, AssocArrayDType)->keyDTypep()->skipRefp();
-                // Integral index types differing only in signedness (or an enum and its base
-                // type) stay accepted, as simulators disagree on them (see t_cast_types)
-                const bool signOnly = lKeyp->isIntegralOrPacked() && rKeyp->isIntegralOrPacked()
-                                      && lKeyp->width() == rKeyp->width()
-                                      && lKeyp->isFourstate() == rKeyp->isFourstate();
-                if (!signOnly && !isEquivalentDType(lKeyp, rKeyp)) {
+                if (!assocIndexEquivalent(lhsAssocp, VN_AS(rhsDtpIterp, AssocArrayDType),
+                                          wholeCopy)) {
                     nodep->v3error("Illegal assignment: Associative array index types are not "
                                    "equivalent (IEEE 1800-2023 7.9.9)"
+                                   << assocIndexTypes(lhsAssocp,
+                                                      VN_AS(rhsDtpIterp, AssocArrayDType), lhsName,
+                                                      rhsName)
                                    << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
                     return;
                 }
             }
+            if (!VN_IS(lhsDtpIterp, UnpackArrayDType)) wholeCopy = true;
             lhsDtpIterp = lhsDtpIterp->subDTypep()->skipRefp();
             rhsDtpIterp = rhsDtpIterp->subDTypep()->skipRefp();
         }
