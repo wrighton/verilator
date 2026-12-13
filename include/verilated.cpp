@@ -5399,6 +5399,13 @@ static std::string vl_slice_size_msg(size_t sliceSize, size_t srcSize, bool stre
            + std::to_string(srcSize);
 }
 
+void Verilated::constRefCopyWarning(const char* filename, int linenum) VL_MT_SAFE {
+    // Slowpath - Called once for each source line of a model, see VlAssocArray::copyWarning
+    VL_WARN_MT(filename, linenum, "",
+               "REFCOPY: Missing associative array element passed to a const ref argument as the"
+               " default value; later writes of the element are not seen (IEEE 1800-2023 7.8.7).");
+}
+
 void Verilated::sliceAssignIgnoredWarning(int64_t lsb, int64_t msb, size_t size, size_t sliceSize,
                                           size_t srcSize, bool stream) VL_MT_SAFE {
     // Slowpath - Called only when a slice outside a queue does not fit what is assigned

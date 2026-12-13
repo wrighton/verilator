@@ -112,5 +112,11 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_forc
                    r'VARREF .* \[RELEASE\]')
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_force.tree.json"),
                    r'"type":"VARREF"[^}]*"releaseWrite":true')
+# The element passed by const ref, its source line numbered to warn if read as a copy
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
+                   r'ASSOCSEL .* \[REFCOPY1\]')
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
+    r'"type":"ASSOCSEL"[^}]*"refCopySite":1')
 
 test.passes()

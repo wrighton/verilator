@@ -1,18 +1,28 @@
-%Error: t/t_func_ref_type_bad.v:25:14: Ref argument requires matching types; port 'r' requires 'real' but connection is 'logic[31:0]'.
+%Error: t/t_func_ref_type_bad.v:30:14: Ref argument requires matching types; port 'r' requires 'real' but connection is 'logic[31:0]'.
                                      : ... note: In instance 't'
-   25 |     set_real(l);   
+   30 |     set_real(l);   
       |              ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_func_ref_type_bad.v:26:14: Ref argument requires matching types; port 'r' requires 'real' but connection is 'int'.
+%Error: t/t_func_ref_type_bad.v:31:14: Ref argument requires matching types; port 'r' requires 'real' but connection is 'int'.
                                      : ... note: In instance 't'
-   26 |     set_real(i);   
+   31 |     set_real(i);   
       |              ^
-%Error: t/t_func_ref_type_bad.v:27:19: Ref argument requires matching types; port 's' requires 'string' but connection is 'int'.
+%Error: t/t_func_ref_type_bad.v:32:19: Ref argument requires matching types; port 's' requires 'string' but connection is 'int'.
                                      : ... note: In instance 't'
-   27 |     void'(get_str(i));   
+   32 |     void'(get_str(i));   
       |                   ^
-%Error: t/t_func_ref_type_bad.v:28:13: Ref argument requires matching types; port 'o' requires 'string' but connection is 'int'.
+%Error: t/t_func_ref_type_bad.v:33:13: Ref argument requires matching types; port 'o' requires 'string' but connection is 'int'.
                                      : ... note: In instance 't'
-   28 |     set_str(i);   
+   33 |     set_str(i);   
       |             ^
+%Error: t/t_func_ref_type_bad.v:34:21: Ref argument requires matching types; port 'e' requires 'int' but connection is 'byte'.
+                                     : ... note: In instance 't'
+   34 |     void'(get_int(ba[1]));   
+      |                     ^
+%Warning-WIDTHEXPAND: t/t_func_ref_type_bad.v:34:11: Operator TASKREF 'get_int' expects 32 bits on the Function Argument, but Function Argument's ASSOCSEL generates 8 bits.
+                                                   : ... note: In instance 't'
+   34 |     void'(get_int(ba[1]));   
+      |           ^~~~~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
 %Error: Exiting due to
