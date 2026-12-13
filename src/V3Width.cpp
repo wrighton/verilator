@@ -13398,6 +13398,8 @@ class WidthVisitor final : public VNVisitor {
                 if (portp->isWritable() && !portp->isRef()) {
                     checkArgAssocIndexTypes(pinp, pinDTypep, portDTypep, "Argument", "Port");
                 }
+                // Whether written as an element, before a cast to its own type is removed
+                const bool elementPin = actualElementSel(pinp);
                 if (unpackedStreamArg) {
                     userIterate(pinp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
                 } else if (!portp->basicp() || portp->basicp()->isOpaque()) {
@@ -13410,9 +13412,62 @@ class WidthVisitor final : public VNVisitor {
                                        portp->direction().pinAccess());
                 }
                 // Not in constraints, which V3Randomize solves rather than executes
-                if (portp->isConstRef() && !m_solverExpr) {
+                if (portp->isConstRef() && !m_solverExpr && !constRootRecurse(argp->exprp())) {
                     assocElemAtWriteRecurse(argp->exprp(), false, false);
+                    // A missing element read as a copy is warned of at run time (see V3EmitC),
+                    // where no later write of it can be missed, as of a const array
+                    // Only where an associative array element is read, not created; not if
+                    // converted, as an actual of another type, which is an error
+                    if (elementPin && !argp->fileline()->warnIsOff(V3ErrorCode::REFCOPY)
+                        && readsAssocElement(argp->exprp())) {
+                        AstNodeSel* const selp = actualElementSel(argp->exprp());
+                        selp->refCopySite(v3Global.refCopySite(selp->fileline()));
+                    }
                 }
+            }
+        }
+    }
+    // Whether a const ref actual selects from a const variable, or const elements
+    static bool constRootRecurse(const AstNodeExpr* exprp) {
+        if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+            return VN_IS(selp->dtypep()->skipRefToConstp(), ConstDType)
+                   || constRootRecurse(selp->fromp());
+        } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            return constRootRecurse(selp->fromp());
+        } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+            return refp->varp()->isConst();
+        } else if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            return selp->varp()->isConst();
+        }
+        return false;
+    }
+    // The element of a dynamically sized array that a ref actual is, or is selected from, which
+    // V3Task::connectPort pins, or nullptr
+    static AstNodeSel* actualElementSel(AstNodeExpr* exprp) {
+        while (true) {
+            if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                exprp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                return VN_CAST(exprp, NodeSel);
+            }
+        }
+    }
+    // Whether a ref actual is, or is selected from, an associative array element only read, so
+    // passed as a copy if missing
+    static bool readsAssocElement(const AstNodeExpr* exprp) {
+        while (true) {
+            if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                if ((VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel))
+                    && !selp->writesAccessor()) {
+                    return true;
+                }
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                return false;
             }
         }
     }

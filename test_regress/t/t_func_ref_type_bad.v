@@ -18,13 +18,19 @@ function automatic string get_str(const ref string s);
   return s;
 endfunction
 
+function automatic int get_int(const ref int e);
+  return e;
+endfunction
+
 module t;
   logic [31:0] l;
   int i;
+  byte ba[int];
   initial begin
     set_real(l);  // Bad
     set_real(i);  // Bad
     void'(get_str(i));  // Bad
     set_str(i);  // Bad
+    void'(get_int(ba[1]));  // Bad
   end
 endmodule

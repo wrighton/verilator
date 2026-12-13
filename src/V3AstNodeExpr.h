@@ -192,13 +192,16 @@ class AstNodeSel VL_NOT_FINAL : public AstNodeBiop {
     bool m_writer = false;  // Writable accessor although only read, e.g. creating an element
     bool m_writerPure = false;  // m_writer cannot insert, or only V3Task makes it impure
     bool m_refPin = false;  // Element passed to a ref argument, accessed through a pin
+    // Nonzero, the number of the source line, as V3Global::refCopySite, warning at run time of a
+    // missing element this select pins, or one it is selected from, read as a copy
+    uint32_t m_refCopySite = 0;
 
 protected:
     AstNodeSel(VNType t, FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : AstNodeBiop{t, fl, fromp, bitp} {}
     bool sameAccessor(const AstNodeSel* samep) const {
         return m_writer == samep->m_writer && m_writerPure == samep->m_writerPure
-               && m_refPin == samep->m_refPin;
+               && m_refPin == samep->m_refPin && m_refCopySite == samep->m_refCopySite;
     }
     // Whether the accessor may insert or pin an element, so is impure
     bool impureAccessor() const { return m_refPin || (m_writer && !m_writerPure); }
@@ -216,6 +219,8 @@ public:
     }
     bool refPin() const { return m_refPin; }
     void refPin(bool flag) { m_refPin = flag; }
+    uint32_t refCopySite() const { return m_refCopySite; }
+    void refCopySite(uint32_t site) { m_refCopySite = site; }
     // Whether the writable accessor is used
     bool writesAccessor() const { return m_writer || isLValue(); }
 };

@@ -4356,11 +4356,13 @@ void AstNodeSel::dump(std::ostream& str) const {
     Super::dump(str);
     if (writer()) str << (writerPure() ? " [WRITERPURE]" : " [WRITER]");
     if (refPin()) str << " [REFPIN]";
+    if (refCopySite()) str << " [REFCOPY" << refCopySite() << "]";
 }
 void AstNodeSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 AstVar* AstNodeStmt::controlVarp() const {
