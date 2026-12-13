@@ -104,9 +104,17 @@ module t (/*AUTOARG*/
     logic [6:0] unsigned_member;
     logic signed [6:0] signed_member;
     bit bit_member;
+    integer unsigned integer_unsigned_member;
+    time signed time_signed_member;
   } member_flags_struct_t;
 
   member_flags_struct_t member_flags_struct_signal /*verilator public_flat_rw*/;
+
+  // Signedness declared on integer and time
+  integer integer_signing /*verilator public_flat_rw*/;
+  integer unsigned integer_unsigned_signing /*verilator public_flat_rw*/;
+  time time_signing /*verilator public_flat_rw*/;
+  time signed time_signed_signing /*verilator public_flat_rw*/;
 
   typedef struct {
     logic [7:0] child_leaf;
