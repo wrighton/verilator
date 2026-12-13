@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_class_param_value_self_bad.v:15:9: Unsupported: Class parameter value referring to the specialization it makes: 'W'.
+   15 | typedef W#(c_t)::t w_t;
+      |         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
