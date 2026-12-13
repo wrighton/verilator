@@ -1,0 +1,19 @@
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:18:8: Operator METHODCALL 'push_back' expects 4 bits on the argument, but argument's VARREF 'sbyte' generates 8 bits.
+                                                : ... note: In instance 't'
+   18 |     nq.push_back(sbyte);
+      |        ^~~~~~~~~
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:19:8: Operator METHODCALL 'push_front' expects 4 bits on the argument, but argument's VARREF 'ubyte' generates 8 bits.
+                                                : ... note: In instance 't'
+   19 |     nq.push_front(ubyte);
+      |        ^~~~~~~~~~
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:20:8: Operator METHODCALL 'insert' expects 4 bits on the insert value, but insert value's VARREF 'ubyte' generates 8 bits.
+                                                : ... note: In instance 't'
+   20 |     nq.insert(0, ubyte);
+      |        ^~~~~~
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:24:8: Operator METHODCALL 'insert' expects 4 bits on the insert value, but insert value's ADD generates 8 bits.
+                                                : ... note: In instance 't'
+   24 |     nq.insert(0, sbyte + ubyte);
+      |        ^~~~~~
+%Error: Exiting due to
