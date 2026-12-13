@@ -636,18 +636,27 @@ public:
         puts(")");
     }
     void visit(AstCvtUnpackToUnpack* nodep) override {
-        // Whether each dimension is reversed, the first for the outermost, up to the last that is
+        // Whether each dimension is reversed, the first for the outermost
         std::vector<bool> reverses;
-        const AstUnpackArrayDType* top = VN_AS(nodep->dtypep()->skipRefp(), UnpackArrayDType);
-        const AstUnpackArrayDType* fromp
-            = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
-        while (top) {
-            reverses.push_back(top->declRange().ascending() != fromp->declRange().ascending());
-            top = VN_CAST(top->subDTypep()->skipRefp(), UnpackArrayDType);
-            fromp = VN_CAST(fromp->subDTypep()->skipRefp(), UnpackArrayDType);
+        const AstNodeDType* toElemp = nodep->dtypep()->skipRefp();
+        const AstNodeDType* fromElemp = nodep->fromp()->dtypep()->skipRefp();
+        while (const AstUnpackArrayDType* const toArrayp = VN_CAST(toElemp, UnpackArrayDType)) {
+            const AstUnpackArrayDType* const fromArrayp = VN_AS(fromElemp, UnpackArrayDType);
+            reverses.push_back(toArrayp->declRange().ascending()
+                               != fromArrayp->declRange().ascending());
+            toElemp = toArrayp->subDTypep()->skipRefp();
+            fromElemp = fromArrayp->subDTypep()->skipRefp();
         }
-        while (!reverses.back()) reverses.pop_back();
         putns(nodep, "VL_CVT_UNPACK_TO_UNPACK<");
+        const string toElemType = toElemp->cType("", false, false);
+        if (toElemType == fromElemp->cType("", false, false)) {
+            // Up to the last dimension reversed, under which values are copied whole
+            while (!reverses.empty() && !reverses.back()) reverses.pop_back();
+        } else {
+            // Of another C++ type, e.g. queues of another bound, so assigning each element
+            puts(nodep->dtypep()->cType("", false, false));
+            puts(", ");
+        }
         for (size_t i = 0; i < reverses.size(); ++i) {
             if (i) puts(", ");
             puts(reverses[i] ? "1" : "0");

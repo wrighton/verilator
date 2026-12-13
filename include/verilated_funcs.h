@@ -355,26 +355,33 @@ inline T_To VL_CVT_Q_TO_UNPACK(const T_From& from) VL_MT_SAFE {
     return to;
 }
 
-template <typename T>
-inline void _vl_cvt_unpack_to_unpack(T& to, const T& from) VL_MT_SAFE {
+template <typename T_To, typename T_From>
+inline void _vl_cvt_unpack_to_unpack(T_To& to, const T_From& from) VL_MT_SAFE {
     to = from;
 }
-template <int T_Reverse, int... T_Inner, typename T, std::size_t N_Depth>
-inline void _vl_cvt_unpack_to_unpack(VlUnpacked<T, N_Depth>& to,
-                                     const VlUnpacked<T, N_Depth>& from) VL_MT_SAFE {
+template <int T_Reverse, int... T_Inner, typename T_To, typename T_From, std::size_t N_Depth>
+inline void _vl_cvt_unpack_to_unpack(VlUnpacked<T_To, N_Depth>& to,
+                                     const VlUnpacked<T_From, N_Depth>& from) VL_MT_SAFE {
     for (std::size_t i = 0; i < N_Depth; ++i) {
         _vl_cvt_unpack_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i], from[i]);
     }
 }
 
+// Return copy of unpacked array as type T_To, assigning each element under the dimensions given,
+// e.g. a queue of another bound, and reversing each dimension whose template argument is
+// non-zero, outermost dimension is first
+template <typename T_To, int... T_Reverse, typename T_From>
+inline T_To VL_CVT_UNPACK_TO_UNPACK(const T_From& from) VL_MT_SAFE {
+    T_To to;
+    _vl_cvt_unpack_to_unpack<T_Reverse...>(to, from);
+    return to;
+}
 // Return copy of unpacked array with elements shuffled,
 // reversing each dimension whose template argument is non-zero, outermost dimension is first
 template <int... T_Reverse, typename T, std::size_t N_Depth>
 inline VlUnpacked<T, N_Depth>
 VL_CVT_UNPACK_TO_UNPACK(const VlUnpacked<T, N_Depth>& from) VL_MT_SAFE {
-    VlUnpacked<T, N_Depth> to;
-    _vl_cvt_unpack_to_unpack<T_Reverse...>(to, from);
-    return to;
+    return VL_CVT_UNPACK_TO_UNPACK<VlUnpacked<T, N_Depth>, T_Reverse...>(from);
 }
 
 // Masked match functions

@@ -1442,7 +1442,8 @@ public:
 };
 class AstCvtUnpackToUnpack final : public AstNodeExpr {
     // Convert an unpacked array to one with the same shape but different ascending/descending
-    // direction in at least one dimension (IEEE 1800-2023 7.6).
+    // direction in at least one dimension (IEEE 1800-2023 7.6), or queue elements of another
+    // bound (IEEE 1800-2023 7.10.5).
     // Any combination of dimensions is reversed by the one conversion, which dimensions follow
     // from comparing the two types dimension by dimension. E.g. from 'int a[2:1][1:2]', to
     // 'int b[2:1][2:1]' reverses only the inner dimension, and to 'int c[1:2][1:2]' only the

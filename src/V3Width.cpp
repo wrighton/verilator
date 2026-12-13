@@ -3667,7 +3667,13 @@ class WidthVisitor final : public VNVisitor {
             } else if (isUnpackedArrayOrUOrStruct(toDtp)) {
                 // Assignment compatible, so the value as assigned, in left to right order, but of
                 // the cast type, e.g. with other bounds
-                newp = convertUnpackedOrder(nodep->fromp(), nodep->dtypep())->unlinkFrBack();
+                if (queueBoundOnlyDiffers(toDtp, fromDtp)) {
+                    // Another C++ type, converted as assigned (IEEE 1800-2023 7.10.5)
+                    newp = new AstCvtUnpackToUnpack{nodep->fileline(),
+                                                    nodep->fromp()->unlinkFrBack(), toDtp};
+                } else {
+                    newp = convertUnpackedOrder(nodep->fromp(), nodep->dtypep())->unlinkFrBack();
+                }
                 newp->dtypeFrom(nodep);
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -3929,6 +3935,35 @@ class WidthVisitor final : public VNVisitor {
     // An unpacked array, struct or union, which has a fixed size
     static bool isUnpackedArrayOrUOrStruct(const AstNodeDType* const dtypep) {
         return dtypep->isAggregateType() && !dtypep->isDynamicallySized();
+    }
+    // True if queues may differ in bound, which equivalence ignores (IEEE 1800-2023 6.22.2), but
+    // which changes the C++ type. A bound not yet constant is compared as written.
+    static bool boundDiffers(const AstQueueDType* ap, const AstNodeDType* bp) {
+        const AstNodeExpr* const aBoundp = ap->boundp();
+        const AstNodeExpr* const bBoundp = VN_AS(bp, QueueDType)->boundp();
+        return aBoundp && bBoundp ? !aBoundp->sameTree(bBoundp) : aBoundp != bBoundp;
+    }
+    // True if equivalent types may differ in the bound of a queue
+    static bool queueBoundDiffers(const AstNodeDType* ap, const AstNodeDType* bp) {
+        ap = ap->skipRefp();
+        bp = bp->skipRefp();
+        if (const AstQueueDType* const aqp = VN_CAST(ap, QueueDType)) {
+            if (boundDiffers(aqp, bp)) return true;
+        }
+        if (!ap->isAggregateType() || !ap->subDTypep()) return false;
+        return queueBoundDiffers(ap->subDTypep(), bp->subDTypep());
+    }
+    // True if equivalent fixed-size arrays may differ in C++ type only by the bound of the queues
+    // that are their elements, so convert by assigning each element
+    static bool queueBoundOnlyDiffers(const AstNodeDType* ap, const AstNodeDType* bp) {
+        ap = ap->skipRefp();
+        bp = bp->skipRefp();
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(ap, UnpackArrayDType)) {
+            return queueBoundOnlyDiffers(arrayp->subDTypep(), bp->subDTypep());
+        }
+        const AstQueueDType* const aqp = VN_CAST(ap, QueueDType);
+        return aqp && boundDiffers(aqp, bp)
+               && !queueBoundDiffers(aqp->subDTypep(), bp->subDTypep());
     }
     // True if a bit-stream type (IEEE 1800-2023 6.24.3), assuming a class is one, and if 'dest',
     // one without an associative array or class, as these are illegal in a destination type
@@ -5905,6 +5940,8 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, ichildp->fromp(), access);
         } else if (VN_IS(childp, LambdaArgRef) || VN_IS(childp, FuncRef)) {
             // NOP
+        } else if (VN_IS(childp, CvtUnpackToUnpack)) {
+            // NOP: a converted value, the copy of a cast's operand, which a method may write
         } else {
             UINFO(1, "    Related node: " << childp);
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Non-variable on LHS of built-in method '"
