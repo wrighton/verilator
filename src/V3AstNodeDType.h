@@ -1459,7 +1459,9 @@ public:
         return subDTypep() ? subDTypep()->prettyDTypeName(full) : prettyName();
     }
     AstBasicDType* basicp() const override VL_MT_STABLE {
-        return subDTypep() ? subDTypep()->basicp() : nullptr;
+        // None through a circular typedef, which is reported
+        const AstNodeDType* const dtypep = skipRefOrNullp();
+        return dtypep ? dtypep->basicp() : nullptr;
     }
     AstNodeDType* subDTypep() const override VL_MT_STABLE;
     AstNodeDType* getChildDTypep() const override { return VN_CAST(typeofp(), NodeDType); }

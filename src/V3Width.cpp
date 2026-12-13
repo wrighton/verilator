@@ -3993,6 +3993,12 @@ class WidthVisitor final : public VNVisitor {
         if (VN_IS(nodep, PackArrayDType)) m_underPackedArray = true;
         // Iterate into subDTypep() to resolve that type and update pointer.
         nodep->refDTypep(iterateEditMoveDTypep(nodep, nodep->subDTypep()));
+        const AstNodeDType* elemDTypep = nodep->subDTypep()->skipRefOrNullp();
+        if (!elemDTypep) {
+            // Through a circular typedef, which is reported, so continue with a bit element
+            nodep->refDTypep(nodep->findBitDType());
+            elemDTypep = nodep->subDTypep();
+        }
 
         // Cleanup array size
         userIterateAndNext(nodep->rangep(), WidthVP{SELF, BOTH}.p());
@@ -4000,9 +4006,8 @@ class WidthVisitor final : public VNVisitor {
         if (AstUnpackArrayDType* const adtypep = VN_CAST(nodep, UnpackArrayDType)) {
             // Historically array elements have width of the ref type not the full array
             nodep->widthFromSub(nodep->subDTypep());
-            if (nodep->subDTypep()->skipRefp()->isCompound()) adtypep->isCompound(true);
+            if (elemDTypep->isCompound()) adtypep->isCompound(true);
         } else {
-            const AstNodeDType* const elemDTypep = nodep->subDTypep()->skipRefp();
             if (!elemDTypep->isIntegralOrPacked()) {
                 nodep->v3error("Unpacked data type " << elemDTypep->prettyDTypeNameQ()
                                                      << " in packed array (IEEE 1800-2023 7.4.1)");
