@@ -3529,9 +3529,18 @@ public:
         if (it == m_map.rend()) return VlQueue<T_Key>{};
         return VlQueue<T_Key>{it->first};
     }
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     template <typename T_Func>
-    VlQueue<WithFuncReturnType<T_Func>> map(T_Func with_func) const {
+    VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess> map(T_Func with_func) const {
+        VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess> out;
+        for (const auto& i : m_map) {
+            out.m_map.emplace_hint(out.m_map.end(), i.first, with_func(i.first, i.second));
+        }
+        return out;
+    }
+    // The values of map(), in index order, for an unpacked array concatenation item
+    template <typename T_Func>
+    VlQueue<WithFuncReturnType<T_Func>> mapValues(T_Func with_func) const {
         VlQueue<WithFuncReturnType<T_Func>> out;
         for (const auto& i : m_map) out.push_back(with_func(i.first, i.second));
         return out;
@@ -3606,7 +3615,17 @@ public:
         return out;
     }
     template <typename T_Func>
-    VlQueue<WithFuncReturnType<T_Func>> map(VlWithMayChange<T_Func> with_func) const {
+    VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess>
+    map(VlWithMayChange<T_Func> with_func) const {
+        VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess> out;
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
+            out.m_map.emplace_hint(out.m_map.end(), key, with_func(key, value));
+            return false;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<WithFuncReturnType<T_Func>> mapValues(VlWithMayChange<T_Func> with_func) const {
         VlQueue<WithFuncReturnType<T_Func>> out;
         vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
             out.push_back(with_func(key, value));

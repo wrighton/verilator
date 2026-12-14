@@ -78,6 +78,7 @@ module t;
   initial begin
     int r[$];
     int ri[$];
+    int ra[int];
     int s;
     // Queue: shrinking by one each element visits half of them, growing visits those it had
     for (int m = 1; m <= 2; ++m) begin
@@ -211,7 +212,10 @@ module t;
       ri = aa.unique_index with (achange(item.index) + item);
       `checkd(ri.size(), visits);
       afill();
-      r = aa.map with (achange(item.index) + item);
+      ra = aa.map with (achange(item.index) + item);
+      `checkd(ra.size(), visits);
+      afill();
+      r = {aa.map with (achange(item.index) + item)};  // Its values
       `checkd(r.size(), visits);
       afill();
       s = aa.sum with (achange(item.index) + 1);
