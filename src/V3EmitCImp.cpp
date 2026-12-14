@@ -525,8 +525,8 @@ class EmitCImp final : public EmitCFunc {
                 emitCtorDtorImp(modp);
                 emitConfigureImp(modp);
                 emitCoverageImp();
+                emitSavableImp(modp);
             }
-            emitSavableImp(modp);
         }
 
         if (ofp()) closeOutputFile();
