@@ -4878,6 +4878,9 @@ class WidthVisitor final : public VNVisitor {
                                " (IEEE 1800-2023 7.2.2)");
                 pushDeletep(itemp->valuep()->unlinkFrBack());
             }
+            // Struct copies and comparisons treat an event member as a handle
+            // (IEEE 1800-2023 15.5.5), which needs assignable events
+            if (dtp->basicp() && dtp->basicp()->isEvent()) v3Global.setAssignsEvents();
         }
         const bool isHardPackedUnion
             = nodep->packed() && VN_IS(nodep, UnionDType) && !VN_CAST(nodep, UnionDType)->isSoft();
