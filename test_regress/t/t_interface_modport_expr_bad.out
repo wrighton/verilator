@@ -24,6 +24,36 @@
 %Error: t/t_interface_modport_expr_bad.v:26:22: Modport item not found: 'in'
    26 |   modport mp4(input .in(vec.foo));
       |                      ^~
+%Error: t/t_interface_modport_expr_bad.v:32:36: Modport expression target is not an item of the interface: 'peer.v' (IEEE 1800-2023 25.5.4)
+   32 |   modport mp5(input.peer(z), input.q(peer.v));
+      |                                    ^
+%Error: t/t_interface_modport_expr_bad.v:32:36: Modport item not found: 'q'
+   32 |   modport mp5(input.peer(z), input.q(peer.v));
+      |                                    ^
+%Error: t/t_interface_modport_expr_bad.v:33:21: Modport item not found: 'q2'
+   33 |   modport mp6(input.q2(sib));
+      |                     ^~
+%Error: t/t_interface_modport_expr_bad.v:34:21: Modport expression target is not an item of the interface: 'peer.v' (IEEE 1800-2023 25.5.4)
+   34 |   modport mp7(input.q3(peer.v));
+      |                     ^~
+%Error: t/t_interface_modport_expr_bad.v:34:21: Modport item not found: 'q3'
+   34 |   modport mp7(input.q3(peer.v));
+      |                     ^~
+%Error: t/t_interface_modport_expr_bad.v:49:45: Duplicate declaration of modport port: 'w' (IEEE 1800-2023 25.5.4)
+   49 |   modport mp8(input.d(o), input.w(d), input.w(iface_dup.d));
+      |                                             ^
+        t/t_interface_modport_expr_bad.v:49:33: ... Location of original declaration
+   49 |   modport mp8(input.d(o), input.w(d), input.w(iface_dup.d));
+      |                                 ^
+%Error: t/t_interface_modport_expr_bad.v:43:22: Can't find modport expression target: 'pkg_e::d'
+   43 |   modport mp10(input.q(pkg_e::d));
+      |                      ^
+%Error: t/t_interface_modport_expr_bad.v:43:22: Modport item not found: 'q'
+   43 |   modport mp10(input.q(pkg_e::d));
+      |                      ^
+%Error: t/t_interface_modport_expr_bad.v:33:24: Can't find definition of variable: 'sib'
+   33 |   modport mp6(input.q2(sib));
+      |                        ^~~
 %Error: t/t_interface_modport_expr_bad.v:23:28: Can't find definition of 'nonexist' in dotted variable/method: 'ip.nonexist'
    23 |   modport mp3(input .in(ip.nonexist));
       |                            ^~~~~~~~
