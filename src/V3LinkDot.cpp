@@ -7317,7 +7317,29 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
     }
 
-    void visit(AstAttrOf* nodep) override { iterateChildren(nodep); }
+    // Another primary, as a system function call, may start a dotted expression:
+    // HERE $sformatf(...) . member_or_method (IEEE 1800-2023 A.8.2, A.8.4)
+    bool isDotLhsPrimary(const AstNode* nodep) const {
+        return m_ds.m_dotPos == DP_FIRST && m_ds.m_dotp && m_ds.m_dotp->lhsp() == nodep;
+    }
+    void iterateDotLhsPrimary(AstNode* nodep) {
+        nodep->user3(true);
+        {
+            // The operands are not a part of the dotted expression
+            VL_RESTORER_COPY(m_ds);
+            m_ds.init(m_curSymp);
+            iterateChildren(nodep);
+        }
+        m_ds.m_dotPos = DP_MEMBER;
+    }
+    void visit(AstAttrOf* nodep) override {
+        if (nodep->user3()) return;
+        if (isDotLhsPrimary(nodep)) {
+            iterateDotLhsPrimary(nodep);
+            return;
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstCastParse* nodep) override {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
@@ -7352,7 +7374,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_inPackedArray = true;
         } else if (!m_inPackedArray) {
             LINKDOT_VISIT_START();
+            if (nodep->user3()) return;
+            if (VN_IS(nodep, NodeExpr) && isDotLhsPrimary(nodep)) {
+                iterateDotLhsPrimary(nodep);
+                return;
+            }
             checkNoDot(nodep);
+            if (m_ds.m_dotPos != DP_NONE) {
+                // Nor are the operands of an unexpected node, so they cannot replace a part
+                VL_RESTORER_COPY(m_ds);
+                m_ds.init(m_curSymp);
+                iterateChildren(nodep);
+                return;
+            }
         }
         iterateChildren(nodep);
     }

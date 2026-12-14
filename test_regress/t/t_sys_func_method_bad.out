@@ -1,0 +1,8 @@
+%Error: t/t_sys_func_method_bad.v:16:11: Syntax error: Not expecting SFORMATF under a DOT in dotted expression
+   16 |     n = s.$sformatf("%0d", count(1)).len();   
+      |           ^~~~~~~~~
+        t/t_sys_func_method_bad.v:16:10: ... Resolving this reference
+   16 |     n = s.$sformatf("%0d", count(1)).len();   
+      |          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
