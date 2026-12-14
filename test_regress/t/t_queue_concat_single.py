@@ -13,6 +13,10 @@ test.scenarios('simulator')
 
 test.compile()
 
+# No temporary made for a call is assigned to itself
+for filename in test.glob_some(test.obj_dir + "/*.cpp"):
+    test.file_grep_not(filename, r'\b(\w+) = \1;')
+
 test.execute()
 
 test.passes()

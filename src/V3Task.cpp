@@ -198,6 +198,15 @@ private:
         }
     }
     void visit(AstMemberRef* nodep) override { m_unknown = true; }
+    void visit(AstNodeAssign* nodep) override {
+        // An array assigned itself keeps its shape
+        const AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
+        const AstVarRef* const rhsp = VN_CAST(nodep->rhsp(), VarRef);
+        if (lhsp && rhsp && lhsp->varScopep() == rhsp->varScopep() && !nodep->isTimingControl()) {
+            return;
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstNodeFTaskRef* nodep) override {
         const AstNodeFTask* const taskp = nodep->taskp();
         if (VN_IS(nodep, MethodCall) || taskp->classMethod() || taskp->dpiImport()) {

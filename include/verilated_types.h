@@ -2008,6 +2008,9 @@ public:
                 m_defaultValue = rhs.m_defaultValue;
                 m_defaultSet = true;
             }
+        } else {
+            // Assigning a queue to itself still outdates references to its elements
+            outdateRefs(true);
         }
         // The elements of a value with a variable's default took it as they entered it
         if (!rhs.m_defaultSet) adoptElemDefaults();
@@ -2907,6 +2910,10 @@ public:
             m_cursorSlot.clear();
             m_map = rhs.m_map;
             assignDefaults(rhs);
+        } else {
+            // Assigning an array to itself still outdates references to its elements
+            m_cursorSlot.clear();
+            outdateRefs(true);
         }
         return *this;
     }
