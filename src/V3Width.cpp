@@ -6968,7 +6968,7 @@ class WidthVisitor final : public VNVisitor {
             newp = consp;
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7026,7 +7026,6 @@ class WidthVisitor final : public VNVisitor {
                 newp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 valuep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 newp = concatp;
-                newp->dtypeChgSigned(nodep->dtypep()->numeric());
             }
         }
         return newp;
@@ -7181,7 +7180,6 @@ class WidthVisitor final : public VNVisitor {
                         AstConcat* const concatp
                             = new AstConcat{valuep->fileline(), VN_AS(newp, NodeExpr), valuep};
                         newp = concatp;
-                        newp->dtypeChgSigned(nodep->dtypep()->numeric());
                     }
                 }
             }
@@ -7192,7 +7190,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, VN_AS(newp, NodeExpr)));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7556,17 +7554,33 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     AstConcat* const concatp = new AstConcat{valuep->fileline(), newp, valuep};
                     newp = concatp;
-                    newp->dtypeChgSigned(nodep->dtypep()->numeric());
                 }
             }
         }
         if (!patmap.empty()) nodep->v3error("Assignment pattern with too many elements");
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
         // UINFOTREE(9, newp, "", "apat-out");
+    }
+    // A packed pattern's value has the pattern's signedness, which a concatenation lacks
+    // (IEEE 1800-2023 10.9, 11.8.1)
+    AstNodeExpr* patternPackedValue(AstPattern* nodep, AstNodeExpr* valuep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (!dtypep->isIntegralOrPacked()) return valuep;
+        AstNodeExpr* newp;
+        if (dtypep->isSigned()) {
+            newp = new AstSigned{valuep->fileline(), valuep};
+            newp->dtypeSetLogicSized(valuep->width(), VSigning::SIGNED);
+        } else if (!m_writerp && valuep->isSigned()) {
+            newp = new AstUnsigned{valuep->fileline(), valuep};
+            newp->dtypeSetLogicSized(valuep->width(), VSigning::UNSIGNED);
+        } else {
+            return valuep;
+        }
+        return newp;
     }
     AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
         // Determine values - might be another ConsArray
@@ -8603,6 +8617,15 @@ class WidthVisitor final : public VNVisitor {
                 nodep->exprp()->v3error("Streaming concatenation cannot be connected to '"
                                         << pinDirection.prettyName()
                                         << "' port (IEEE 1800-2023 11.4.14)");
+            }
+            if (pinDirection.isRef() && VN_IS(nodep->exprp(), Pattern)) {
+                nodep->exprp()->v3error("Ref connection " << nodep->modVarp()->prettyNameQ()
+                                                          << " requires a variable, not an"
+                                                             " assignment pattern"
+                                                             " (IEEE 1800-2023 23.3.3.2)");
+                AstNode* const exprp = nodep->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
+                return;
             }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
