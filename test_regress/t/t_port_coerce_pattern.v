@@ -18,6 +18,10 @@ package pattern_types;
     bit [6:0] high;
     bit low;
   } bits_t;
+  typedef struct packed signed {
+    logic [6:0] high;
+    logic low;
+  } signed_pair_t;
   typedef struct packed {
     logic [3:0] high;
     logic [3:0] low;
@@ -60,7 +64,10 @@ module named_pattern_sink (
     input wire [7:0] value
 );
 endmodule
-bind named_pattern_sink pattern_driver driver (.p(p), .value(value));
+bind named_pattern_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 
 // Separate formals for a type-keyed pattern, its positional equivalent and a select by a wide
 // constant index, so each is observed independently
@@ -69,25 +76,37 @@ module typed_pattern_sink (
     input wire [7:0] value
 );
 endmodule
-bind typed_pattern_sink pattern_driver driver (.p(p), .value(value));
+bind typed_pattern_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 module typed_control_sink (
     input wire [7:0] p,
     input wire [7:0] value
 );
 endmodule
-bind typed_control_sink pattern_driver driver (.p(p), .value(value));
+bind typed_control_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 module wide_index_pattern_sink (
     input wire [7:0] p,
     input wire [7:0] value
 );
 endmodule
-bind wide_index_pattern_sink pattern_driver driver (.p(p), .value(value));
+bind wide_index_pattern_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 module count_pattern_sink (
     input wire [7:0] p,
     input wire [7:0] value
 );
 endmodule
-bind count_pattern_sink pattern_driver driver (.p(p), .value(value));
+bind count_pattern_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 
 // The same declaration has a net destination and a variable value; only the net returns.
 module mixed_sink (
@@ -107,7 +126,10 @@ module resolved_pattern_sink (
 );
   assign observed = p;
 endmodule
-bind resolved_pattern_sink pattern_driver driver (.p(p), .value(value));
+bind resolved_pattern_sink pattern_driver driver (
+    .p(p),
+    .value(value)
+);
 
 module late_alias_sink (
     input wire [7:0] p,
@@ -133,7 +155,9 @@ module bit_pair_read_sink (
   assign seen = p;
 endmodule
 
-module pattern_cases(output bit done);
+module pattern_cases (
+    output bit done
+);
   import pattern_types::*;
   logic [7:0] value;
   wire [6:0] nh;
@@ -181,6 +205,15 @@ module pattern_cases(output bit done);
       .p(pair_t'{ph, pl}),
       .value(value)
   );
+  // A pattern of a signed type returns too
+  wire [6:0] sh;
+  wire sl;
+  pattern_sink #(
+      .T(signed_pair_t)
+  ) signed_positional (
+      .p(signed_pair_t'{sh, sl}),
+      .value(value)
+  );
   pattern_sink select_net (
       // A narrow constant index selects its exact bit, so it is a destination too
       .p(pair_t'{selected[14:8], selected[4'd0]}),
@@ -209,11 +242,14 @@ module pattern_cases(output bit done);
   wire resolved_named_low;
   wire [7:0] resolved_pos_seen, resolved_named_seen;
   resolved_pattern_sink resolved_pos (
-      .p(pair_t'{resolved_high, resolved_low}), .value(value), .observed(resolved_pos_seen)
+      .p(pair_t'{resolved_high, resolved_low}),
+      .value(value),
+      .observed(resolved_pos_seen)
   );
   resolved_pattern_sink resolved_named (
       .p(pair_t'{high: resolved_named_high, low: resolved_named_low}),
-      .value(value), .observed(resolved_named_seen)
+      .value(value),
+      .observed(resolved_named_seen)
   );
 
   logic [3:0] alias_raw;
@@ -299,6 +335,7 @@ module pattern_cases(output bit done);
     `checkh({wide_selected[14:8], wide_selected[0]}, value);
     `checkh(counted, value);
     `checkh({ph, pl}, value);
+    `checkh({sh, sl}, value);
     `checkh({selected[14:8], selected[0]}, value);
     `checkh(variable_h, 7'h12);
     `checkh(variable_l, 0);
@@ -335,6 +372,7 @@ module pattern_cases(output bit done);
     `checkh({wide_selected[14:8], wide_selected[0]}, value);
     `checkh(counted, value);
     `checkh({ph, pl}, value);
+    `checkh({sh, sl}, value);
     `checkh({selected[14:8], selected[0]}, value);
     // A proved positional net destination still returns on this input formal.
     `checkh({mh, ml}, value);
@@ -452,14 +490,20 @@ module wrapped_index_sink (
     input wire [1:0] value
 );
 endmodule
-bind wrapped_index_sink bound_pattern_driver #(2) driver (.data(p), .value(value));
+bind wrapped_index_sink bound_pattern_driver #(2) driver (
+    .data(p),
+    .value(value)
+);
 
 module negative_lsb_sink (
     input wire [1:0] p,
     input wire [1:0] value
 );
 endmodule
-bind negative_lsb_sink bound_pattern_driver #(2) driver (.data(p), .value(value));
+bind negative_lsb_sink bound_pattern_driver #(2) driver (
+    .data(p),
+    .value(value)
+);
 
 interface pattern_leaf_if;
   wire [6:0] tag;
@@ -485,7 +529,9 @@ module pattern_views (
   );
 endmodule
 
-module bound_cases(output bit done);
+module bound_cases (
+    output bit done
+);
   import bound_pattern_types::*;
   logic [7:0] value0;
   logic [7:0] value1;
@@ -526,20 +572,23 @@ module bound_cases(output bit done);
   // verilator lint_off SELRANGE
   // verilator lint_off WIDTHTRUNC
   wrapped_index_sink wrapped_index (
-      .p(two_bits_t'{invalid_select[64'hffff_ffff], invalid_peer}), .value(value0[1:0])
+      .p(two_bits_t'{invalid_select[64'hffff_ffff], invalid_peer}),
+      .value(value0[1:0])
   );
   wrapped_index_sink wrapped_expression (
-      .p(two_bits_t'{invalid_expression_select[(64'hffff_fffe + 64'd1)], invalid_expression_peer}),
+      .p(two_bits_t'{invalid_expression_select[(64'hffff_fffe+64'd1)], invalid_expression_peer}),
       .value(value1[1:0])
   );
   // verilator lint_on WIDTHTRUNC
   // verilator lint_on SELRANGE
   // A 32-bit index is an integer, so this selects bit -1
   negative_lsb_sink integer_negative (
-      .p(two_bits_t'{integer_select[32'hffff_ffff], integer_peer}), .value({value0[6], value1[6]})
+      .p(two_bits_t'{integer_select[32'hffff_ffff], integer_peer}),
+      .value({value0[6], value1[6]})
   );
   negative_lsb_sink valid_negative (
-      .p(two_bits_t'{valid_select[-1], valid_peer}), .value({value0[7], value1[7]})
+      .p(two_bits_t'{valid_select[-1], valid_peer}),
+      .value({value0[7], value1[7]})
   );
 
   logic [6:0] interface_raw;
@@ -657,7 +706,9 @@ module passive_leaf_sink (
   assign seen = p;
 endmodule
 
-module leaf_cases(output bit done);
+module leaf_cases (
+    output bit done
+);
   import leaf_types::*;
 
   logic [7:0] value;
@@ -749,7 +800,9 @@ module passive_member_sink (
   assign seen = p;
 endmodule
 
-module member_cases(output bit done);
+module member_cases (
+    output bit done
+);
   import member_types::*;
 
   logic [4:0] value;
