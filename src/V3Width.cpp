@@ -15448,7 +15448,32 @@ class WidthVisitor final : public VNVisitor {
         const AstNodeDType* lhsDtpIterp = lhsDtp;
         const AstNodeDType* rhsDtpIterp = rhsDtp;
         bool wholeCopy = false;  // Under an associative, dynamic or queue dimension
+        bool fixedInCopy = false;  // Also under a fixed-size dimension below such a dimension
         for (uint32_t dim = 0; dim < rhsDim.second; dim++) {
+            // The model converts queues of other bounds in an element copied whole, but not
+            // through a fixed-size array
+            const AstQueueDType* const lhsQueuep = VN_CAST(lhsDtpIterp, QueueDType);
+            const AstQueueDType* const rhsQueuep = VN_CAST(rhsDtpIterp, QueueDType);
+            if (fixedInCopy && lhsQueuep && rhsQueuep
+                && (lhsQueuep->boundp() ? lhsQueuep->boundConst() + 1LL : 0LL)
+                       != (rhsQueuep->boundp() ? rhsQueuep->boundConst() + 1LL : 0LL)) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: Assignment converting queues of "
+                              "other bounds within a fixed-size array within "
+                              "a dynamic array, queue or associative array"
+                                  << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
+                return;
+            }
+            if (wholeCopy && VN_IS(lhsDtpIterp, UnpackArrayDType)) fixedInCopy = true;
+            // Below the slowest-varying dimension the kinds of arrays must match
+            if (wholeCopy
+                && ((VN_IS(lhsDtpIterp, DynArrayDType) && VN_IS(rhsDtpIterp, QueueDType))
+                    || (VN_IS(lhsDtpIterp, QueueDType) && VN_IS(rhsDtpIterp, DynArrayDType)))) {
+                nodep->v3error("Illegal assignment: Dynamic arrays and queues within arrays are "
+                               "not equivalent (IEEE 1800-2023 7.6)"
+                               << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
+                return;
+            }
             // Associative arrays are compatible only with each other
             if (VN_IS(lhsDtpIterp, AssocArrayDType) ^ VN_IS(rhsDtpIterp, AssocArrayDType)) {
                 nodep->v3error("Illegal assignment: Associative arrays are assignment compatible "

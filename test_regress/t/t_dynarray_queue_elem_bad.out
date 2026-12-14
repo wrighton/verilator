@@ -1,0 +1,20 @@
+%Error: t/t_dynarray_queue_elem_bad.v:15:9: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                          : ... note: In instance 't'
+                                          : ... Left-hand data type: 'int$[$:1]$[]'
+                                          : ... Right-hand data type: 'int$[]$[]'
+   15 |     dst = src;
+      |         ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_dynarray_queue_elem_bad.v:16:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[int]'
+                                           : ... Right-hand data type: 'int$[]$[int]'
+   16 |     adst = asrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:17:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[]$[$]'
+                                           : ... Right-hand data type: 'int$[$]$[$]'
+   17 |     qdst = qsrc;
+      |          ^
+%Error: Exiting due to

@@ -1687,6 +1687,17 @@ struct VlInvalidRead final {
 //
 // Bound here is the maximum size() allowed, e.g. 1 + SystemVerilog bound
 // For dynamic arrays it is always zero
+// Whether a type differs from another only in bounds of queues in it, so takes its value by a
+// converting assignment (IEEE 1800-2023 6.22.2, 7.6); see the specializations. A dynamic array
+// is a queue of no bound here, so one where the other has a queue also passes; V3Width rejects
+// that below the slowest-varying dimension.
+template <typename T_Lhs, typename T_Rhs>
+struct VlBoundsOnlyDiffer : std::is_same<T_Lhs, T_Rhs> {};
+template <typename T_Key, typename T_Lhs, typename T_Rhs, typename T_KeyLess>
+struct VlBoundsOnlyDiffer<VlAssocArray<T_Key, T_Lhs, T_KeyLess>,
+                          VlAssocArray<T_Key, T_Rhs, T_KeyLess>>
+    : VlBoundsOnlyDiffer<T_Lhs, T_Rhs> {};
+
 template <typename T_Value, size_t N_MaxSize = 0>
 class VlQueue final {
 private:
@@ -1921,6 +1932,13 @@ private:
             m_deque.resize(N_MaxSize);
         }
     }
+    // The number of elements of a value of rhsSize elements an assignment keeps, warning of the
+    // others, which are not copied (IEEE 1800-2023 7.10.5)
+    size_t keptSize(size_t rhsSize) const {
+        if (VL_LIKELY(!N_MaxSize || rhsSize <= N_MaxSize)) return rhsSize;
+        Verilated::queueBoundError(N_MaxSize, rhsSize);
+        return N_MaxSize;
+    }
     // Helpers for the variadic constructor, which applies the bound once all are appended
     void append(const T_Value& value) { m_deque.push_back(value); }
     template <size_t N_RhsMaxSize>
@@ -2079,10 +2097,28 @@ public:
     // Standard copy constructor works. Verilog: assoca = assocb
     // Also must allow conversion from a different N_MaxSize queue
     template <size_t N_RhsMaxSize = 0>
-    VlQueue operator=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
+    VlQueue& operator=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
         outdateRefs(false);
-        m_deque = rhs.privateDeque();
-        applyBound();
+        const size_t size = keptSize(rhs.privateDeque().size());
+        m_deque.assign(rhs.privateDeque().begin(), rhs.privateDeque().begin() + size);
+        return *this;
+    }
+    // Conversion from a queue of containers differing only in bounds of queues in them (IEEE
+    // 1800-2023 7.6): each element enters as a pushed one does, then takes the value by its own
+    // assignment
+    template <typename T_Rhs, size_t N_RhsMaxSize,
+              typename std::enable_if<!std::is_same<T_Value, T_Rhs>::value
+                                          && VlBoundsOnlyDiffer<T_Value, T_Rhs>::value,
+                                      int>::type
+              = 0>
+    VlQueue& operator=(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) {
+        outdateRefs(false);
+        m_deque.resize(keptSize(rhs.privateDeque().size()));
+        auto it = rhs.privateDeque().begin();
+        for (T_Value& elem : m_deque) {
+            adoptElemDefault(elem);
+            elem = *it++;
+        }
         return *this;
     }
     // Comparison with a queue of another bound (IEEE 1800-2023 6.22.2)
@@ -2718,6 +2754,9 @@ public:
     }
 };
 
+template <typename T_Lhs, size_t N_LhsMaxSize, typename T_Rhs, size_t N_RhsMaxSize>
+struct VlBoundsOnlyDiffer<VlQueue<T_Lhs, N_LhsMaxSize>, VlQueue<T_Rhs, N_RhsMaxSize>>
+    : VlBoundsOnlyDiffer<T_Lhs, T_Rhs> {};
 template <typename T_Value, size_t N_MaxSize>
 struct VlHasDefault<VlQueue<T_Value, N_MaxSize>> : std::true_type {};
 template <typename T_Value, size_t N_MaxSize>
@@ -2894,6 +2933,33 @@ public:
             m_cursorSlot.clear();
             m_map = rhs.m_map;
             assignDefaults(rhs);
+        }
+        return *this;
+    }
+    // Conversion from an array of the same index type of containers differing only in bounds of
+    // queues in them (IEEE 1800-2023 7.6, 7.9.9): each entry takes the value by its own
+    // assignment; the default converts the same way, and this array keeps its variable's type
+    // default
+    template <typename T_RhsValue,
+              typename std::enable_if<!std::is_same<T_Value, T_RhsValue>::value
+                                          && VlBoundsOnlyDiffer<T_Value, T_RhsValue>::value,
+                                      int>::type
+              = 0>
+    VlAssocArray& operator=(const VlAssocArray<T_Key, T_RhsValue, T_KeyLess>& rhs) {
+        outdateRefs(false);
+        m_cursorSlot.clear();
+        m_map.clear();
+        m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+        if (m_hasExplicitDefault) {
+            m_defaultValue = rhs.m_defaultValue;
+            adoptExplicitDefault();
+        } else {
+            m_defaultValue = T_Value{};
+        }
+        for (const auto& item : rhs.m_map) {
+            T_Value& elem = m_map[item.first];
+            if (m_typeDefaultSet) vlAdoptDefault(elem, m_typeDefault);
+            elem = item.second;
         }
         return *this;
     }
