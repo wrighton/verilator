@@ -5608,6 +5608,75 @@ class WidthVisitor final : public VNVisitor {
         const AstBasicDType* const basicp = VN_CAST(skipp, BasicDType);
         return basicp && (basicp->isDouble() || basicp->isString());
     }
+    // Return the 'with' clause of a reduction method, whose values need the arithmetic and
+    // bitwise operators: integral values, or real ones for sum() and product(), as the runtime
+    // handles them (IEEE 1800-2023 7.12.3)
+    AstWith* methodReductionWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                       AstNodeDType* valueDtp) {
+        AstWith* const withp = methodWithClause(nodep, false, false, valueDtp, indexDtp, valueDtp);
+        if (!withp) return nullptr;
+        const AstNodeDType* const skipDtp = withp->dtypep()->skipRefp();
+        const bool realArith
+            = skipDtp->isDouble() && (nodep->name() == "sum" || nodep->name() == "product");
+        if (!skipDtp->isIntegralOrPacked() && !realArith) {
+            nodep->v3error("Array reduction method "
+                           << nodep->prettyNameQ()
+                           << (nodep->name() == "sum" || nodep->name() == "product"
+                                   ? " requires an integral or real 'with' expression"
+                                   : " requires an integral 'with' expression")
+                           << ", but has data type " << withp->dtypep()->prettyDTypeNameQ()
+                           << " (IEEE 1800-2023 7.12.3)");
+            withp->dtypeSetInt();  // So the result has no further errors
+        }
+        return withp;
+    }
+    // Return the 'with' clause of 'unique' or 'unique_index', whose values are compared by the
+    // relational operators (IEEE 1800-2023 7.12.1)
+    AstWith* methodUniqueWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                    AstNodeDType* valueDtp) {
+        AstWith* const withp = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp);
+        if (withp && !hasRelationalOps(withp->dtypep())) {
+            nodep->v3error("Array method "
+                           << nodep->prettyNameQ()
+                           << " attempts to compare by a 'with' clause of type "
+                           << withp->dtypep()->prettyDTypeNameQ()
+                           << ", which has no relational operators (IEEE 1800-2023 7.12.1)");
+        }
+        return withp;
+    }
+    // Return the 'with' clause of a 'find' method, which shall evaluate to a Boolean value: an
+    // integral, real, chandle or event value (IEEE 1800-2023 7.12.1)
+    AstWith* methodFindWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                  AstNodeDType* valueDtp) {
+        AstWith* const withp
+            = methodWithClause(nodep, true, false, nodep->findBitDType(), indexDtp, valueDtp);
+        if (!withp) return nullptr;
+        const AstNodeDType* const skipDtp = withp->dtypep()->skipRefp();
+        const AstBasicDType* const basicp = VN_CAST(skipDtp, BasicDType);
+        const AstAssocArrayDType* const adtypep
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
+        if (!skipDtp->isIntegralOrPacked()
+            && !(basicp && (basicp->isDouble() || basicp->isCHandle() || basicp->isEvent()))) {
+            nodep->v3error("Array method "
+                           << nodep->prettyNameQ()
+                           << " requires a Boolean 'with' expression, but has data type "
+                           << withp->dtypep()->prettyDTypeNameQ() << " (IEEE 1800-2023 7.12.1)");
+        } else if (!skipDtp->isIntegralOrPacked() && adtypep && adtypep->subDTypep()->isWide()) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: non-integral `with` clause on assoc arrays"
+                                         " with wide value types in method '"
+                                             << nodep->prettyName() << "'");
+        } else if (skipDtp->isWide()) {
+            // A wide value is true when any of its bits is set
+            FileLine* const flp = withp->fileline();
+            AstNodeExpr* const exprp = VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack();
+            AstNeq* const neqp = new AstNeq{
+                flp, exprp, new AstConst{flp, AstConst::WidthedValue{}, exprp->width(), 0}};
+            neqp->dtypeSetBit();
+            withp->addExprp(neqp);
+            withp->dtypeFrom(neqp);
+        }
+        return withp;
+    }
     // Order by value the signed elements of up to 64 bits of ordering method 'newp' without a
     // 'with' clause, which the runtime would order by their unsigned C values
     static void orderSigned(AstCMethodHard* newp, const AstNodeDType* valueDtp) {
@@ -5778,9 +5847,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
             // All value return
-            AstWith* const withp
-                = methodWithClause(nodep, false, false, adtypep->subDTypep(),
-                                   adtypep->findStringDType(), adtypep->subDTypep());
+            AstWith* const withp = methodReductionWithClause(nodep, adtypep->findStringDType(),
+                                                             adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5804,8 +5872,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
             AstWith* const withp
-                = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                   adtypep->findStringDType(), adtypep->subDTypep());
+                = methodFindWithClause(nodep, adtypep->findStringDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5837,11 +5904,17 @@ class WidthVisitor final : public VNVisitor {
     }
     void methodCallAssoc(AstMethodCall* nodep, AstAssocArrayDType* adtypep) {
         AstCMethodHard* newp = nullptr;
-        if (nodep->withp() && adtypep->subDTypep()->isWide()) {
-            nodep->v3warn(
-                E_UNSUPPORTED,
-                "Unsupported: `with` clause on assoc arrays with wide value types in method '"
-                    << nodep->prettyName() << "'");
+        if (nodep->withp() && adtypep->subDTypep()->isWide()
+            && (nodep->name() == "map" || adtypep->keyDTypep()->isSigned())) {
+            if (nodep->name() == "map") {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: `with` clause of method 'map' on assoc"
+                                             " arrays with wide value types");
+            } else {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: `with` clause on assoc arrays with wide value types"
+                              " and signed index types in method '"
+                                  << nodep->prettyName() << "'");
+            }
         }
         if (nodep->name() == "num"  // function int num()
             || nodep->name() == "size") {
@@ -5919,8 +5992,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
             // All value return
-            AstWith* const withp = methodWithClause(nodep, false, false, adtypep->subDTypep(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodReductionWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5933,8 +6006,7 @@ class WidthVisitor final : public VNVisitor {
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
                       ? methodOrderWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep())
-                      : methodWithClause(nodep, false, true, nullptr, adtypep->keyDTypep(),
-                                         adtypep->subDTypep());
+                      : methodUniqueWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5949,8 +6021,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5960,8 +6032,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6056,8 +6128,7 @@ class WidthVisitor final : public VNVisitor {
                 = nodep->name() == "min" || nodep->name() == "max"
                       ? methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep(),
                                               &readsIndex)
-                      : methodWithClause(nodep, false, true, nullptr, nodep->findIntDType(),
-                                         adtypep->subDTypep());
+                      : methodUniqueWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6081,8 +6152,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6092,8 +6163,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6132,8 +6203,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
             // All value return
-            AstWith* const withp = methodWithClause(nodep, false, false, adtypep->subDTypep(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodReductionWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6219,8 +6290,8 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypeSetVoid();
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
-            AstWith* const withp = methodWithClause(nodep, false, false, adtypep->subDTypep(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodReductionWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6553,8 +6624,8 @@ class WidthVisitor final : public VNVisitor {
         }
 
         if (methodId) {
-            AstWith* const withp = methodWithClause(nodep, false, false, adtypep->subDTypep(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodReductionWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             if (withp) {
                 methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
