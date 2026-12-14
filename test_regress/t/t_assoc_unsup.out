@@ -1,7 +1,7 @@
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:14:14: Unsupported: `with` clause on assoc arrays with wide value types in method 'map'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:14:13: Unsupported: `with` clause on assoc arrays with wide value types in method 'map'
                                            : ... note: In instance 't'
-   14 |     qwv = qw.map(el) with (el / 100);
-      |              ^~~
+   14 |     qw = qw.map(el) with (el / 100);
+      |             ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_assoc_unsup.v:24:22: Unsupported: Further select of an associative array element in a queue's '$' element passed to a const ref argument.
                                            : ... note: In instance 't'
