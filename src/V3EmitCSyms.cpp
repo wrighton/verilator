@@ -1127,7 +1127,10 @@ void EmitCSyms::emitSymHdr() {
         if (VN_IS(nodep, Class)) continue;
         if (nodep->isConstPool()) continue;  // Special emit rules
         if (instByPointer(nodep)) {
-            putns(nodep, EmitCUtil::fwdClassDecl(EmitCUtil::prefixNameProtect(nodep)));
+            const std::string modName = EmitCUtil::prefixNameProtect(nodep);
+            putns(nodep, EmitCUtil::fwdClassDecl(modName));
+            putns(nodep, modName + "* " + modName + "__Valloc();\nvoid " + modName + "__Vfree("
+                             + modName + "*);\n");
         } else if (VN_IS(nodep, ClassPackage)) {
             classps.insert(nodep);
         } else {
@@ -1507,8 +1510,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
         if (modp->isTop()) continue;
         const std::string namep = EmitCUtil::instNameExpr(scopep->prettyName(), scopep->protect());
         if (instByPointer(modp)) {
-            stmts.add("vlSymsp->" + instName(scopep) + " = new "
-                          + EmitCUtil::prefixNameProtect(modp) + "{vlSymsp, " + namep + "};",
+            stmts.add("VL_INPLACE_CONSTRUCT(*vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
+                          + ");",
                       {modp});
         } else {
             stmts.add("VL_INPLACE_CONSTRUCT(vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
@@ -1847,7 +1850,10 @@ EmitCSyms::TextStmts EmitCSyms::getSymDtorStmts() {
         const AstNodeModule* const modp = itpair.second;
         if (modp->isTop()) continue;
         if (instByPointer(modp)) {
-            stmts.add("delete vlSymsp->" + instName(scopep) + ";", {modp});
+            stmts.add("VL_INPLACE_DESTRUCT(*vlSymsp->" + instName(scopep) + "); "
+                          + EmitCUtil::prefixNameProtect(modp) + "__Vfree(vlSymsp->"
+                          + instName(scopep) + ");",
+                      {modp});
         } else {
             stmts.add("VL_INPLACE_DESTRUCT(vlSymsp->" + instName(scopep) + ");");
         }
@@ -1921,7 +1927,34 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("    , _vm_pgoProfiler{" + std::to_string(v3Global.currentHierBlockCost()) + "}\n");
     }
     puts("{\n");
+    // The storage of the instances held by pointer is allocated before any instance is made. If
+    // that or making the instances fails, the storage allocated is freed.
+    std::vector<std::pair<std::string, std::string>> byPointer;  // Instance and its class
+    for (const ScopeModPair& itpair : m_scopes) {
+        if (!instByPointer(itpair.second)) continue;
+        byPointer.emplace_back(instName(itpair.first),
+                               EmitCUtil::prefixNameProtect(itpair.second));
+    }
+    if (!byPointer.empty()) {
+        puts("struct Undo final {\n");
+        puts(symClassName() + "* const symsp;\n");
+        puts("size_t made = 0;\n");
+        puts("bool done = false;\n");
+        puts("~Undo() {\n");
+        puts("if (done) return;\n");
+        for (size_t i = byPointer.size(); i-- > 0;) {
+            puts("if (made > " + std::to_string(i) + ") " + byPointer[i].second + "__Vfree(symsp->"
+                 + byPointer[i].first + ");\n");
+        }
+        puts("}\n");
+        puts("} undo{this};\n");
+        for (const auto& inst : byPointer) {
+            puts(inst.first + " = " + inst.second + "__Valloc();\n");
+            puts("++undo.made;\n");
+        }
+    }
     puts(symClassName() + "__ctor(this, namep);\n");
+    if (!byPointer.empty()) puts("undo.done = true;\n");
     puts("}\n");
 
     if (EmitCUtil::isVpiLibrary()) {

@@ -9,16 +9,19 @@
 
 import vltest_bootstrap
 
-test.scenarios('simulator')
+test.scenarios('vlt_all')
 
-# Each file is compiled on its own, and the classes and symbol table, with the VPI registration of
-# public class members, are split into several, so each file must include the class headers it needs
-test.compile(verilator_flags2=['--binary', '--vpi', '--output-split 1', '--output-split-cfuncs 1'],
-             make_flags=['VM_PARALLEL_BUILDS=1'])
+# Classes and class packages used across files compiled each on its own, with no object of an
+# incomplete type deleted
+test.compile(verilator_flags2=[
+    '--binary', '--vpi', '--output-split 1', '--output-split-cfuncs 1',
+    '-CFLAGS -Werror=delete-incomplete'
+])
 
 test.execute()
 
-# The symbol table header, which every file includes, includes no class header
-test.file_grep_not(test.obj_dir + '/' + test.vm_prefix + '__Syms.h', r'#include "\S*__03A__03A')
+# The symbol table header declares the class packages and includes none of their headers
+test.file_grep_not(test.obj_dir + '/' + test.vm_prefix + '__Syms.h', r'#include "\w+__Vclpkg\.h"')
+test.file_grep(test.obj_dir + '/' + test.vm_prefix + '__Syms.h', r'class \w+__Vclpkg;')
 
 test.passes()
