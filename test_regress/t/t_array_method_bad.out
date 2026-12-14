@@ -15,4 +15,48 @@
                                     : ... note: In instance 't'
    22 |     i = s.sum();
       |           ^~~
+%Error: t/t_array_method_bad.v:37:11: Array method 'min' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   37 |     r = q.min() with (h);
+      |           ^~~
+%Error: t/t_array_method_bad.v:38:11: Array method 'max' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   38 |     r = q.max() with (item == 1 ? h : null);
+      |           ^~~
+%Error: t/t_array_method_bad.v:39:7: Array method 'sort' requires a 'with' expression of a type with relational operators, but has data type 'chandle' (IEEE 1800-2023 7.12.2)
+                                   : ... note: In instance 't'
+   39 |     q.sort() with (c);
+      |       ^~~~
+%Error: t/t_array_method_bad.v:40:7: Array method 'rsort' requires a 'with' expression of a type with relational operators, but has data type 'event' (IEEE 1800-2023 7.12.2)
+                                   : ... note: In instance 't'
+   40 |     q.rsort() with (e);
+      |       ^~~~~
+%Error: t/t_array_method_bad.v:41:12: Array method 'min' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   41 |     wr = w.min() with (h);
+      |            ^~~
+%Error: t/t_array_method_bad.v:42:12: Array method 'max' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   42 |     wr = w.max() with (item == 1 ? h : null);
+      |            ^~~
+%Error: t/t_array_method_bad.v:43:11: Array method 'unique' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   43 |     r = q.unique() with (item == 1 ? h : null);
+      |           ^~~~~~
+%Error: t/t_array_method_bad.v:44:11: Array method 'unique_index' requires a 'with' expression of a type with relational operators, but has data type 'chandle' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   44 |     r = q.unique_index with (c);
+      |           ^~~~~~~~~~~~
+%Error: t/t_array_method_bad.v:45:12: Array method 'unique' requires a 'with' expression of a type with relational operators, but has data type 'event' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   45 |     wr = w.unique() with (e);
+      |            ^~~~~~
+%Error: t/t_array_method_bad.v:46:11: Array method 'unique_index' requires a 'with' expression of a type with relational operators, but has data type 'class Cls' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   46 |     r = w.unique_index with (h);
+      |           ^~~~~~~~~~~~
+%Error: t/t_array_method_bad.v:47:13: Array method 'unique' requires a 'with' expression of a type with relational operators, but has data type 'chandle' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   47 |     wr = ww.unique() with (c);
+      |             ^~~~~~
 %Error: Exiting due to

@@ -79,6 +79,12 @@ module t;
       `checkh(d.product(), 16'h0001);
       `checkh(d.sum() with (item * item), 16'h0002);
     end
+    begin
+      bit [64:0] w[int];
+      w[1] = 65'(big);
+      w[2] = 65'(big);
+      `checkh(w.product() with (16'(item)), 16'h0001);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
