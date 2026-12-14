@@ -302,6 +302,12 @@ class EmitCImp final : public EmitCFunc {
         emitSystemCSection(modp, VSystemCSectionType::DTOR);
         puts(modName + "__dtor(this);\n");
         puts("}\n");
+
+        // Deletes an instance the symbol table holds by pointer, for the symbol table's
+        // constructor, which does not include this header, if making a later one fails
+        if (instByPointer(modp)) {
+            puts("\nvoid " + modName + "__Vdelete(" + modName + "* p) { delete p; }\n");
+        }
     }
 
     void emitConfigureImp(const AstNodeModule* modp) {

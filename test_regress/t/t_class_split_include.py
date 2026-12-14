@@ -12,8 +12,12 @@ import vltest_bootstrap
 test.scenarios('simulator')
 
 # Each file is compiled on its own, and the classes and symbol table, with the VPI registration of
-# public class members, are split into several, so each file must include the class headers it needs
-test.compile(verilator_flags2=['--binary', '--vpi', '--output-split 1', '--output-split-cfuncs 1'],
+# public class members, are split into several, so each file must include the class headers it needs,
+# and delete no object of a class it has not included
+test.compile(verilator_flags2=[
+    '--binary', '--vpi', '--output-split 1', '--output-split-cfuncs 1',
+    '-CFLAGS -Werror=delete-incomplete'
+],
              make_flags=['VM_PARALLEL_BUILDS=1'])
 
 test.execute()
