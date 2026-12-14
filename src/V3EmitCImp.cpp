@@ -302,6 +302,18 @@ class EmitCImp final : public EmitCFunc {
         emitSystemCSection(modp, VSystemCSectionType::DTOR);
         puts(modName + "__dtor(this);\n");
         puts("}\n");
+
+        // The storage of an instance the symbol table holds by pointer, which the symbol table,
+        // not including this header, allocates and frees through these
+        if (instByPointer(modp)) {
+            const std::string allocator = "std::allocator<" + modName + ">{}";
+            puts("\n" + modName + "* " + modName + "__Valloc() { return " + allocator
+                 + ".allocate(1); }\n");
+            puts("void " + modName + "__Vfree(" + modName + "* p, bool made) {\n");
+            puts("if (made) VL_INPLACE_DESTRUCT(*p);\n");
+            puts(allocator + ".deallocate(p, 1);\n");
+            puts("}\n");
+        }
     }
 
     void emitConfigureImp(const AstNodeModule* modp) {

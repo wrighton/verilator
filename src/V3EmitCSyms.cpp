@@ -1200,6 +1200,10 @@ void EmitCSyms::emitSymHdr() {
     }
     if (v3Global.hasClasses()) puts("VlDeleter __Vm_deleter;\n");
     puts("bool& __Vm_didInit;\n");
+    if (std::any_of(m_scopes.begin(), m_scopes.end(),
+                    [](const ScopeModPair& itpair) { return instByPointer(itpair.second); })) {
+        puts("size_t __Vm_classPackagesMade = 0;  // Class packages held by pointer made\n");
+    }
     if (const size_t sites = v3Global.refCopySites()) {
         // One bit for each source line, see VlAssocArray::copyWarning
         puts("std::atomic<uint32_t> __Vm_refCopyWarned[" + std::to_string((sites + 31) / 32)
@@ -1309,6 +1313,17 @@ void EmitCSyms::emitSymImpPreamble() {
     // Includes
     puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
     puts("\n");
+    // Declarations of the functions of the class packages held by pointer making and freeing their
+    // storage, defined with them, so this file needs not their headers
+    bool needsAllocNewLine = false;
+    for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (!instByPointer(modp)) continue;
+        const std::string modName = EmitCUtil::prefixNameProtect(modp);
+        putns(modp, modName + "* " + modName + "__Valloc();\nvoid " + modName + "__Vfree("
+                        + modName + "* p, bool made);\n");
+        needsAllocNewLine = true;
+    }
+    if (needsAllocNewLine) puts("\n");
     // Declarations for DPI Export implementation functions
     bool needsNewLine = false;
     for (const auto& itpair : m_scopeFuncs) {
@@ -1507,8 +1522,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
         if (modp->isTop()) continue;
         const std::string namep = EmitCUtil::instNameExpr(scopep->prettyName(), scopep->protect());
         if (instByPointer(modp)) {
-            stmts.add("vlSymsp->" + instName(scopep) + " = new "
-                          + EmitCUtil::prefixNameProtect(modp) + "{vlSymsp, " + namep + "};",
+            stmts.add("VL_INPLACE_CONSTRUCT(*vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
+                          + "); ++vlSymsp->__Vm_classPackagesMade;",
                       {modp});
         } else {
             stmts.add("VL_INPLACE_CONSTRUCT(vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
@@ -1847,7 +1862,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymDtorStmts() {
         const AstNodeModule* const modp = itpair.second;
         if (modp->isTop()) continue;
         if (instByPointer(modp)) {
-            stmts.add("delete vlSymsp->" + instName(scopep) + ";", {modp});
+            stmts.add(EmitCUtil::prefixNameProtect(modp) + "__Vfree(vlSymsp->" + instName(scopep)
+                      + ", true);");
         } else {
             stmts.add("VL_INPLACE_DESTRUCT(vlSymsp->" + instName(scopep) + ");");
         }
@@ -1921,7 +1937,35 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("    , _vm_pgoProfiler{" + std::to_string(v3Global.currentHierBlockCost()) + "}\n");
     }
     puts("{\n");
+    // The storage of the instances held by pointer is allocated before any instance is made. If
+    // that or making the instances fails, the storage allocated is freed.
+    std::vector<std::pair<std::string, std::string>> byPointer;  // Instance and its class
+    for (const ScopeModPair& itpair : m_scopes) {
+        if (!instByPointer(itpair.second)) continue;
+        byPointer.emplace_back(instName(itpair.first),
+                               EmitCUtil::prefixNameProtect(itpair.second));
+    }
+    if (!byPointer.empty()) {
+        puts("struct Undo final {\n");
+        puts(symClassName() + "* const symsp;\n");
+        puts("size_t made = 0;\n");
+        puts("bool done = false;\n");
+        puts("~Undo() {\n");
+        puts("if (done) return;\n");
+        for (size_t i = byPointer.size(); i-- > 0;) {
+            puts("if (made > " + std::to_string(i) + ") " + byPointer[i].second + "__Vfree(symsp->"
+                 + byPointer[i].first + ", symsp->__Vm_classPackagesMade > " + std::to_string(i)
+                 + ");\n");
+        }
+        puts("}\n");
+        puts("} undo{this};\n");
+        for (const auto& inst : byPointer) {
+            puts(inst.first + " = " + inst.second + "__Valloc();\n");
+            puts("++undo.made;\n");
+        }
+    }
     puts(symClassName() + "__ctor(this, namep);\n");
+    if (!byPointer.empty()) puts("undo.done = true;\n");
     puts("}\n");
 
     if (EmitCUtil::isVpiLibrary()) {

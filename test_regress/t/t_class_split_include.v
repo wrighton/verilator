@@ -6,6 +6,7 @@
 
 // verilog_format: off
 `define stop $stop
+`define STRINGIFY(x) `"x`"
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
@@ -17,8 +18,8 @@ package pa;
   } edge_t;
   // Holds its own class, and itself through a struct in a queue
   class Node;
-    static int count /*verilator public_flat_rw*/;
-    static edge_t first /*verilator public_flat_rw*/;
+    static int count  /*verilator public_flat_rw*/;
+    static edge_t first  /*verilator public_flat_rw*/;
     Node next;
     edge_t edges[$];
     int value;
@@ -48,7 +49,9 @@ package pb;
       return s;
     endfunction
   endclass
-  class Param #(int W = 4);
+  class Param #(
+      int W = 4
+  );
     static int uses;
     static function int width();
       ++uses;
@@ -78,6 +81,10 @@ class Scoped;
   endgroup
   function new();
     cg = new;
+  endfunction
+  function void sample (int v);
+    sampled = v;
+    cg.sample();
   endfunction
 endclass
 
@@ -113,6 +120,46 @@ class Uses;
   endfunction
 endclass
 
+// A member of another package's class referenced only in a returned expression
+package pr;
+  class Threshold;
+    static int thr = 0;
+  endclass
+endpackage
+class Counter;
+  int vals[$] = '{1, 2, 3};
+  function int count_above();
+    return vals.sum() with (int'(item > pr::Threshold::thr));
+  endfunction
+endclass
+
+// A static function of another package's class called, with no member referenced
+package pc;
+  class Doubler;
+    static function int twice(int x);
+      return 2 * x;
+    endfunction
+  endclass
+endpackage
+class Caller;
+  function int call(int x);
+    return pc::Doubler::twice(x) + 1;
+  endfunction
+endclass
+
+// Public static members of several kinds, read through the table of public variables
+class Pub;
+  typedef struct packed {
+    logic [7:0] a;
+    logic [7:0] b;
+  } ps_t;
+  static int g = 'h3f;
+  static int forced /*verilator forceable*/ = 'h2a;
+  static ps_t ps = '{a: 8'h12, b: 8'h34};
+  static logic [95:0] w = 96'h1_00000000_0000_0055;
+  static ps_t pa[2] = '{'{a: 8'h56, b: 8'h78}, '{a: 8'h9a, b: 8'hbc}};
+endclass
+
 // A struct holding a class handle, printed
 package pp;
   class Printed;
@@ -124,12 +171,24 @@ package pp;
   } s_t;
 endpackage
 
+`ifdef PUBLIC_READ
+import "DPI-C" context function int scope_read(
+  string part,
+  string name
+);
+`endif
+
 module t;
   initial begin
     pp::s_t s;
     s.a = 2;
     s.h = new;
+`ifdef VERILATOR
+`ifndef PROTECT_IDS
     `checkd($sformatf("%p", s) == "'{a:'h2, h:pp::Printed}", 1'b1);
+`endif
+`endif
+    `checkd(s.h.v, 1);
   end
 
   initial begin
@@ -143,8 +202,36 @@ module t;
   end
 
   initial begin
+    Scoped scoped;
     Scoped::gs.a = 6;
     `checkd(Scoped::gs.a, 6);
+    scoped = new;
+    scoped.sample(3);
+    `checkd(scoped.sampled, 3);
+  end
+
+  initial begin
+    Counter counter;
+    counter = new;
+    pr::Threshold::thr = 1;
+    `checkd(counter.count_above(), 2);
+  end
+
+  initial begin
+    Caller caller;
+    caller = new;
+    `checkd(caller.call(4), 9);
+  end
+
+  initial begin
+    `checkd(Pub::g, 'h3f);
+`ifdef PUBLIC_READ
+    `checkd(scope_read("Pub__Vclpkg", "g"), 'h3f);
+    `checkd(scope_read("Pub__Vclpkg", "forced"), 'h2a);
+    `checkd(scope_read("Pub__Vclpkg", "ps"), 'h1234);
+    `checkd(scope_read("Pub__Vclpkg", "w"), 'h55);
+    `checkd(scope_read("Pub__Vclpkg", "pa"), 'h5678);
+`endif
   end
 
   initial begin
@@ -170,6 +257,21 @@ module t;
     `checkd(b.edges[0].node.next.value, 2);
     `checkd(pb::Param#(7)::width(), 7);
     `checkd(pb::Param#(7)::uses, 1);
+    // Break the cycle of handles, so the objects are freed
+    b.edges.delete();
+    pa::Node::first.node = null;
+  end
+
+`ifdef TRACE
+  initial begin
+    $dumpfile(`STRINGIFY(`TEST_DUMPFILE));
+    $dumpvars;
+  end
+`endif
+
+  initial begin
+    // After the checks above, all at time 0
+    #1;
     $write("*-* All Finished *-*\n");
     $finish;
   end
