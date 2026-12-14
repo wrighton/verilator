@@ -82,6 +82,22 @@ module t (
   property prop_wrap(x, y);
     prop_plain(x, y);
   endproperty
+  // A typed queue formal argument given an empty queue, beside one that is typed by its actual.
+  // A guard: 16.8.1 c) needs a cast compatible actual, which '{}' is not, but F.4.1 casts first
+  sequence seq_mixed(x, int qq[$]);
+    x == 1'b1 ##0 qq.size() == 0;
+  endsequence
+  // The same, given on to a typed formal
+  sequence seq_queue_size(int zq[$]);
+    zq.size() == 0;
+  endsequence
+  sequence seq_mixed_fwd(x, int qq[$]);
+    x == 1'b1 ##0 seq_queue_size(qq);
+  endsequence
+  // A default empty queue overridden, so not given
+  sequence seq_override(x, y = {});
+    x == 1'b1 ##0 y == y;
+  endsequence
   // Never instanced, so never typed
 
   property prop_unused(v);
@@ -118,6 +134,16 @@ module t (
   else fails_wrap++;
   assert property (@(posedge clk) req[1] |-> gnt[1])
   else ref_fails_wrap++;
+
+  int fails_mixed = 0, passes_mixed = 0;
+  assert property (@(posedge clk) seq_mixed(cyc[0], {})) passes_mixed++;
+  else fails_mixed++;
+  int fails_mixed_fwd = 0, passes_mixed_fwd = 0;
+  assert property (@(posedge clk) seq_mixed_fwd(cyc[0], {})) passes_mixed_fwd++;
+  else fails_mixed_fwd++;
+  int fails_override = 0, passes_override = 0;
+  assert property (@(posedge clk) seq_override(cyc[0], cyc[1])) passes_override++;
+  else fails_override++;
 
   int fails_part = 0, ref_fails_part = 0;
   assert property (@(posedge clk) prop_part(req))
@@ -297,6 +323,12 @@ module t (
     `checkd(fails_off, ref_fails_off);
     `checkd(fails_mix, ref_fails_mix);
     `checkd(fails_wrap, ref_fails_wrap);
+    `checkd(fails_mixed, 21);  // The even cycles
+    `checkd(passes_mixed, 20);  // The odd cycles
+    `checkd(fails_mixed_fwd, 21);
+    `checkd(passes_mixed_fwd, 20);
+    `checkd(fails_override, 21);
+    `checkd(passes_override, 20);
     `checkd(fails_part, ref_fails_part);
     `checkd(fails_plus, ref_fails_plus);
     `checkd(fails_clk, ref_fails_clk);

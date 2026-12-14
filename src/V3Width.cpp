@@ -493,11 +493,13 @@ class WidthVisitor final : public VNVisitor {
     // Property or sequence whose untyped formal arguments must be typed with the actual
     // arguments, see needsTypedFormals; false while computing
     std::map<const AstNodeSchema*, bool> m_needsTypedFormals;
+    std::map<const AstVar*, bool> m_formalReferenced;  // Whether an untyped formal is referenced
     // Copies of such a property or sequence with typed formal arguments, by actual argument types
     using TypedFormalCopy = std::pair<std::vector<AstNodeDType*>, AstNodeSchema*>;
     std::map<const AstNodeSchema*, std::vector<TypedFormalCopy>> m_typedFormalCopies;
     std::vector<AstNodeSchema*> m_untypedFormalDecls;  // Such declarations, deleted at the end
     std::unordered_set<const AstVar*> m_typedCopyFormals;  // Their formals typed in the copies
+    std::unordered_set<const AstNodeSchema*> m_typedCopies;  // The copies
     WidthVP* m_vup = nullptr;  // Current node state
     const AstNodePreSel* m_streamWithSelp = nullptr;  // Part-select of the with[] widthed
     bool m_underFork = false;  // Visiting under a fork
@@ -2526,8 +2528,7 @@ class WidthVisitor final : public VNVisitor {
             if (!argDtp) return;
             AstNodeExpr* newp = newConsDynArrayOrQueue(nodep->fileline(), argDtp);
             if (!newp) {
-                nodep->v3warn(E_UNSUPPORTED,
-                              "Unsupported/Illegal: empty queue ('{}') in this context");
+                V3Width::reportEmptyQueue(nodep);
                 newp = new AstConst{nodep->fileline(), AstConst::Unsized32{}, 0};
                 newp->didWidth(true);  // Keeps the port's type, so is not checked again
             }
@@ -2537,8 +2538,7 @@ class WidthVisitor final : public VNVisitor {
             return;
         }
         if (!VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)) {
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported/Illegal: empty queue ('{}') in this context");
+            V3Width::reportEmptyQueue(nodep);
         }
     }
     // IEEE 1800-2023 16.9.3: A sampled value function argument cannot reference local variables
@@ -12844,7 +12844,16 @@ class WidthVisitor final : public VNVisitor {
             writtenVars.push_back(actualp ? writtenActualVar(actualp)
                                           : std::pair<const AstVar*, bool>{nullptr, false});
         }
-        if (needsTypedFormals(nodep->schemap())) typeUntypedFormals(nodep);
+        if (needsTypedFormals(nodep->schemap())) {
+            // '{}' is an empty unpacked array concatenation, with no target here
+            // (IEEE 1800-2023 10.10, A.8.1): reported, and the instance is not elaborated further
+            if (reportUntypedFormalEmptyQueues(nodep)) {
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+            typeUntypedFormals(nodep);
+        }
         // Checked once retargeted, as a typed copy is on the stack while widthed
         const AstSequence* const seqp = VN_CAST(nodep->schemap(), Sequence);
         if (seqp && seqp->doingWidth()) {
@@ -13054,9 +13063,56 @@ class WidthVisitor final : public VNVisitor {
         m_needsTypedFormals[taskp] = needs;
         return needs;
     }
+    // True if untyped formal argument 'varp' of property or sequence 'taskp' is referenced, so
+    // replaced by its actual argument (IEEE 1800-2023 F.4.1): by any reference but the whole
+    // actual argument of an instance's untyped formal that is not itself referenced
+    bool formalReferenced(const AstNodeSchema* taskp, const AstVar* varp) {
+        // Reached through the untyped formals it is the whole actual argument of; if none is
+        // referenced otherwise, neither is any of those formals
+        std::vector<std::pair<const AstNodeSchema*, const AstVar*>> todo{{taskp, varp}};
+        std::unordered_set<const AstVar*> seen{varp};
+        while (!todo.empty()) {
+            const AstNodeSchema* const schemap = todo.back().first;
+            const AstVar* const formalp = todo.back().second;
+            todo.pop_back();
+            const auto it = m_formalReferenced.find(formalp);
+            if (it != m_formalReferenced.end()) {
+                if (!it->second) continue;
+                m_formalReferenced[varp] = true;
+                return true;
+            }
+            // The whole actual arguments of the instances there, and the formals given them
+            std::unordered_map<const AstNodeExpr*, std::pair<const AstNodeSchema*, AstVar*>>
+                actuals;
+            schemap->foreach([&](const AstSchemaRef* instp) {
+                for (const auto& tconnect : V3Task::taskConnects(const_cast<AstSchemaRef*>(instp),
+                                                                 /* makeChanges: */ false)) {
+                    if (!tconnect.second) continue;
+                    actuals.emplace(tconnect.second->exprp(),
+                                    std::make_pair(instp->schemap(), tconnect.first));
+                }
+            });
+            const bool direct = schemap->exists([&](const AstVarRef* refp) {
+                if (refp->varp() != formalp) return false;
+                const auto ait = actuals.find(refp);
+                if (ait == actuals.end() || !isUntypedFormal(ait->second.second)) return true;
+                if (seen.insert(ait->second.second).second) {
+                    todo.emplace_back(ait->second.first, ait->second.second);
+                }
+                return false;
+            });
+            if (direct) {
+                m_formalReferenced[varp] = true;
+                return true;
+            }
+        }
+        for (const AstVar* const seenp : seen) m_formalReferenced[seenp] = false;
+        return false;
+    }
     // Such a declaration is only widthed through its copies, see typeUntypedFormals
     bool skipUntypedFormalDecl(AstNodeSchema* nodep) {
-        if (!needsTypedFormals(nodep)) return false;
+        // Not a copy, which may keep formals untyped, see typeUntypedFormals
+        if (m_typedCopies.count(nodep) || !needsTypedFormals(nodep)) return false;
         m_untypedFormalDecls.push_back(nodep);
         nodep->didWidth(true);
         return true;
@@ -13065,9 +13121,29 @@ class WidthVisitor final : public VNVisitor {
                            const std::vector<AstNodeDType*>& bps) {
         // Exact, as a select depends on the range direction and offset of its operand
         for (size_t i = 0; i < aps.size(); ++i) {
+            if (!aps[i] || !bps[i]) {
+                if (aps[i] != bps[i]) return false;  // Left untyped in one only
+                continue;
+            }
             if (!aps[i]->skipRefp()->sameTree(bps[i]->skipRefp())) return false;
         }
         return true;
+    }
+    // Report each empty queue given for a referenced untyped formal of instance 'nodep', return if
+    // any
+    bool reportUntypedFormalEmptyQueues(AstSchemaRef* nodep) {
+        bool found = false;
+        for (const auto& tconnect : V3Task::taskConnects(nodep)) {
+            AstEmptyQueue* const emptyp = VN_CAST(tconnect.second->exprp(), EmptyQueue);
+            if (!emptyp || !isUntypedFormal(tconnect.first)) continue;
+            if (formalReferenced(nodep->schemap(), tconnect.first)) {
+                // With --bbox-unsup, still an error, as the instance is not elaborated
+                V3Width::reportEmptyQueue(
+                    emptyp, emptyp->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED));
+                found = true;
+            }
+        }
+        return found;
     }
     // Retarget a property or sequence instance to a copy typed by the actual arguments
     void typeUntypedFormals(AstSchemaRef* nodep) {
@@ -13078,6 +13154,12 @@ class WidthVisitor final : public VNVisitor {
         for (const auto& tconnect : V3Task::taskConnects(nodep)) {
             if (!isUntypedFormal(tconnect.first)) continue;
             portps.push_back(tconnect.first);
+            // Given '{}', it is not referenced, so is left untyped, and '{}' is reported as when
+            // no formal needs a type
+            if (VN_IS(tconnect.second->exprp(), EmptyQueue)) {
+                dtypeps.push_back(nullptr);
+                continue;
+            }
             // An event expression actual makes it an event, see visit(AstSchemaRef)
             if (VN_IS(tconnect.second->exprp(), EventArg)) {
                 dtypeps.push_back(nodep->findBasicDType(VBasicDTypeKwd::EVENT));
@@ -13100,6 +13182,7 @@ class WidthVisitor final : public VNVisitor {
         copyp->origName(origp->name());
         copyp->name(origp->name() + "__Vtyped" + cvtToStr(copies.size()));
         for (size_t i = 0; i < portps.size(); ++i) {
+            if (!dtypeps[i]) continue;
             AstVar* const varp = portps[i]->clonep();
             pushDeletep(varp->childDTypep()->unlinkFrBack());
             varp->dtypep(dtypeps[i]);
@@ -13107,6 +13190,7 @@ class WidthVisitor final : public VNVisitor {
         }
         origp->addNextHere(copyp);
         copies.emplace_back(dtypeps, copyp);
+        m_typedCopies.insert(copyp);
         nodep->schemap(copyp);
     }
 
@@ -19182,6 +19266,15 @@ public:
 
 //######################################################################
 // Width class functions
+
+void V3Width::reportEmptyQueue(AstNode* nodep, bool hard) {
+    static const char* const textp = "Unsupported/Illegal: empty queue ('{}') in this context";
+    if (hard) {
+        nodep->v3error(textp);
+    } else {
+        nodep->v3warn(E_UNSUPPORTED, textp);
+    }
+}
 
 void V3Width::width(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
