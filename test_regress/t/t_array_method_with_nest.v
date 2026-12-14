@@ -6,11 +6,13 @@
 
 // verilog_format: off
 `define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
 // verilog_format: on
 
 // Ordering methods whose 'with' clause reads only the item.index of an inner clause, and min
-// and max of signed wide elements without a 'with' clause, which need no element indexing
+// and max of signed wide elements without a 'with' clause, or with a clause without a side
+// effect, which need no element indexing
 module t;
   int u[1:3];
   int z[1:2] = '{1, 2};
@@ -19,6 +21,7 @@ module t;
   bit signed [94:0] wq[$];
   bit signed [94:0] wd[];
   bit signed [94:0] wr[$];
+  int d[];
   initial begin
     u = '{30, 10, 20};
     r = u.min with (z.sum with (item.index) == 3 ? item : -item);
@@ -46,6 +49,31 @@ module t;
     `checkp(wr, "'{'h7ffffffffffffffffffffff9}");
     wr = wd.max;
     `checkp(wr, "'{'h5}");
+    q = '{3, 1, 2};
+    r = q.min with (item);
+    `checkh(r.size(), 1);
+    `checkh(r[0], 1);
+    r = q.max(x) with (int'(x));
+    `checkh(r[0], 3);
+    r = q.min with (item ^ 2);
+    `checkh(r[0], 2);
+    d = '{-5, 7, 2};
+    r = d.min with (item);
+    `checkh(r.size(), 1);
+    `checkh(r[0], -5);
+    r = d.max with (int'(item));
+    `checkh(r[0], 7);
+    r = d.max with (item ^ 1);
+    `checkh(r[0], 7);
+    wr = wq.min with (item);
+    `checkh(wr.size(), 1);
+    `checkh(wr[0], -95'sd7);
+    wr = wq.max with (95'(item));
+    `checkh(wr[0], 95'sd5);
+    wr = wd.max with (item ^ 95'sd1);
+    `checkh(wr[0], 95'sd5);
+    wr = wd.min with (item);
+    `checkh(wr[0], -95'sd7);
     $write("*-* All Finished *-*\n");
     $finish;
   end

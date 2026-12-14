@@ -1472,14 +1472,30 @@ public:
         const auto it = std::min_element(m_deque.cbegin(), m_deque.cend());
         return VlQueue{*it};
     }
+    // Min and max of a 'with_func' without a side effect, evaluated once for each element
     template <typename T_Func>
     VlQueue min(T_Func with_func) const {
+        return extreme(with_func, false);
+    }
+    template <typename T_Func>
+    VlQueue max(T_Func with_func) const {
+        return extreme(with_func, true);
+    }
+    template <typename T_Func>
+    VlQueue extreme(T_Func with_func, bool largest) const {
         if (m_deque.empty()) return VlQueue{};
-        const auto it = std::min_element(m_deque.cbegin(), m_deque.cend(),
-                                         [&with_func](const T_Value& a, const T_Value& b) {
-                                             return with_func(0, a) < with_func(0, b);
-                                         });
-        return VlQueue{*it};
+        auto bestIt = m_deque.cbegin();
+        auto bestValue = with_func(0, *bestIt);
+        // The 'with_func' has no side effect, so the queue does not change
+        const auto endIt = m_deque.cend();
+        for (auto it = std::next(bestIt); it != endIt; ++it) {
+            const auto value = with_func(0, *it);
+            if (largest ? bestValue < value : value < bestValue) {
+                bestIt = it;
+                bestValue = value;
+            }
+        }
+        return VlQueue{*bestIt};
     }
     // Min and max of a 'with_func', which may read item.index or grow or shrink the queue
     template <typename T_Func>
@@ -1517,15 +1533,6 @@ public:
         if (m_deque.empty()) return VlQueue<T_Value, 0>{};
         return VlQueue<T_Value, 0>{
             vl_signed_extreme<T_Value, N_Width>(m_deque.cbegin(), m_deque.cend(), true)};
-    }
-    template <typename T_Func>
-    VlQueue max(T_Func with_func) const {
-        if (m_deque.empty()) return VlQueue{};
-        const auto it = std::max_element(m_deque.cbegin(), m_deque.cend(),
-                                         [&with_func](const T_Value& a, const T_Value& b) {
-                                             return with_func(0, a) < with_func(0, b);
-                                         });
-        return VlQueue{*it};
     }
 
     T_Value r_sum() const {
