@@ -22,11 +22,16 @@ class Cls;
   int x;
 endclass
 
+class Der extends Cls;
+endclass
+
 module t;
   typedef string str_q[$];
   typedef struct {int a; int b;} s_t;
   typedef struct packed {logic [7:0] a; logic [7:0] b;} ps_t;
   typedef enum {A, B, C} e_t;
+  typedef Cls cls_q[$];
+  typedef Cls cls_d[];
   s_t sq[$];
   s_t sd[];
   ps_t pq[$];
@@ -51,6 +56,12 @@ module t;
   int id[];
   Cls cq[$];
   Cls cr[$];
+  Cls cd[];
+  cls_q cqq[$];
+  cls_q cqd[];
+  cls_q cqb[$:3];
+  cls_d cdq[$];
+  Der dq[$];
 
   function automatic str_q get(int sel);
     str_q result;
@@ -64,9 +75,13 @@ module t;
   function automatic int cnt(str_q q);
     return q.size();
   endfunction
+  function automatic cls_q handles(Cls c);
+    return {c, c};
+  endfunction
 
   initial begin
     Cls c;
+    Der dh;
     `checkp(get(0), "'{\"a\", \"b\", \"c\", \"d\"}");
     `checkp(get(1), "'{\"a\", \"b\"}");
     one = "z";
@@ -158,6 +173,41 @@ module t;
     cr = {null};
     `checkd(cr.size(), 1);
     if (cr[0] != null) `stop;
+    // An array of handles is one element of a queue of such arrays
+    cq.push_back(null);
+    cqq = {cq};
+    `checkd(cqq.size(), 1);
+    `checkd(cqq[0].size(), 2);
+    if (cqq[0][0] != c || cqq[0][1] != null) `stop;
+    cqq = '{cq};
+    `checkd(cqq.size(), 1);
+    `checkd(cqq[0].size(), 2);
+    cqd = {cq};
+    `checkd(cqd.size(), 1);
+    `checkd(cqd[0].size(), 2);
+    if (cqd[0][0] != c || cqd[0][1] != null) `stop;
+    cqb = {cq};
+    `checkd(cqb.size(), 1);
+    `checkd(cqb[0].size(), 2);
+    if (cqb[0][0] != c || cqb[0][1] != null) `stop;
+    cd = new[2];
+    cd[0] = c;
+    cdq = {cd};
+    `checkd(cdq.size(), 1);
+    `checkd(cdq[0].size(), 2);
+    if (cdq[0][0] != c || cdq[0][1] != null) `stop;
+    cqq = {handles(c)};
+    `checkd(cqq.size(), 1);
+    `checkd(cqq[0].size(), 2);
+    cqq = {cq.find(h) with (h == h)};
+    `checkd(cqq.size(), 1);
+    `checkd(cqq[0].size(), 2);
+    // A queue of handles of a derived class still converts to one of its base class
+    dh = new;
+    dq.push_back(dh);
+    cq = {dq};
+    `checkd(cq.size(), 1);
+    if (cq[0] != dq[0]) `stop;
 
     $write("*-* All Finished *-*\n");
     $finish;
