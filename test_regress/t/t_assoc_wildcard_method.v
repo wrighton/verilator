@@ -23,6 +23,7 @@ module t;
     automatic point points_q[*] = '{"a": point'{1, 2}, "b": point'{2, 4}, "c": point'{1, 4}};
     int qv[$];  // Value returns
     int qi[$];  // Index returns
+    int qm[*];  // Map returns
     int i;
     bit b;
     string v;
@@ -166,10 +167,10 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     q = '{"a": 100, "b": 200, "c": 300};
-    qv = q.map(el) with (el / 100);
-    `checkp(qv, "'{'h1, 'h2, 'h3}");
+    qm = q.map(el) with (el / 100);
+    `checkp(qm, "'{\"a\":'h1, \"b\":'h2, \"c\":'h3}");
 
     begin
       // Keys are ordered numerically, not as strings

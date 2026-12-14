@@ -22,6 +22,8 @@ module t;
     int qe[int];  // Empty
     int qv[$];  // Value returns
     int qi[$];  // Index returns
+    int qm[int];  // Map returns
+    byte qmb[int];  // Map returns of another type
     bit[229:0] qw[int]; // Wide values
     bit[229:0] qwe[int]; // Wide values - empty
     bit[229:0] qwv[$];  // Wide values - Value returns
@@ -312,12 +314,14 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     q = '{1: 100, 2: 200, 3: 300};
-    qv = q.map(el) with (el / 100);
-    `checkp(qv, "'{'h1, 'h2, 'h3}");
-    qv = q.map(el) with (el.index * 10);
-    `checkp(qv, "'{'ha, 'h14, 'h1e}");
+    qm = q.map(el) with (el / 100);
+    `checkp(qm, "'{'h1:'h1, 'h2:'h2, 'h3:'h3}");
+    qm = q.map(el) with (el.index * 10);
+    `checkp(qm, "'{'h1:'ha, 'h2:'h14, 'h3:'h1e}");
+    qmb = q.map(el) with (byte'(el / 100));
+    `checkp(qmb, "'{'h1:'h1, 'h2:'h2, 'h3:'h3}");
 
     begin  // Signed keys are ordered as signed numbers (IEEE 1800-2023 7.8.4)
       int sq[int];

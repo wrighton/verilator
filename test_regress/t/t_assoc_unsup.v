@@ -42,7 +42,7 @@ module t;
 
     // Map method (IEEE 1800-2023 7.12.5)
     qw = '{1: 100, 2: 200, 3: 300};
-    qwv = qw.map(el) with (el / 100);
+    qw = qw.map(el) with (el / 100);
 
     begin
       typedef struct {
