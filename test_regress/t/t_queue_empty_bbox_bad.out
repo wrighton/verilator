@@ -1,0 +1,154 @@
+%Error: t/t_queue_empty_bbox_bad.v:72:30: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   72 |   assert property (p_clocked({}));
+      |                              ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_queue_empty_bbox_bad.v:73:30: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   73 |   assert property (s_clocked({}));
+      |                              ^
+%Error: t/t_queue_empty_bbox_bad.v:74:40: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   74 |   assert property (p_formal_clock(clk, {}));
+      |                                        ^
+%Error: t/t_queue_empty_bbox_bad.v:75:30: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   75 |   assert property (p_through({}));
+      |                              ^
+%Error: t/t_queue_empty_bbox_bad.v:76:33: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   76 |   assert property (p_chain(clk, {}));
+      |                                 ^
+%Error: t/t_queue_empty_bbox_bad.v:77:36: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   77 |   assert property (s_default_clock({}));
+      |                                    ^
+%Error: t/t_queue_empty_bbox_bad.v:78:37: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   78 |   assert property (s_default_formal({}, clk));
+      |                                     ^
+%Error: t/t_queue_empty_bbox_bad.v:79:51: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   79 |   assert property (@(posedge clk) b |-> s_clocked({}));
+      |                                                   ^
+%Error: t/t_queue_empty_bbox_bad.v:80:41: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   80 |   assert property (s_event(posedge clk, {}));
+      |                                         ^
+%Error: t/t_queue_empty_bbox_bad.v:81:40: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   81 |   assert property (s_vector_clock(vec, {}));
+      |                                        ^
+%Error: t/t_queue_empty_bbox_bad.v:82:28: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   82 |   assert property (i.s_ifc({}));
+      |                            ^
+%Error: t/t_queue_empty_bbox_bad.v:83:30: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   83 |   assert property (p_written({}));
+      |                              ^
+%Error: t/t_queue_empty_bbox_bad.v:84:36: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   84 |   assert property (p_queue_compare({}));
+      |                                    ^
+%Error: t/t_queue_empty_bbox_bad.v:85:24: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   85 |   assert property (p_a({}));
+      |                        ^
+%Error: t/t_queue_empty_bbox_bad.v:89:23: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   89 |   initial @(s_clocked({})) $display("event");
+      |                       ^
+%Error: t/t_queue_empty_bbox_bad.v:113:35: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  113 |   assert property (p_written_only({}));
+      |                                   ^
+%Error: t/t_queue_empty_bbox_bad.v:114:29: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  114 |   assert property (s_select({}));
+      |                             ^
+%Error: t/t_queue_empty_bbox_bad.v:115:33: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  115 |   assert property (s_clock_only({}, 1));
+      |                                 ^
+%Error: t/t_queue_empty_bbox_bad.v:116:31: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  116 |   assert property (s_to_typed({}));
+      |                               ^
+%Error: t/t_queue_empty_bbox_bad.v:117:38: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  117 |   assert property (s_to_typed_unused({}));
+      |                                      ^
+%Error: t/t_queue_empty_bbox_bad.v:147:36: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  147 |   assert property (s_bool_delay(1, {}));
+      |                                    ^
+%Error: t/t_queue_empty_bbox_bad.v:148:34: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  148 |   assert property (s_bool_and(1, {}));
+      |                                  ^
+%Error: t/t_queue_empty_bbox_bad.v:149:35: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  149 |   assert property (p_bool_impl(1, {}));
+      |                                   ^
+%Error: t/t_queue_empty_bbox_bad.v:150:38: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  150 |   assert property (p_bool_disable(1, {}));
+      |                                      ^
+%Error: t/t_queue_empty_bbox_bad.v:151:41: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  151 |   assert property (s_seq_first_match(1, {}));
+      |                                         ^
+%Error: t/t_queue_empty_bbox_bad.v:152:40: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  152 |   assert property (s_seq_throughout(1, {}));
+      |                                        ^
+%Error: t/t_queue_empty_bbox_bad.v:153:36: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  153 |   assert property (s_seq_repeat(1, {}));
+      |                                    ^
+%Error: t/t_queue_empty_bbox_bad.v:154:39: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  154 |   assert property (s_bool_given_on(1, {}));
+      |                                       ^
+%Error: t/t_queue_empty_bbox_bad.v:165:32: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  165 |   assert property (p_recursive({}));
+      |                                ^
+%Error: t/t_queue_empty_bbox_bad.v:189:35: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  189 |   assert property (s_in_select(1, {}));
+      |                                   ^
+%Error: t/t_queue_empty_bbox_bad.v:190:32: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  190 |   assert property (s_in_not(1, {}));
+      |                                ^
+%Error: t/t_queue_empty_bbox_bad.v:191:31: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  191 |   assert property (s_in_eq(1, {}));
+      |                               ^
+%Error: t/t_queue_empty_bbox_bad.v:192:32: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  192 |   assert property (s_in_add(1, {}));
+      |                                ^
+%Error: t/t_queue_empty_bbox_bad.v:193:33: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  193 |   assert property (s_in_past(1, {}));
+      |                                 ^
+%Error: t/t_queue_empty_bbox_bad.v:194:33: Unsupported/Illegal: empty queue ('{}') in this context
+                                         : ... note: In instance 't'
+  194 |   assert property (s_in_size(1, {}));
+      |                                 ^
+%Error: t/t_queue_empty_bbox_bad.v:67:30: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   67 |     @(posedge clk) s_clocked({}).matched;
+      |                              ^
+%Error: t/t_queue_empty_bbox_bad.v:87:58: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   87 |   assert property (@(posedge clk) disable iff (s_clocked({}).triggered) 1);
+      |                                                          ^
+%Error: t/t_queue_empty_bbox_bad.v:88:39: Unsupported/Illegal: empty queue ('{}') in this context
+                                        : ... note: In instance 't'
+   88 |   always @(posedge clk) if (s_clocked({}).triggered) $display("triggered");
+      |                                       ^
+%Error: Exiting due to
