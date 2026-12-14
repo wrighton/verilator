@@ -11,44 +11,36 @@
                                            : ... note: In instance 't'
    28 |     w = qw.sum() with (item + 1);
       |            ^~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:31:14: Unsupported: event `with` clause on assoc arrays with wide value types in method 'find'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:31:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find_first'
                                            : ... note: In instance 't'
-   31 |     qwv = qu.find() with (e);
-      |              ^~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:32:14: Unsupported: event `with` clause on assoc arrays with wide value types in method 'find_first'
-                                           : ... note: In instance 't'
-   32 |     qwv = qu.find_first() with (e);
+   31 |     qwv = qw.find_first() with (real'(item[3:0]));
       |              ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:34:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find_first'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:32:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find'
                                            : ... note: In instance 't'
-   34 |     qwv = qw.find_first() with (real'(item[3:0]));
-      |              ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:35:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find'
-                                           : ... note: In instance 't'
-   35 |     qwv = qw.find() with (e);
+   32 |     qwv = qw.find() with (e);
       |              ^~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:36:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:33:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'find'
                                            : ... note: In instance 't'
-   36 |     qwv = qw.find() with (s);
+   33 |     qwv = qw.find() with (s);
       |              ^~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:37:12: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'sum'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:34:12: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'sum'
                                            : ... note: In instance 't'
-   37 |     w = qw.sum() with (s);
+   34 |     w = qw.sum() with (s);
       |            ^~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:38:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'unique'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:35:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'unique'
                                            : ... note: In instance 't'
-   38 |     qwv = qw.unique() with (c);
+   35 |     qwv = qw.unique() with (c);
       |              ^~~~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:39:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'max'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:36:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'max'
                                            : ... note: In instance 't'
-   39 |     qwv = qw.max() with (c);
+   36 |     qwv = qw.max() with (c);
       |              ^~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:41:12: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'sum'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:38:12: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'sum'
                                            : ... note: In instance 't'
-   41 |     h = qw.sum() with (item + 1);
+   38 |     h = qw.sum() with (item + 1);
       |            ^~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:42:13: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'product'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:39:13: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'product'
                                            : ... note: In instance 't'
-   42 |     us = qw.product() with (item + 1);
+   39 |     us = qw.product() with (item + 1);
       |             ^~~~~~~
 %Error: Exiting due to

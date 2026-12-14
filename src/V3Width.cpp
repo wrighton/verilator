@@ -5662,8 +5662,6 @@ class WidthVisitor final : public VNVisitor {
         if (!withp) return nullptr;
         const AstNodeDType* const skipDtp = withp->dtypep()->skipRefp();
         const AstBasicDType* const basicp = VN_CAST(skipDtp, BasicDType);
-        const AstAssocArrayDType* const adtypep
-            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
         if (!skipDtp->isIntegralOrPacked() && !VN_IS(skipDtp, ClassRefDType)
             && !(basicp && (basicp->isDouble() || basicp->isCHandle() || basicp->isEvent()))) {
             if (!nodep->fileline()->erroringOn()) {
@@ -5673,11 +5671,16 @@ class WidthVisitor final : public VNVisitor {
                                << withp->dtypep()->prettyDTypeNameQ()
                                << " (IEEE 1800-2023 7.12.1)");
             }
-        } else if (basicp && basicp->isEvent() && adtypep && adtypep->subDTypep()->isWide()
-                   && !adtypep->keyDTypep()->isSigned()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: event `with` clause on assoc arrays with"
-                                         " wide value types in method '"
-                                             << nodep->prettyName() << "'");
+        } else if (basicp && basicp->isEvent()) {
+            // An event is true unless null (IEEE 1800-2023 15.5.5.3)
+            FileLine* const flp = withp->fileline();
+            AstCMethodHard* const nullp = new AstCMethodHard{
+                flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
+            nullp->dtypeSetBit();
+            AstLogNot* const notp = new AstLogNot{flp, nullp};
+            notp->dtypeSetBit();
+            withp->addExprp(notp);
+            withp->dtypeFrom(notp);
         } else if (skipDtp->isWide()) {
             // A wide value is true when any of its bits is set
             FileLine* const flp = withp->fileline();
