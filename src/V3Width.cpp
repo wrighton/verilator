@@ -9975,8 +9975,8 @@ class WidthVisitor final : public VNVisitor {
                    : nullptr;
     }
     // Return dtypep if an unpacked array, queue or dynamic array of elements equivalent to
-    // elemDtp (IEEE 1800-2023 6.22.2), which is spliced as an item of a queue or dynamic array
-    // of elemDtp, else nullptr
+    // elemDtp (IEEE 1800-2023 6.22.2), or of a class derived from its class, which is spliced as
+    // an item of an unpacked array concatenation of elemDtp, else nullptr
     const AstNodeDType* concatElemArrayDTypep(const AstNodeDType* dtypep,
                                               const AstNodeDType* elemDtp) {
         dtypep = dtypep->skipRefp();
@@ -9985,6 +9985,14 @@ class WidthVisitor final : public VNVisitor {
             return nullptr;
         }
         const AstNodeDType* const subDtp = dtypep->subDTypep();
+        // Its elements are assigned to the target's, so are of a derived class
+        // (IEEE 1800-2023 8.16)
+        const AstClassRefDType* const classp = VN_CAST(subDtp->skipRefp(), ClassRefDType);
+        const AstClassRefDType* const elemClassp = VN_CAST(elemDtp->skipRefp(), ClassRefDType);
+        if (classp && elemClassp) {
+            return AstClass::isClassExtendedFrom(classp->classp(), elemClassp->classp()) ? dtypep
+                                                                                         : nullptr;
+        }
         // A class type is equivalent only to itself, also as the innermost element type of
         // arrays (IEEE 1800-2023 6.22.2)
         const AstNodeDType* const subInnerp = innermostDType(subDtp);
@@ -9994,6 +10002,19 @@ class WidthVisitor final : public VNVisitor {
         }
         return isEquivalentDType(subDtp, elemDtp) ? dtypep : nullptr;
     }
+    // Whether the innermost element type of array 'dtypep' is assignable to that of element type
+    // 'elemDtp' as an enum: only the same enum is assignable to an enum (IEEE 1800-2023 6.19.3),
+    // and an enum to its base type only as an element, as elements of arrays are assigned only
+    // from equivalent types (IEEE 1800-2023 7.6)
+    static bool enumAssignable(const AstNodeDType* dtypep, const AstNodeDType* elemDtp) {
+        const bool rows = elemDtp->skipRefToEnump()->isNonPackedArray();
+        dtypep = dtypep->skipRefToEnump();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefToEnump();
+        elemDtp = elemDtp->skipRefToEnump();
+        while (elemDtp->isNonPackedArray()) elemDtp = elemDtp->subDTypep()->skipRefToEnump();
+        return dtypep == elemDtp
+               || (!VN_IS(elemDtp, EnumDType) && !(rows && VN_IS(dtypep, EnumDType)));
+    }
     // Return the innermost element type of unpacked array type 'dtypep', or 'dtypep' if not one
     static const AstNodeDType* innermostDType(const AstNodeDType* dtypep) {
         dtypep = dtypep->skipRefp();
@@ -10001,13 +10022,18 @@ class WidthVisitor final : public VNVisitor {
         return dtypep;
     }
     // Whether braces may take the type 'siblingDtp' of an operand of a conditional item beside
-    // them, for elements 'elemDtp': an array of the elements, or an element if the conditional is
-    // the 'single' item, as other conditionals take the array type; of the same class if of class
-    // handles, as the braces hold elements of the target
-    bool condSiblingDTypeOk(const AstNodeDType* siblingDtp, const AstNodeDType* elemDtp,
+    // them, as an item of array type 'arrayDtp': an element for a fixed-size target, whose items
+    // are elements; else an array of the elements of the same kind as the target, or
+    // an element if the conditional is the 'single' item, as other conditionals take the array
+    // type; of the same class if of class handles, as the braces hold elements of the target
+    bool condSiblingDTypeOk(const AstNodeDType* siblingDtp, const AstNodeDType* arrayDtp,
                             bool single) {
-        if (!concatElemArrayDTypep(siblingDtp, elemDtp)
-            && !(single && isEquivalentDType(siblingDtp, elemDtp))) {
+        const AstNodeDType* const elemDtp = arrayDtp->subDTypep();
+        if (VN_IS(arrayDtp, UnpackArrayDType)
+                ? !isEquivalentDType(siblingDtp, elemDtp)
+                : !(siblingDtp->skipRefp()->type() == arrayDtp->type()
+                    && concatElemArrayDTypep(siblingDtp, elemDtp))
+                      && !(single && isEquivalentDType(siblingDtp, elemDtp))) {
             return false;
         }
         const AstNodeDType* const elemInnerp = innermostDType(elemDtp);
@@ -10105,17 +10131,86 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
         return true;
     }
+    // Width 'valuep', an element item of an unpacked array concatenation under 'parentp',
+    // self-determined, then extended by its own signedness to element type 'elemDtp', as when
+    // assigned (IEEE 1800-2023 10.7, 10.10)
+    void iterateConcatElement(AstNode* parentp, AstNodeExpr* valuep, AstNodeDType* elemDtp) {
+        iterateCheck(parentp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
+    }
+    // Width and return the value of item 'patp' of an unpacked array concatenation of fixed-size
+    // array type 'arrayDtp': an element, or an array of the elements, by its own type
+    // (IEEE 1800-2023 10.10)
+    AstNodeExpr* patternConcatItemIterate(AstPatternItem* patp, AstUnpackArrayDType* arrayDtp) {
+        AstNodeDType* const elemDtp = arrayDtp->subDTypep();
+        // An assignment pattern without a type has no type of its own, so takes the element's
+        if (isUntypedPattern(patp->lhssp())) return patternMemberValueIterate(patp, elemDtp);
+        if (AstCond* const condp = VN_CAST(patp->lhssp(), Cond)) {
+            if (!iterateConcatCond(condp, arrayDtp, false)) {
+                return patternMemberValueIterate(patp, elemDtp);
+            }
+        } else {
+            userIterateAndNext(patp->lhssp(), WidthVP{SELF, PRELIM}.p());
+        }
+        AstNodeExpr* const valuep = patp->lhssp();
+        const AstNodeDType* const valueDtp = valuep->dtypep();
+        // An element if assignable to the element type, else an array of elements
+        if (AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable()) {
+            if (elemDtp->skipRefp()->isAggregateType()) {
+                // Checked as when assigned, as a singular value is not assignable to an
+                // unpacked aggregate (IEEE 1800-2023 7.6)
+                iterateCheck(patp, "value", valuep, ASSIGN, FINAL, elemDtp, EXTEND_LHS);
+            } else {
+                iterateConcatElement(patp, valuep, elemDtp);
+            }
+        } else {
+            userIterateAndNext(valuep, WidthVP{valuep->dtypep(), FINAL}.p());
+        }
+        return patp->lhssp()->unlinkFrBack();
+    }
     // An unpacked array concatenation, with each item an element, or an array of the elements
     // spliced in (IEEE 1800-2023 10.10)
     void patternConcatArray(AstPattern* nodep, AstUnpackArrayDType* arrayDtp) {
+        const int errors = V3Error::errorCount();
+        // Braces as an item are one element of a fixed-size target, which take the element type,
+        // as do braces that are not supported, so of strings are a string concatenation
+        // (IEEE 1800-2023 6.16). Braces that hold an array for another element are reported
+        // below, as they cannot be one.
+        std::vector<std::pair<FileLine*, ConcatBraces>> braces;
+        std::unordered_set<const AstPatternItem*> elementTyped;
+        std::vector<AstReplicate*> arrayBraces;
+        std::unordered_set<const AstPatternItem*> arrayBracesItems;
+        for (AstPatternItem* const patp : nodep->itemspList()) {
+            AstReplicate* const repp = VN_CAST(patp->lhssp(), Replicate);
+            if (!repp) continue;
+            ConcatOperandKindsMemo memo;
+            const ConcatBraces kind = concatBracesKind(repp, arrayDtp->subDTypep(), true, memo);
+            if (kind == ConcatBraces::ARRAY) {
+                arrayBraces.push_back(repp);
+                arrayBracesItems.insert(patp);
+            } else {
+                if (kind != ConcatBraces::ELEMENT) braces.emplace_back(repp->fileline(), kind);
+                if (kind == ConcatBraces::PATTERN) concatBracesPattern(repp);
+                elementTyped.insert(patp);
+            }
+        }
         // Each item, with its type if an array of the elements, else nullptr
         std::vector<std::pair<AstNodeExpr*, const AstNodeDType*>> items;
         bool dynamic = false;  // An item is a queue or dynamic array of the elements
         bool error = false;  // Reported an error, so the value is not complete
         for (AstPatternItem* const patp : nodep->itemspList()) {
-            AstNodeExpr* const valuep = patternMemberValueIterate(patp, arrayDtp->subDTypep());
-            const AstNodeDType* const itemArrayDtp
-                = elemArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep());
+            if (arrayBracesItems.count(patp)) {
+                // One element, not widthed, as it is reported below
+                items.emplace_back(patp->lhssp()->unlinkFrBack(), nullptr);
+                continue;
+            }
+            AstNodeExpr* const valuep
+                = elementTyped.count(patp) ? patternMemberValueIterate(patp, arrayDtp->subDTypep())
+                                           : patternConcatItemIterate(patp, arrayDtp);
+            const AstNodeDType* itemArrayDtp
+                = concatElemArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep());
+            if (itemArrayDtp && !enumAssignable(valuep->dtypep(), arrayDtp->subDTypep())) {
+                itemArrayDtp = nullptr;
+            }
             items.emplace_back(valuep, itemArrayDtp);
             if (itemArrayDtp) {
                 if (!VN_IS(itemArrayDtp, UnpackArrayDType)) dynamic = true;
@@ -10134,6 +10229,18 @@ class WidthVisitor final : public VNVisitor {
                 error = true;
             }
         }
+        // Braces holding an array cannot be one element, which they are where they count as one
+        // for the target's size
+        const auto reportArrayBraces = [&]() {
+            for (AstReplicate* const repp : arrayBraces) {
+                repp->v3error("Unpacked array concatenation item is neither an element nor an"
+                              " array of elements of its target (IEEE 1800-2023 10.10)"
+                              << warnDTypes(repp, arrayDtp->subDTypep(),
+                                            concatBracesArrayDType(repp), "Element", "Item"));
+            }
+            error = true;
+        };
+        if (!error && dynamic && !arrayBraces.empty()) reportArrayBraces();
         if (!error && dynamic) {
             // The number of elements is only known at run time, so form a queue, and copy it to
             // the target, which checks its size (IEEE 1800-2023 7.6)
@@ -10141,6 +10248,7 @@ class WidthVisitor final : public VNVisitor {
             consp->dtypep(queueDTypeIndexedBy(arrayDtp->subDTypep()));
             for (const auto& item : items) addConsItem(consp, item.first);
             nodep->replaceWith(new AstCvtQueueToUnpack{nodep->fileline(), consp, arrayDtp});
+            concatBracesWarnAccepted(braces, errors);
             return;
         }
         const VNumRange range = arrayDtp->declRange();
@@ -10164,11 +10272,13 @@ class WidthVisitor final : public VNVisitor {
                            << " (IEEE 1800-2023 10.10)");
             error = true;
         }
+        if (!error && !arrayBraces.empty()) reportArrayBraces();
         if (error) {
             VL_DO_DANGLING(pushDeletep(newp), newp);
             nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
         } else {
             nodep->replaceWith(newp);
+            concatBracesWarnAccepted(braces, errors);
         }
     }
     void patternArray(AstPattern* nodep, AstNodeArrayDType* arrayDtp, AstPatternItem* defaultp) {
@@ -10589,6 +10699,20 @@ class WidthVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(repp), repp);
         return patternp;
     }
+    // Return the type of the first unpacked array braces 'repp' hold, at any depth, whose operands
+    // concatOperandKinds widthed
+    static const AstNodeDType* concatBracesArrayDType(const AstReplicate* repp) {
+        for (const AstNodeExpr* const operandp : concatOperands(repp->srcp())) {
+            if (const AstReplicate* const nestedp = VN_CAST(operandp, Replicate)) {
+                if (const AstNodeDType* const dtypep = concatBracesArrayDType(nestedp)) {
+                    return dtypep;
+                }
+            } else if (operandp->dtypep()->skipRefp()->isNonPackedArray()) {
+                return operandp->dtypep();
+            }
+        }
+        return nullptr;
+    }
     // Classify braces 'repp' as concatBracesKind does; braces of an array are replaced by their
     // operands, as are braces of an array nested there, whose file lines are added to 'flps'
     ConcatBraces concatBraces(AstReplicate* repp, const AstNodeDType* elemDtp, bool elementTyped,
@@ -10612,6 +10736,14 @@ class WidthVisitor final : public VNVisitor {
                                           " outer one, e.g. {q, 2} for {{q}, 2}"
                                         : "... Standard equivalent: a variable of the element"
                                           " type, assigned the braces, used as the item"));
+    }
+    // Warn about each of 'braces', taken as their standard equivalent, if accepted, with no
+    // error after 'errors' were reported
+    static void
+    concatBracesWarnAccepted(const std::vector<std::pair<FileLine*, ConcatBraces>>& braces,
+                             int errors) {
+        if (V3Error::errorCount() != errors) return;
+        for (const auto& item : braces) concatBracesWarn(item.first, item.second);
     }
     static bool isUntypedPattern(const AstNode* nodep) {
         const AstPattern* const patternp = VN_CAST(nodep, Pattern);
@@ -10711,6 +10843,70 @@ class WidthVisitor final : public VNVisitor {
         ConcatOperandKindsMemo memo;
         return repp && concatOperandKinds(repp, nullptr, memo).array ? repp : nullptr;
     }
+    // Width conditional item 'condp' of an unpacked array concatenation of array type 'arrayDtp',
+    // which is its only item if 'single': it is typed by its operands, so is an element or an
+    // array of elements as they are, also if they are braces. Return false, widthing only the
+    // operand beside braces, if it is instead to be typed as an element.
+    bool iterateConcatCond(AstCond* condp, AstNodeDType* arrayDtp, bool single) {
+        AstNodeDType* const elemDtp = arrayDtp->subDTypep();
+        const bool fixed = VN_IS(arrayDtp, UnpackArrayDType);
+        // Braces there are a vector or string concatenation (IEEE 1800-2023 10.10.2)
+        if (AstReplicate* const repp = condBracesOfArray(condp)) {
+            repp->v3error("Braces in a conditional operand hold an unpacked array, but there"
+                          " they are a vector or string concatenation"
+                          " (IEEE 1800-2023 10.10.2).");
+            condp->replaceWith(new AstConst{condp->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(condp), condp);
+            return true;
+        }
+        // An assignment pattern without a type there takes the type it takes as an item, the
+        // element type for a fixed-size target, and braces beside it take that type too; else
+        // braces beside an unpacked array take its type. Its conditionals take the same type.
+        std::vector<FileLine*> untypedFlps;
+        condUntypedPatterns(condp, untypedFlps);
+        CondBracesMemo memo;
+        AstNodeDType* dtypep = !untypedFlps.empty()
+                                   ? fixed ? elemDtp : untypedConcatItemDType(arrayDtp, single)
+                                   : condBracesSiblingDType(condp, memo);
+        // An operand whose type braces cannot take takes the item's type, as other operands
+        // do, which reports it; for a fixed-size target the item is typed as an element
+        if (untypedFlps.empty() && dtypep && !condSiblingDTypeOk(dtypep, arrayDtp, single)) {
+            if (fixed) return false;
+            dtypep = arrayDtp;
+        }
+        // For a string element braces there are a string concatenation, which may replicate a
+        // number of times that is not constant (IEEE 1800-2023 6.16)
+        if (!dtypep && elemDtp->skipRefp()->isString()) dtypep = elemDtp;
+        // Braces as both operands, for a fixed-size target of elements that are arrays, take
+        // the element type, as its items are elements
+        if (!dtypep && fixed && elemDtp->skipRefp()->isNonPackedArray()
+            && isCondBraces(condp, memo)) {
+            dtypep = elemDtp;
+        }
+        // Braces taken so are an unpacked array concatenation, unless an explicit
+        // replication, which is taken as a vector one
+        std::vector<FileLine*> bracesFlps;
+        if (dtypep && dtypep->skipRefp()->isNonPackedArray()) condBraces(condp, bracesFlps);
+        const int errors = V3Error::errorCount();
+        userIterateAndNext(condp,
+                           dtypep ? WidthVP{dtypep, PRELIM}.p() : WidthVP{SELF, PRELIM}.p());
+        if (V3Error::errorCount() != errors) return true;
+        for (FileLine* const flp : untypedFlps) {
+            untypedConcatItemWarn(flp, dtypep, arrayDtp, true);
+        }
+        // The standard equivalent is a function, as only the selected operand is evaluated
+        // (IEEE 1800-2023 11.4.11)
+        for (FileLine* const flp : bracesFlps) {
+            flp->v3warn(NONSTD, "Non-standard unpacked array concatenation as a conditional"
+                                " operand, whose other operand is an element of the target"
+                                " or an array of its elements (IEEE 1800-2023 10.10.2).\n"
+                                    << flp->warnMore()
+                                    << "... Standard equivalent: a function returning the"
+                                    << " braces as type " << dtypep->prettyDTypeNameQ()
+                                    << ", called as the operand");
+        }
+        return true;
+    }
     // Width an item of a concatenation forming dynamic array or queue 'arrayDtp', which is its
     // only item if 'single'
     void iterateConcatItem(AstNodeExpr* itemp, AstNodeDType* arrayDtp, bool single = false) {
@@ -10724,53 +10920,9 @@ class WidthVisitor final : public VNVisitor {
             if (V3Error::errorCount() == errors) untypedConcatItemWarn(flp, dtypep, arrayDtp);
             return;
         }
-        // A conditional is typed by its operands, so is an element or an array of elements as
-        // they are, also if they are braces
+        // A conditional is typed by its operands
         if (AstCond* const condp = VN_CAST(itemp, Cond)) {
-            // Braces there are a vector or string concatenation (IEEE 1800-2023 10.10.2)
-            if (AstReplicate* const repp = condBracesOfArray(condp)) {
-                repp->v3error("Braces in a conditional operand hold an unpacked array, but there"
-                              " they are a vector or string concatenation"
-                              " (IEEE 1800-2023 10.10.2).");
-                condp->replaceWith(new AstConst{condp->fileline(), AstConst::BitFalseErroring{}});
-                VL_DO_DANGLING(pushDeletep(condp), condp);
-                return;
-            }
-            // An assignment pattern without a type there takes the type it takes as an item, and
-            // braces beside it take that type too; else braces beside an unpacked array take its
-            // type. Its conditionals take the same type.
-            std::vector<FileLine*> untypedFlps;
-            condUntypedPatterns(condp, untypedFlps);
-            CondBracesMemo memo;
-            AstNodeDType* dtypep = untypedFlps.empty() ? condBracesSiblingDType(condp, memo)
-                                                       : untypedConcatItemDType(arrayDtp, single);
-            // An operand whose type braces cannot take takes the item's type, as other operands
-            // do, which reports it
-            if (untypedFlps.empty() && dtypep && !condSiblingDTypeOk(dtypep, elemDtp, single)) {
-                dtypep = arrayDtp;
-            }
-            // Braces taken so are an unpacked array concatenation, unless an explicit
-            // replication, which is taken as a vector one
-            std::vector<FileLine*> bracesFlps;
-            if (dtypep && dtypep->skipRefp()->isNonPackedArray()) condBraces(condp, bracesFlps);
-            const int errors = V3Error::errorCount();
-            userIterateAndNext(condp,
-                               dtypep ? WidthVP{dtypep, PRELIM}.p() : WidthVP{SELF, PRELIM}.p());
-            if (V3Error::errorCount() != errors) return;
-            for (FileLine* const flp : untypedFlps) {
-                untypedConcatItemWarn(flp, dtypep, arrayDtp, true);
-            }
-            // The standard equivalent is a function, as only the selected operand is evaluated
-            // (IEEE 1800-2023 11.4.11)
-            for (FileLine* const flp : bracesFlps) {
-                flp->v3warn(NONSTD, "Non-standard unpacked array concatenation as a conditional"
-                                    " operand, whose other operand is an element of the target"
-                                    " or an array of its elements (IEEE 1800-2023 10.10.2).\n"
-                                        << flp->warnMore()
-                                        << "... Standard equivalent: a function returning the"
-                                        << " braces as type " << dtypep->prettyDTypeNameQ()
-                                        << ", called as the operand");
-            }
+            iterateConcatCond(condp, arrayDtp, single);
             return;
         }
         if (AstReplicate* const repp = VN_CAST(itemp, Replicate)) {
@@ -10893,9 +11045,7 @@ class WidthVisitor final : public VNVisitor {
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
         if (isElement) {
-            // Keep the value's own width, then extend it by its own signedness, as when assigned
-            // (IEEE 1800-2023 10.7, 10.10).
-            iterateCheck(itemp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
+            iterateConcatElement(itemp, valuep, elemDtp);
         } else {
             userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
                                WidthVP{arrayDtp, FINAL}.p());
@@ -10910,6 +11060,21 @@ class WidthVisitor final : public VNVisitor {
             return valuep;
         }
         FileLine* const fl = valuep->fileline();
+        // The elements are mapped in index order, so those of a fixed-size array whose range
+        // descends are first reversed, to keep their left-to-right order (IEEE 1800-2023 7.6)
+        if (const AstUnpackArrayDType* const fromArrayp
+            = VN_CAST(valuep->dtypep()->skipRefp(), UnpackArrayDType)) {
+            const VNumRange ascending{0, fromArrayp->elementsConst() - 1};
+            AstUnpackArrayDType*& ascendingp = m_unpackedConversionDTypes[{subDtp, ascending}];
+            if (!ascendingp) {
+                ascendingp = new AstUnpackArrayDType{fl, subDtp, new AstRange{fl, ascending}};
+                v3Global.rootp()->typeTablep()->addTypesp(ascendingp);
+            }
+            if (ascendingp->isReverseOf(fromArrayp)) {
+                valuep = new AstCvtUnpackToUnpack{fl, valuep, ascendingp};
+                valuep->didWidth(true);
+            }
+        }
         AstLambdaArgRef* const indexArgp = new AstLambdaArgRef{fl, "item__DOT__index", true};
         // An associative array item, spliced in index order, is mapped by its keys
         const AstNodeDType* const fromDtp = valuep->dtypep()->skipRefp();
