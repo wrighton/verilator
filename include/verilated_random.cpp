@@ -3343,8 +3343,9 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         addUniqueSizeBounds(uniqueExprs);
     }
 
-    // Reseeded from outside, so everything cached came from the old seed.
-    if (m_ug2.rngReseeds != rngr.reseeds()) {
+    // Reseeded from outside, or another generator, as of another process, so everything cached
+    // came from another seed.
+    if (m_ug2.rngReseeds != rngr.reseeds() || m_ug2.rngp != &rngr) {
         m_ug2 = Unigen2State{};
         m_phaseSampleStats.clear();
     }
@@ -3530,6 +3531,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     }
     sess.endCall(result);
     m_ug2.rngReseeds = rngr.reseeds();
+    m_ug2.rngp = &rngr;
     m_checkOnly = false;
     m_sizeSolve = false;
     m_sizeSolved = sizeSolve && result;
@@ -4260,6 +4262,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     // shareSamples)
     Unigen2State* const sharedp = m_ug2Sharedp && m_ug2Sharedp->paramHash == currentHash
                                           && m_ug2Sharedp->rngReseeds == m_ug2.rngReseeds
+                                          && m_ug2Sharedp->rngp == m_ug2.rngp
                                       ? m_ug2Sharedp
                                       : nullptr;
     struct SharedSwap final {

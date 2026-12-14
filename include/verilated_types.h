@@ -388,7 +388,7 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     std::set<VlProcess*> m_children;  // Active child processes
     VlForkSyncOnKillRef m_forkSyncOnKillp;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
-    VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
+    VlRNGReseeds m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
     VlEventWaitLink* m_waitListp = nullptr;  // Event wait list it waits on, if any
     VlProcess* m_nextKilledp = nullptr;  // Next process on the killed chain of that list
     // Slot of its handle on that list, or where its waiter of a watched value is (see
@@ -504,6 +504,7 @@ public:
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
     void srandom(uint64_t seed) VL_MT_UNSAFE { m_rng.srandom(seed); }
+    VlRNGReseeds& rng() VL_MT_UNSAFE { return m_rng; }
     std::string randstate() const VL_MT_UNSAFE;
     void randstate(const std::string& state) VL_MT_UNSAFE;
 
