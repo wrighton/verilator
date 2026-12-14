@@ -55,6 +55,146 @@ module t (
     `checkh(dst[5], 9);
   end
 
+  initial begin
+    // ... also under unpacked arrays, which are copied element by element
+    typedef int sint_t[integer];
+    typedef int uint_t[integer unsigned];
+    sint_t src[2][2];
+    uint_t dst[2][2];
+    integer unsigned k;
+    src[1][1][-1] = 1;
+    src[1][1][5] = 2;
+    dst = src;
+    `checkh(dst[1][1].first(k), 1);
+    `checkh(k, 5);
+  end
+
+  initial begin
+    // Equal index types under associative, dynamic and queue arrays
+    typedef int map_t[time signed];
+    map_t srcA[byte];
+    map_t dstA[byte];
+    map_t srcD[];
+    map_t dstD[];
+    map_t srcQ[$];
+    map_t dstQ[$];
+    time signed k;
+    srcA[1][-1] = 1;
+    srcA[1][5] = 2;
+    dstA = srcA;
+    `checkh(dstA[1].first(k), 1);
+    `checkh(k, -1);
+    srcD = new[1];
+    srcD[0] = srcA[1];
+    dstD = srcD;
+    `checkh(dstD[0].first(k), 1);
+    `checkh(k, -1);
+    srcQ.push_back(srcA[1]);
+    dstQ = srcQ;
+    `checkh(dstQ[0].first(k), 1);
+    `checkh(k, -1);
+    `checkh(count_maps(srcA), 1);
+  end
+
+  initial begin
+    // ... also copied back from an output argument into an unpacked array
+    typedef int sint_t[integer];
+    sint_t dst[2];
+    integer k;
+    fill_maps(dst);
+    `checkh(dst[0].first(k), 1);
+    `checkh(k, -1);
+  end
+
+  initial begin
+    // ... also from an output queue
+    typedef int sint_t[integer];
+    sint_t dst[2];
+    integer k;
+    fill_queue(dst);
+    `checkh(dst[0].first(k), 1);
+    `checkh(k, -1);
+  end
+
+  initial begin
+    // Index types of a subroutine argument not under an associative, dynamic or queue array
+    // that are not equivalent are accepted for subroutine arguments as an extension
+    int src[int];
+    int other[integer];
+    src[-1] = 1;
+    src[5] = 2;
+    other[3] = 4;
+    `checkh(count_unsigned(src), 2);
+    `checkh(count_unsigned_integer(other), 1);
+  end
+
+  initial begin
+    // ... or under one, if they differ other than only in signedness
+    int src[$][integer];
+    int m[integer];
+    m[3] = 4;
+    src.push_back(m);
+    `checkh(count_int_maps(src), 1);
+  end
+
+  initial begin
+    // ... also copied from a queue into an unpacked array
+    typedef int sint_t[integer];
+    typedef int uint_t[integer unsigned];
+    uint_t src[$];
+    sint_t dst[2];
+    uint_t m;
+    integer k;
+    m[-1] = 1;
+    m[5] = 2;
+    src.push_back(m);
+    src.push_back(m);
+    dst = src;
+    `checkh(dst[0].first(k), 1);
+    `checkh(k, -1);
+  end
+
+  initial begin
+    // Entries copied one by one convert their keys
+    int src[byte][integer];
+    int dst[byte][integer unsigned];
+    integer unsigned k;
+    src[1][-1] = 1;
+    src[1][5] = 2;
+    foreach (src[i, j]) dst[i][j] = src[i][j];
+    `checkh(dst[1].first(k), 1);
+    `checkh(k, 5);
+  end
+
+  typedef int umap_t[integer unsigned];
+  task automatic fill_maps(output umap_t maps[]);
+    maps = new[2];
+    maps[0][-1] = 1;
+    maps[0][5] = 2;
+  endtask
+
+  task automatic fill_queue(output umap_t maps[$]);
+    umap_t m;
+    m[-1] = 1;
+    m[5] = 2;
+    maps.push_back(m);
+    maps.push_back(m);
+  endtask
+  function automatic int count_unsigned(int m[int unsigned]);
+    return m.num();
+  endfunction
+  function automatic int count_unsigned_integer(int m[int]);
+    return m.num();
+  endfunction
+  function automatic int count_int_maps(int maps[$][int]);
+    return maps.size();
+  endfunction
+
+  typedef int tmap_t[time signed];
+  function automatic int count_maps(tmap_t maps[byte]);
+    return maps.size();
+  endfunction
+
   task static disp();
     int i = 60;
     imap[i++] = 600;

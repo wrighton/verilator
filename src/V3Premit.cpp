@@ -249,6 +249,45 @@ class PremitVisitor final : public VNVisitor {
             return refp->access().isReadOnly() && refp->varp()->user3();
         });
     }
+    // Whether evaluating 'exprp' may observe an element being inserted: other than a constant or
+    // the value of a variable
+    static bool mayObserveInsert(const AstNodeExpr* exprp) {
+        return !VN_IS(exprp, Const) && !VN_IS(exprp, VarRef);
+    }
+    // The positions in target 'lhsp' that C++ evaluates after an element is reached that writing
+    // it may insert, of an associative array or a queue: those selecting from that element, as the
+    // element is reached first. Returns whether the target is such an element, or a part of one,
+    // and sets 'callr' if it is a part select, written by one call taking the value too, whose
+    // arguments C++ evaluates in no set order.
+    static bool insertingTarget(AstNodeExpr* lhsp, std::vector<AstNodeExpr*>& afterps,
+                                bool& callr) {
+        callr = VN_IS(lhsp, Sel);
+        std::vector<AstNodeExpr*> posps;  // From the target down
+        size_t afterCount = 0;  // Of 'posps', those above the lowest inserting element
+        bool inserting = false;
+        AstNodeExpr* fromp = lhsp;
+        while (true) {
+            if (AstSel* const selp = VN_CAST(fromp, Sel)) {
+                posps.push_back(selp->lsbp());
+                fromp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
+                if (VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel) || VN_IS(selp, QueueSel)) {
+                    inserting = true;
+                    afterCount = posps.size();
+                }
+                posps.push_back(selp->bitp());
+                fromp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(fromp, StructSel)) {
+                fromp = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        for (size_t i = 0; i < afterCount; ++i) {
+            if (mayObserveInsert(posps[i])) afterps.push_back(posps[i]);
+        }
+        return inserting;
+    }
 
     // VISITORS
     void visit(AstCFunc* nodep) override {
@@ -298,13 +337,26 @@ class PremitVisitor final : public VNVisitor {
             }
         }
 
-        // If the RHS reads the LHS, we need a temporary unless the update is atomic
+        // If the RHS reads the LHS, we need a temporary unless the update is atomic. A target that
+        // writing may insert an element of is reached before the positions selecting from it, and
+        // written with the value by one call if a part, whose arguments C++ evaluates in no set
+        // order. So those positions and that value are evaluated first, into temporaries kept
+        // from substitution, which tracks variables, not what a handle refers to, before the
+        // element may be inserted, as an assignment
+        // evaluates its right-hand side and its target's indices before writing
+        // (IEEE 1800-2023 10.4.1).
         const bool isAtomic = VN_IS(nodep->lhsp(), VarRef) && !nodep->lhsp()->isWide();
-        if (!isAtomic && rhsReadsLhs(nodep)) {
-            createTemp(nodep->rhsp());
+        std::vector<AstNodeExpr*> afterps;
+        bool call = false;
+        const bool inserting = insertingTarget(nodep->lhsp(), afterps, call);
+        const bool valueFirst = inserting && call && mayObserveInsert(nodep->rhsp());
+        if (!isAtomic && (valueFirst || rhsReadsLhs(nodep))) {
+            AstVar* const varp = createTemp(nodep->rhsp());
+            if (inserting && call) varp->noSubst(true);
         } else {
             iterateAndNextNull(nodep->rhsp());
         }
+        for (AstNodeExpr* const posp : afterps) createTemp(posp)->noSubst(true);
 
         m_assignLhs = true;  // Restored by VL_RESTORER in START_STATEMENT_OR_RETURN
         iterateAndNextNull(nodep->lhsp());
@@ -393,11 +445,69 @@ class PremitVisitor final : public VNVisitor {
         // A ref argument binds to its actual, so the actual must not be copied to a temporary.
         // Actuals match the argument variables in order, but either list may end first
         // (e.g. DPI and trace calls pass some arguments as text, or a result is returned).
+        std::vector<AstNodeExpr*> inputps;  // Actuals of input arguments
+        std::vector<AstNodeExpr*> refps;  // Actuals of ref arguments
         AstNode* argp = nodep->argsp();
         AstVar* portp = nodep->funcp()->argsp();
         for (; argp && portp; argp = argp->nextp(), portp = VN_AS(portp->nextp(), Var)) {
             const VDirection dir = portp->declDirection();
-            if (dir.isRef() || dir.isConstRef()) argp->user1(true);
+            if (dir.isRef() || dir.isConstRef()) {
+                argp->user1(true);
+                refps.push_back(VN_AS(argp, NodeExpr));
+            } else if (dir == VDirection::INPUT) {
+                inputps.push_back(VN_AS(argp, NodeExpr));
+            }
+        }
+        // An element passed by reference, or one containing it, of an associative array or a
+        // queue, may be inserted by binding to it in the call, which takes the other arguments
+        // too and which C++ evaluates in no set order. So that the result does not depend on the
+        // C++ compiler, as the order is undefined (IEEE 1800-2023 13.5), the input arguments and
+        // the indices of the elements passed by reference that may observe an element inserted,
+        // reading its array or calling something with a side effect, are evaluated first, into
+        // temporaries kept from substitution.
+        std::unordered_set<const AstVar*> arrayps;  // Arrays an element of which may be inserted
+        std::vector<AstNodeExpr*> indexps;  // Indices of the elements passed by reference
+        for (AstNodeExpr* exprp : refps) {
+            while (true) {
+                if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                    const bool inserts = VN_IS(selp, QueueSel) ? selp->isLValue()
+                                         : VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel)
+                                             ? selp->writesAccessor()
+                                             : false;
+                    if (inserts) {
+                        if (const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef)) {
+                            arrayps.emplace(refp->varp());
+                        } else if (const AstMemberRef* const memberp
+                                   = VN_CAST(selp->fromp(), MemberRef)) {
+                            arrayps.emplace(memberp->varp());
+                        }
+                    }
+                    indexps.push_back(selp->bitp());
+                    exprp = selp->fromp();
+                } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                    exprp = selp->fromp();
+                } else if (AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+                    exprp = methodp->fromp();
+                } else {
+                    break;
+                }
+            }
+        }
+        if (!arrayps.empty()) {
+            const auto observes = [&](AstNode* exprp) {
+                return !exprp->isPure() || exprp->exists([&](const AstNode* np) {
+                    const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
+                    const AstMemberRef* const memberp = VN_CAST(np, MemberRef);
+                    return (refp && arrayps.count(refp->varp()))
+                           || (memberp && arrayps.count(memberp->varp()));
+                });
+            };
+            for (AstNodeExpr* const exprp : inputps) {
+                if (observes(exprp)) createTemp(exprp)->noSubst(true);
+            }
+            for (AstNodeExpr* const exprp : indexps) {
+                if (observes(exprp)) createTemp(exprp)->noSubst(true);
+            }
         }
         iterateChildren(nodep);
     }

@@ -61,6 +61,7 @@
 
 #include "V3EmitV.h"
 #include "V3Graph.h"
+#include "V3Sched.h"
 #include "V3Stats.h"
 
 #include <string>
@@ -236,59 +237,57 @@ public:
 
 class ReorderVisitor final : public VNVisitor {
     // NODE STATE - Only under AstAlways
-    // AstVarScope::user1p  -> ReorderVarStdVertex*.  Usage var, 0=not set yet
-    // AstVarScope::user2p  -> ReorderVarPostVertex*.  Delayed assignment var, 0=not set yet
     // Ast*::user3p         -> ReorderLogicVertex*.  Statement (temporary only)
     // Ast*::user4          -> uint64_t.  Order of the statement in its block (cleanupBlockGraph,
     //                                     reorderBlock)
 
+    // The scoreboard of one block: its statements, and the variables they and the statements under
+    // them access, so reordering a block visits only its own graph
+    struct BlockGraph final {
+        V3Graph m_graph;  // Variable usages and dependencies
+        std::unordered_map<const AstVarScope*, ReorderVarStdVertex*> m_stdps;  // Usage vars
+        std::unordered_map<const AstVarScope*, ReorderVarPostVertex*> m_postps;  // Delayed vars
+        ReorderImpureVertex* m_impurep = nullptr;  // Element specifying PLI ordering
+    };
+    // A statement being tracked, and the scoreboard of its block
+    struct StackEntry final {
+        ReorderLogicVertex* m_vtxp;  // The vertex of the statement
+        BlockGraph* m_blockp;  // The scoreboard holding it
+    };
+
     // STATE
-    V3Graph* m_graphp = nullptr;  // Scoreboard of var usages/dependencies
-    ReorderImpureVertex* m_impureVtxp = nullptr;  // Element specifying PLI ordering
+    bool m_inAlways = false;  // Under AstAlways
     bool m_inDly = false;  // Inside ASSIGNDLY
     const char* m_noReorderWhy = nullptr;  // Reason we can't reorder
-    std::vector<ReorderLogicVertex*> m_stmtStackps;  // Current statements being tracked
+    std::vector<StackEntry> m_stmtStackps;  // Current statements being tracked
     VDouble0 m_statIgnoredEdges;  // Edges into writers ahead of the last reader ignored
+    VDouble0 m_statIgnoredCrossEdges;  // Edges into writers of another color in cycles ignored
+    // The variables a fire of each event variable reads, see V3Sched::eventIffReads
+    const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
 
     // METHODS
-    void cleanupBlockGraph(AstNode* nodep) {
+    void cleanupBlockGraph(AstNode* nodep, V3Graph* graphp) {
         // Transform the graph into what we need
         UINFO(5, "ReorderBlock " << nodep);
 
         // Simplify graph by removing redundant edges
-        m_graphp->removeRedundantEdgesMax(&V3GraphEdge::followAlwaysTrue);
-        if (dumpGraphLevel() >= 9) m_graphp->dumpDotFilePrefixed("reorderg_nodup", false);
-
-        // Mark all the logic for this step by setting Vertex::user() to true
-        m_graphp->userClearVertices();
-        for (AstNode* const currp : VNList<AstNode>{nodep}) {
-            currp->user3u().to<ReorderLogicVertex*>()->user(true);
-        }
+        graphp->removeRedundantEdgesMax(&V3GraphEdge::followAlwaysTrue);
+        if (dumpGraphLevel() >= 9) graphp->dumpDotFilePrefixed("reorderg_nodup", false);
 
         // New step
         ReorderEdge::incrementStep();
 
         // If a var vertex has only inputs, it's a input-only node,
         // and can be ignored for coloring **this block only**
-        for (V3GraphVertex& vtx : m_graphp->vertices()) {
+        for (V3GraphVertex& vtx : graphp->vertices()) {
             if (!vtx.outEmpty()) continue;
             if (!vtx.is<ReorderVarStdVertex>()) continue;
             for (V3GraphEdge& edge : vtx.inEdges()) edge.as<ReorderEdge>()->setIgnoreThisStep();
         }
 
-        // For reordering this single block only, mark all logic
-        // vertexes not involved with this step as unimportant
-        for (V3GraphVertex& vertex : m_graphp->vertices()) {
-            if (vertex.user()) continue;
-            if (!vertex.is<ReorderLogicVertex>()) continue;
-            for (V3GraphEdge& edge : vertex.inEdges()) edge.as<ReorderEdge>()->setIgnoreThisStep();
-            for (V3GraphEdge& edge : vertex.outEdges())
-                edge.as<ReorderEdge>()->setIgnoreThisStep();
-        }
-
         // Weak coloring to determine what needs to remain in order
         // This follows all step-relevant edges excluding PostEdges, which are done later
-        m_graphp->weaklyConnected(&ReorderEdge::followScoreboard);
+        graphp->weaklyConnected(&ReorderEdge::followScoreboard);
 
         // The statements of one color keep their order (see below), and statements of different
         // colors share no variable they must be ordered by, so any order of the statements that
@@ -299,11 +298,13 @@ class ReorderVisitor final : public VNVisitor {
         // changes only how statements of different colors interleave.
         uint64_t order = 0;
         for (AstNode* const currp : VNList<AstNode>{nodep}) currp->user4(++order);
-        // Only statements of this block are reached, whose nodes reordering lower blocks keeps
+        // Reordering lower blocks keeps the nodes of the statements of this block
         const auto orderOf = [](const V3GraphVertex* vtxp) {
             return vtxp->as<ReorderLogicVertex>()->nodep()->user4();
         };
-        for (V3GraphVertex& vtx : m_graphp->vertices()) {
+        // Edges from a delayed assignment into writers of another color than its variable
+        std::vector<ReorderEdge*> crossps;
+        for (V3GraphVertex& vtx : graphp->vertices()) {
             // The variable, whose readers all have its color
             const V3GraphVertex* varp = nullptr;
             if (vtx.is<ReorderVarStdVertex>()) {
@@ -317,13 +318,15 @@ class ReorderVisitor final : public VNVisitor {
             if (!varp) continue;
             uint64_t lastRead = 0;
             for (const V3GraphEdge& edge : varp->inEdges()) {
-                if (edge.as<ReorderEdge>()->ignoreThisStep()) continue;
                 lastRead = std::max(lastRead, orderOf(edge.fromp()));
             }
             for (V3GraphEdge& edge : vtx.outEdges()) {
                 ReorderEdge* const edgep = edge.as<ReorderEdge>();
                 if (edgep->ignoreThisStep() || !edge.top()->is<ReorderLogicVertex>()) continue;
-                if (edge.top()->color() != varp->color()) continue;
+                if (edge.top()->color() != varp->color()) {
+                    crossps.push_back(edgep);
+                    continue;
+                }
                 if (orderOf(edge.top()) >= lastRead) continue;
                 edgep->setIgnoreThisStep();
                 ++m_statIgnoredEdges;
@@ -335,17 +338,31 @@ class ReorderVisitor final : public VNVisitor {
         for (AstNode* const currp : VNList<AstNode>{nodep}) {
             ReorderLogicVertex* const vtxp = currp->user3u().to<ReorderLogicVertex*>();
             const uint32_t color = vtxp->color();
-            if (lastOfColor[color]) new ReorderStrictEdge{m_graphp, lastOfColor[color], vtxp};
+            if (lastOfColor[color]) new ReorderStrictEdge{graphp, lastOfColor[color], vtxp};
             lastOfColor[color] = vtxp;
+        }
+
+        // An edge from a delayed assignment into a writer of another color only asks for the
+        // writer after the readers of the variable. Where these close cycles through statements
+        // of several colors, ignore them all rather than let acyclic() cut them one at a time.
+        if (!crossps.empty()) {
+            graphp->stronglyConnected(&ReorderEdge::followCyclic);
+            for (ReorderEdge* const edgep : crossps) {
+                // Vertices in no cycle have color 0
+                const uint32_t color = edgep->top()->color();
+                if (!color || edgep->fromp()->color() != color) continue;
+                edgep->setIgnoreThisStep();
+                ++m_statIgnoredCrossEdges;
+            }
         }
 
         // And a real ordering to get the statements into something reasonable
         // We don't care if there's cutable violations here...
         // Non-cutable violations should be impossible; as those edges are program-order
-        if (dumpGraphLevel() >= 9) m_graphp->dumpDotFilePrefixed("reorderg_pre", false);
-        m_graphp->acyclic(&ReorderEdge::followCyclic);
-        m_graphp->rank(&ReorderEdge::followCyclic);  // Or order(), but that's more expensive
-        if (dumpGraphLevel() >= 9) m_graphp->dumpDotFilePrefixed("reorderg_opt", false);
+        if (dumpGraphLevel() >= 9) graphp->dumpDotFilePrefixed("reorderg_pre", false);
+        graphp->acyclic(&ReorderEdge::followCyclic);
+        graphp->rank(&ReorderEdge::followCyclic);  // Or order(), but that's more expensive
+        if (dumpGraphLevel() >= 9) graphp->dumpDotFilePrefixed("reorderg_opt", false);
     }
 
     void reorderBlock(AstNode* nodep) {
@@ -401,14 +418,15 @@ class ReorderVisitor final : public VNVisitor {
         UINFO(9, "  processBlock " << nodep);
 
         // Iterate across current block, making the scoreboard
+        BlockGraph block;
         for (AstNode* const currp : VNList<AstNode>{nodep}) {
             // Create the logic vertex for this statement
             UASSERT_OBJ(!currp->user3p(), currp, "user3p should not be set");
-            ReorderLogicVertex* const vtxp = new ReorderLogicVertex{m_graphp, currp};
+            ReorderLogicVertex* const vtxp = new ReorderLogicVertex{&block.m_graph, currp};
             currp->user3p(vtxp);
 
             // Visit the statement - this can recursively reorder sub statements
-            m_stmtStackps.push_back(vtxp);
+            m_stmtStackps.push_back({vtxp, &block});
             iterate(currp);
             m_stmtStackps.pop_back();
         }
@@ -419,35 +437,41 @@ class ReorderVisitor final : public VNVisitor {
         }
 
         // Reorder statements in this block
-        cleanupBlockGraph(nodep);
+        cleanupBlockGraph(nodep, &block.m_graph);
         reorderBlock(nodep);
+    }
 
-        // 'nodep' might no longer be the head of the list, rewind
-        while (nodep->backp()->nextp() == nodep) nodep = nodep->backp();
+    // The vertex of 'vscp' in the scoreboard of the block of 'entry'
+    static ReorderVarStdVertex* stdVertex(const StackEntry& entry, AstVarScope* vscp) {
+        ReorderVarStdVertex*& vstdpr = entry.m_blockp->m_stdps[vscp];
+        if (!vstdpr) vstdpr = new ReorderVarStdVertex{&entry.m_blockp->m_graph, vscp};
+        return vstdpr;
+    }
 
-        // Delete vertexes and edges only applying to this block
-        for (AstNode* const currp : VNList<AstNode>{nodep}) {
-            currp->user3u().to<ReorderLogicVertex*>()->unlinkDelete(m_graphp);
-            currp->user3p(nullptr);
+    // Record the current statements as reading 'vscp', each in the scoreboard of its block. The
+    // accesses of a statement are visited together, so an access the last edge of the variable
+    // already records needs no edge of its own. Only the edge to its delayed assignment, added
+    // once, can come between, leaving at most one duplicate.
+    void addReadEdges(AstVarScope* vscp) {
+        for (const StackEntry& entry : m_stmtStackps) {
+            ReorderVarStdVertex* const vstdp = stdVertex(entry, vscp);
+            const V3GraphEdge* const lastp = vstdp->inEdges().backp();
+            if (lastp && lastp->fromp() == entry.m_vtxp) continue;
+            new ReorderRVEdge{&entry.m_blockp->m_graph, entry.m_vtxp, vstdp};
         }
     }
 
     // VISITORS
     void visit(AstAlways* nodep) override {
-        UASSERT_OBJ(!m_graphp, nodep, "AstAlways should not nest");
-        VL_RESTORER(m_graphp);
-        VL_RESTORER(m_impureVtxp);
+        UASSERT_OBJ(!m_inAlways, nodep, "AstAlways should not nest");
+        VL_RESTORER(m_inAlways);
         VL_RESTORER(m_inDly);
         VL_RESTORER(m_noReorderWhy);
 
-        V3Graph graph;
-        m_graphp = &graph;
-        m_impureVtxp = nullptr;
+        m_inAlways = true;
         m_inDly = false;
         m_noReorderWhy = nullptr;
 
-        const VNUser1InUse user1InUse;
-        const VNUser2InUse user2InUse;
         const VNUser3InUse user3InUse;
         const VNUser4InUse user4InUse;
 
@@ -459,20 +483,20 @@ class ReorderVisitor final : public VNVisitor {
     }
 
     void visit(AstIf* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         iterateAndNextNull(nodep->condp());
         processBlock(nodep->thensp());
         processBlock(nodep->elsesp());
     }
 
     void visit(AstJumpGo* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         m_noReorderWhy = "JumpGo";
         iterateChildren(nodep);
     }
 
     void visit(AstNodeCCall* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         // The callee is not inlined, so the variables it reads and writes carry no VarRef at
         // the call site, and the scoreboard would let assignments to them move across the
         // call. Treat any such call as a barrier.
@@ -481,14 +505,14 @@ class ReorderVisitor final : public VNVisitor {
     }
 
     void visit(AstExprStmt* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         VL_RESTORER(m_inDly);
         m_inDly = false;
         iterateChildren(nodep);
     }
 
     void visit(AstAssignDly* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         // An intra-assignment timing control does not block, but it reads variables when the NBA
         // executes, like the value
         if (AstNode* const controlp = nodep->timingControlp()) iterateChildren(controlp);
@@ -498,59 +522,64 @@ class ReorderVisitor final : public VNVisitor {
         iterate(nodep->lhsp());
     }
 
+    void visit(AstFireEvent* nodep) override {
+        // A fire latches the 'iff' conditions of the triggers on its event, so reads their
+        // variables
+        if (m_inAlways && !m_noReorderWhy && !m_stmtStackps.empty()) {
+            if (const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef)) {
+                const auto it = m_eventIffReads.find(refp->varScopep());
+                if (it != m_eventIffReads.end()) {
+                    for (AstVarScope* const vscp : it->second) addReadEdges(vscp);
+                }
+            }
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
+
     void visit(AstMemberRef* nodep) override {
         // A variable selected through a handle can be the same as one accessed otherwise, which
         // is not known here, so the accesses must be kept in order
-        if (m_graphp) m_noReorderWhy = "Handle";
+        if (m_inAlways) m_noReorderWhy = "Handle";
         visit(static_cast<AstNode*>(nodep));
     }
 
     void visit(AstVarRef* nodep) override {
-        if (!m_graphp || m_noReorderWhy) return;
+        if (!m_inAlways || m_noReorderWhy) return;
         if (m_stmtStackps.empty()) return;
 
         // Reads of constants can be ignored - TODO: This should be "constexpr", not run-time const
         if (nodep->varp()->isConst()) return;
 
-        // SPEEDUP: We add duplicate edges, that should be fixed
-
         AstVarScope* const vscp = nodep->varScopep();
 
-        // Create vertexes for variable
-        if (!vscp->user1p()) vscp->user1p(new ReorderVarStdVertex{m_graphp, vscp});
-        ReorderVarStdVertex* const vstdp = vscp->user1u().to<ReorderVarStdVertex*>();
-
-        // Variable is read
         if (nodep->access().isReadOnly()) {
-            for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderRVEdge{m_graphp, vtxp, vstdp};
-            }
+            addReadEdges(vscp);
             return;
         }
 
-        // Variable is written, not NBA
-        if (!m_inDly) {
-            for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderLVEdge{m_graphp, vstdp, vtxp};
+        // Each statement being tracked writes the variable, in the scoreboard of its block, with
+        // no edge for a write the last edge already records (see addReadEdges)
+        for (const StackEntry& entry : m_stmtStackps) {
+            V3Graph* const graphp = &entry.m_blockp->m_graph;
+            ReorderVarStdVertex* const vstdp = stdVertex(entry, vscp);
+            V3GraphVertex* writtenp = vstdp;
+            if (m_inDly) {  // Written by NBA, into the delayed assignment
+                ReorderVarPostVertex*& vpostpr = entry.m_blockp->m_postps[vscp];
+                if (!vpostpr) {
+                    vpostpr = new ReorderVarPostVertex{graphp, vscp};
+                    new ReorderPostEdge{graphp, vstdp, vpostpr};
+                }
+                writtenp = vpostpr;
             }
-            return;
-        }
-
-        // Variable is written by NBA
-        if (!vscp->user2p()) {
-            ReorderVarPostVertex* const vpostp = new ReorderVarPostVertex{m_graphp, vscp};
-            vscp->user2p(vpostp);
-            new ReorderPostEdge{m_graphp, vstdp, vpostp};
-        }
-        ReorderVarPostVertex* const vpostp = vscp->user2u().to<ReorderVarPostVertex*>();
-        for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-            new ReorderLVEdge{m_graphp, vpostp, vtxp};
+            const V3GraphEdge* const lastp = writtenp->outEdges().backp();
+            if (lastp && lastp->top() == entry.m_vtxp) continue;
+            new ReorderLVEdge{graphp, writtenp, entry.m_vtxp};
         }
     }
 
     void visit(AstNode* nodep) override {
         // Outside AstAlways, just descend
-        if (!m_graphp) {
+        if (!m_inAlways) {
             iterateChildren(nodep);
             return;
         }
@@ -566,10 +595,15 @@ class ReorderVisitor final : public VNVisitor {
 
         // Order all impure statements with other impure statements
         if (!nodep->isPure()) {
-            if (!m_impureVtxp) m_impureVtxp = new ReorderImpureVertex{m_graphp, nodep};
             // This edge is only used to find weakly connected components, so one edge is enough
-            for (ReorderLogicVertex* const vtxp : m_stmtStackps) {
-                new ReorderScorebdEdge{m_graphp, m_impureVtxp, vtxp};
+            for (const StackEntry& entry : m_stmtStackps) {
+                BlockGraph* const blockp = entry.m_blockp;
+                if (!blockp->m_impurep) {
+                    blockp->m_impurep = new ReorderImpureVertex{&blockp->m_graph, nodep};
+                }
+                const V3GraphEdge* const lastp = blockp->m_impurep->outEdges().backp();
+                if (lastp && lastp->top() == entry.m_vtxp) continue;
+                new ReorderScorebdEdge{&blockp->m_graph, blockp->m_impurep, entry.m_vtxp};
             }
         }
 
@@ -578,10 +612,15 @@ class ReorderVisitor final : public VNVisitor {
 
     // CONSTRUCTORS
 public:
-    explicit ReorderVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit ReorderVisitor(AstNetlist* nodep)
+        : m_eventIffReads{V3Sched::eventIffReads(nodep)} {
+        iterate(nodep);
+    }
     ~ReorderVisitor() override {
         V3Stats::addStat("Optimizations, Reorder, edges into writers ahead of readers",
                          m_statIgnoredEdges);
+        V3Stats::addStat("Optimizations, Reorder, edges across colors in cycles",
+                         m_statIgnoredCrossEdges);
     }
 };
 

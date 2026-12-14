@@ -1,0 +1,22 @@
+%Error: t/t_interface_typedef_query_oob_bad.v:26:39: Selection index out of range of interface array: 'v' (IEEE 1800-2023 23.6)
+                                                   : ... note: In instance 't'
+   26 |   localparam type Q = type(u.inner[7].v);
+      |                                       ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_typedef_query_oob_bad.v:30:44: Selection index out of range of interface array: 'v' (IEEE 1800-2023 23.6)
+                                                   : ... note: In instance 't'
+   30 |   localparam type QN = type(u.multi[-1][1].v);
+      |                                            ^
+%Error: t/t_interface_typedef_query_oob_bad.v:31:43: Selection index out of range of interface array: 'v' (IEEE 1800-2023 23.6)
+                                                   : ... note: In instance 't'
+   31 |   localparam type QM = type(u.multi[0][3].v);
+      |                                           ^
+%Error: t/t_interface_typedef_query_oob_bad.v:35:39: Selection index out of range of interface array: 'v' (IEEE 1800-2023 23.6)
+                                                   : ... note: In instance 't'
+   35 |   localparam type QB = type(u.neg[-5].v);
+      |                                       ^
+%Error: t/t_interface_typedef_query_oob_bad.v:36:41: Selection index out of range of interface array: 'v' (IEEE 1800-2023 23.6)
+                                                   : ... note: In instance 't'
+   36 |   localparam type QP = type(u.param[-7].v);
+      |                                         ^
+%Error: Exiting due to

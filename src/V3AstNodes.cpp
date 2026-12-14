@@ -1055,10 +1055,12 @@ void AstAssignDly::dumpJson(std::ostream& str) const {
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_declInit) str << " [DECLINIT]";
+    if (m_sharedPortDrive) str << " [SHAREDPORTDRIVE]";
 }
 void AstAssignW::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
     dumpJsonBoolIf(str, "declInit", m_declInit);
+    dumpJsonBoolIf(str, "sharedPortDrive", m_sharedPortDrive);
 }
 AstDelay* AstAssignW::getLhsNetDelay() const { return getLhsNetDelayRecurse(lhsp()); }
 void AstAssocArrayDType::dump(std::ostream& str) const {
@@ -3812,7 +3814,35 @@ bool AstNodeDType::similarDType(const AstNodeDType* samep) const {
     samep = samep->skipRefToNonRefp();
     if (nodep == samep) return true;
     if (nodep->type() != samep->type()) return false;
-    return nodep->similarDTypeNode(samep);
+    // Members of aggregate types may share types, so a comparison decides each pair of types once.
+    // The members' comparisons reach the decisions through a pointer, not through a parameter.
+    using Pair = std::pair<const AstNodeDType*, const AstNodeDType*>;
+    struct PairHash final {
+        size_t operator()(const Pair& pair) const {
+            static constexpr size_t MULTIPLIER = 31;  // Mixes the two hashes
+            return std::hash<const AstNodeDType*>{}(pair.first) * MULTIPLIER
+                   + std::hash<const AstNodeDType*>{}(pair.second);
+        }
+    };
+    using Decided = std::unordered_map<Pair, bool, PairHash>;
+    static thread_local Decided* s_decidedp = nullptr;
+    if (s_decidedp) {
+        const auto it = s_decidedp->find({nodep, samep});
+        if (it != s_decidedp->end()) return it->second;
+        const bool similar = nodep->similarDTypeNode(samep);
+        s_decidedp->emplace(Pair{nodep, samep}, similar);
+        return similar;
+    }
+    Decided decided;
+    VL_RESTORER(s_decidedp);
+    // The restorer resets the pointer before 'decided' ends
+    // cppcheck-suppress danglingLifetime
+    s_decidedp = &decided;
+    const bool similar = nodep->similarDTypeNode(samep);
+    if (v3Global.opt.stats()) {
+        V3Stats::addStatSum("Data types, Similar pairs decided", decided.size());
+    }
+    return similar;
 }
 const AstNodeDType* AstNodeDType::skipDerivedDTypep() const {
     if (const AstEnumDType* const edtypep = VN_CAST(this, EnumDType)) {
@@ -4022,6 +4052,9 @@ const AstNodeExpr* AstNodeExpr::getVAccessTargetRecurse() const {
     }
     if (const AstSliceSel* const anodep = VN_CAST(this, SliceSel)) {
         return anodep->fromp()->getVAccessTargetRecurse();
+    }
+    if (const AstGetcRefN* const anodep = VN_CAST(this, GetcRefN)) {
+        return anodep->lhsp()->getVAccessTargetRecurse();
     }
     if (const AstConcat* const anodep = VN_CAST(this, Concat)) {
         // Enough to check only one side, as both must be same otherwise malformed
@@ -4323,11 +4356,13 @@ void AstNodeSel::dump(std::ostream& str) const {
     Super::dump(str);
     if (writer()) str << (writerPure() ? " [WRITERPURE]" : " [WRITER]");
     if (refPin()) str << " [REFPIN]";
+    if (refCopySite()) str << " [REFCOPY" << refCopySite() << "]";
 }
 void AstNodeSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
     dumpJsonBoolFuncIf(str, refPin);
+    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 AstVar* AstNodeStmt::controlVarp() const {

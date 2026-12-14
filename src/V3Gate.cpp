@@ -130,6 +130,9 @@ class GateLogicVertex final : public GateEitherVertex {
     AstNode* const m_nodep;  // Logic node this vertex represents
     AstActive* const m_activep;  // Under what active; nullptr is ok (under cfunc or such)
     const bool m_slow;  // In slow block
+    // Variables read in a sensitivity of this logic, also of an event control
+    std::unordered_set<const AstVarScope*> m_sensedVscps;
+
 public:
     GateLogicVertex(V3Graph* graphp, AstNode* nodep, AstActive* activep, bool slow)
         : GateEitherVertex{graphp}
@@ -143,6 +146,8 @@ public:
     AstNode* nodep() const { return m_nodep; }
     AstActive* activep() const { return m_activep; }
     bool slow() const { return m_slow; }
+    void addSensed(const AstVarScope* vscp) { m_sensedVscps.emplace(vscp); }
+    bool senses(const AstVarScope* vscp) const { return m_sensedVscps.count(vscp); }
 
     // DOT debug
     std::string name() const override { return m_nodep->fileline()->ascii(); }
@@ -336,6 +341,7 @@ class GateBuildVisitor final : public VNVisitorConst {
         if (m_inSenItem) {
             vVtxp->setIsClock();
             vscp->user2(true);
+            m_logicVertexp->addSensed(vscp);
         } else if (m_inEdgeActive && nodep->access().isReadOnly()
                    && !nodep->fileline()->warnIsOff(V3ErrorCode::SYNCASYNCNET)) {
             // For SYNCASYNCNET
@@ -375,6 +381,15 @@ class GateBuildVisitor final : public VNVisitorConst {
     void visit(AstExprStmt* nodep) override {
         VL_RESTORER(m_inAssignDlyLhs);
         m_inAssignDlyLhs = false;
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstMemberRef* nodep) override {
+        // A write through a class handle or a virtual interface, as of a member or by
+        // triggering an event member, is an effect others see, though it writes no variable here
+        if (nodep->access().isWriteOrRW()) {
+            UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
+            m_logicVertexp->setConsumed("ClassWrite");
+        }
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstConcat* nodep) override {
@@ -820,17 +835,19 @@ class GateInline final {
                     return rdVscp->user1u().to<GateVarVertex*>()->clockedBlockingWrite();
                 });
 
+            // Whether the substitution is a buffer or an inverter
+            const AstNode* bufferp = substp;
+            if (const AstNot* const notp = VN_CAST(substp, Not)) bufferp = notp->lhsp();
+            const bool isBuffer = VN_IS(bufferp, VarRef);
+
             for (V3GraphEdge* const edgep : vVtxp->outEdges().unlinkable()) {
                 GateLogicVertex* const dstVtxp = edgep->top()->as<GateLogicVertex>();
 
-                // Do not inline anything other than buffers and inverters into
-                // sensitivity lists. If the signal becomes constant, we might
-                // miss an initialization time edge.
-                if (VN_IS(dstVtxp->nodep(), SenItem)) {
-                    AstNode* nodep = substp;
-                    if (AstNot* const notp = VN_CAST(nodep, Not)) nodep = notp->lhsp();
-                    if (!VN_IS(nodep, VarRef)) continue;
-                }
+                // Do not inline anything other than buffers and inverters into sensitivities,
+                // including those of event controls. If the signal becomes constant, an edge
+                // or change at initialization could be gained or lost. All references in a
+                // logic block are substituted together, so skip a block that senses it.
+                if (!isBuffer && dstVtxp->senses(vscp)) continue;
                 // Likewise for a constant set by an initial block into the connection of a
                 // kept port (see V3Inst), which the instance reads in place of the variable.
                 // Only a constant moves the connection into the initial region, after the
@@ -888,6 +905,8 @@ class GateInline final {
                 for (AstVarScope* const newVscp : okVisitor.readVscps()) {
                     GateVarVertex* const varvertexp = m_graph.makeVarVertex(newVscp);
                     m_graph.addEdge(varvertexp, dstVtxp, weight);
+                    // The new variable is sensed where the substituted one was
+                    if (dstVtxp->senses(vscp)) dstVtxp->addSensed(newVscp);
                     // Propagate clock attribute onto generating node
                     varvertexp->propagateAttrFrom(vVtxp);
                 }
@@ -1361,6 +1380,7 @@ public:
 class GateUnused final {
     // STATE
     GateGraph& m_graph;
+    size_t m_statRemoved = 0;  // Statistic tracking - unused logic removed
 
     // METHODS
 
@@ -1408,6 +1428,7 @@ class GateUnused final {
                     warnUnused(nodep);
 
                     UINFO(8, "    Remove unconsumed " << nodep);
+                    ++m_statRemoved;
                     nodep->unlinkFrBack();
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                     VL_DO_DANGLING(lVtxp->unlinkDelete(&m_graph), lVtxp);
@@ -1420,6 +1441,7 @@ class GateUnused final {
         : m_graph{graph} {
         mark();  // Mark all used vertices
         remove();  // Remove unused vertices
+        V3Stats::addStat("Optimizations, Gate unused logic removed", m_statRemoved);
     }
 
 public:

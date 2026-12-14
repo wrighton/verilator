@@ -612,6 +612,30 @@ int _mon_check_unpacked_struct_members() {
         CHECK_RESULT(vpi_get(vpiType, vh117), vpiBitVar);
         CHECK_RESULT(vpi_get(vpiSize, vh117), 1);
         CHECK_RESULT(vpi_get(vpiSigned, vh117), 0);
+
+        TestVpiHandle vh118 = vpi_handle_by_name((PLI_BYTE8*)"integer_unsigned_member", vh114);
+        CHECK_RESULT_NZ(vh118);
+        CHECK_RESULT(vpi_get(vpiSigned, vh118), 0);
+
+        TestVpiHandle vh119 = vpi_handle_by_name((PLI_BYTE8*)"time_signed_member", vh114);
+        CHECK_RESULT_NZ(vh119);
+        CHECK_RESULT(vpi_get(vpiSigned, vh119), 1);
+    }
+
+    // Signedness declared on integer and time
+    {
+        static const struct {
+            const char* name;
+            int isSigned;
+        } vars[] = {{"integer_signing", 1},
+                    {"integer_unsigned_signing", 0},
+                    {"time_signing", 0},
+                    {"time_signed_signing", 1}};
+        for (const auto& var : vars) {
+            TestVpiHandle vh = VPI_HANDLE(var.name);
+            CHECK_RESULT_NZ(vh);
+            CHECK_RESULT(vpi_get(vpiSigned, vh), var.isSigned);
+        }
     }
 
     // unpacked union port members

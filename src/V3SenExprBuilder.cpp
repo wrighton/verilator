@@ -622,6 +622,25 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     return prevp;
 }
 
+AstNodeExpr* SenExprBuilder::stateAccessp(AstNodeExpr* exprp) {
+    AstNodeSel* const selp = VN_CAST(exprp, NodeSel);
+    // An element of a queue or dynamic array, and what it is selected from, is accessed as it
+    // was. So is a member of a struct, or any other select than of an array.
+    if (!selp || VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel)) return exprp;
+    if (!VN_IS(selp, AssocSel) && !VN_IS(selp, WildcardSel)) {
+        VNRelinker relinker;
+        AstNodeExpr* const fromp = selp->fromp()->unlinkFrBack(&relinker);
+        relinker.relink(stateAccessp(fromp));
+        return exprp;
+    }
+    AstNodeExpr* const fromp = stateAccessp(selp->fromp()->unlinkFrBack());
+    AstCMethodHard* const newp = new AstCMethodHard{
+        selp->fileline(), fromp, VCMethod::ASSOC_AT_STATE, selp->bitp()->unlinkFrBack()};
+    newp->dtypeFrom(selp);
+    VL_DO_DANGLING(selp->deleteTree(), selp);
+    return newp;
+}
+
 bool SenExprBuilder::isFixedEvent(const AstNodeExpr* exprp) {
     if (VN_IS(exprp, NodeVarRef)) return true;
     if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
@@ -634,6 +653,82 @@ bool SenExprBuilder::isFixedEvent(const AstNodeExpr* exprp) {
     return false;
 }
 
+bool SenExprBuilder::isComputedFromVars(AstNodeExpr* exprp) {
+    // Some operators have effects, as $urandom_range
+    return exprp->isPure() && exprp->forall([](const AstNode* nodep) {
+        return VN_IS(nodep, VarRef) || VN_IS(nodep, Const) || VN_IS(nodep, NodeUniop)
+               || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
+    });
+}
+
+bool SenExprBuilder::isNeverFiredEvent(const AstNodeExpr* exprp) {
+    // A module temporary, which a user cannot declare, or an element of an array of it
+    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+        return refp->varp()->varType() == VVarType::MODULETEMP;
+    }
+    const AstCond* const condp = VN_CAST(exprp, Cond);
+    if (!condp) return false;
+    const AstArraySel* const selp = VN_CAST(condp->thenp(), ArraySel);
+    return selp && VN_IS(selp->fromp(), ConsArray) && isNeverFiredEvent(condp->elsep());
+}
+
+bool SenExprBuilder::isFixedElement(const AstNodeExpr* exprp) {
+    // An index out of range selects the event V3Unknown reads instead
+    if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+        return isComputedFromVars(condp->condp()) && isFixedElement(condp->thenp())
+               && isNeverFiredEvent(condp->elsep());
+    }
+    const AstArraySel* const selp = VN_CAST(exprp, ArraySel);
+    return selp && isComputedFromVars(selp->bitp())
+           && (isFixedEvent(selp->fromp()) || isFixedElement(selp->fromp()));
+}
+
+void SenExprBuilder::collectSelectors(AstNodeExpr* exprp, std::vector<AstNodeExpr*>& selectorps) {
+    // Not the indices of the event read at an index out of range
+    if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+        selectorps.push_back(condp->condp());
+        collectSelectors(condp->thenp(), selectorps);
+    } else if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+        selectorps.push_back(selp->bitp());
+        collectSelectors(selp->fromp(), selectorps);
+    }
+}
+
+AstVarScope* SenExprBuilder::getCapturedElement(AstNodeExpr* exprp) {
+    const auto pair = m_captured.emplace(*exprp, nullptr);
+    if (!pair.second) return pair.first->second;
+    FileLine* const flp = exprp->fileline();
+    AstVarScope* const vscp = createTemp(exprp);
+    pair.first->second = vscp;
+    // The element is selected by copies of its indices, and of the conditions guarding them,
+    // taken again when one of them changes value
+    AstNodeExpr* const elemp = exprp->cloneTree(false);
+    std::vector<AstNodeExpr*> selectorps;
+    collectSelectors(elemp, selectorps);
+    AstNodeStmt* capturesp = nullptr;
+    AstNodeExpr* changedp = nullptr;
+    for (AstNodeExpr* const selectorp : selectorps) {
+        if (VN_IS(selectorp, Const)) continue;
+        AstVarScope* const copyp = createTemp(selectorp);
+        AstNodeExpr* const neqp = AstNeq::newTyped(flp, selectorp->cloneTree(false),
+                                                   new AstVarRef{flp, copyp, VAccess::READ});
+        changedp = changedp ? new AstLogOr{flp, changedp, neqp} : neqp;
+        changedp->dtypeSetBit();
+        capturesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            capturesp, new AstAssign{flp, new AstVarRef{flp, copyp, VAccess::WRITE},
+                                     selectorp->cloneTree(false)});
+        selectorp->replaceWith(new AstVarRef{flp, copyp, VAccess::READ});
+        VL_DO_DANGLING(selectorp->deleteTree(), selectorp);
+    }
+    capturesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        capturesp, new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, elemp});
+    if (changedp) {
+        m_results.m_preUpdates.push_back(new AstIf{flp, changedp, capturesp->cloneTree(true)});
+    }
+    m_results.m_inits.push_back(capturesp);
+    return vscp;
+}
+
 AstVarScope* SenExprBuilder::getCaptured(AstNodeExpr* exprp) {
     const auto pair = m_captured.emplace(*exprp, nullptr);
     if (pair.second) {
@@ -644,6 +739,90 @@ AstVarScope* SenExprBuilder::getCaptured(AstNodeExpr* exprp) {
             new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, exprp->cloneTree(false)});
     }
     return pair.first->second;
+}
+
+AstVarScope* SenExprBuilder::getConsumedSeq(const AstSenItem* senItemp) {
+    const auto pair = m_consumedSeqs.emplace(*senItemp, nullptr);
+    if (pair.second) {
+        pair.first->second
+            = createTemp(m_prevNames.get("consumedSeq"), senItemp->findUInt64DType());
+    }
+    return pair.first->second;
+}
+
+AstVarScope* SenExprBuilder::getIffLatchedSeq(const AstSenItem* senItemp) {
+    AstVarScope*& vscpr = m_iffLatchedSeqs.at(*senItemp);
+    if (!vscpr) vscpr = createTemp(m_prevNames.get("iffLatchedSeq"), senItemp->findUInt64DType());
+    return vscpr;
+}
+
+bool SenExprBuilder::isIffLatched(const AstSenItem* senItemp) const {
+    return m_iffLatchedSeqs.count(*senItemp);
+}
+
+bool SenExprBuilder::isPlainEventTrigger(const AstSenItem* senItemp) const {
+    const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef);
+    return refp && !senItemp->condp() && m_plainEvents.count(refp->varScopep());
+}
+
+AstNodeStmt* SenExprBuilder::newClearStmtp(const AstSenItem* senItemp) {
+    if (!m_samplesIff) return nullptr;
+    return newClearFiredStmtp(senItemp, getEvent(senItemp->sensp()));
+}
+
+AstNodeStmt* SenExprBuilder::newClearFiredStmtp(const AstSenItem* senItemp,
+                                                AstNodeExpr* clearFromp) {
+    FileLine* const flp = senItemp->fileline();
+    AstNodeExpr* const senp = senItemp->sensp();
+    // The event is modified, so the select (e.g. assoc array) must be an lvalue
+    AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
+    if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+        refp->access(VAccess::WRITE);
+    } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+        // An event member itself is not written, only the container selected from
+        if (refp != clearFromp) refp->access(VAccess::WRITE);
+    }
+    // Waiting on an event does not create the element of an associative array holding it: the
+    // element whose fired state was read, or the default value read for it, is cleared
+    AstCMethodHard* const clearp
+        = new AstCMethodHard{flp, stateAccessp(clearFromp), VCMethod::EVENT_CLEAR_FIRED};
+    clearp->dtypeSetVoid();
+    return wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
+}
+
+void SenExprBuilder::setIffLatched(const AstSenItem* senItemp) {
+    m_iffLatchedSeqs.emplace(*senItemp, nullptr);
+}
+
+AstNodeStmt* SenExprBuilder::newConsumeStmtp(const AstSenItem* senItemp) {
+    FileLine* const flp = senItemp->fileline();
+    // A trigger reading only the latched occurrences forgets them
+    if (isIffLatched(senItemp)) {
+        return new AstAssign{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::WRITE},
+                             new AstConst{flp, AstConst::Unsized64{}, 0}};
+    }
+    return new AstAssign{flp, new AstVarRef{flp, getConsumedSeq(senItemp), VAccess::WRITE},
+                         new AstCExpr{flp, "vlSymsp->__Vm_waitSeq++", 64}};
+}
+
+// Do not trigger user named-event processes after $finish.
+AstNodeExpr* SenExprBuilder::newNotFinishp(FileLine* flp) {
+    return new AstCExpr{flp,
+                        "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
+                        "!vlSymsp->_vm_contextp__->finishPending())",
+                        1};
+}
+
+AstNodeStmt* SenExprBuilder::newIffLatchStmtsp(const AstSenItem* senItemp) {
+    FileLine* const flp = senItemp->fileline();
+    // The fire stamped the event with the model's wait sequence. Reading it there keeps the
+    // event, which no trigger reads otherwise, a member, rather than a local made on every call.
+    AstCMethodHard* const seqp
+        = new AstCMethodHard{flp, senItemp->sensp()->cloneTree(false), VCMethod::EVENT_WAIT_SEQ};
+    seqp->dtypeSetUInt64();
+    return new AstIf{
+        flp, newIffCondp(senItemp),
+        new AstAssign{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::WRITE}, seqp}};
 }
 
 std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senItemp) {
@@ -693,12 +872,20 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         }
 
         // Assigning an event variable affects only waits started after the assignment (IEEE
-        // 1800-2023 15.5.5.1), so a dynamic wait reads a copy of the event taken when it starts.
-        // Events are only assigned if assignable. One reached through a class handle, or selected
-        // from an array, whose index may be lowered or change, is still read through it.
-        AstVarScope* const capturedp
-            = m_captureEvents && v3Global.assignsEvents() && isFixedEvent(senp) ? getCaptured(senp)
-                                                                                : nullptr;
+        // 1800-2023 15.5.5.1), so a dynamic wait reads a copy of the event taken when it starts,
+        // or, for an element of a fixed array at indices computed from variables by operators,
+        // taken again when an index changes value, as the wait follows the indices. Events are
+        // only assigned if assignable. One reached through a class handle, selected otherwise, as
+        // by a conditional operator, or an element of a queue, dynamic or associative array, is
+        // read through it.
+        AstVarScope* capturedp = nullptr;
+        if (m_captureEvents && v3Global.assignsEvents()) {
+            if (isFixedEvent(senp)) {
+                capturedp = getCaptured(senp);
+            } else if (isFixedElement(senp)) {
+                capturedp = getCapturedElement(senp);
+            }
+        }
 
         AstNodeExpr* const eventp
             = capturedp ? new AstVarRef{flp, capturedp, VAccess::READ} : getEvent(senp);
@@ -716,34 +903,37 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                 = new AstCMethodHard{flp, eventp, VCMethod::EVENT_FIRED_SINCE,
                                      new AstVarRef{flp, m_results.m_consumedSeqp, VAccess::READ}};
             callp->addPinsp(new AstCExpr{flp, "vlSymsp->__Vm_waitSeqEvaluated", 64});
-        } else {
+        } else if (isPlainEventTrigger(senItemp)) {
             // Clear 'fired' state when done (guarded if through a nullable reference)
-            // The event is modified, so the select (e.g. assoc array) must be an lvalue
-            AstNodeExpr* const clearFromp = eventp->cloneTree(false);
-            AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
-            if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
-                refp->access(VAccess::WRITE);
-            } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
-                // An event member itself is not written, only the container selected from
-                if (refp != clearFromp) refp->access(VAccess::WRITE);
-            }
-            AstCMethodHard* const clearp
-                = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
-            clearp->dtypeSetVoid();
             m_results.m_postUpdates.push_back(
-                wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp));
+                newClearFiredStmtp(senItemp, eventp->cloneTree(false)));
             // Get 'fired' state
             callp = new AstCMethodHard{flp, eventp, VCMethod::EVENT_IS_FIRED};
+        } else {
+            // A static trigger is set by the fires the triggers were not computed with yet, and
+            // since a wait starting on it consumed the fires so far (see newConsumeStmtp),
+            // without changing the event, which other triggers also see
+            UASSERT_OBJ(m_eventSeqAfterp, senItemp,
+                        "Static event trigger without a wait sequence");
+            callp
+                = new AstCMethodHard{flp, eventp, VCMethod::EVENT_FIRED_SINCE,
+                                     new AstVarRef{flp, getConsumedSeq(senItemp), VAccess::READ}};
+            callp->addPinsp(new AstVarRef{flp, m_eventSeqAfterp, VAccess::READ});
         }
         callp->dtypeSetBit();
-        AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
-        // Do not trigger user named-event processes after $finish.
-        AstNodeExpr* const notFinishp
-            = new AstCExpr{flp,
-                           "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
-                           "!vlSymsp->_vm_contextp__->finishPending())",
-                           1};
-        return {new AstLogAnd{flp, notFinishp, firedp}, false};
+        AstNodeExpr* firedp = callp;
+        if (!m_captureEvents && senItemp->condp()) {
+            // The condition is sampled with the trigger, on the 'fired' state a wait starting on
+            // the event clears (see newClearStmtp)
+            AstCMethodHard* const isFiredp
+                = new AstCMethodHard{flp, eventp->cloneTree(false), VCMethod::EVENT_IS_FIRED};
+            isFiredp->dtypeSetBit();
+            firedp = new AstLogAnd{flp, isFiredp, firedp};
+            // Qualified by build()
+            return {wrapExprWithNullCheck(flp, firedp, senp), false};
+        }
+        firedp = wrapExprWithNullCheck(flp, firedp, senp);
+        return {new AstLogAnd{flp, newNotFinishp(flp), firedp}, false};
     }
     case VEdgeType::ET_TRUE: {
         // A level read through a null reference is false, not the value of an earlier capture
@@ -768,11 +958,22 @@ AstNodeExpr* SenExprBuilder::newNullGuard(AstNodeExpr* const exprp) {
 }
 
 std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) {
-    auto term = createTerm(senItemp);
-    if (senItemp->condp()) {
-        term.first = new AstAnd{senItemp->fileline(), newIffCondp(senItemp), term.first};
+    if (!senItemp->condp()) return createTerm(senItemp);
+    FileLine* const flp = senItemp->fileline();
+    if (m_captureEvents || senItemp->edgeType() != VEdgeType::ET_EVENT) {
+        auto term = createTerm(senItemp);
+        term.first = new AstAnd{flp, newIffCondp(senItemp), term.first};
+        return term;
     }
-    return term;
+    AstNodeExpr* termp;
+    if (isIffLatched(senItemp)) {
+        // The occurrences a fire latched the condition true of (see newIffLatchStmtsp)
+        termp = new AstGt{flp, new AstVarRef{flp, getIffLatchedSeq(senItemp), VAccess::READ},
+                          new AstVarRef{flp, m_eventSeqAfterp, VAccess::READ}};
+    } else {
+        termp = new AstLogAnd{flp, createTerm(senItemp).first, newIffCondp(senItemp)};
+    }
+    return {new AstLogAnd{flp, newNotFinishp(flp), termp}, false};
 }
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {

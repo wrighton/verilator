@@ -493,11 +493,13 @@ class WidthVisitor final : public VNVisitor {
     // Property or sequence whose untyped formal arguments must be typed with the actual
     // arguments, see needsTypedFormals; false while computing
     std::map<const AstNodeSchema*, bool> m_needsTypedFormals;
+    std::map<const AstVar*, bool> m_formalReferenced;  // Whether an untyped formal is referenced
     // Copies of such a property or sequence with typed formal arguments, by actual argument types
     using TypedFormalCopy = std::pair<std::vector<AstNodeDType*>, AstNodeSchema*>;
     std::map<const AstNodeSchema*, std::vector<TypedFormalCopy>> m_typedFormalCopies;
     std::vector<AstNodeSchema*> m_untypedFormalDecls;  // Such declarations, deleted at the end
     std::unordered_set<const AstVar*> m_typedCopyFormals;  // Their formals typed in the copies
+    std::unordered_set<const AstNodeSchema*> m_typedCopies;  // The copies
     WidthVP* m_vup = nullptr;  // Current node state
     const AstNodePreSel* m_streamWithSelp = nullptr;  // Part-select of the with[] widthed
     bool m_underFork = false;  // Visiting under a fork
@@ -2120,7 +2122,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             const AstAssocArrayDType* const adtypep
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
-            iterateCheckTyped(nodep, "Associative select", nodep->bitp(), adtypep->keyDTypep(),
+            iterateCheckIndex(nodep, "Associative select", nodep->bitp(), adtypep->keyDTypep(),
                               BOTH);
             checkClassAssign(nodep, "Associative array index (IEEE 1800-2023 7.8)", nodep->bitp(),
                              adtypep->keyDTypep());
@@ -2203,12 +2205,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             const AstWildcardArrayDType* const adtypep
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), WildcardArrayDType);
-            const AstBasicDType* const basicp = nodep->bitp()->dtypep()->skipRefp()->basicp();
-            if (!basicp
-                || (basicp->keyword() != VBasicDTypeKwd::STRING
-                    && !basicp->keyword().isIntNumeric())) {
-                nodep->v3error("Wildcard index must be integral (IEEE 1800-2023 7.8.1)");
-            }
+            checkWildcardKey(nodep, nodep->bitp());
             userIterateAndNext(nodep->bitp(), WidthVP{SELF, BOTH}.p());
             // An index with X or Z bits has no key form; V3Unknown reads it as invalid
             const AstConst* const constp = VN_CAST(nodep->bitp(), Const);
@@ -2531,8 +2528,7 @@ class WidthVisitor final : public VNVisitor {
             if (!argDtp) return;
             AstNodeExpr* newp = newConsDynArrayOrQueue(nodep->fileline(), argDtp);
             if (!newp) {
-                nodep->v3warn(E_UNSUPPORTED,
-                              "Unsupported/Illegal: empty queue ('{}') in this context");
+                V3Width::reportEmptyQueue(nodep);
                 newp = new AstConst{nodep->fileline(), AstConst::Unsized32{}, 0};
                 newp->didWidth(true);  // Keeps the port's type, so is not checked again
             }
@@ -2542,8 +2538,7 @@ class WidthVisitor final : public VNVisitor {
             return;
         }
         if (!VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)) {
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported/Illegal: empty queue ('{}') in this context");
+            V3Width::reportEmptyQueue(nodep);
         }
     }
     // IEEE 1800-2023 16.9.3: A sampled value function argument cannot reference local variables
@@ -2642,6 +2637,14 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->maxCountp(), WidthVP{SELF, BOTH}.p());
             if (!svaCountsRefFormal(nodep->countp(), nodep->maxCountp())) {
                 V3AssertCommon::checkSvaRepetition(nodep, nodep, nodep == m_emptyRepOkp);
+                // b[*1] is b (IEEE 1800-2023 16.9.2)
+                const AstConst* const countp = VN_CAST(nodep->countp(), Const);
+                if (countp && countp->toUInt() == 1 && !nodep->maxCountp() && !nodep->unbounded()
+                    && nodep->exprp()->width() == 1) {
+                    nodep->replaceWith(nodep->exprp()->unlinkFrBack());
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    return;
+                }
             }
             nodep->dtypeSetBit();
         }
@@ -4014,6 +4017,12 @@ class WidthVisitor final : public VNVisitor {
         if (VN_IS(nodep, PackArrayDType)) m_underPackedArray = true;
         // Iterate into subDTypep() to resolve that type and update pointer.
         nodep->refDTypep(iterateEditMoveDTypep(nodep, nodep->subDTypep()));
+        const AstNodeDType* elemDTypep = nodep->subDTypep()->skipRefOrNullp();
+        if (!elemDTypep) {
+            // Through a circular typedef, which is reported, so continue with a bit element
+            nodep->refDTypep(nodep->findBitDType());
+            elemDTypep = nodep->subDTypep();
+        }
 
         // Cleanup array size
         userIterateAndNext(nodep->rangep(), WidthVP{SELF, BOTH}.p());
@@ -4021,9 +4030,8 @@ class WidthVisitor final : public VNVisitor {
         if (AstUnpackArrayDType* const adtypep = VN_CAST(nodep, UnpackArrayDType)) {
             // Historically array elements have width of the ref type not the full array
             nodep->widthFromSub(nodep->subDTypep());
-            if (nodep->subDTypep()->skipRefp()->isCompound()) adtypep->isCompound(true);
+            if (elemDTypep->isCompound()) adtypep->isCompound(true);
         } else {
-            const AstNodeDType* const elemDTypep = nodep->subDTypep()->skipRefp();
             if (!elemDTypep->isIntegralOrPacked()) {
                 nodep->v3error("Unpacked data type " << elemDTypep->prettyDTypeNameQ()
                                                      << " in packed array (IEEE 1800-2023 7.4.1)");
@@ -4337,19 +4345,34 @@ class WidthVisitor final : public VNVisitor {
             // TODO is from is a constant we could simplify, though normal constant
             // elimination should do much the same
             // Form: "( ((v > size) ? false : enum_valid[v[N:0]])
-            //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)"
+            //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)", where v is a
+            //          temporary assigned the source first if it has a side effect
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
-            AstNodeExpr* const testp = enumTestValid(nodep->fromp(), enumDtp);
+            // The source is tested and assigned, but evaluated once
+            AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
+            AstExprStmt* capturep = nullptr;
+            if (!fromp->isPure()) {
+                AstNodeDType* const tempDtp
+                    = fromp->dtypep()->widthSized()
+                          ? fromp->dtypep()
+                          : fromp->findLogicDType(fromp->width(), fromp->width(),
+                                                  fromp->dtypep()->numeric());
+                capturep = newEnumCapture(fromp, tempDtp);
+                fromp = capturep->resultp()->unlinkFrBack();
+            }
+            AstNodeExpr* const testp = enumTestValid(fromp, enumDtp);
             FileLine* const fl_novalue = new FileLine{fl};
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl,
-                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
-                                              nodep->fromp()->unlinkFrBack()},
+                new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
                                 newCastResultp(fl, true)},
                 newCastResultp(fl, false)};
+            if (capturep) {
+                capturep->resultp(VN_AS(newp, NodeExpr));
+                newp = capturep;
+            }
         } else if ((castable.isSameish() || castable.isCompatible())
                    // Unsupported: the static cast below has no lowering for unpacked arrays
                    && !VN_IS(toDtp, UnpackArrayDType)) {
@@ -7864,6 +7887,22 @@ class WidthVisitor final : public VNVisitor {
         UASSERT_OBJ(nodep->dtypep(), nodep, "CFUNCHARDs should have already been sized");
     }
 
+    // The cast a method call's receiver is, or selects a member or an element of, as in
+    // type(s)'(s).a.sort(), whose value a method writing the receiver copies. A cast is a
+    // CastParse until widthed, unless parsed as a Cast already, as one to a type reference is.
+    static const AstNode* receiverCastp(const AstNodeExpr* fromp) {
+        while (!VN_IS(fromp, Cast) && !VN_IS(fromp, CastParse)) {
+            if (const AstMemberRef* const selp = VN_CAST(fromp, MemberRef)) {
+                fromp = selp->fromp();
+            } else if (const AstNodePreSel* const selp = VN_CAST(fromp, NodePreSel)) {
+                fromp = selp->fromp();
+            } else {
+                return nullptr;
+            }
+        }
+        return fromp;
+    }
+
     void visit(AstMethodCall* nodep) override {
         UINFO(5, "   METHODCALL " << nodep);
         if (nodep->didWidth()) return;
@@ -7875,9 +7914,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER(m_fromParentp);
             VL_RESTORER(m_receiverCastp);
             m_fromParentp = nodep;
-            m_receiverCastp = VN_IS(nodep->fromp(), Cast) || VN_IS(nodep->fromp(), CastParse)
-                                  ? nodep->fromp()
-                                  : nullptr;
+            m_receiverCastp = receiverCastp(nodep->fromp());
             userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
         }
         // Args are checked within each particular method's decode
@@ -8288,8 +8325,8 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "exists") {  // function int exists(input index)
             // IEEE really should have made this a "bit" return
             methodOkArguments(nodep, 1, 1);
-            iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(), BOTH);
-            AstNodeExpr* const index_exprp = methodCallAssocIndexExpr(nodep, adtypep);
+            iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(), BOTH);
+            AstNodeExpr* const index_exprp = methodAssocIndexArg(nodep, adtypep);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ASSOC_EXISTS, index_exprp->unlinkFrBack()};
             newp->dtypeSetBitUnsized(32, 1, VSigning::SIGNED);
@@ -8301,9 +8338,9 @@ class WidthVisitor final : public VNVisitor {
                                           VCMethod::ASSOC_CLEAR};
                 newp->dtypeSetVoid();
             } else {
-                iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(),
+                iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), adtypep->keyDTypep(),
                                   BOTH);
-                AstNodeExpr* const index_exprp = methodCallAssocIndexExpr(nodep, adtypep);
+                AstNodeExpr* const index_exprp = methodAssocIndexArg(nodep, adtypep);
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::ASSOC_ERASE, index_exprp->unlinkFrBack()};
                 newp->dtypeSetVoid();
@@ -8384,6 +8421,12 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         }
     }
+    // Return the index argument of exists() or delete(), already converted to the index type,
+    // after checking that a class handle index is assignable to it.
+    AstNodeExpr* methodAssocIndexArg(AstMethodCall* nodep, const AstAssocArrayDType* adtypep) {
+        return checkClassAssign(nodep, "Associative array index (IEEE 1800-2023 7.8)",
+                                methodArg(nodep, 0), adtypep->keyDTypep());
+    }
     AstNodeExpr* methodCallAssocIndexExpr(AstMethodCall* nodep, AstAssocArrayDType* adtypep) {
         AstNode* const index_exprp = nodep->argsp()->exprp();
         iterateCheck(nodep, "index", index_exprp, CONTEXT_DET, FINAL, adtypep->keyDTypep(),
@@ -8398,6 +8441,16 @@ class WidthVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(nodep->argsp()->exprp(), Const);
         if (!constp || !constp->num().isFourState()) convertWildcardKey(nodep->argsp()->exprp());
         return nodep->argsp()->exprp();
+    }
+    // Whether 'keyp' can index a wildcard associative array, else reported on 'errp'
+    static bool checkWildcardKey(AstNode* errp, const AstNodeExpr* keyp) {
+        const AstBasicDType* const basicp = keyp->dtypep()->skipRefp()->basicp();
+        if (basicp
+            && (basicp->keyword() == VBasicDTypeKwd::STRING || basicp->keyword().isIntNumeric())) {
+            return true;
+        }
+        errp->v3error("Wildcard index must be integral (IEEE 1800-2023 7.8.1)");
+        return false;
     }
     // Convert widthed wildcard associative array index 'keyp' to the key string
     void convertWildcardKey(AstNodeExpr* keyp) {
@@ -8434,6 +8487,11 @@ class WidthVisitor final : public VNVisitor {
             childp = copyCastValue(valuep);
         }
         if (AstNodeVarRef* const varrefp = VN_CAST(childp, NodeVarRef)) {
+            if (access.isWriteOrRW() && varrefp->varp()->isParam()) {
+                varrefp->v3error("Storing to parameter variable "
+                                 << varrefp->prettyNameQ()
+                                 << " in a context that is determined only at runtime");
+            }
             varrefp->access(access);
         } else if (AstMemberRef* const ichildp = VN_CAST(childp, MemberRef)) {
             ichildp->access(access);
@@ -8591,7 +8649,7 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
             AstArg* const argp = VN_AS(nodep->argsp()->nextp(), Arg);
-            iterateCheckTyped(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            iterateCheckIndex(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
             if (index_exprp->isZero()) {  // insert(0, ...) is a push_front
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::DYN_PUSH_FRONT, argp->exprp()->unlinkFrBack()};
@@ -8611,10 +8669,9 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypeFrom(adtypep->subDTypep());
         } else if (nodep->name() == "push_back" || nodep->name() == "push_front") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->subDTypep(), BOTH);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstArg* const argp = nodep->argsp();
-            iterateCheckTyped(nodep, "push value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            iterateCheckIndex(nodep, "argument", argp->exprp(), adtypep->subDTypep(), BOTH);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name()),
                                       argp->exprp()->unlinkFrBack()};
@@ -9062,6 +9119,20 @@ class WidthVisitor final : public VNVisitor {
         } else if (AstCMethodHard* newp = methodCallArray(nodep, adtypep)) {
             newp->protect(false);
             newp->didWidth(true);
+            // The first element of a descending array is the last stored (IEEE 1800-2023 7.12.1)
+            if (!adtypep->declRange().ascending()) {
+                switch (newp->method()) {
+                case VCMethod::ARRAY_FIND_FIRST: newp->method(VCMethod::ARRAY_FIND_LAST); break;
+                case VCMethod::ARRAY_FIND_LAST: newp->method(VCMethod::ARRAY_FIND_FIRST); break;
+                case VCMethod::ARRAY_FIND_FIRST_INDEX:
+                    newp->method(VCMethod::ARRAY_FIND_LAST_INDEX);
+                    break;
+                case VCMethod::ARRAY_FIND_LAST_INDEX:
+                    newp->method(VCMethod::ARRAY_FIND_FIRST_INDEX);
+                    break;
+                default: break;
+                }
+            }
             const int lo = indexLo(newp->fromp());
             if (lo
                 && (newp->method() == VCMethod::ARRAY_FIND_INDEX
@@ -9197,14 +9268,25 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckSigned8(nodep, "argument 1", methodArg(nodep, 1), BOTH);
             AstArg* const arg0p = nodep->argsp();
             AstArg* const arg1p = VN_AS(arg0p->nextp(), Arg);
-            // Clone before marking fromp as written, so the clone remains a read
-            AstNodeExpr* const readp = nodep->fromp()->cloneTreePure(false);
-            methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
+            // Clone a variable without a side effect before marking fromp as written, so the clone
+            // remains a read. One with a side effect is reached once, both read and written.
+            const bool variable = nodep->fromp()->getVAccessTargetRecurse();
+            AstNodeExpr* const readp = variable && nodep->fromp()->isPure()
+                                           ? nodep->fromp()->cloneTreePure(false)
+                                           : nullptr;
+            methodCallLValueRecurse(nodep, nodep->fromp(),
+                                    readp ? VAccess::WRITE : VAccess::READWRITE);
             AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
             AstNodeExpr* const rhsp = arg0p->exprp()->unlinkFrBack();
             AstNodeExpr* const thsp = arg1p->exprp()->unlinkFrBack();
-            AstNode* const newp = new AstAssign{
-                nodep->fileline(), fromp, new AstPutcN{nodep->fileline(), readp, rhsp, thsp}};
+            FileLine* const flp = nodep->fileline();
+            // A string that is a value, not a variable, is only evaluated, as its change would not
+            // be kept; one not cloned is written as str[i] = c (IEEE 1800-2023 6.16.2)
+            AstNode* const newp
+                = !variable ? new AstStmtExpr{flp, new AstPutcN{flp, fromp, rhsp, thsp}}
+                  : readp   ? static_cast<AstNode*>(
+                                new AstAssign{flp, fromp, new AstPutcN{flp, readp, rhsp, thsp}})
+                          : new AstAssign{flp, new AstGetcRefN{flp, fromp, rhsp}, thsp};
             pushDeletep(nodep->backp());
             VL_DO_DANGLING(nodep->backp()->replaceWith(newp), nodep);
         } else if (nodep->name() == "getc") {
@@ -9269,6 +9351,13 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    // IEEE 1800-2023 9.7: Only process::self() creates process objects
+    void processNewCheck(AstNodeExpr* nodep) {
+        const AstClassRefDType* const refp = VN_CAST(nodep->dtypep()->skipRefp(), ClassRefDType);
+        if (!refp || refp->classp() != v3Global.rootp()->stdPackageProcessp()) return;
+        nodep->v3error(
+            "Illegal to create a 'std::process' object with 'new' (IEEE 1800-2023 9.7)");
+    }
     void visit(AstNew* nodep) override {
         if (nodep->didWidth()) return;
         AstClass* classp = nullptr;
@@ -9302,19 +9391,10 @@ class WidthVisitor final : public VNVisitor {
                 return;
             }
             nodep->dtypep(refp);
+            processNewCheck(nodep);
 
             classp = refp->classp();
             UASSERT_OBJ(classp, nodep, "Unlinked");
-            if (classp->name() == "process") {
-                // Only process::self() may create std::process objects
-                const AstPackage* const packagep = getItemPackage(classp);
-                if (packagep && packagep->name() == "std"
-                    && (!m_ftaskp || m_containingClassFinder.find(m_ftaskp) != classp)) {
-                    nodep->v3error("Cannot create objects of class 'process' with new"
-                                   " (IEEE 1800-2023 9.7)\n"
-                                   << nodep->warnMore() << "... Suggest use process::self()");
-                }
-            }
             if (AstNodeFTask* const ftaskp
                 = VN_CAST(m_memberMap.findMember(classp, "new"), Func)) {
                 nodep->taskp(ftaskp);
@@ -9344,6 +9424,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
         // IEEE 1800-2023 8.12: The copy has the type of the source; the assignment checks it
         nodep->dtypeFrom(nodep->rhsp());
+        processNewCheck(nodep);
     }
     void visit(AstNewDynamic* nodep) override {
         if (nodep->didWidthAndSet()) return;
@@ -10087,8 +10168,8 @@ class WidthVisitor final : public VNVisitor {
             return nullptr;
         }
         bool keySigned = false;  // Signedness of the key, before conversion
-        // An integral key is evaluated in the context of the key type, as an index converted to
-        // it (IEEE 1800-2023 7.8.4), but not truncated before checking it for X or Z
+        // An integral key is converted as an index (IEEE 1800-2023 7.8.4), but not truncated
+        // before checking it for X or Z
         if (keyDTypep && keyDTypep->skipRefp()->isIntegralOrPacked() && patp->keyExprp()) {
             userIterate(patp->keyExprp(), WidthVP{keyDTypep, PRELIM}.p());
             keySigned = patp->keyExprp()->isSigned();
@@ -10098,8 +10179,7 @@ class WidthVisitor final : public VNVisitor {
             const int width = std::max(patp->keyExprp()->width(), keyDTypep->width());
             AstNodeDType* const contextDTypep
                 = keyDTypep->findBitOrLogicDType(width, width, keyDTypep->numeric(), true);
-            iterateCheck(patp, "key", patp->keyExprp(), CONTEXT_DET, FINAL, contextDTypep,
-                         EXTEND_EXP, false);
+            iterateCheckIndex(patp, "key", patp->keyExprp(), contextDTypep, FINAL, CONTEXT_DET);
         }
         AstConst* const constp = patternConstKeyp(patp);
         if (!constp) return nullptr;
@@ -10129,8 +10209,10 @@ class WidthVisitor final : public VNVisitor {
         // from the member again rather than from what iterateCheck returns.
         if (keyDTypep) {
             iterateCheck(patp, "key", constp, CONTEXT_DET, FINAL, keyDTypep, EXTEND_EXP, false);
-        } else {
+        } else if (checkWildcardKey(patp->keyp(), constp)) {
             convertWildcardKey(constp);
+        } else {
+            return nullptr;
         }
         AstNodeExpr* const convp = patp->keyExprp();
         // Fold the conversion, so the key is a Const again
@@ -10359,7 +10441,9 @@ class WidthVisitor final : public VNVisitor {
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
         if (isElement) {
-            iterateCheckTyped(itemp, "value", valuep, elemDtp, FINAL);
+            // Keep the value's own width, then extend it by its own signedness, as when assigned
+            // (IEEE 1800-2023 10.7, 10.10).
+            iterateCheck(itemp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
         } else {
             userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
                                WidthVP{arrayDtp, FINAL}.p());
@@ -10391,7 +10475,8 @@ class WidthVisitor final : public VNVisitor {
         {
             VL_RESTORER_COPY(m_withArgps);
             m_withArgps[valueArgp->name()] = valueArgp;
-            iterateCheckTyped(withp, "element", withp->exprp(), elemDtp, FINAL);
+            // Extend each item element as assigned, by its own signedness (IEEE 1800-2023 10.7).
+            iterateCheckAssign(withp, "element", withp->exprp(), FINAL, elemDtp);
         }
         AstCMethodHard* const mapp = new AstCMethodHard{fl, valuep, VCMethod::ARRAY_MAP};
         mapp->withp(withp);
@@ -12780,7 +12865,16 @@ class WidthVisitor final : public VNVisitor {
             writtenVars.push_back(actualp ? writtenActualVar(actualp)
                                           : std::pair<const AstVar*, bool>{nullptr, false});
         }
-        if (needsTypedFormals(nodep->schemap())) typeUntypedFormals(nodep);
+        if (needsTypedFormals(nodep->schemap())) {
+            // '{}' is an empty unpacked array concatenation, with no target here
+            // (IEEE 1800-2023 10.10, A.8.1): reported, and the instance is not elaborated further
+            if (reportUntypedFormalEmptyQueues(nodep)) {
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+            typeUntypedFormals(nodep);
+        }
         // Checked once retargeted, as a typed copy is on the stack while widthed
         const AstSequence* const seqp = VN_CAST(nodep->schemap(), Sequence);
         if (seqp && seqp->doingWidth()) {
@@ -12990,9 +13084,56 @@ class WidthVisitor final : public VNVisitor {
         m_needsTypedFormals[taskp] = needs;
         return needs;
     }
+    // True if untyped formal argument 'varp' of property or sequence 'taskp' is referenced, so
+    // replaced by its actual argument (IEEE 1800-2023 F.4.1): by any reference but the whole
+    // actual argument of an instance's untyped formal that is not itself referenced
+    bool formalReferenced(const AstNodeSchema* taskp, const AstVar* varp) {
+        // Reached through the untyped formals it is the whole actual argument of; if none is
+        // referenced otherwise, neither is any of those formals
+        std::vector<std::pair<const AstNodeSchema*, const AstVar*>> todo{{taskp, varp}};
+        std::unordered_set<const AstVar*> seen{varp};
+        while (!todo.empty()) {
+            const AstNodeSchema* const schemap = todo.back().first;
+            const AstVar* const formalp = todo.back().second;
+            todo.pop_back();
+            const auto it = m_formalReferenced.find(formalp);
+            if (it != m_formalReferenced.end()) {
+                if (!it->second) continue;
+                m_formalReferenced[varp] = true;
+                return true;
+            }
+            // The whole actual arguments of the instances there, and the formals given them
+            std::unordered_map<const AstNodeExpr*, std::pair<const AstNodeSchema*, AstVar*>>
+                actuals;
+            schemap->foreach([&](const AstSchemaRef* instp) {
+                for (const auto& tconnect : V3Task::taskConnects(const_cast<AstSchemaRef*>(instp),
+                                                                 /* makeChanges: */ false)) {
+                    if (!tconnect.second) continue;
+                    actuals.emplace(tconnect.second->exprp(),
+                                    std::make_pair(instp->schemap(), tconnect.first));
+                }
+            });
+            const bool direct = schemap->exists([&](const AstVarRef* refp) {
+                if (refp->varp() != formalp) return false;
+                const auto ait = actuals.find(refp);
+                if (ait == actuals.end() || !isUntypedFormal(ait->second.second)) return true;
+                if (seen.insert(ait->second.second).second) {
+                    todo.emplace_back(ait->second.first, ait->second.second);
+                }
+                return false;
+            });
+            if (direct) {
+                m_formalReferenced[varp] = true;
+                return true;
+            }
+        }
+        for (const AstVar* const seenp : seen) m_formalReferenced[seenp] = false;
+        return false;
+    }
     // Such a declaration is only widthed through its copies, see typeUntypedFormals
     bool skipUntypedFormalDecl(AstNodeSchema* nodep) {
-        if (!needsTypedFormals(nodep)) return false;
+        // Not a copy, which may keep formals untyped, see typeUntypedFormals
+        if (m_typedCopies.count(nodep) || !needsTypedFormals(nodep)) return false;
         m_untypedFormalDecls.push_back(nodep);
         nodep->didWidth(true);
         return true;
@@ -13001,9 +13142,29 @@ class WidthVisitor final : public VNVisitor {
                            const std::vector<AstNodeDType*>& bps) {
         // Exact, as a select depends on the range direction and offset of its operand
         for (size_t i = 0; i < aps.size(); ++i) {
+            if (!aps[i] || !bps[i]) {
+                if (aps[i] != bps[i]) return false;  // Left untyped in one only
+                continue;
+            }
             if (!aps[i]->skipRefp()->sameTree(bps[i]->skipRefp())) return false;
         }
         return true;
+    }
+    // Report each empty queue given for a referenced untyped formal of instance 'nodep', return if
+    // any
+    bool reportUntypedFormalEmptyQueues(AstSchemaRef* nodep) {
+        bool found = false;
+        for (const auto& tconnect : V3Task::taskConnects(nodep)) {
+            AstEmptyQueue* const emptyp = VN_CAST(tconnect.second->exprp(), EmptyQueue);
+            if (!emptyp || !isUntypedFormal(tconnect.first)) continue;
+            if (formalReferenced(nodep->schemap(), tconnect.first)) {
+                // With --bbox-unsup, still an error, as the instance is not elaborated
+                V3Width::reportEmptyQueue(
+                    emptyp, emptyp->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED));
+                found = true;
+            }
+        }
+        return found;
     }
     // Retarget a property or sequence instance to a copy typed by the actual arguments
     void typeUntypedFormals(AstSchemaRef* nodep) {
@@ -13014,6 +13175,12 @@ class WidthVisitor final : public VNVisitor {
         for (const auto& tconnect : V3Task::taskConnects(nodep)) {
             if (!isUntypedFormal(tconnect.first)) continue;
             portps.push_back(tconnect.first);
+            // Given '{}', it is not referenced, so is left untyped, and '{}' is reported as when
+            // no formal needs a type
+            if (VN_IS(tconnect.second->exprp(), EmptyQueue)) {
+                dtypeps.push_back(nullptr);
+                continue;
+            }
             // An event expression actual makes it an event, see visit(AstSchemaRef)
             if (VN_IS(tconnect.second->exprp(), EventArg)) {
                 dtypeps.push_back(nodep->findBasicDType(VBasicDTypeKwd::EVENT));
@@ -13036,6 +13203,7 @@ class WidthVisitor final : public VNVisitor {
         copyp->origName(origp->name());
         copyp->name(origp->name() + "__Vtyped" + cvtToStr(copies.size()));
         for (size_t i = 0; i < portps.size(); ++i) {
+            if (!dtypeps[i]) continue;
             AstVar* const varp = portps[i]->clonep();
             pushDeletep(varp->childDTypep()->unlinkFrBack());
             varp->dtypep(dtypeps[i]);
@@ -13043,6 +13211,7 @@ class WidthVisitor final : public VNVisitor {
         }
         origp->addNextHere(copyp);
         copies.emplace_back(dtypeps, copyp);
+        m_typedCopies.insert(copyp);
         nodep->schemap(copyp);
     }
 
@@ -13327,6 +13496,15 @@ class WidthVisitor final : public VNVisitor {
                                                                << pinDTypep->prettyDTypeNameQ());
                     continue;
                 }
+                // An input is copied to the port, an output back to the argument
+                if (portp->isInput() || portp->isInout()) {
+                    checkArgAssocIndexTypes(pinp, portDTypep, pinDTypep, "Port", "Argument");
+                }
+                if (portp->isWritable() && !portp->isRef()) {
+                    checkArgAssocIndexTypes(pinp, pinDTypep, portDTypep, "Argument", "Port");
+                }
+                // Whether written as an element, before a cast to its own type is removed
+                const bool elementPin = actualElementSel(pinp);
                 if (unpackedStreamArg) {
                     userIterate(pinp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
                 } else if (!portp->basicp() || portp->basicp()->isOpaque()) {
@@ -13339,9 +13517,62 @@ class WidthVisitor final : public VNVisitor {
                                        portp->direction().pinAccess());
                 }
                 // Not in constraints, which V3Randomize solves rather than executes
-                if (portp->isConstRef() && !m_solverExpr) {
+                if (portp->isConstRef() && !m_solverExpr && !constRootRecurse(argp->exprp())) {
                     assocElemAtWriteRecurse(argp->exprp(), false, false);
+                    // A missing element read as a copy is warned of at run time (see V3EmitC),
+                    // where no later write of it can be missed, as of a const array
+                    // Only where an associative array element is read, not created; not if
+                    // converted, as an actual of another type, which is an error
+                    if (elementPin && !argp->fileline()->warnIsOff(V3ErrorCode::REFCOPY)
+                        && readsAssocElement(argp->exprp())) {
+                        AstNodeSel* const selp = actualElementSel(argp->exprp());
+                        selp->refCopySite(v3Global.refCopySite(selp->fileline()));
+                    }
                 }
+            }
+        }
+    }
+    // Whether a const ref actual selects from a const variable, or const elements
+    static bool constRootRecurse(const AstNodeExpr* exprp) {
+        if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+            return VN_IS(selp->dtypep()->skipRefToConstp(), ConstDType)
+                   || constRootRecurse(selp->fromp());
+        } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            return constRootRecurse(selp->fromp());
+        } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+            return refp->varp()->isConst();
+        } else if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            return selp->varp()->isConst();
+        }
+        return false;
+    }
+    // The element of a dynamically sized array that a ref actual is, or is selected from, which
+    // V3Task::connectPort pins, or nullptr
+    static AstNodeSel* actualElementSel(AstNodeExpr* exprp) {
+        while (true) {
+            if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                exprp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                return VN_CAST(exprp, NodeSel);
+            }
+        }
+    }
+    // Whether a ref actual is, or is selected from, an associative array element only read, so
+    // passed as a copy if missing
+    static bool readsAssocElement(const AstNodeExpr* exprp) {
+        while (true) {
+            if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                if ((VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel))
+                    && !selp->writesAccessor()) {
+                    return true;
+                }
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                return false;
             }
         }
     }
@@ -13770,10 +14001,11 @@ class WidthVisitor final : public VNVisitor {
                 FileLine* const fl = nodep->fileline();
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
-                // A signed offset, as the sum is widthed again, and keeps the int signed
-                AstNodeExpr* const newp
+                // An int sum of an int offset, so of item.index's type and width in any context
+                AstNodeExpr* const sump
                     = new AstAdd{fl, nodep, new AstConst{fl, AstConst::Signed32{}, lo}};
-                newp->dtypeFrom(nodep);
+                sump->dtypeFrom(nodep);
+                AstNodeExpr* const newp = new AstCast{fl, sump, nodep->dtypep()};
                 relinker.relink(newp);
             }
         } else {
@@ -13834,35 +14066,30 @@ class WidthVisitor final : public VNVisitor {
     void visitClass(AstClass* nodep) {
         if (nodep->didWidthAndSet()) return;
 
-        // If the class is std::process
-        if (nodep->name() == "process") {
-            AstPackage* const packagep = getItemPackage(nodep);
-            if (packagep && packagep->name() == "std") {
-                // Change type of m_process to VlProcessRef
-                if (AstVar* const varp
-                    = VN_CAST(m_memberMap.findMember(nodep, "m_process"), Var)) {
-                    AstNodeDType* const dtypep = varp->getChildDTypep();
-                    if (!varp->dtypep()) {
-                        VL_DO_DANGLING(pushDeletep(dtypep->unlinkFrBack()), dtypep);
-                    }
-                    AstBasicDType* const newdtypep = new AstBasicDType{
-                        nodep->fileline(), VBasicDTypeKwd::PROCESS_REFERENCE, VSigning::UNSIGNED};
-                    v3Global.rootp()->typeTablep()->addTypesp(newdtypep);
-                    varp->dtypep(newdtypep);
-                }
-                // Mark that self requires process instance
-                if (AstNodeFTask* const ftaskp
-                    = VN_CAST(m_memberMap.findMember(nodep, "self"), NodeFTask)) {
-                    ftaskp->setNeedsVlProcess();
-                    v3Global.setUsesTiming();
-                }
-                // Mark std::process::kill()
-                AstNodeFTask* const ftaskp
-                    = VN_AS(m_memberMap.findMember(nodep, "kill"), NodeFTask);
-                UASSERT_OBJ(ftaskp, nodep, "Missing std::process::kill()");
-                ftaskp->setNeedsVlProcess();
-                ftaskp->isProcessKill(true);
-            }
+        if (nodep == v3Global.rootp()->stdPackageProcessp()) {
+            // Change type of m_process to VlProcessRef
+            AstVar* const varp = VN_AS(m_memberMap.findMember(nodep, "m_process"), Var);
+            UASSERT_OBJ(varp, nodep, "Missing std::process::m_process");
+            AstNodeDType* const dtypep = varp->getChildDTypep();
+            if (!varp->dtypep()) VL_DO_DANGLING(pushDeletep(dtypep->unlinkFrBack()), dtypep);
+            AstBasicDType* const newdtypep = new AstBasicDType{
+                nodep->fileline(), VBasicDTypeKwd::PROCESS_REFERENCE, VSigning::UNSIGNED};
+            v3Global.rootp()->typeTablep()->addTypesp(newdtypep);
+            varp->dtypep(newdtypep);
+            // VlProcess::self() passes the process to the constructor
+            AstNodeFTask* const ctorp = VN_AS(m_memberMap.findMember(nodep, "new"), NodeFTask);
+            UASSERT_OBJ(ctorp, nodep, "Missing std::process::new()");
+            ctorp->setNeedsVlProcess();
+            // Mark that self requires process instance
+            AstNodeFTask* const selfp = VN_AS(m_memberMap.findMember(nodep, "self"), NodeFTask);
+            UASSERT_OBJ(selfp, nodep, "Missing std::process::self()");
+            selfp->setNeedsVlProcess();
+            v3Global.setUsesTiming();
+            // Mark std::process::kill()
+            AstNodeFTask* const killp = VN_AS(m_memberMap.findMember(nodep, "kill"), NodeFTask);
+            UASSERT_OBJ(killp, nodep, "Missing std::process::kill()");
+            killp->setNeedsVlProcess();
+            killp->isProcessKill(true);
         }
 
         // Must do extends first, as we may in functions under this class
@@ -14874,7 +15101,7 @@ class WidthVisitor final : public VNVisitor {
         return varp;
     }
 
-    AstExprStmt* newEnumCapture(AstNodeExpr* valuep, AstEnumDType* dtypep) {
+    AstExprStmt* newEnumCapture(AstNodeExpr* valuep, AstNodeDType* dtypep) {
         FileLine* const flp = valuep->fileline();
         AstVar* const varp = new AstVar{flp, VVarType::XTEMP, m_enumTempNames.get(valuep), dtypep};
         // Caller-local lifetime is assigned after default cloning during Begin lowering.
@@ -15128,6 +15355,59 @@ class WidthVisitor final : public VNVisitor {
                || VN_IS(nodep, StructSel) || VN_IS(nodep, NodeSel) || VN_IS(nodep, SliceSel)
                || VN_IS(nodep, NodeFTaskRef);
     }
+    // Whether associative arrays have equivalent index types (IEEE 1800-2023 7.9.9). Integral
+    // index types differing only in signedness (or an enum and its base type) are also accepted,
+    // as simulators disagree on them (see t_cast_types), unless under an associative, dynamic
+    // or queue dimension ('wholeCopy'), as such a copy has no conversion between their keys.
+    bool assocIndexEquivalent(const AstAssocArrayDType* lhsp, const AstAssocArrayDType* rhsp,
+                              bool wholeCopy) {
+        const AstNodeDType* const lKeyp = lhsp->keyDTypep()->skipRefp();
+        const AstNodeDType* const rKeyp = rhsp->keyDTypep()->skipRefp();
+        const bool signOnly = !wholeCopy && lKeyp->isIntegralOrPacked()
+                              && rKeyp->isIntegralOrPacked() && lKeyp->width() == rKeyp->width()
+                              && lKeyp->isFourstate() == rKeyp->isFourstate();
+        return signOnly || isEquivalentDType(lKeyp, rKeyp);
+    }
+    // Index types of associative arrays differing in signedness, to tell them apart
+    static string assocIndexTypes(const AstAssocArrayDType* lhsp, const AstAssocArrayDType* rhsp,
+                                  const string& lhsName, const string& rhsName) {
+        const AstNodeDType* const lKeyp = lhsp->keyDTypep()->skipRefp();
+        const AstNodeDType* const rKeyp = rhsp->keyDTypep()->skipRefp();
+        if (!lKeyp->isIntegralOrPacked() || !rKeyp->isIntegralOrPacked()
+            || lKeyp->isSigned() == rKeyp->isSigned()) {
+            return "";
+        }
+        const auto describe = [](const AstNodeDType* keyp) {
+            return string{keyp->isSigned() ? "signed " : "unsigned "} + keyp->prettyDTypeNameQ();
+        };
+        return "\n" + V3Error::warnMore() + "... " + lhsName + " index type: " + describe(lKeyp)
+               + "\n" + V3Error::warnMore() + "... " + rhsName + " index type: " + describe(rKeyp);
+    }
+    // Check that the copy of a by-value argument from 'srcDtp' to 'dstDtp' has no associative
+    // arrays with index types differing only in signedness under an associative, dynamic or
+    // queue dimension of 'dstDtp', as for an assignment (IEEE 1800-2023 7.9.10). Index types
+    // differing otherwise are not checked here. An inout reports one of its two copies, as
+    // repeated messages are dropped.
+    void checkArgAssocIndexTypes(const AstNode* pinp, const AstNodeDType* dstDtp,
+                                 const AstNodeDType* srcDtp, const string& dstName,
+                                 const string& srcName) {
+        bool wholeCopy = false;
+        for (const AstNodeDType *dstp = dstDtp, *srcp = srcDtp;
+             dstp->isNonPackedArray() && srcp->isNonPackedArray();
+             dstp = dstp->subDTypep()->skipRefp(), srcp = srcp->subDTypep()->skipRefp()) {
+            const AstAssocArrayDType* const dAssocp = VN_CAST(dstp, AssocArrayDType);
+            const AstAssocArrayDType* const sAssocp = VN_CAST(srcp, AssocArrayDType);
+            if (dAssocp && sAssocp && wholeCopy && assocIndexEquivalent(dAssocp, sAssocp, false)
+                && !assocIndexEquivalent(dAssocp, sAssocp, true)) {
+                pinp->v3error("Illegal argument: Associative array index types are not "
+                              "equivalent (IEEE 1800-2023 7.9.10)"
+                              << assocIndexTypes(dAssocp, sAssocp, dstName, srcName)
+                              << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+                return;
+            }
+            if (!VN_IS(dstp, UnpackArrayDType)) wholeCopy = true;
+        }
+    }
     // Check that unpacked array types are assignment compatible (IEEE 1800-2023 7.6)
     void checkUnpackedArrayAssignmentCompatible(const AstNode* nodep, const AstNode* lhsp,
                                                 const AstNode* rhsp) {
@@ -15171,6 +15451,7 @@ class WidthVisitor final : public VNVisitor {
 
         const AstNodeDType* lhsDtpIterp = lhsDtp;
         const AstNodeDType* rhsDtpIterp = rhsDtp;
+        bool wholeCopy = false;  // Under an associative, dynamic or queue dimension
         for (uint32_t dim = 0; dim < rhsDim.second; dim++) {
             // Associative arrays are compatible only with each other
             if (VN_IS(lhsDtpIterp, AssocArrayDType) ^ VN_IS(rhsDtpIterp, AssocArrayDType)) {
@@ -15182,21 +15463,18 @@ class WidthVisitor final : public VNVisitor {
             // ... and only with the same index type
             if (const AstAssocArrayDType* const lhsAssocp
                 = VN_CAST(lhsDtpIterp, AssocArrayDType)) {
-                const AstNodeDType* const lKeyp = lhsAssocp->keyDTypep()->skipRefp();
-                const AstNodeDType* const rKeyp
-                    = VN_AS(rhsDtpIterp, AssocArrayDType)->keyDTypep()->skipRefp();
-                // Integral index types differing only in signedness (or an enum and its base
-                // type) stay accepted, as simulators disagree on them (see t_cast_types)
-                const bool signOnly = lKeyp->isIntegralOrPacked() && rKeyp->isIntegralOrPacked()
-                                      && lKeyp->width() == rKeyp->width()
-                                      && lKeyp->isFourstate() == rKeyp->isFourstate();
-                if (!signOnly && !isEquivalentDType(lKeyp, rKeyp)) {
+                if (!assocIndexEquivalent(lhsAssocp, VN_AS(rhsDtpIterp, AssocArrayDType),
+                                          wholeCopy)) {
                     nodep->v3error("Illegal assignment: Associative array index types are not "
                                    "equivalent (IEEE 1800-2023 7.9.9)"
+                                   << assocIndexTypes(lhsAssocp,
+                                                      VN_AS(rhsDtpIterp, AssocArrayDType), lhsName,
+                                                      rhsName)
                                    << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
                     return;
                 }
             }
+            if (!VN_IS(lhsDtpIterp, UnpackArrayDType)) wholeCopy = true;
             lhsDtpIterp = lhsDtpIterp->subDTypep()->skipRefp();
             rhsDtpIterp = rhsDtpIterp->subDTypep()->skipRefp();
         }
@@ -15366,6 +15644,36 @@ class WidthVisitor final : public VNVisitor {
                 = iterateCheck(parentp, side, underp, SELF, FINAL, expDTypep, EXTEND_EXP, warnOn);
         }
         (void)underp;  // cppcheck
+    }
+    // Convert an integral value narrower than an integral 'keyDTypep' to it as by assigning it
+    // to a variable of that type (IEEE 1800-2023 6.24.1, 10.7, 10.8), as an associative array
+    // index (7.8.4) or a value put into a queue (7.10.2), without width warnings, as the extension
+    // loses nothing. Other values, which a conversion would truncate or not change, and streaming
+    // concatenations, which are not implicitly cast (11.4.14), are checked as operands determined
+    // as 'determ'.
+    void iterateCheckIndex(AstNode* parentp, const char* side, AstNode* indexp,
+                           AstNodeDType* keyDTypep, Stage stage, Determ determ = SELF) {
+        if (stage & PRELIM) {
+            indexp = userIterateSubtreeReturnEdits(indexp, WidthVP{keyDTypep, PRELIM}.p());
+        }
+        if (stage & FINAL) {
+            const bool extend = keyDTypep->skipRefp()->isIntegralOrPacked()
+                                && indexp->dtypep()->skipRefp()->isIntegralOrPacked()
+                                && !VN_IS(indexp, NodeStream)
+                                && indexp->width() < keyDTypep->width();
+            // A real value is not implicitly converted to an enum type (6.19.3). A select's index
+            // is checked when the select is visited again, converted to an integer.
+            if (indexp->isDouble() && VN_IS(parentp, MethodCall)
+                && !parentp->fileline()->warnIsOff(V3ErrorCode::ENUMVALUE)) {
+                checkEnum(indexp, parentp, keyDTypep, indexp->dtypep(), VN_AS(indexp, NodeExpr));
+            }
+            // A narrower value is converted like a cast, without width warnings
+            VL_RESTORER(m_underCast);
+            if (extend) m_underCast = true;
+            indexp = iterateCheck(parentp, side, indexp, extend ? ASSIGN : determ, FINAL,
+                                  keyDTypep, extend ? EXTEND_LHS : EXTEND_EXP);
+        }
+        (void)indexp;  // cppcheck
     }
     void iterateCheckTypedSelfPrelim(AstNode* parentp, const char* side, AstNode* underp,
                                      AstNodeDType* expDTypep, Stage stage) {
@@ -18339,7 +18647,9 @@ public:
                     = conn.lsb == 0 && exprp->width() == conn.pinp->modVarp()->width()
                           ? portp
                           : new AstSel{flp, portp, conn.lsb, exprp->width()};
-                conn.cellp->addNextHere(new AstAlways{new AstAssignW{flp, exprp, rhsp}});
+                AstAssignW* const drivep = new AstAssignW{flp, exprp, rhsp};
+                drivep->sharedPortDrive(true);
+                conn.cellp->addNextHere(new AstAlways{drivep});
                 continue;
             }
             AstNodeExpr* const pinExprp = VN_AS(conn.pinp->exprp(), NodeExpr);
@@ -19063,6 +19373,15 @@ public:
 
 //######################################################################
 // Width class functions
+
+void V3Width::reportEmptyQueue(AstNode* nodep, bool hard) {
+    static const char* const textp = "Unsupported/Illegal: empty queue ('{}') in this context";
+    if (hard) {
+        nodep->v3error(textp);
+    } else {
+        nodep->v3warn(E_UNSUPPORTED, textp);
+    }
+}
 
 void V3Width::width(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

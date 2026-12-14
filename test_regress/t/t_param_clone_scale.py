@@ -17,7 +17,7 @@ test.execute()
 
 # The searches for where the specializations go take a few steps each, and no interface
 # reference needs retargeting
-test.file_grep(test.stats, r'Param, Clone insertion steps\s+(\d+)', 581)
+test.file_grep(test.stats, r'Param, Clone insertion steps\s+(\d+)', 584)
 test.file_grep(test.stats, r'Param, Interface retarget walks\s+(\d+)', 0)
 
 test.passes()

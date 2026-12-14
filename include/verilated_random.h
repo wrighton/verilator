@@ -845,7 +845,7 @@ class VlRandomizerState VL_NOT_FINAL {
     KeptValues m_solution;  // The solved values, see keep_solution
     std::vector<std::function<void()>> m_solutionNative;  // Those of native arrays, sampled
     KeptValues m_prior;  // The values before the solve, see keep_prior
-    std::map<std::string, std::set<uint64_t>> m_priorRandc;  // m_randcUsedValues then
+    std::map<std::string, std::set<std::string>> m_priorRandc;  // m_randcUsedValues then
     KeptValues m_roundValues;  // The values before a function-call solve round first set them
     std::unordered_set<std::string> m_roundKept;  // Variables in m_roundValues
     // Array size variables, by registered name, which a solve of array sizes alone sets
@@ -939,9 +939,9 @@ class VlRandomizerState VL_NOT_FINAL {
     // Enum domain per variable: a Bool SMT term over '__Ve', asserted for each element.
     // A string literal from the generated code, so the pointer stays valid.
     std::map<std::string, const char*> m_enumDomains;
-    // Previously used values per randc variable element, keyed by its solver term
-    // (exclusion-based cycling)
-    std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
+    // SMT literals of previously used values per randc variable element, keyed by its solver
+    // term (exclusion-based cycling)
+    std::map<std::string, std::set<std::string>> m_randcUsedValues;
     std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
     // Per randc var, hash of its constraints when its history was valid
     std::unordered_map<std::string, size_t> m_randcConstraintHashes;
@@ -1208,6 +1208,16 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
     std::vector<std::pair<const void*, const void*>> m_spreadAliases;  // See spread_alias
     bool m_aliasesOn = false;  // Solving the layers of an order, which m_spreadAliases narrow
+    struct Defined final {
+        const void* varp;  // The variable marked
+        std::vector<const void*> readps;  // The random variables it is a function of
+        bool alias;  // It equals readps' only variable
+    };
+    std::vector<Defined> m_defined;  // See spread_defined
+    std::vector<const void*> m_opaque;  // See spread_opaque
+    mutable std::unordered_set<const void*> m_definedCache;  // See definedVars
+    mutable bool m_definedValid = false;  // m_definedCache is of m_defined as it is
+    const std::unordered_set<const void*>& definedVars() const;
     std::vector<FastConstraint> m_spreadGuards;  // See spread_guard
     std::vector<FastConstraint> m_rowGuards;  // See spread_row_guard
     std::vector<std::string> m_rowGuardNames;  // Of the selector array of each of m_rowGuards
@@ -1397,7 +1407,7 @@ class VlRandomizerState VL_NOT_FINAL {
     // the values for them, each array and all together
     void addUniqueSizeBounds(std::vector<std::string>& exprs) const;
     // The values the randc element of a solver term may not take in this solve
-    const std::set<uint64_t>* randcExcludedValues(const std::string& term) const;
+    const std::set<std::string>* randcExcludedValues(const std::string& term) const;
     // Emit randc exclusion constraints; false if none
     bool emitRandcExclusions(std::ostream& os) const;
     // Variables and elements of arrays whose values the solver sampler draws, see checkFree
@@ -1893,6 +1903,21 @@ public:
     /// Mark the last spreading target started as of a dist, whose kept pick holds its
     /// variable: under its guard taken, spreading many terms does not tie the variable
     void spread_held() { m_spreadConstraints.back().held = true; }
+    /// Mark var, a random variable a hard constraint equates to a function of random values
+    /// that the random variables reads are among, or if alias, to the variable reads is: then
+    /// spreading may leave it to follow them (see definedVars)
+    template <typename T, typename... T_Reads>
+    void spread_defined(bool alias, const T& var, const T_Reads&... reads) {
+        // Of a setup, after clearConstraints() made the cache invalid
+        m_defined.push_back({&var, {static_cast<const void*>(&reads)...}, alias});
+    }
+    /// Mark var, a random variable a hard constraint equates to a value read through a handle or
+    /// a function call, which may read any variable: then spreading leaves no variable reading
+    /// it, directly or through others, to follow (see definedVars)
+    template <typename T>
+    void spread_opaque(const T& var) {
+        m_opaque.push_back(&var);
+    }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
     /// the branch taken when no branch before it is, as an 'else', if otherwise. Spreading of
@@ -3434,8 +3459,10 @@ public:
     VL_RANDOMIZER_FORWARD(solveBefore)
     VL_RANDOMIZER_FORWARD(spread_alias)
     VL_RANDOMIZER_FORWARD(spread_begin)
+    VL_RANDOMIZER_FORWARD(spread_defined)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
+    VL_RANDOMIZER_FORWARD(spread_opaque)
     VL_RANDOMIZER_FORWARD(spread_row_begin)
     VL_RANDOMIZER_FORWARD(spread_row_guard)
     VL_RANDOMIZER_FORWARD(spread_sum)

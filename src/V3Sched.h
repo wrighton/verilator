@@ -455,6 +455,9 @@ private:
     // It is used to accumulate triggers that were found fired and cleared in beforeTrigger's
     // in current 'act' region iteration
     AstVarScope* m_vscAccp = nullptr;
+    // The wait sequence the last computation of the triggers took, if they test events (see
+    // VlEvent::firedSince)
+    AstVarScope* m_eventSeqp = nullptr;
     // The AstCFunc that computes the current active base triggers
     AstCFunc* m_compVecp = nullptr;
     // The AstCFunc that computes the current active extended triggers
@@ -546,6 +549,7 @@ public:
     // ACCESSORS
     AstVarScope* vscp() const { return m_vscp; }
     AstVarScope* vscAccp() const { return m_vscAccp; }
+    AstVarScope* eventSeqp() const { return m_eventSeqp; }
     size_t senItem2TrigIdx(const AstSenItem* senItemp) const {
         return m_senItem2TrigIdx.at(*senItemp);
     }
@@ -882,6 +886,13 @@ size_t emittedSizeEstimate(const AstNode* nodep);
 void splitCheck(AstCFunc* ofuncp);
 }  // namespace util
 
+// Latch the 'iff' conditions of static event triggers at the fires of their events, see
+// SenExprBuilder::newIffLatchStmtsp
+void latchEventIffs(AstNetlist* netlistp, SenExprBuilder& senExprBuilder) VL_MT_DISABLED;
+// The variables the 'iff' conditions of the static event triggers on each event variable read,
+// which a fire of the variable also reads, as latchEventIffs makes it
+std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>>
+eventIffReads(AstNetlist* netlistp) VL_MT_DISABLED;
 void beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
                        const TriggerKit& trigKit, const TimingKit& timingKit);
 

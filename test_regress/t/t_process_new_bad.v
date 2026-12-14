@@ -29,7 +29,9 @@ module t;
   initial begin
     automatic pkg::process up = new;
     automatic process p = process::self();
+    process c;
     p = new;  // <--- Bad: IEEE 1800-2023 9.7
+    c = new p;  // <--- Bad: IEEE 1800-2023 9.7
     make_in_func();
     $stop;
   end

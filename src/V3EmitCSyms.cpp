@@ -1191,14 +1191,20 @@ void EmitCSyms::emitSymHdr() {
     }
     if (v3Global.hasEvents()) {
         puts("QData __Vm_evalStamp = 2;  // Stamp of the current evaluation, see VlEvent\n");
+        if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
+            puts("QData __Vm_waitSeq = 1;  // Sequence waits take, see VlEvent::firedSince\n");
+        }
         if (v3Global.waitsDynamicEvents()) {
-            puts("QData __Vm_waitSeq = 1;  // Sequence dynamic waits take, see "
-                 "VlEvent::firedSince\n");
             puts("QData __Vm_waitSeqEvaluated = 0;  // Taken by the trigger evaluation before\n");
         }
     }
     if (v3Global.hasClasses()) puts("VlDeleter __Vm_deleter;\n");
     puts("bool& __Vm_didInit;\n");
+    if (const size_t sites = v3Global.refCopySites()) {
+        // One bit for each source line, see VlAssocArray::copyWarning
+        puts("std::atomic<uint32_t> __Vm_refCopyWarned[" + std::to_string((sites + 31) / 32)
+             + "]{};  // Run-time warnings given of missing elements passed as copies\n");
+    }
     if (v3Global.opt.systemC()) puts("sc_core::sc_event __Vm_wakeEvent;\n");
 
     if (v3Global.opt.mtasks()) {
@@ -1273,7 +1279,9 @@ void EmitCSyms::emitSymHdr() {
     if (v3Global.hasEvents()) {
         const std::string eventType = v3Global.assignsEvents() ? "VlAssignableEvent" : "VlEvent";
         puts("VL_ATTR_ALWINLINE void fireEvent(" + eventType + "& event) { ");
-        if (v3Global.waitsDynamicEvents()) puts("event.stampWaitSeq(__Vm_waitSeq); ");
+        if (v3Global.waitsDynamicEvents() || v3Global.triggersEventSeqs()) {
+            puts("event.stampWaitSeq(__Vm_waitSeq); ");
+        }
         puts("event.fire(__Vm_evalStamp); }\n");
     }
 
@@ -1281,6 +1289,8 @@ void EmitCSyms::emitSymHdr() {
         if (!optSystemC()) puts("void _traceDump();\n");
         puts("void _traceDumpOpen();\n");
         puts("void _traceDumpClose();\n");
+        puts("void _traceDumpOff();\n");
+        puts("void _traceDumpOn();\n");
     }
 
     if (v3Global.opt.savable()) {
@@ -1979,6 +1989,17 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
                  + " = nullptr);\n");
         }
         puts("}\n");
+
+        // $dumpoff and $dumpon before $dumpvars have no dumper to control
+        for (const std::string& ctl : {"Off"s, "On"s}) {
+            puts("\nvoid " + symClassName() + "::_traceDump" + ctl + "() {\n");
+            puts("const VerilatedLockGuard lock{__Vm_dumperMutex};\n");
+            for (const std::string& format : v3Global.opt.traceFormatsU()) {
+                puts("if (" + dumperVar(format) + ") " + dumperVar(format) + "->dump" + ctl
+                     + "();\n");
+            }
+            puts("}\n");
+        }
     }
 
     if (v3Global.opt.savable()) {

@@ -1096,6 +1096,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(EVENT_IS_NULL,                      "isNull",                 PURE,   CLEAN,  false,      "") \
     macro(EVENT_IS_SAME,                      "isSame",                 PURE,   CLEAN,  false,      "r") \
     macro(EVENT_IS_TRIGGERED,                 "isTriggered",            PURE,   CLEAN,  false,      "") \
+    macro(EVENT_WAIT_SEQ,                     "waitSeq",                PURE,   CLEAN,  false,      "") \
     macro(FORCE_ADD,                          "addForce",               false,  CLEAN,  false,      "rrrr+") \
     macro(FORCE_HAS,                          "hasForce",               PURE,   CLEAN,  false,      "rrr") \
     macro(FORCE_READ,                         "read",                   PURE,   CLEAN,  false,      "r") \
@@ -1160,8 +1161,10 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_RELEASE_INLINE,          "release_inline",         false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RESTORE_SOLUTION,        "restore_solution",       false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_SPREAD_BEGIN,            "spread_begin",           false,  CLEAN,  false,      "mrrrrrrr") \
+    macro(RANDOMIZER_SPREAD_DEFINED,          "spread_defined",         false,  CLEAN,  false,      "r+") \
     macro(RANDOMIZER_SPREAD_GUARD,            "spread_guard",           false,  CLEAN,  false,      "mrrrrr") \
     macro(RANDOMIZER_SPREAD_HELD,             "spread_held",            false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_SPREAD_OPAQUE,           "spread_opaque",          false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_SPREAD_ROW_BEGIN,        "spread_row_begin",       false,  CLEAN,  false,      "mmrrrr") \
     macro(RANDOMIZER_SPREAD_ROW_GUARD,        "spread_row_guard",       false,  CLEAN,  false,      "mmrrrrrr") \
     macro(RANDOMIZER_SPREAD_SUM,              "spread_sum",             false,  CLEAN,  false,      "rrrrrrrrrr") \
@@ -1262,7 +1265,9 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_STAGED_AWAIT,                 "stagedAwait",            false,  CLEAN,  AWAITABLE,  "") \
     macro(SCHED_SELECTS_SKIP,                 "selectsSkip",            false,  CLEAN,  false,      "m") \
     macro(SCHED_WATCH_POLLS,                  "watchPolls",             false,  CLEAN,  false,      "rr") \
-    macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr")
+    macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr") \
+    macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r") \
+    macro(FORCE_TOUCH,                        "touch",                  false,  CLEAN,  false,      "")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
 // listed last, not sorted, so the names generated for other waits, which hash the method

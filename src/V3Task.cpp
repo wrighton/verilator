@@ -17,6 +17,9 @@
 //
 // Each module:
 //      Look for TASKREF
+//          A call binding a const ref argument to an element of a queue or dynamic array is
+//          inlined only if the array keeps its shape, i.e. no element is added, removed or
+//          reallocated, while the call runs
 //          Insert task's statements into the referrer
 //          In a function, move the resets of its variables to the branches using them
 //          Look for getters (class methods that can be replaced
@@ -125,6 +128,97 @@ static bool isInlinableRefPin(const AstNodeExpr* pinp) {
     }
 }
 
+// Return whether 'vscp' is a variable of an interface, which virtual interfaces can also change
+static bool isIfaceVarScope(const AstVarScope* vscp) {
+    return VN_IS(vscp->scopep()->modp(), Iface);
+}
+
+// Return the variable of the queue or dynamic array that const ref argument 'pinp' is an element
+// of, through array element and struct member selects, for an inlined call binding the argument
+// to its location while the array keeps its shape: not a member of a class nor a variable of an
+// interface, nor a reference argument, so no other name can change it
+static const AstVarScope* refPinElementArray(const AstNodeExpr* pinp) {
+    while (true) {
+        if (const AstQueueSel* const selp = VN_CAST(pinp, QueueSel)) {
+            pinp = selp->fromp();
+        } else if (const AstDynArraySel* const selp = VN_CAST(pinp, DynArraySel)) {
+            pinp = selp->fromp();
+        } else if (const AstArraySel* const selp = VN_CAST(pinp, ArraySel)) {
+            pinp = selp->fromp();
+        } else if (const AstStructSel* const selp = VN_CAST(pinp, StructSel)) {
+            pinp = selp->fromp();
+        } else {
+            const AstVarRef* const refp = VN_CAST(pinp, VarRef);
+            if (!refp) return nullptr;
+            const AstVar* const varp = refp->varp();
+            if (varp->isClassMember() || varp->isRef() || varp->isConstRef()
+                || isIfaceVarScope(refp->varScopep())) {
+                return nullptr;
+            }
+            return refp->varScopep();
+        }
+    }
+}
+
+// Return the variable the location 'exprp' is in, through array element and struct member
+// selects; nullptr if not a variable
+static const AstVarScope* locationVarScope(const AstNodeExpr* exprp) {
+    while (true) {
+        if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+            exprp = selp->fromp();
+        } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            exprp = selp->fromp();
+        } else {
+            const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+            return refp ? refp->varScopep() : nullptr;
+        }
+    }
+}
+
+//######################################################################
+// What a task does itself that can change the shape of a queue or dynamic array while it runs
+
+class TaskShapeVisitor final : public VNVisitorConst {
+    const std::unordered_set<const AstVarScope*>& m_arrays;  // Arrays whose writes are recorded
+
+public:
+    // Does what the analysis does not follow: controls timing; accesses a variable of an
+    // interface, or a member through a class handle or virtual interface; or calls a method, a
+    // DPI function or C code
+    bool m_unknown = false;
+    std::unordered_set<const AstVarScope*> m_writes;  // Arrays of m_arrays written
+
+private:
+    void visit(AstVarRef* nodep) override {
+        const AstVarScope* const vscp = nodep->varScopep();
+        if (isIfaceVarScope(vscp)) {
+            m_unknown = true;
+        } else if (nodep->access().isWriteOrRW() && m_arrays.count(vscp)) {
+            m_writes.emplace(vscp);
+        }
+    }
+    void visit(AstMemberRef* nodep) override { m_unknown = true; }
+    void visit(AstNodeFTaskRef* nodep) override {
+        const AstNodeFTask* const taskp = nodep->taskp();
+        if (VN_IS(nodep, MethodCall) || taskp->classMethod() || taskp->dpiImport()) {
+            m_unknown = true;
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCExprUser* nodep) override { m_unknown = true; }
+    void visit(AstCStmtUser* nodep) override { m_unknown = true; }
+    void visit(AstNode* nodep) override {
+        if (nodep->isTimingControl()) m_unknown = true;
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    TaskShapeVisitor(AstNodeFTask* nodep, const std::unordered_set<const AstVarScope*>& arrays)
+        : m_arrays{arrays} {
+        iterateChildrenConst(nodep);
+    }
+};
+
 //######################################################################
 
 class TaskStateVisitor final : public VNVisitor {
@@ -164,7 +258,29 @@ class TaskStateVisitor final : public VNVisitor {
     // Copies of the tasks of interfaces, by instance and name
     std::map<std::pair<const AstScope*, std::string>, AstNodeFTask*> m_ifaceFTasks;
     std::set<AstNodeFTask*> m_vifTaskps;  // Tasks called through virtual interfaces
+    // A call binding a ref argument to an element of a queue or dynamic array
+    struct ElementRefCall final {
+        AstNodeFTaskRef* m_refp = nullptr;  // The call
+        std::vector<const AstVarScope*> m_arrayps;  // Arrays of the elements
+        // Variables of writable arguments, which may change the arrays, unless m_writesUnknown
+        std::unordered_set<const AstVarScope*> m_writes;
+        bool m_writesUnknown = false;  // A writable argument may be in any variable
+    };
+    std::vector<ElementRefCall> m_elementRefCalls;  // Calls inlined if decideElementRefCalls
+    std::unordered_set<const AstVarScope*> m_elementRefArrays;  // Arrays of m_elementRefCalls
+    // What a task, with what it calls, does that can change the shape of an array
+    struct TaskShape final {
+        bool m_done = false;  // Summarized, else the tasks it calls are being summarized
+        bool m_unknown = false;  // See TaskShapeVisitor
+        std::unordered_set<const AstVarScope*> m_writes;  // Arrays of m_elementRefArrays written
+    };
+    std::unordered_map<const TaskFTaskVertex*, TaskShape> m_taskShapes;
+    // Arrays a task may write, with what it calls, over which it is unknown, bounding each
+    // summary so the analysis stays linear
+    static constexpr size_t SHAPE_WRITES_LIMIT = 8;
     VDouble0 m_statCopiesNotInlined;  // Tasks not inlined as too large to copy
+    VDouble0 m_statElementRefShaped;  // Calls with array element ref arguments keeping shape
+    VDouble0 m_statShapeTasks;  // Tasks summarized for keeping the shape of an array
     // Size in AST nodes, once the calls in it are inlined, over which a task called more than
     // once is not inlined
     static constexpr uint64_t INLINED_SIZE_LIMIT = 10000;
@@ -405,6 +521,80 @@ private:
         return vrefp->varScopep()->user1();
     }
 
+    // Do not inline a call binding a const ref argument to an element of a queue or dynamic
+    // array, as the inlined call binds it to the element's location instead (refPinLocation),
+    // unless the array keeps its shape while the call runs: no writable argument of the call may
+    // be in the array, and the task, with what it calls, does nothing unknown and writes no part
+    // of the array
+    void decideElementRefCalls() {
+        for (const ElementRefCall& call : m_elementRefCalls) {
+            m_elementRefArrays.insert(call.m_arrayps.begin(), call.m_arrayps.end());
+        }
+        for (const ElementRefCall& call : m_elementRefCalls) {
+            TaskFTaskVertex* const vtxp = getFTaskVertex(call.m_refp->taskp());
+            if (keepsShape(call, vtxp)) {
+                m_statElementRefShaped += call.m_arrayps.size();
+            } else {
+                UINFO(9, "No function inline due to array element ref in " << call.m_refp);
+                vtxp->noInline(true);
+            }
+        }
+        m_elementRefCalls.clear();
+        m_elementRefArrays.clear();
+        m_taskShapes.clear();
+    }
+    bool keepsShape(const ElementRefCall& call, TaskFTaskVertex* vtxp) {
+        if (call.m_writesUnknown) return false;
+        const TaskShape& shape = taskShape(vtxp);
+        if (shape.m_unknown) return false;
+        for (const AstVarScope* const arrayp : call.m_arrayps) {
+            if (call.m_writes.count(arrayp) || shape.m_writes.count(arrayp)) return false;
+        }
+        return true;
+    }
+    // Summarize each task once, after the tasks it calls; as each summary holds at most
+    // SHAPE_WRITES_LIMIT arrays, linearly in the tasks and calls. A task calling one being
+    // summarized, so in a cycle of calls, is unknown.
+    const TaskShape& taskShape(TaskFTaskVertex* vtxp) {
+        std::vector<std::pair<TaskFTaskVertex*, bool>> stack{{vtxp, false}};  // Task, calls done
+        while (!stack.empty()) {
+            TaskFTaskVertex* const ftVtxp = stack.back().first;
+            const bool callsDone = stack.back().second;
+            stack.pop_back();
+            if (!callsDone) {
+                const auto pair = m_taskShapes.emplace(ftVtxp, TaskShape{});
+                if (!pair.second) continue;  // Summarized, or being summarized
+                stack.emplace_back(ftVtxp, true);
+                for (V3GraphEdge& edge : ftVtxp->outEdges()) {
+                    TaskFTaskVertex* const calleep = edge.top()->as<TaskFTaskVertex>();
+                    const auto it = m_taskShapes.find(calleep);
+                    if (it == m_taskShapes.end()) {
+                        stack.emplace_back(calleep, false);
+                    } else if (!it->second.m_done) {
+                        pair.first->second.m_unknown = true;
+                    }
+                }
+                continue;
+            }
+            ++m_statShapeTasks;
+            TaskShape& shape = m_taskShapes[ftVtxp];
+            const TaskShapeVisitor visitor{ftVtxp->nodep(), m_elementRefArrays};
+            if (visitor.m_unknown) shape.m_unknown = true;
+            shape.m_writes.insert(visitor.m_writes.begin(), visitor.m_writes.end());
+            for (const V3GraphEdge& edge : ftVtxp->outEdges()) {
+                const TaskShape& calleeShape = m_taskShapes[edge.top()->as<TaskFTaskVertex>()];
+                if (calleeShape.m_unknown) shape.m_unknown = true;
+                shape.m_writes.insert(calleeShape.m_writes.begin(), calleeShape.m_writes.end());
+            }
+            if (shape.m_unknown || shape.m_writes.size() > SHAPE_WRITES_LIMIT) {
+                shape.m_unknown = true;
+                shape.m_writes.clear();
+            }
+            shape.m_done = true;
+        }
+        return m_taskShapes[vtxp];
+    }
+
     void decideInlining() {
         for (V3GraphVertex& vtx : m_callGraph.vertices()) {
             TaskFTaskVertex* const ftVtxp = vtx.cast<TaskFTaskVertex>();
@@ -485,21 +675,37 @@ private:
         // Do we have to disable inlining the function?
         const V3TaskConnects tconnects = V3Task::taskConnects(nodep, nodep->taskp()->declsp());
         if (!taskVtxp->noInline()) {  // Else short-circuit below
+            ElementRefCall call;
+            call.m_refp = nodep;
             for (const auto& itr : tconnects) {
                 const AstVar* const portp = itr.first;
-                const AstArg* const argp = itr.second;
-                if (const AstNodeExpr* const pinp = argp->exprp()) {
-                    // The reference stays bound to the location at the call (IEEE 1800-2023
-                    // 13.5.2), also in a task that suspends: the inlined call keeps the
-                    // location's indices and handles in variables of the process or call it
-                    // is in (refPinLocation)
-                    if ((portp->isRef() || portp->isConstRef()) && !VN_IS(pinp, VarRef)
-                        && !isInlinableRefPin(pinp)) {
+                const AstNodeExpr* const pinp = itr.second->exprp();
+                if (!pinp) continue;
+                // The reference stays bound to the location at the call (IEEE 1800-2023
+                // 13.5.2), also in a task that suspends: the inlined call keeps the location's
+                // indices and handles in variables of the process or call it is in
+                // (refPinLocation)
+                if ((portp->isRef() || portp->isConstRef()) && !VN_IS(pinp, VarRef)
+                    && !isInlinableRefPin(pinp)) {
+                    const AstVarScope* const arrayp
+                        = portp->isConstRef() ? refPinElementArray(pinp) : nullptr;
+                    if (arrayp) {
+                        call.m_arrayps.push_back(arrayp);
+                    } else {
                         UINFO(9, "No function inline due to ref " << pinp);
                         taskVtxp->noInline(true);
                     }
+                } else if (portp->isWritable()) {
+                    // In another name of a variable passed by reference, as far as known
+                    const AstVarScope* const vscp = locationVarScope(pinp);
+                    if (!vscp || vscp->varp()->isRef()) {
+                        call.m_writesUnknown = true;
+                    } else {
+                        call.m_writes.emplace(vscp);
+                    }
                 }
             }
+            if (!call.m_arrayps.empty()) m_elementRefCalls.push_back(std::move(call));
         }
     }
     void visit(AstNodeFTask* nodep) override {
@@ -608,6 +814,7 @@ public:
         }
         //
         m_callGraph.removeRedundantEdgesSum(&TaskEdge::followAlwaysTrue);
+        decideElementRefCalls();
         propagateImpureReason();
         decideInlining();
         decideCopies();
@@ -617,6 +824,11 @@ public:
     ~TaskStateVisitor() override {
         V3Stats::addStat("Optimizations, Functions not inlined as too large to copy",
                          m_statCopiesNotInlined);
+        V3Stats::addStat("Optimizations, Function ref arguments of array elements keeping shape",
+                         m_statElementRefShaped);
+        V3Stats::addStat(
+            "Optimizations, Function ref arguments of array elements, tasks summarized",
+            m_statShapeTasks);
         V3Stats::addStat("Optimizations, Function calls in initial assignments not inlined",
                          m_statInitCalls);
     }
@@ -976,7 +1188,8 @@ class TaskVisitor final : public VNVisitor {
         pushDeletep(locp);  // Cloned by relink
         AstNodeExpr* exprp = locp;
         while (!VN_IS(exprp, VarRef)) {
-            if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                // An array element, or one of a queue or dynamic array of unchanged shape
                 captureRefPinPart(refp, selp->bitp(), beginp);
                 exprp = selp->fromp();
             } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
@@ -1191,18 +1404,16 @@ class TaskVisitor final : public VNVisitor {
 
     // Make an access to an element of a queue, dynamic or associative array, passed to a ref
     // argument, access it through a pin, which keeps a removed element alive while the call
-    // runs (IEEE 1800-2023 13.5.2); return whether it does. For a const ref, an associative
-    // array element is not created if missing, unless V3Width made the select create it.
-    static bool pinElement(AstNodeExpr* exprp) {
+    // runs (IEEE 1800-2023 13.5.2); return whether it does. For a const ref, an element is only
+    // read, so the selects leading to it are not made writable, and an associative array
+    // element is not created if missing, unless V3Width made the select create it.
+    static bool pinElement(AstNodeExpr* exprp, bool constRef) {
         if (!VN_IS(exprp, DynArraySel) && !VN_IS(exprp, QueueSel) && !VN_IS(exprp, AssocSel)
             && !VN_IS(exprp, WildcardSel)) {
             return false;
         }
         AstNodeSel* const selp = VN_AS(exprp, NodeSel);
-        if (VN_IS(selp, QueueSel)) {
-            // Also a queue element only read, by a const ref, selected writably to be pinned
-            writerRecurse(selp);
-        } else if (VN_IS(selp, DynArraySel)) {
+        if (!constRef && (VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel))) {
             writerRecurse(selp->fromp());
         }
         selp->refPin(true);
@@ -1246,7 +1457,9 @@ class TaskVisitor final : public VNVisitor {
                 bool refArgOk = false;
                 if (VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)) {
                     refArgOk = true;
-                } else if (pinElement(pinp)) {
+                } else if (inlineTask ? refPinElementArray(pinp) != nullptr
+                                      : pinElement(pinp, portp->isConstRef())) {
+                    // Inlined, bound to the location of the element, see decideElementRefCalls
                     refArgOk = true;
                 } else if (VN_IS(pinp, StructSel) || VN_IS(pinp, ArraySel)) {
                     refArgOk = true;
@@ -1261,7 +1474,7 @@ class TaskVisitor final : public VNVisitor {
                             break;
                         }
                     }
-                    if (pinElement(basep)) {
+                    if (pinElement(basep, portp->isConstRef())) {
                         VNRelinker relinker;
                         basep->unlinkFrBack(&relinker);
                         AstCMethodHard* const elemp = new AstCMethodHard{basep->fileline(), basep,

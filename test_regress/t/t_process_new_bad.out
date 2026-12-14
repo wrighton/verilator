@@ -1,12 +1,14 @@
-%Error: t/t_process_new_bad.v:26:10: Cannot create objects of class 'process' with new (IEEE 1800-2023 9.7)
+%Error: t/t_process_new_bad.v:26:10: Illegal to create a 'std::process' object with 'new' (IEEE 1800-2023 9.7)
                                    : ... note: In instance 't'
-                                   : ... Suggest use process::self()
    26 |     sp = new;   
       |          ^~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_process_new_bad.v:32:9: Cannot create objects of class 'process' with new (IEEE 1800-2023 9.7)
+%Error: t/t_process_new_bad.v:33:9: Illegal to create a 'std::process' object with 'new' (IEEE 1800-2023 9.7)
                                   : ... note: In instance 't'
-                                  : ... Suggest use process::self()
-   32 |     p = new;   
+   33 |     p = new;   
+      |         ^~~
+%Error: t/t_process_new_bad.v:34:9: Illegal to create a 'std::process' object with 'new' (IEEE 1800-2023 9.7)
+                                  : ... note: In instance 't'
+   34 |     c = new p;   
       |         ^~~
 %Error: Exiting due to

@@ -32,6 +32,7 @@ module t;
   localparam P_PAST_END_PARAM = f_get5(FIVE, 3) * 100 + f_get5(FIVE, 6) * 10 + f_get5(FIVE, 3);
   localparam P_RECURSE = f_recurse();
   localparam P_MUTUAL = f_mutual_f(1);
+  localparam P44 = f_local_typedef(5);
 
   typedef struct packed {logic [7:0] data;} type_t;
   typedef type_t [1:0] flist;
@@ -72,6 +73,7 @@ module t;
     if (P_PAST_END_PARAM !== 404) $stop;
     if (P_RECURSE !== 150150) $stop;
     if (P_MUTUAL !== 1000) $stop;
+    if (P44 !== 44) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end
@@ -166,6 +168,22 @@ module t;
     return a[i] + a[0] + a[1] + a[2];
   endfunction
   // verilator lint_on WIDTHTRUNC
+
+  // Typedefs local to the function and to a nested block
+  function automatic integer f_local_typedef(input integer n);
+    typedef struct packed {
+      integer a;
+      logic [6:0] b;
+    } local_t;
+    local_t s;
+    s.a = n;
+    begin
+      typedef integer inner_t;
+      inner_t i;
+      i = s.a + $bits(local_t);
+      return i;
+    end
+  endfunction
 
   function integer f_add(input [31:0] a, input [31:0] b);
     f_add = a + b;
