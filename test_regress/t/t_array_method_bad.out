@@ -3,4 +3,112 @@
    11 |     q.mex;
       |       ^~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_bad.v:39:17: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   39 |     $display(qi.sum() with (item == 1 ? s : "b"));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:40:17: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   40 |     $display(wi.sum() with (s));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:41:17: Array reduction method 'product' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   41 |     $display(wi.product() with (s));
+      |                 ^~~~~~~
+%Error: t/t_array_method_bad.v:42:17: Array reduction method 'and' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   42 |     $display(wi.and() with (s));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:43:17: Array reduction method 'or' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   43 |     $display(wi.or() with (s));
+      |                 ^~
+%Error: t/t_array_method_bad.v:44:17: Array reduction method 'xor' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   44 |     $display(wi.xor() with (s));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:45:17: Array reduction method 'and' requires an integral 'with' expression, but has data type 'real' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   45 |     $display(qi.and() with (real'(item)));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:46:17: Array reduction method 'or' requires an integral 'with' expression, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   46 |     $display(qc.or() with (item));
+      |                 ^~
+%Error: t/t_array_method_bad.v:47:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   47 |     n = qi.sum() with (h);
+      |            ^~~
+%Error: t/t_array_method_bad.v:48:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   48 |     n = qc.sum() with (h);
+      |            ^~~
+%Error: t/t_array_method_bad.v:49:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   49 |     n = sq.sum() with (h);
+      |            ^~~
+%Error: t/t_array_method_bad.v:50:13: Array reduction method 'product' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   50 |     ln = qi.product() with (s);
+      |             ^~~~~~~
+%Error: t/t_array_method_bad.v:51:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   51 |     h = qi.sum() with (s);
+      |            ^~~
+%Error: t/t_array_method_bad.v:52:13: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   52 |     us = qi.sum() with (us);
+      |             ^~~
+%Error: t/t_array_method_bad.v:53:17: Array reduction method 'xor' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   53 |     $display(di.xor() with (s));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:54:17: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   54 |     $display(ui.sum() with (s));
+      |                 ^~~
+%Error: t/t_array_method_bad.v:55:18: Array reduction method 'product' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   55 |     $display(wci.product() with (s));
+      |                  ^~~~~~~
+%Error: t/t_array_method_bad.v:56:12: Array method 'unique' attempts to compare by a 'with' clause of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   56 |     r = qi.unique() with (item == 1 ? h : null);
+      |            ^~~~~~
+%Error: t/t_array_method_bad.v:57:12: Array method 'unique_index' attempts to compare by a 'with' clause of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   57 |     r = qi.unique_index with (c);
+      |            ^~~~~~~~~~~~
+%Error: t/t_array_method_bad.v:58:13: Array method 'unique' attempts to compare by a 'with' clause of type 'event', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   58 |     wr = wi.unique() with (e);
+      |             ^~~~~~
+%Error: t/t_array_method_bad.v:59:12: Array method 'unique_index' attempts to compare by a 'with' clause of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   59 |     r = wi.unique_index with (h);
+      |            ^~~~~~~~~~~~
+%Error: t/t_array_method_bad.v:60:12: Array method 'find' requires a Boolean 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   60 |     r = qi.find() with (us);
+      |            ^~~~
+%Error: t/t_array_method_bad.v:61:12: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   61 |     r = qi.find_index() with (us);
+      |            ^~~~~~~~~~
+%Error: t/t_array_method_bad.v:62:12: Array method 'find_first' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   62 |     r = qi.find_first() with (s);
+      |            ^~~~~~~~~~
+%Error: t/t_array_method_bad.v:63:13: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   63 |     wr = wi.find_last() with (s);
+      |             ^~~~~~~~~
+%Error: t/t_array_method_bad.v:64:12: Array method 'find_first_index' requires a Boolean 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   64 |     r = wi.find_first_index() with (us);
+      |            ^~~~~~~~~~~~~~~~
+%Error: t/t_array_method_bad.v:65:13: Array method 'find' requires a Boolean 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.1)
+                                    : ... note: In instance 't'
+   65 |     r = wci.find() with (us);
+      |             ^~~~
 %Error: Exiting due to
