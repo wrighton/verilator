@@ -1,0 +1,6 @@
+%Error: t/t_interface_modport_out_seed_bad.v:30:28: Attempt to drive input-only modport: 'seed'
+                                                  : ... note: In instance 't.u'
+   30 |     c.set(p.harr[$random(p.seed) & 1].v);
+      |                            ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
