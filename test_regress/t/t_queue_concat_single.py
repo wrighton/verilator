@@ -13,6 +13,11 @@ test.scenarios('simulator')
 
 test.compile()
 
+if test.vlt_all:
+    # No temporary made for a call is assigned to itself
+    for filename in test.glob_some(test.obj_dir + "/*.cpp"):
+        test.file_grep_not(filename, r'VL_ASSIGN_SELF')
+
 test.execute()
 
 test.passes()

@@ -738,6 +738,13 @@ private:
         iterateChildren(nodep);
         nodep->user4p(m_curVxp);  // Remember what task it's under
     }
+    void visit(AstNodeAssign* nodep) override {
+        // A variable assigned itself keeps its value, so does not make the task impure
+        const AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
+        const AstVarRef* const rhsp = VN_CAST(nodep->rhsp(), VarRef);
+        if (lhsp && rhsp && lhsp->varScopep() == rhsp->varScopep()) return;
+        iterateChildren(nodep);
+    }
     void visit(AstVarRef* nodep) override {
         iterateChildren(nodep);
         if (m_underPortVar) return;

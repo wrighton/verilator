@@ -3239,6 +3239,14 @@ inline WDataOutP VL_SEL_WWII(int obits, int lbits, WDataOutP owp, WDataInP const
     return owp;
 }
 
+// Assign a variable to itself, which outdates references to elements of its queues, dynamic and
+// associative arrays; written through a second name, as compilers warn of 'var = var'
+template <typename T>
+inline void VL_ASSIGN_SELF(T& var) {
+    const T& value = var;
+    var = value;
+}
+
 // Return a converted copy of a queue, of type T_Ret, whose elements and bound may differ from the
 // source's
 template <typename T_Ret, typename T_From>

@@ -794,6 +794,17 @@ public:
             }
             return;
         }
+        // A variable assigned itself outdates references to elements of its arrays
+        const AstVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), VarRef);
+        const AstVarRef* const rhsRefp = VN_CAST(nodep->rhsp(), VarRef);
+        if (lhsRefp && rhsRefp && lhsRefp->varp() == rhsRefp->varp()
+            && lhsRefp->selfPointer() == rhsRefp->selfPointer()
+            && lhsRefp->classOrPackagep() == rhsRefp->classOrPackagep()) {
+            putns(nodep, "VL_ASSIGN_SELF(");
+            iterateAndNextConstNull(nodep->lhsp());
+            puts(");\n");
+            return;
+        }
         bool paren = true;
         bool decind = false;
         bool rhs = true;
