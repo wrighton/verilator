@@ -366,6 +366,36 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 
+template <std::size_t N_Words>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlWide<N_Words>& rhs) {
+    return os.write(rhs.data(), N_Words * sizeof(EData));
+}
+template <std::size_t N_Words>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlWide<N_Words>& rhs) {
+    return os.read(rhs.data(), N_Words * sizeof(EData));
+}
+
+template <typename T_Value, size_t N_MaxSize>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.saveDefaults(os);
+    const uint32_t len = rhs.size();
+    os << len;
+    for (uint32_t i = 0; i < len; ++i) {
+        T_Value value = rhs.at(i);  // Copy, as for a nested container the operator takes no const
+        os << value;
+    }
+    return os;
+}
+template <typename T_Value, size_t N_MaxSize>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.restoreDefaults(os);
+    uint32_t len = 0;
+    os >> len;
+    rhs.renew(len);
+    for (uint32_t i = 0; i < len; ++i) os >> rhs.atWrite(i);
+    return os;
+}
+
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 VerilatedSerialize& operator<<(VerilatedSerialize& os,
                                VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {

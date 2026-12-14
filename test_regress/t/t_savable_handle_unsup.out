@@ -1,0 +1,23 @@
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:29:15: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.vi'
+   29 |   virtual ifc vi;
+      |               ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:30:9: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.e'
+   30 |   event e;
+      |         ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:28:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.h'
+   28 |   Obj h;
+      |       ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:31:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.hq'
+   31 |   Obj hq[$];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:32:17: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.s.h'
+   32 |   with_handle_t s;
+      |                 ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:23:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.i'
+   23 |   ifc i ();
+      |       ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:16:14: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 'h'
+   16 |   static Obj h;
+      |              ^
+%Error: Exiting due to

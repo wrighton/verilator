@@ -2096,6 +2096,15 @@ public:
     }
 
     // METHODS
+    // Save or restore the default, for --savable
+    template <typename T_Os>
+    void saveDefaults(T_Os& os) {
+        os << m_defaultValue << m_defaultSet;
+    }
+    template <typename T_Is>
+    void restoreDefaults(T_Is& is) {
+        is >> m_defaultValue >> m_defaultSet;
+    }
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
     // The default of a variable, the value of its element type read past the end (IEEE

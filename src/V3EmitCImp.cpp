@@ -36,6 +36,44 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Internal EmitC implementation
 
 //######################################################################
+// Savable variables
+
+// Whether --savable saves the variable of the module
+static bool isSavedVar(const AstNodeModule* modp, const AstVar* varp) {
+    // System C top I/O doesn't need loading, as the lower level subinst code does it.
+    if (varp->isIO() && modp->isTop() && v3Global.opt.systemC()) return false;
+    if (varp->isParam()) return false;
+    if (varp->isIndirect()) return false;  // Set at construction
+    // Closure pools are not saved, they are simply memory pools
+    if (VN_IS(varp->dtypep(), ClosurePoolDType)) return false;
+    // NBAs enqueued in an eval are committed by its end. Those made by a DPI export called
+    // between evals are pending, so a save drops them
+    if (varp->basicp() && varp->basicp()->isNbaGenericQueue()) return false;
+    return true;
+}
+// Whether a value of the type holds a class handle, virtual interface or event, which have
+// no meaning in another model or run
+static bool holdsUnsavable(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType)) return true;
+    if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+        return basicp->isEvent();
+    }
+    if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp;
+             itemp = VN_AS(itemp->nextp(), MemberDType)) {
+            if (holdsUnsavable(itemp->subDTypep())) return true;
+        }
+        return false;
+    }
+    if (const AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
+        if (holdsUnsavable(adtypep->keyDTypep())) return true;
+    }
+    if (const AstNodeDType* const subp = dtypep->subDTypep()) return holdsUnsavable(subp);
+    return false;
+}
+
+//######################################################################
 // Class headers a function uses (see EmitCClassIncludes): those of the classes it references, and
 // of its own class
 
@@ -462,18 +500,7 @@ class EmitCImp final : public EmitCFunc {
                 // Save all members
                 for (AstNode* const nodep : modp->stmtspList()) {
                     if (const AstVar* const varp = VN_CAST(nodep, Var)) {
-                        if (varp->isIO() && modp->isTop() && optSystemC()) {
-                            // System C top I/O doesn't need loading, as the
-                            // lower level subinst code does it.
-                        } else if (varp->isParam()) {
-                        } else if (varp->isIndirect()) {
-                            // Set at construction
-                        } else if (VN_IS(varp->dtypep(), ClosurePoolDType)) {
-                            // Closure pools are not saved, they are simply memory pools
-                        } else if (varp->basicp() && varp->basicp()->isNbaGenericQueue()) {
-                            // NBAs enqueued in an eval are committed by its end. Those made by
-                            // a DPI export called between evals are pending, so a save drops them
-                        } else {
+                        if (isSavedVar(modp, varp)) {
                             int vects = 0;
                             AstNodeDType* elementp = varp->dtypeSkipRefp();
                             for (AstUnpackArrayDType* arrayp = VN_CAST(elementp, UnpackArrayDType);
@@ -652,6 +679,20 @@ static void addToChunk(std::vector<AstNodeModule*>& chunk, AstNodeModule* implp,
 
 void V3EmitC::emitcImp() {
     UINFO(2, __FUNCTION__ << ":");
+    // Reject the saved variables --savable cannot save, before the parallel emit
+    if (v3Global.opt.savable()) {
+        for (const AstNode* const nodep : v3Global.rootp()->modulespList()) {
+            const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+            if (VN_IS(modp, Class)) continue;  // Objects are not saved
+            for (const AstNode* const stmtp : modp->stmtspList()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (!varp || !isSavedVar(modp, varp) || !holdsUnsavable(varp->dtypep())) continue;
+                varp->v3warn(E_UNSUPPORTED, "Unsupported: --savable with a variable holding a "
+                                            "class handle, virtual interface or event: "
+                                                << varp->prettyNameQ());
+            }
+        }
+    }
     std::list<std::vector<AstCFile*>> cfiles;
     {
         // Make parent module pointers available.
