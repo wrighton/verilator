@@ -11,7 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile()
+test.compile(
+    v_flags2=["t/t_array_method_wide_c.cpp"],
+    # ModelSim: Generate DPI header, add obj_dir to the C include path
+    ms_flags2=["-dpiheader " + test.obj_dir + "/dpi.h", "-ccflags -I" + test.obj_dir])
 
 test.execute()
 
