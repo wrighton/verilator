@@ -100,6 +100,7 @@ class V3Global final {
     // Experimenting with always requiring heavy, see issue #2701
     bool m_needTraceDumper = false;  // Need __Vm_dumperp in symbols
     bool m_dpi = false;  // Need __Dpi include files
+    bool m_libComboGuard = false;  // Library's combo_update skips eval when inputs are unchanged
     bool m_fourstateResolved = false;  // No four-state types should be present in AST
     bool m_hasEvents = false;  // Design uses SystemVerilog named events
     bool m_hasClasses = false;  // Design uses SystemVerilog classes
@@ -179,6 +180,8 @@ public:
     void needTraceDumper(bool flag) { m_needTraceDumper = flag; }
     bool dpi() const VL_MT_SAFE { return m_dpi; }
     void dpi(bool flag) { m_dpi = flag; }
+    bool libComboGuard() const { return m_libComboGuard; }
+    void libComboGuard(bool flag) { m_libComboGuard = flag; }
     bool fourstateResolved() const { return m_fourstateResolved; }
     void fourstateResolved(bool flag) { m_fourstateResolved = flag; }
     bool assignsEvents() const { return m_assignsEvents; }

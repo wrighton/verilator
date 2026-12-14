@@ -361,13 +361,16 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("#include \"" + m_topName + ".h\"\n");
         txtp->add("#include \"verilated_dpi.h\"\n\n");
         txtp->add("#include <cstdio>\n");
-        txtp->add("#include <cstdlib>\n\n");
+        txtp->add("#include <cstdlib>\n");
+        if (v3Global.libComboGuard()) txtp->add("#include <cstring>\n");
+        txtp->add("\n");
 
         // Verilated module plus sequence number
         addComment(txtp, fl, "Container class to house verilated object and sequence number");
         txtp->add("class " + m_topName + "_container: public " + m_topName + " {\n");
         txtp->add("public:\n");
         txtp->add("unsigned long long m_seqnum = 0;\n");
+        if (v3Global.libComboGuard()) txtp->add("bool __Vm_didEval = false;\n");
         txtp->add(m_topName + "_container(const char* scopep__V):\n");
         txtp->add(m_topName + "(Verilated::threadContextp(), scopep__V, false) {}\n");
         txtp->add("};\n\n");
@@ -416,8 +419,18 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add(m_cComboParamsp);
         m_cComboInsp = new AstTextBlock{fl};
         castPtr(fl, m_cComboInsp);
+        if (v3Global.libComboGuard()) {
+            m_cComboInsp->add("bool __Vchanged = !handlep__V->__Vm_didEval;\n");
+        }
         txtp->add(m_cComboInsp);
-        txtp->add("handlep__V->eval();\n");
+        if (v3Global.libComboGuard()) {
+            txtp->add("if (__Vchanged) {\n");
+            txtp->add("handlep__V->eval();\n");
+            txtp->add("handlep__V->__Vm_didEval = true;\n");
+            txtp->add("}\n");
+        } else {
+            txtp->add("handlep__V->eval();\n");
+        }
         m_cComboOutsp = new AstTextBlock{fl};
         txtp->add(m_cComboOutsp);
         txtp->add("return handlep__V->m_seqnum++;\n");
@@ -434,6 +447,7 @@ class ProtectVisitor final : public VNVisitor {
             castPtr(fl, m_cSeqClksp);
             txtp->add(m_cSeqClksp);
             txtp->add("handlep__V->eval();\n");
+            if (v3Global.libComboGuard()) txtp->add("handlep__V->__Vm_didEval = true;\n");
             m_cSeqOutsp = new AstTextBlock{fl};
             txtp->add(m_cSeqOutsp);
             txtp->add("return handlep__V->m_seqnum++;\n");
@@ -521,7 +535,14 @@ class ProtectVisitor final : public VNVisitor {
         m_comboIgnorePortsp->add(varp->cloneTree(false));
         if (m_hasClk) m_comboIgnoreParamsp->add(svPortName(varp));
         m_cComboParamsp->add(varp->dpiArgType(true, false));
-        m_cComboInsp->add(cInputConnection(varp));
+        if (v3Global.libComboGuard()) {
+            const string field = "handlep__V->" + varp->name();
+            m_cComboInsp->add("{\nconst auto __Vprev = " + field + ";\n" + cInputConnection(varp)
+                              + "if (std::memcmp(&__Vprev, &" + field
+                              + ", sizeof(__Vprev)) != 0) __Vchanged = true;\n}\n");
+        } else {
+            m_cComboInsp->add(cInputConnection(varp));
+        }
         m_cIgnoreParamsp->add(varp->dpiArgType(true, false));
     }
 
