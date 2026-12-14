@@ -6968,7 +6968,7 @@ class WidthVisitor final : public VNVisitor {
             newp = consp;
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7026,7 +7026,6 @@ class WidthVisitor final : public VNVisitor {
                 newp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 valuep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 newp = concatp;
-                newp->dtypeChgSigned(nodep->dtypep()->numeric());
             }
         }
         return newp;
@@ -7181,7 +7180,6 @@ class WidthVisitor final : public VNVisitor {
                         AstConcat* const concatp
                             = new AstConcat{valuep->fileline(), VN_AS(newp, NodeExpr), valuep};
                         newp = concatp;
-                        newp->dtypeChgSigned(nodep->dtypep()->numeric());
                     }
                 }
             }
@@ -7192,7 +7190,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, VN_AS(newp, NodeExpr)));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7556,17 +7554,25 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     AstConcat* const concatp = new AstConcat{valuep->fileline(), newp, valuep};
                     newp = concatp;
-                    newp->dtypeChgSigned(nodep->dtypep()->numeric());
                 }
             }
         }
         if (!patmap.empty()) nodep->v3error("Assignment pattern with too many elements");
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
         // UINFOTREE(9, newp, "", "apat-out");
+    }
+    // A packed pattern's value has the pattern's signedness, which a concatenation lacks
+    // (IEEE 1800-2023 10.9, 11.8.1)
+    AstNodeExpr* patternPackedValue(AstPattern* nodep, AstNodeExpr* valuep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (!dtypep->isIntegralOrPacked() || !dtypep->isSigned()) return valuep;
+        AstNodeExpr* const newp = new AstSigned{valuep->fileline(), valuep};
+        newp->dtypeSetLogicSized(valuep->width(), VSigning::SIGNED);
+        return newp;
     }
     AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
         // Determine values - might be another ConsArray
