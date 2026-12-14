@@ -483,6 +483,7 @@ private:
     bool m_errorContexted VL_GUARDED_BY(m_mutex) = false;  // Error being formed got context
     int m_warnCount VL_GUARDED_BY(m_mutex) = 0;  // Warning count
     int m_errCount VL_GUARDED_BY(m_mutex) = 0;  // Error count
+    int m_errReports VL_GUARDED_BY(m_mutex) = 0;  // Errors reported, suppressed duplicates too
     // Pretend this warning is an error
     VErrorBitSet m_pretendError VL_GUARDED_BY(m_mutex);
     // Told user specifics about this warning
@@ -519,6 +520,7 @@ public:
     void incWarnings() VL_REQUIRES(m_mutex) { ++m_warnCount; }
     void incErrors() VL_REQUIRES(m_mutex) { ++m_errCount; }
     int errorCount() const VL_REQUIRES(m_mutex) { return m_errCount; }
+    int errorReports() const VL_REQUIRES(m_mutex) { return m_errReports; }
     bool isErrorOrWarn() const VL_REQUIRES(m_mutex) {
         return errorCount() || (warnFatal() && warnCount());
     }
@@ -594,6 +596,12 @@ public:
     static int errorCount() VL_MT_SAFE_EXCLUDES(s().m_mutex) {
         const V3RecursiveLockGuard guard{s().m_mutex};
         return s().errorCount();
+    }
+    // Errors reported, including duplicates suppressed from the output, so that a construct
+    // can tell whether it had an error, as when it is checked again in a second specialization
+    static int errorReports() VL_MT_SAFE_EXCLUDES(s().m_mutex) {
+        const V3RecursiveLockGuard guard{s().m_mutex};
+        return s().errorReports();
     }
     static bool pretendError(V3ErrorCode code) VL_MT_SAFE_EXCLUDES(s().m_mutex) {
         const V3RecursiveLockGuard guard{s().m_mutex};

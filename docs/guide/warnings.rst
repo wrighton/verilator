@@ -1719,6 +1719,13 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when a method returning an array of values, such as ``min``
+   or ``find``, is called on an associative array with a wildcard index,
+   which IEEE 1800-2023 7.8.1 does not allow. Disabling the warning keeps
+   the existing behavior, as on other arrays, where assigning a method's
+   result to an associative array or to a queue of a different element type
+   can fail to compile.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 

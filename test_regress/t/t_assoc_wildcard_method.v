@@ -38,6 +38,7 @@ module t;
     //q.shuffle;  // Not legal on assoc - see t_assoc_meth_bad
 
     `checkp(qe, "'{}");
+    // verilator lint_off NONSTD
     qv = q.unique;
     `checkp(qv, "'{'h1, 'h2, 'h4, 'h3}");
     qv = qe.unique;
@@ -73,6 +74,7 @@ module t;
     `checkp(qv, "'{}");
     qv = qe.max;
     `checkp(qv, "'{}");
+    // verilator lint_on NONSTD
 
     // Reduction methods
 
@@ -150,9 +152,19 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
+    // item.index of a nested clause on another array is legal
+    begin
+      int qi[$];
+      qi = '{5, 6, 7};
+      i = q.sum() with (qi.sum() with (item.index));
+      `checkh(i, 32'(q.size() * 3));
+    end
+
     // Map method (IEEE 1800-2023 7.12.5)
     q = '{"a": 100, "b": 200, "c": 300};
+    // verilator lint_off NONSTD
     qv = q.map(el) with (el / 100);
+    // verilator lint_on NONSTD
     `checkp(qv, "'{'h1, 'h2, 'h3}");
 
     $write("*-* All Finished *-*\n");
