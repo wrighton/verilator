@@ -292,6 +292,34 @@ module t;
       ut = '{10, 20, 30};
       qi = ut.find_index with (item == 30);
       `checkp(qi, "'{'h3}");
+      // item.index widens in a wider context as an int does
+      qi = u.find_index with (item.index * 64'h1_0000_0000 == 64'h2_0000_0000);
+      `checkp(qi, "'{'h2}");
+      qi = u.find_index with (longint'(item.index) == 64'd3);
+      `checkp(qi, "'{'h3}");
+      begin
+        // item.index is extended as an int, as for a zero-based array
+        int m[-2:1];
+        int md[1:-2];
+        m = '{5, 7, 6, 8};
+        md = '{8, 6, 7, 5};
+        // verilator lint_off WIDTHEXPAND
+        qi = m.find_index with (item.index + 64'd0 == 64'd0);
+        `checkp(qi, "'{'h0}");
+        qi = m.find_index with (item.index + 64'd0 == 64'd1);
+        `checkp(qi, "'{'h1}");
+        qv = m.min with (item.index + 64'h0);
+        `checkh(qv[0], 6);
+        qi = m.find_index with (item.index + 33'd0 == 33'd1);
+        `checkp(qi, "'{'h1}");
+        qi = m.find_index with (item.index + 33'd0 == 33'h0_ffff_ffff);
+        `checkp(qi, "'{'hffffffff}");
+        qi = md.find_index with (item.index + 64'd0 == 64'd1);
+        `checkp(qi, "'{'h1}");
+        qv = md.min with (item.index + 64'h0);
+        `checkh(qv[0], 6);
+        // verilator lint_on WIDTHEXPAND
+      end
 
     end
 
