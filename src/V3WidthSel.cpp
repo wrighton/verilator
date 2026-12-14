@@ -94,7 +94,7 @@ class WidthSelVisitor final : public VNVisitor {
                     nodep,
                     "Non-constant variable range; errored earlier");  // in constifyParam(bfdtypep)
                 fromRange = adtypep->declRange();
-            } else {
+            } else if (!basefromp->fileline()->erroringOn()) {  // Else reported as erroring
                 nodep->v3error("Illegal bit or array select; type does not have a bit range, or "
                                << "bad dimension: data type is " << errp->prettyDTypeNameQ());
             }
