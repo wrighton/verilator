@@ -11,9 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-# The debug check rejects an assignment through the 'with' item, as its target through the item
-# is not marked as written (a known internal error)
-test.compile(verilator_flags2=['--no-debug-check'])
+test.compile()
 
 test.execute()
 
