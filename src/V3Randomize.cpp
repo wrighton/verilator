@@ -3243,6 +3243,7 @@ class CaptureVisitor final : public VNVisitor {
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     std::unordered_set<const AstVar*> m_ownedDecls;  // Declarations owned by the expression
+    std::unordered_set<std::string> m_withArgNames;  // Arguments of its enclosing 'with's
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
     const bool m_randomizesThis;  // True for randomize() in class method
     // Static members a randomize() argument list makes random, if any
@@ -3389,10 +3390,14 @@ class CaptureVisitor final : public VNVisitor {
                           "from the randomized object or constraint");
             return;
         }
+        captureByCaller(nodep, "__Vcall");
+    }
+
+    // Replace nodep by an argument the caller evaluates
+    void captureByCaller(AstNodeExpr* nodep, const string& prefix) {
         FileLine* const fl = nodep->fileline();
-        AstVar* const varp
-            = new AstVar{fl, VVarType::BLOCKTEMP, "__Vcall" + std::to_string(m_callVars.size()),
-                         nodep->dtypep()};
+        AstVar* const varp = new AstVar{
+            fl, VVarType::BLOCKTEMP, prefix + std::to_string(m_callVars.size()), nodep->dtypep()};
         varp->funcLocal(true);
         varp->direction(VDirection::INPUT);
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -3427,6 +3432,17 @@ class CaptureVisitor final : public VNVisitor {
         // Register before its initializer and the block's later references.
         m_ownedDecls.emplace(nodep);
         iterateChildren(nodep);
+    }
+    void visit(AstWith* const nodep) override {
+        VL_RESTORER_COPY(m_withArgNames);
+        m_withArgNames.emplace(nodep->indexArgRefp()->name());
+        m_withArgNames.emplace(nodep->valueArgRefp()->name());
+        iterateChildren(nodep);
+    }
+    void visit(AstLambdaArgRef* const nodep) override {
+        // An argument of an array method 'with' enclosing the call is bound only in the caller
+        if (nodep->randomizeTarget() || m_withArgNames.count(nodep->name())) return;
+        captureByCaller(nodep, "__Vwith");
     }
     void visit(AstConstraintForeach* const nodep) override {
         // Loop variables are local to the foreach constraint, so are never captured
