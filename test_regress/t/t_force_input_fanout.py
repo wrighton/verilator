@@ -20,12 +20,11 @@ MIN_SECONDS = 0.2
 
 
 def stage_times(size):
-    test.compile(verilator_flags2=[
-        '--timing', '--unroll-limit', '20000', '--stats', '-GN=' + str(size)
-    ],
-                 verilator_make_gmake=False,
-                 make_main=False,
-                 verilator_flags3=['--lint-only'])
+    test.compile(
+        verilator_flags2=['--timing', '--unroll-limit', '20000', '--stats', '-GN=' + str(size)],
+        verilator_make_gmake=False,
+        make_main=False,
+        verilator_flags3=['--lint-only'])
     times = re.findall(r'Stage, Elapsed time \(sec\), \d+_(\S+)\s+(\S+)',
                        test.file_contents(test.stats))
     stages = [stage for stage, _ in times]

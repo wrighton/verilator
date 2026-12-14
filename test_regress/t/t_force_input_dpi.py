@@ -13,7 +13,8 @@ test.scenarios('vlt')
 
 test.compile(verilator_flags2=['--binary', '--stats', test.pli_filename])
 
-test.file_grep(test.stats, r'Tristate, Forced input ports kept separate for their force values\s+(\d+)', 2)
+test.file_grep(test.stats,
+               r'Tristate, Forced input ports kept separate for their force values\s+(\d+)', 2)
 
 test.execute()
 
