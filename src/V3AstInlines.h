@@ -136,6 +136,13 @@ int AstQueueDType::boundConst() const VL_MT_STABLE {
     const AstConst* const constp = VN_CAST(boundp(), Const);
     return (constp ? constp->toSInt() : 0);
 }
+uint64_t AstQueueDType::maxSize() const VL_MT_STABLE {
+    const AstConst* const constp = VN_CAST(boundp(), Const);
+    // A bound of 2**64 - 1 or more, which no queue can reach, is as none
+    if (!constp || constp->num().mostSetBitP1() > 64) return 0;
+    const uint64_t bound = constp->toUQuad();
+    return bound == ~uint64_t{0} ? 0 : bound + 1;
+}
 
 AstTaskRef::AstTaskRef(FileLine* fl, AstTask* taskp, AstArg* argsp)
     : ASTGEN_SUPER_TaskRef(fl, taskp->name(), argsp) {

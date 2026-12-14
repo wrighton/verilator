@@ -4170,9 +4170,9 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->boundp(), WidthVP{SELF, BOTH}.p());
         if (VN_IS(nodep->boundp(), Unbounded)) {
             nodep->boundp()->unlinkFrBack()->deleteTree();  // nullptr will represent unbounded
-        } else if (nodep->boundp()
-                   && nodep->boundp()->exists([](const AstFuncRef*) { return true; })) {
-            // Later passes cannot evaluate a constant function call (IEEE 1800-2023 13.4.3)
+        } else if (nodep->boundp() && !VN_IS(nodep->boundp(), Const)) {
+            // Folded for the checks of conversions, also as later passes cannot evaluate a
+            // constant function call (IEEE 1800-2023 13.4.3)
             V3Const::constifyParamsNoWarnEdit(nodep->boundp());  // boundp may change
         }
         UINFO(4, "dtWidthed " << nodep);
@@ -11357,6 +11357,8 @@ class WidthVisitor final : public VNVisitor {
                     nodep->v3error("Assignment between 2-state and 4-state types requires "
                                    "equivalent element types (IEEE 1800-2023 6.22.2, 7.6)"
                                    << warnDTypes(nodep, lhsDtp, rhsDtp));
+                } else if (hasDeclaredDType(nodep->lhsp()) && lhsDtp->isNonPackedArray()) {
+                    checkCopiedOperands(nodep, nodep->lhsp(), nodep->rhsp());
                 }
             }
 
@@ -12467,6 +12469,9 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     checkUnpackedArrayAssignmentCompatible(nodep, nodep->modVarp(),
                                                            nodep->exprp());
+                    if (!hasDeclaredDType(nodep->exprp())) {
+                        checkCopiedOperands(nodep, nodep->modVarp(), nodep->exprp());
+                    }
                     UINFO(1, "    Related lo: " << modDTypep);
                     UINFO(1, "    Related hi: " << conDTypep);
                 }
@@ -13559,10 +13564,10 @@ class WidthVisitor final : public VNVisitor {
                 }
                 // An input is copied to the port, an output back to the argument
                 if (portp->isInput() || portp->isInout()) {
-                    checkArgAssocIndexTypes(pinp, portDTypep, pinDTypep, "Port", "Argument");
+                    checkArgCopy(pinp, portDTypep, pinDTypep, "Port", "Argument");
                 }
                 if (portp->isWritable() && !portp->isRef()) {
-                    checkArgAssocIndexTypes(pinp, pinDTypep, portDTypep, "Argument", "Port");
+                    checkArgCopy(pinp, pinDTypep, portDTypep, "Argument", "Port");
                 }
                 // Whether written as an element, before a cast to its own type is removed
                 const bool elementPin = actualElementSel(pinp);
@@ -15445,22 +15450,97 @@ class WidthVisitor final : public VNVisitor {
         return "\n" + V3Error::warnMore() + "... " + lhsName + " index type: " + describe(lKeyp)
                + "\n" + V3Error::warnMore() + "... " + rhsName + " index type: " + describe(rKeyp);
     }
-    // Check that the copy of a by-value argument from 'srcDtp' to 'dstDtp' has no associative
-    // arrays with index types differing only in signedness under an associative, dynamic or
-    // queue dimension of 'dstDtp', as for an assignment (IEEE 1800-2023 7.9.10). Index types
-    // differing otherwise are not checked here. An inout reports one of its two copies, as
-    // repeated messages are dropped.
-    void checkArgAssocIndexTypes(const AstNode* pinp, const AstNodeDType* dstDtp,
-                                 const AstNodeDType* srcDtp, const string& dstName,
-                                 const string& srcName) {
+    // What a copy of an array from one type to another meets in the dimensions both have
+    struct ArrayCopyKinds final {
+        // A dimension below the first is a dynamic array on one side and a queue on the other,
+        // which are not equivalent (IEEE 1800-2023 7.6)
+        bool kindsDiffer = false;
+        // Queues of other bounds within a fixed-size array within such a dimension, which the
+        // model does not convert
+        bool fixedConversion = false;
+        // Fixed-size arrays of other sizes within such a dimension, which are not equivalent
+        bool sizesDiffer = false;
+        // A dimension below the first is a fixed-size array on one side only, also not
+        // equivalent
+        bool fixedKindsDiffer = false;
+        // Queues, or a queue and a dynamic array, of other bounds within such a dimension, so
+        // the copy converts its elements
+        bool boundsDiffer = false;
+        // Whether the element types of the innermost dimensions are equivalent
+        bool elementsEquivalent = false;
+    };
+    ArrayCopyKinds arrayCopyKinds(const AstNodeDType* dstp, const AstNodeDType* srcp) {
+        ArrayCopyKinds kinds;
+        bool below = false;  // Under the first dimension
+        bool wholeCopy = false;  // Under an associative, dynamic or queue dimension
+        bool fixedInCopy = false;  // Also under a fixed-size dimension below such a dimension
+        for (; dstp->isNonPackedArray() && srcp->isNonPackedArray();
+             dstp = dstp->subDTypep()->skipRefp(), srcp = srcp->subDTypep()->skipRefp()) {
+            if (below
+                && ((VN_IS(dstp, DynArrayDType) && VN_IS(srcp, QueueDType))
+                    || (VN_IS(dstp, QueueDType) && VN_IS(srcp, DynArrayDType)))) {
+                kinds.kindsDiffer = true;
+            }
+            if (below && VN_IS(dstp, UnpackArrayDType) != VN_IS(srcp, UnpackArrayDType)) {
+                kinds.fixedKindsDiffer = true;
+            }
+            const AstQueueDType* const dstQueuep = VN_CAST(dstp, QueueDType);
+            const AstQueueDType* const srcQueuep = VN_CAST(srcp, QueueDType);
+            const uint64_t dstMaxSize = dstQueuep ? dstQueuep->maxSize() : 0;
+            const uint64_t srcMaxSize = srcQueuep ? srcQueuep->maxSize() : 0;
+            if (wholeCopy && dstMaxSize != srcMaxSize) {
+                kinds.boundsDiffer = true;
+                if (fixedInCopy) kinds.fixedConversion = true;
+            }
+            const AstUnpackArrayDType* const dstFixedp = VN_CAST(dstp, UnpackArrayDType);
+            const AstUnpackArrayDType* const srcFixedp = VN_CAST(srcp, UnpackArrayDType);
+            if (wholeCopy && dstFixedp && srcFixedp
+                && dstFixedp->elementsConst() != srcFixedp->elementsConst()) {
+                kinds.sizesDiffer = true;
+            }
+            if (wholeCopy && dstFixedp) fixedInCopy = true;
+            if (!VN_IS(dstp, UnpackArrayDType)) wholeCopy = true;
+            below = true;
+        }
+        kinds.elementsEquivalent = isEquivalentDType(dstp, srcp);
+        return kinds;
+    }
+    // Check that the copy of a by-value argument from 'srcDtp' to 'dstDtp' is one the model
+    // makes: its arrays are of the same kinds and sizes as for an assignment (IEEE 1800-2023
+    // 7.6), of equivalent elements where queues of other bounds convert, and it has no
+    // associative arrays with index types differing only in signedness under an associative,
+    // dynamic or queue dimension of 'dstDtp' (IEEE 1800-2023 7.9.10).
+    // Index types differing otherwise are checked here only where queues of other bounds
+    // convert. An inout reports one of its two copies, as repeated messages are dropped.
+    void checkArgCopy(const AstNode* pinp, const AstNodeDType* dstDtp, const AstNodeDType* srcDtp,
+                      const string& dstName, const string& srcName) {
+        const ArrayCopyKinds kinds = arrayCopyKinds(dstDtp, srcDtp);
+        if (kinds.kindsDiffer) {
+            pinp->v3error("Illegal argument: Dynamic arrays and queues within arrays are not "
+                          "equivalent (IEEE 1800-2023 7.6)"
+                          << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+            return;
+        }
+        if (kinds.sizesDiffer) {
+            pinp->v3error("Illegal argument: Unmatched array sizes (IEEE 1800-2023 7.6)"
+                          << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+            return;
+        }
+        // Where the copy converts, so the model has no copy otherwise
+        if (kinds.boundsDiffer && !kinds.elementsEquivalent) {
+            pinp->v3error("Illegal argument: Array element types are not equivalent (IEEE "
+                          "1800-2023 6.22.2)"
+                          << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+            return;
+        }
         bool wholeCopy = false;
         for (const AstNodeDType *dstp = dstDtp, *srcp = srcDtp;
              dstp->isNonPackedArray() && srcp->isNonPackedArray();
              dstp = dstp->subDTypep()->skipRefp(), srcp = srcp->subDTypep()->skipRefp()) {
             const AstAssocArrayDType* const dAssocp = VN_CAST(dstp, AssocArrayDType);
             const AstAssocArrayDType* const sAssocp = VN_CAST(srcp, AssocArrayDType);
-            if (dAssocp && sAssocp && wholeCopy && assocIndexEquivalent(dAssocp, sAssocp, false)
-                && !assocIndexEquivalent(dAssocp, sAssocp, true)) {
+            if (dAssocp && sAssocp && wholeCopy && !assocIndexEquivalent(dAssocp, sAssocp, true)
+                && (kinds.boundsDiffer || assocIndexEquivalent(dAssocp, sAssocp, false))) {
                 pinp->v3error("Illegal argument: Associative array index types are not "
                               "equivalent (IEEE 1800-2023 7.9.10)"
                               << assocIndexTypes(dAssocp, sAssocp, dstName, srcName)
@@ -15469,11 +15549,50 @@ class WidthVisitor final : public VNVisitor {
             }
             if (!VN_IS(dstp, UnpackArrayDType)) wholeCopy = true;
         }
+        if (kinds.fixedConversion && kinds.fixedKindsDiffer) {
+            pinp->v3error(
+                "Illegal argument: Fixed-size and dynamically sized arrays within arrays "
+                "are not equivalent (IEEE 1800-2023 7.6)"
+                << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+        } else if (kinds.fixedConversion) {
+            pinp->v3warn(E_UNSUPPORTED, "Unsupported: Argument converting queues of other bounds "
+                                        "within a fixed-size array within a dynamic array, queue "
+                                        "or associative array"
+                                            << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
+        }
+    }
+    // Check the operands an unpacked array assignment copies through the branches of
+    // conditionals, the initializer of a new[], slices and locator method results, where the
+    // copy converts queues of other bounds within the arrays
+    void checkCopiedOperands(const AstNode* nodep, const AstNode* lhsp, const AstNode* rhsp) {
+        if (const AstCond* const condp = VN_CAST(rhsp, Cond)) {
+            checkCopiedOperands(nodep, lhsp, condp->thenp());
+            checkCopiedOperands(nodep, lhsp, condp->elsep());
+        } else if (const AstNewDynamic* const newp = VN_CAST(rhsp, NewDynamic)) {
+            if (newp->rhsp()) checkCopiedOperands(nodep, lhsp, newp->rhsp());
+        } else if (const AstCMethodHard* const methodp = VN_CAST(rhsp, CMethodHard)) {
+            const AstNodeDType* const fromDtp = methodp->fromp()->dtypep()->skipRefp();
+            const AstQueueDType* const queuep = VN_CAST(methodp->dtypep()->skipRefp(), QueueDType);
+            if (methodp->dtypep() == methodp->fromp()->dtypep()) {
+                // A slice, of the type of the array it selects from
+                checkCopiedOperands(nodep, lhsp, methodp->fromp());
+            } else if (queuep && fromDtp->isNonPackedArray()
+                       && queuep->subDTypep() == fromDtp->subDTypep()
+                       && arrayCopyKinds(lhsp->dtypep()->skipRefp(), queuep).boundsDiffer) {
+                // A queue of elements of the array, as from a locator method, of known type
+                checkUnpackedArrayAssignmentCompatible(nodep, lhsp, rhsp, true);
+            }
+        } else if (hasDeclaredDType(rhsp)
+                   && arrayCopyKinds(lhsp->dtypep()->skipRefp(), rhsp->dtypep()->skipRefp())
+                          .boundsDiffer) {
+            checkUnpackedArrayAssignmentCompatible(nodep, lhsp, rhsp);
+        }
     }
     // Check that unpacked array types are assignment compatible (IEEE 1800-2023 7.6)
+    // 'rhsTyped': the type of 'rhsp' is known even if not declared
     void checkUnpackedArrayAssignmentCompatible(const AstNode* nodep, const AstNode* lhsp,
-                                                const AstNode* rhsp) {
-        if (!hasDeclaredDType(lhsp) || !hasDeclaredDType(rhsp)) return;
+                                                const AstNode* rhsp, bool rhsTyped = false) {
+        if (!hasDeclaredDType(lhsp) || (!rhsTyped && !hasDeclaredDType(rhsp))) return;
         std::string lhsName;
         std::string rhsName;
         if (VN_IS(nodep, Pin)) {
@@ -15511,6 +15630,13 @@ class WidthVisitor final : public VNVisitor {
             return;
         }
 
+        const ArrayCopyKinds kinds = arrayCopyKinds(lhsDtp, rhsDtp);
+        if (kinds.kindsDiffer) {
+            nodep->v3error("Illegal assignment: Dynamic arrays and queues within arrays are "
+                           "not equivalent (IEEE 1800-2023 7.6)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
+            return;
+        }
         const AstNodeDType* lhsDtpIterp = lhsDtp;
         const AstNodeDType* rhsDtpIterp = rhsDtp;
         bool wholeCopy = false;  // Under an associative, dynamic or queue dimension
@@ -15545,6 +15671,15 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3error("Illegal assignment: Array element types are not equivalent (IEEE "
                            "1800-2023 6.22.2)"
                            << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
+        } else if (kinds.fixedConversion && !kinds.sizesDiffer && kinds.fixedKindsDiffer) {
+            nodep->v3error("Illegal assignment: Fixed-size and dynamically sized arrays within "
+                           "arrays are not equivalent (IEEE 1800-2023 7.6)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
+        } else if (kinds.fixedConversion && !kinds.sizesDiffer) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: Assignment converting queues of other bounds within a "
+                          "fixed-size array within a dynamic array, queue or associative array"
+                              << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
         }
     }
     AstNodeExpr* checkClassAssign(const AstNode* nodep, const char* side, AstNodeExpr* rhsp,

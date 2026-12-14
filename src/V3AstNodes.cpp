@@ -4759,7 +4759,12 @@ void AstQueueDType::dumpSmall(std::ostream& str) const {
 }
 string AstQueueDType::prettyDTypeName(bool full) const {
     string str = subDTypep()->prettyDTypeName(full) + "$[$";
-    if (boundConst()) str += ":" + cvtToStr(boundConst());
+    const AstConst* const constp = VN_CAST(boundp(), Const);
+    if (constp && !constp->num().fitsInUInt()) {
+        str += ":" + constp->num().toDecimalU();  // Too wide for boundConst()
+    } else if (boundConst()) {
+        str += ":" + cvtToStr(boundConst());
+    }
     return str + "]";
 }
 const char* AstQueueSel::broken() const {

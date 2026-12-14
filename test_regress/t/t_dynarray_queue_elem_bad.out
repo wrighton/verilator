@@ -1,0 +1,156 @@
+%Error: t/t_dynarray_queue_elem_bad.v:22:9: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                          : ... note: In instance 't'
+                                          : ... Left-hand data type: 'int$[$:1]$[]'
+                                          : ... Right-hand data type: 'int$[]$[]'
+   22 |     dst = src;
+      |         ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_dynarray_queue_elem_bad.v:23:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[int]'
+                                           : ... Right-hand data type: 'int$[]$[int]'
+   23 |     adst = asrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:24:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[]$[$]'
+                                           : ... Right-hand data type: 'int$[$]$[$]'
+   24 |     qdst = qsrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:39:13: Illegal argument: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Port data type: 'int$[$:1]$[]'
+                                           : ... Argument data type: 'int$[]$[]'
+   39 |     n = fin(src);
+      |             ^~~
+%Error: t/t_dynarray_queue_elem_bad.v:40:14: Illegal argument: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Port data type: 'int$[$:1]$[int]'
+                                           : ... Argument data type: 'int$[]$[int]'
+   40 |     n = fain(asrc);
+      |              ^~~~
+%Error: t/t_dynarray_queue_elem_bad.v:41:10: Illegal argument: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Argument data type: 'int$[$:1]$[]'
+                                           : ... Port data type: 'int$[]$[]'
+   41 |     tout(dst);
+      |          ^~~
+%Error: t/t_dynarray_queue_elem_bad.v:47:16: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'string$[$:1]$[0:1]$[]'
+                                           : ... Right-hand data type: 'int$[$]$[0:1]$[]'
+   47 |   initial edst = esrc;
+      |                ^
+%Error: t/t_dynarray_queue_elem_bad.v:60:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[]'
+                                           : ... Right-hand data type: 'int$[]$[]'
+   60 |     cdst = sel ? csrc : src;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:61:11: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[bit[7:0]]'
+                                           : ... Right-hand data type: 'int$[$]$[logic[7:0]]'
+   61 |     cadst = sel ? casrc : casrc;
+      |           ^
+%Error: t/t_dynarray_queue_elem_bad.v:62:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[]$[]'
+                                           : ... Right-hand data type: 'int$[]$[]$[0:1]'
+   62 |     ndst = new[1] (nsrc);
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:74:11: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[]$[0:1]'
+                                           : ... Right-hand data type: 'int$[$]$[$]$[0:1]'
+   74 |     kfdst = kfsrc;
+      |           ^
+%Error: t/t_dynarray_queue_elem_bad.v:75:11: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[]$[0:1]'
+                                           : ... Right-hand data type: 'int$[$]$[$]$[]'
+   75 |     kfdst = kdsrc;
+      |           ^
+%Error: t/t_dynarray_queue_elem_bad.v:76:12: Illegal argument: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Port data type: 'int$[$:1]$[]$[0:1]'
+                                           : ... Argument data type: 'int$[$]$[$]$[0:1]'
+   76 |     n = fk(kfsrc);
+      |            ^~~~~
+%Error: t/t_dynarray_queue_elem_bad.v:87:12: Illegal argument: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                           : ... note: In instance 't'
+                                           : ... Port data type: 'string$[$:1]$[0:1]$[$]'
+                                           : ... Argument data type: 'int$[$]$[0:1]$[$]'
+   87 |     n = fe(esrc2);
+      |            ^~~~~
+%Error: t/t_dynarray_queue_elem_bad.v:96:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[$]'
+                                           : ... Right-hand data type: 'int$[]$[$]'
+   96 |     ldst = lsrc[0:0];
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:97:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[$]'
+                                           : ... Right-hand data type: 'int$[]$[$]'
+   97 |     ldst = lsrc.unique();
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:98:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[$]'
+                                           : ... Right-hand data type: 'int$[]$[$]'
+   98 |     ldst = lsrc.find with (item.size() > 0);
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:99:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$:1]$[$]'
+                                           : ... Right-hand data type: 'int$[]$[$]'
+   99 |     ldst = lsrc.min with (item.size());
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:100:29: Neither 'int$[$]$[$]' or 'int$[]$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+  100 |     ldst = lsrc.size() == 0 ? lok : lsrc;
+      |                             ^
+%Error: t/t_dynarray_queue_elem_bad.v:100:10: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                            : ... note: In instance 't'
+                                            : ... Left-hand data type: 'int$[$:1]$[$]'
+                                            : ... Right-hand data type: 'int$[]$[$]'
+  100 |     ldst = lsrc.size() == 0 ? lok : lsrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:105:8: Illegal assignment: Dynamic arrays and queues within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Pin data type: 'int$[$:1]$[$]'
+                                           : ... Expression data type: 'int$[]$[$]'
+  105 |       .p(lsrc.size() == 0 ? psrc : lsrc),
+      |        ^
+%Error: t/t_dynarray_queue_elem_bad.v:116:14: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+                                            : ... note: In instance 't'
+                                            : ... Port data type: 'int$[$:1]$[logic[7:0]]$[]'
+                                            : ... Argument data type: 'int$[$]$[bit[7:0]]$[]'
+  116 |     n = fkey(ksrc);
+      |              ^~~~
+%Error: t/t_dynarray_queue_elem_bad.v:127:10: Illegal assignment: Fixed-size and dynamically sized arrays within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                            : ... note: In instance 't'
+                                            : ... Left-hand data type: 'int$[$:1]$[0:1]$[$]'
+                                            : ... Right-hand data type: 'int$[$]$[]$[$]'
+  127 |     mdst = msrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:128:12: Illegal argument: Fixed-size and dynamically sized arrays within arrays are not equivalent (IEEE 1800-2023 7.6)
+                                            : ... note: In instance 't'
+                                            : ... Port data type: 'int$[$:1]$[0:1]$[$]'
+                                            : ... Argument data type: 'int$[$]$[]$[$]'
+  128 |     n = fm(msrc);
+      |            ^~~~
+%Error: t/t_dynarray_queue_elem_bad.v:139:10: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
+                                            : ... note: In instance 't'
+                                            : ... Left-hand data type: 'int$[$:1]$[0:1]$[$]'
+                                            : ... Right-hand data type: 'int$[$]$[0:2]$[$]'
+  139 |     zdst = zsrc;
+      |          ^
+%Error: t/t_dynarray_queue_elem_bad.v:140:12: Illegal argument: Unmatched array sizes (IEEE 1800-2023 7.6)
+                                            : ... note: In instance 't'
+                                            : ... Port data type: 'int$[$:1]$[0:1]$[$]'
+                                            : ... Argument data type: 'int$[$]$[0:2]$[$]'
+  140 |     n = fz(zsrc);
+      |            ^~~~
+%Error: Exiting due to
