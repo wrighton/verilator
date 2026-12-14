@@ -1,0 +1,87 @@
+%Error: t/t_unpacked_concat_cond_bad.v:18:16: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   18 |     r = {sel ? {q, 8'd1} : q};
+      |                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_cond_bad.v:19:16: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   19 |     d = {sel ? {q, 8'd1} : q, 5};
+      |                ^
+%Error: t/t_unpacked_concat_cond_bad.v:20:16: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   20 |     r = {sel ? {q, q2} : q};
+      |                ^
+%Error: t/t_unpacked_concat_cond_bad.v:21:16: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   21 |     r = {sel ? {fd, 8'd1} : q};
+      |                ^
+%Error: t/t_unpacked_concat_cond_bad.v:22:20: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   22 |     r = {sel ? q : {q, 8'd1}};
+      |                    ^
+%Error: t/t_unpacked_concat_cond_bad.v:23:24: Braces in a conditional operand hold an unpacked array, but there they are a vector or string concatenation (IEEE 1800-2023 10.10.2).
+                                            : ... note: In instance 't'
+   23 |     r = {sel ? (sel2 ? {q, 8'd1} : q) : q};
+      |                        ^
+%Error: t/t_unpacked_concat_cond_bad.v:30:22: Neither 'byte$[$]' or 'int$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   30 |     r = {sel ? (sel2 ? qb : {32'd1, 32'd2}) : q, 5};
+      |                      ^
+%Error: t/t_unpacked_concat_cond_bad.v:30:14: Neither 'byte$[$]' or 'int$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   30 |     r = {sel ? (sel2 ? qb : {32'd1, 32'd2}) : q, 5};
+      |              ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:30:14: Operator WITH expects 32 bits on the element, but element's LAMBDAARGREF 'item' generates 8 bits.
+   30 |     r = {sel ? (sel2 ? qb : {32'd1, 32'd2}) : q, 5};
+      |              ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_cond_bad.v:31:39: Neither 'byte$[$]' or 'int$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   31 |     r = {sel ? {32'd1, 32'd2} : (sel2 ? qb : q), 5};
+      |                                       ^
+%Error: t/t_unpacked_concat_cond_bad.v:31:14: Neither 'int$[$]' or 'byte$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   31 |     r = {sel ? {32'd1, 32'd2} : (sel2 ? qb : q), 5};
+      |              ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:32:22: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '8'h1' generates 8 bits.
+   32 |     r = {sel ? qb : {8'd1, 8'd2}, 5};
+      |                      ^~~~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:32:28: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '8'h2' generates 8 bits.
+   32 |     r = {sel ? qb : {8'd1, 8'd2}, 5};
+      |                            ^~~~
+%Error: t/t_unpacked_concat_cond_bad.v:32:14: Neither 'byte$[$]' or 'int$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   32 |     r = {sel ? qb : {8'd1, 8'd2}, 5};
+      |              ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:32:14: Operator WITH expects 32 bits on the element, but element's LAMBDAARGREF 'item' generates 8 bits.
+   32 |     r = {sel ? qb : {8'd1, 8'd2}, 5};
+      |              ^
+%Error: t/t_unpacked_concat_cond_bad.v:40:23: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'int$[$]'
+                                            : ... Item data type: 'bit[31:0]'
+   40 |     iqq = {sel ? q : {32'd1, 32'd2}, iq_t'{5}};
+      |                       ^~~~~
+%Error: t/t_unpacked_concat_cond_bad.v:40:30: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'int$[$]'
+                                            : ... Item data type: 'bit[31:0]'
+   40 |     iqq = {sel ? q : {32'd1, 32'd2}, iq_t'{5}};
+      |                              ^~~~~
+%Error: t/t_unpacked_concat_cond_bad.v:40:16: Neither 'int$[$]' or 'int$[$]$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   40 |     iqq = {sel ? q : {32'd1, 32'd2}, iq_t'{5}};
+      |                ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:46:22: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '8'h1' generates 8 bits.
+   46 |     r = {sel ? qb : {8'd1, 8'd2}};
+      |                      ^~~~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:46:28: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '8'h2' generates 8 bits.
+   46 |     r = {sel ? qb : {8'd1, 8'd2}};
+      |                            ^~~~
+%Error: t/t_unpacked_concat_cond_bad.v:46:14: Neither 'byte$[$]' or 'int$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   46 |     r = {sel ? qb : {8'd1, 8'd2}};
+      |              ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_bad.v:46:14: Operator WITH expects 32 bits on the element, but element's LAMBDAARGREF 'item' generates 8 bits.
+   46 |     r = {sel ? qb : {8'd1, 8'd2}};
+      |              ^
+%Error: Exiting due to
