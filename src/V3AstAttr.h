@@ -1114,7 +1114,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_WAIT_FOREVER,                 "waitForever",            false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(UNPACKED_ASSIGN,                    "assign",                 false,  CLEAN,  false,      "r") \
     macro(UNPACKED_FILL,                      "fill",                   false,  CLEAN,  false,      "r") \
-    macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r")
+    macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r") \
+    macro(ARRAY_MAP_VALUES,                   "mapValues",              PURE,   CLEAN,  false,      "")
 // clang-format on
 
 class VCMethod final {
