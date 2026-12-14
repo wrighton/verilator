@@ -3,23 +3,9 @@
       |          ^~~~~
                    ... For warning description see https://verilator.org/warn/IMPLICIT?v=latest
                    ... Use "/* verilator lint_off IMPLICIT */" and lint_on around source to disable this message.
-%Error: t/t_concat_link_bad.v:13:18: Syntax error: Not expecting REPLICATE under a DOT in dotted expression
+%Error-UNSUPPORTED: t/t_concat_link_bad.v:13:33: Unsupported: Member call on object REPLICATE which is a BASICDTYPE 'logic'
+                                               : ... note: In instance 't'
    13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                  ^
-        t/t_concat_link_bad.v:13:32: ... Resolving this reference
-   13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                                ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_concat_link_bad.v:13:24: Syntax error: Not expecting CONCAT under a REPLICATE in dotted expression
-   13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                        ^
-        t/t_concat_link_bad.v:13:32: ... Resolving this reference
-   13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                                ^
-%Error: t/t_concat_link_bad.v:13:18: Syntax error: Not expecting CONST under a REPLICATE in dotted expression
-   13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                  ^
-        t/t_concat_link_bad.v:13:32: ... Resolving this reference
-   13 |   assign bar_s = {foo_s, foo_s}.f1;
-      |                                ^
+      |                                 ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to
