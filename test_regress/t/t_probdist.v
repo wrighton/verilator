@@ -16,6 +16,42 @@ module t;
   integer sum;
 
   initial begin
+    begin
+      // The arguments other than the seed are integer, so keep the carry of a narrower value
+      logic [2:0] w3;
+      integer useed;
+      integer u;
+      w3 = 3'($urandom_range(4, 4));
+      useed = 1;
+      u = $dist_uniform(useed, w3 + w3, w3 + w3);
+      `checkd(u, 8);
+      useed = 1;
+      u = $dist_chi_square(useed, w3 + w3);
+      begin
+        integer eseed;
+        integer e;
+        eseed = 1;
+        e = $dist_chi_square(eseed, 8);
+        `checkd(u, e);
+      end
+      // Each argument other than the seed, compared by value with the same seed
+      begin
+        integer s1;
+        integer s2;
+        s1 = 3;
+        s2 = 3;
+        s1 = 32'h1020_3040;
+        s2 = 32'h1020_3040;
+        `checkd($dist_uniform(s1, 0, w3 + w3), $dist_uniform(s2, 0, 8));
+        s1 = 3;
+        s2 = 3;
+        `checkd($dist_normal(s1, w3 + w3, w3 + w3), $dist_normal(s2, 8, 8));
+        `checkd($dist_erlang(s1, w3 + w3, w3 + w3), $dist_erlang(s2, 8, 8));
+        `checkd($dist_exponential(s1, w3 + w3), $dist_exponential(s2, 8));
+        `checkd($dist_poisson(s1, w3 + w3), $dist_poisson(s2, 8));
+        `checkd($dist_t(s1, w3 + w3), $dist_t(s2, 8));
+      end
+    end
     //=======
     seed = 1234;
     r = $dist_chi_square(seed, 5);
