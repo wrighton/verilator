@@ -41,6 +41,7 @@ module t;
     Cls cls;
     Cls cls_q[$];
     Cls cls_qv[$];
+    int fq[6];
 
     points_q.push_back(point_3d'{point'{1, 2}, 3});
     points_q.push_back(point_3d'{point'{2, 3}, 5});
@@ -304,6 +305,13 @@ module t;
     `checkp(qv, "'{'h2, 'h4, 'h6, 'h8, 'ha}");
     qv = q.map(x) with (x + x.index);
     `checkp(qv, "'{'h1, 'h3, 'h5, 'h7, 'h9}");
+    qv = q.map() with (item + 1'b1);  // Elements differing only in signedness
+    `checkp(qv, "'{'h2, 'h3, 'h4, 'h5, 'h6}");
+    fq = {q.map(x) with (x), 7};  // As an item of a fixed-size array concatenation
+    `checkh(fq[0], 1);
+    `checkh(fq[3], 4);
+    `checkh(fq[4], 5);
+    `checkh(fq[5], 7);
     qe.delete();
     qv = qe.map() with (item * 2);
     `checkh(qv.size, 0);
