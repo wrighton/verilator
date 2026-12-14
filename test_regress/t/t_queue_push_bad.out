@@ -1,0 +1,121 @@
+%Error: t/t_queue_push_bad.v:14:18: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                  : ... note: In instance 't'
+                                  : ... Suggest use a cast
+   14 |     q.push_back({>>{wide}});
+      |                  ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-WIDTHTRUNC: t/t_queue_push_bad.v:14:7: Operator METHODCALL 'push_back' expects 8 bits on the argument, but argument's STREAMR generates 16 bits.
+                                              : ... note: In instance 't'
+   14 |     q.push_back({>>{wide}});
+      |       ^~~~~~~~~
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_queue_push_bad.v:15:19: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                  : ... note: In instance 't'
+                                  : ... Suggest use a cast
+   15 |     q.push_front({<<{wide}});
+      |                   ^~
+%Warning-WIDTHTRUNC: t/t_queue_push_bad.v:15:7: Operator METHODCALL 'push_front' expects 8 bits on the argument, but argument's STREAML generates 16 bits.
+                                              : ... note: In instance 't'
+   15 |     q.push_front({<<{wide}});
+      |       ^~~~~~~~~~
+%Error: t/t_queue_push_bad.v:16:18: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                  : ... note: In instance 't'
+                                  : ... Suggest use a cast
+   16 |     q.insert(0, {>>{wide}});
+      |                  ^~
+%Warning-WIDTHTRUNC: t/t_queue_push_bad.v:16:7: Operator METHODCALL 'insert' expects 8 bits on the insert value, but insert value's STREAMR generates 16 bits.
+                                              : ... note: In instance 't'
+   16 |     q.insert(0, {>>{wide}});
+      |       ^~~~~~
+%Error: t/t_queue_push_bad.v:17:19: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                  : ... note: In instance 't'
+                                  : ... Suggest use a cast
+   17 |     iq.push_back({>>{wide}});
+      |                   ^~
+%Warning-WIDTHEXPAND: t/t_queue_push_bad.v:17:8: Operator METHODCALL 'push_back' expects 32 bits on the argument, but argument's STREAMR generates 16 bits.
+                                               : ... note: In instance 't'
+   17 |     iq.push_back({>>{wide}});
+      |        ^~~~~~~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_queue_push_bad.v:26:8: Operator METHODCALL 'push_back' expects a numeric argument operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                 : ... note: In instance 't'
+   26 |     iq.push_back(unpacked);
+      |        ^~~~~~~~~
+%Error: t/t_queue_push_bad.v:27:8: Operator METHODCALL 'push_front' expects a numeric argument operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                 : ... note: In instance 't'
+   27 |     iq.push_front(queue);
+      |        ^~~~~~~~~~
+%Error: t/t_queue_push_bad.v:28:8: Operator METHODCALL 'insert' expects a numeric insert value operand, but it has data type 'struct t.ustruct_t' (IEEE 1800-2023 11.3)
+                                 : ... note: In instance 't'
+   28 |     iq.insert(0, ustruct);
+      |        ^~~~~~
+%Error-ENUMVALUE: t/t_queue_push_bad.v:36:18: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   36 |     eq.push_back(narrowByte);
+      |                  ^~~~~~~~~~
+                  t/t_queue_push_bad.v:34:3: ... Source data type: 'byte'
+   34 |   byte narrowByte;
+      |   ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Error-ENUMVALUE: t/t_queue_push_bad.v:37:19: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   37 |     eq.push_front(narrowByte);
+      |                   ^~~~~~~~~~
+                  t/t_queue_push_bad.v:34:3: ... Source data type: 'byte'
+   34 |   byte narrowByte;
+      |   ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+%Error-ENUMVALUE: t/t_queue_push_bad.v:38:18: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   38 |     eq.insert(0, narrowByte);
+      |                  ^~~~~~~~~~
+                  t/t_queue_push_bad.v:34:3: ... Source data type: 'byte'
+   34 |   byte narrowByte;
+      |   ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+%Error-ENUMVALUE: t/t_queue_push_bad.v:39:18: Implicit conversion to enum 'enum t.enum_t' from 'real' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   39 |     eq.push_back(42.0);
+      |                  ^~~~
+                  t/t_queue_push_bad.v:39:18: ... Source data type: 'real'
+   39 |     eq.push_back(42.0);
+      |                  ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+%Error-ENUMVALUE: t/t_queue_push_bad.v:40:19: Implicit conversion to enum 'enum t.enum_t' from 'real' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   40 |     eq.push_front(42.0);
+      |                   ^~~~
+                  t/t_queue_push_bad.v:39:18: ... Source data type: 'real'
+   39 |     eq.push_back(42.0);
+      |                  ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+%Error-ENUMVALUE: t/t_queue_push_bad.v:41:18: Implicit conversion to enum 'enum t.enum_t' from 'real' (IEEE 1800-2023 6.19.3)
+                                            : ... note: In instance 't'
+                                            : ... Suggest use enum's mnemonic, or static cast
+   41 |     eq.insert(0, 42.0);
+      |                  ^~~~
+                  t/t_queue_push_bad.v:39:18: ... Source data type: 'real'
+   39 |     eq.push_back(42.0);
+      |                  ^~~~
+                  t/t_queue_push_bad.v:32:11: ... Target enum data type: 'enum t.enum_t'
+   32 |   typedef enum {A, B, C} enum_t;
+      |           ^~~~
+%Error: Exiting due to
