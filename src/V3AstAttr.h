@@ -964,6 +964,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_INSIDE,                       "inside",                 PURE,   CLEAN,  false,      "r") \
     macro(ARRAY_LAST,                         "last",                   false,  CLEAN,  false,      "m") \
     macro(ARRAY_MAP,                          "map",                    PURE,   CLEAN,  false,      "") \
+    macro(ARRAY_MAP_VALUES,                   "mapValues",              PURE,   CLEAN,  false,      "") \
     macro(ARRAY_MAX,                          "max",                    PURE,   CLEAN,  false,      "") \
     macro(ARRAY_MIN,                          "min",                    PURE,   CLEAN,  false,      "") \
     macro(ARRAY_NEXT,                         "next",                   false,  CLEAN,  false,      "m") \
