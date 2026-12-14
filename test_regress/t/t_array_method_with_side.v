@@ -71,18 +71,61 @@ module t;
     `checkd(found.size(), 2);
     `checkd(cnt, 3);
 
+    // As a later argument of a list, e.g. of $sformatf
+    cnt = 0;
+    r = (q.sum() with (int'($sformatf("%0d%0d", item, count(1)) != ""))) * zero;
+    `checkd(cnt, 3);
+    cnt = 0;
+    r = (q.sum() with (int'($sformatf("%0d%0d%0d", item, item, count(1)) != ""))) * zero;
+    `checkd(cnt, 3);
+    cnt = 0;
+    r = (q.sum with (int'($sformatf("%0d/%0d", item, cnt++) != ""))) * zero;
+    `checkd(cnt, 3);
+    cnt = 0;
+    r = (q.sum(a) with ((q.sum(b) with (int'($sformatf("%0d/%0d", a + b, cnt++) != ""))) + a)) *
+        zero;
+    `checkd(cnt, 9);
+
+    // In a nested clause, whose argument of the same name hides the outer one's only inside it
+    cnt = 0;
+    r = (q.sum with ((q.sum with (count(item))) + item)) * zero;
+    `checkd(cnt, 9);
+    `checkd(q.sum with ((q.sum with (count(item))) + item), 24);
+
+    // The index of a nested clause hides the outer one's only inside it
+    begin
+      int a[1:2];
+      int b[5:7];
+      `checkd(a.sum() with ((b.sum() with (item.index)) + item.index), 39);
+    end
+
+    // After a clause, outside any clause, an enum's next() takes a variable step
+    begin
+      typedef enum {
+        EA,
+        EB,
+        EC
+      } e_t;
+      e_t e;
+      int step;
+      step = 2;
+      e = EA;
+      e = e.next(step);
+      `checkd(e, EC);
+    end
+
     // As an array index, bounds checked as the array size is not a power of 2
     begin
       int arr[5];
       arr[1] = 11;
       cnt = 0;
-      `checkd(arr[(q.sum with (count(item))) - 5], 11);
+      `checkd(arr[(q.sum with (count(item)))-5], 11);
       `checkd(cnt, 3);
       cnt = 0;
       `checkd(arr[q.sum with (count(item))], 0);  // Index 6 is out of range
       `checkd(cnt, 3);
       cnt = 0;
-      arr[(q.sum with (count(item))) - 4] = 7;
+      arr[(q.sum with (count(item)))-4] = 7;
       `checkd(arr[2], 7);
       `checkd(cnt, 3);
       cnt = 0;

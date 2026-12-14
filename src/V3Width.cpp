@@ -470,6 +470,33 @@ class WidthVisitor final : public VNVisitor {
     // TYPES
     using PatVecMap = std::map<int, AstPatternItem*>;
     using PatternTypeKeys = std::vector<AstPatternItem*>;  // Data type keys, in order
+    // Binds a name of 'with' clause arguments for its scope, restoring only the binding it
+    // shadows, rather than copying the whole map for each clause
+    template <typename T_Map>
+    class WithBinding final {
+        T_Map& m_map;  // The map bound in
+        const std::string m_name;  // The name bound
+        const bool m_shadows;  // Whether it shadows a binding of an enclosing clause
+        const typename T_Map::mapped_type m_shadowed;  // The binding it shadows
+
+    public:
+        WithBinding(T_Map& map, const std::string& name, const typename T_Map::mapped_type& value)
+            : m_map{map}
+            , m_name{name}
+            , m_shadows{map.count(name) != 0}
+            , m_shadowed{m_shadows ? map.at(name) : typename T_Map::mapped_type{}} {
+            map[name] = value;
+        }
+        ~WithBinding() {
+            if (m_shadows) {
+                m_map[m_name] = m_shadowed;
+            } else {
+                m_map.erase(m_name);
+            }
+        }
+        VL_UNCOPYABLE(WithBinding);
+        VL_UNMOVABLE(WithBinding);
+    };
 
     // STATE
     V3UniqueNames m_enumTempNames;  // Captured enum expressions
@@ -7973,10 +8000,11 @@ class WidthVisitor final : public VNVisitor {
         if (AstWith* const withp = nodep->withp()) {
             withp->indexArgRefp()->dtypep(indexDtp);
             withp->valueArgRefp()->dtypep(valueDtp);
-            VL_RESTORER_COPY(m_withIndexes);
             const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
-            m_withIndexes[withp->indexArgRefp()->name()]
-                = {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0};
+            const WithBinding<decltype(m_withIndexes)> indexBinding{
+                m_withIndexes,
+                withp->indexArgRefp()->name(),
+                {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0}};
             VL_RESTORER(m_solverExpr);
             m_solverExpr = m_solverExpr || nodep->name() == "randomize";
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
@@ -10500,8 +10528,8 @@ class WidthVisitor final : public VNVisitor {
         AstWith* const withp = new AstWith{fl, indexArgp, valueArgp, valueArgp->cloneTree(false)};
         withp->dtypep(elemDtp);
         {
-            VL_RESTORER_COPY(m_withArgps);
-            m_withArgps[valueArgp->name()] = valueArgp;
+            const WithBinding<decltype(m_withArgps)> valueBinding{m_withArgps, valueArgp->name(),
+                                                                  valueArgp};
             // Extend each item element as assigned, by its own signedness (IEEE 1800-2023 10.7).
             iterateCheckAssign(withp, "element", withp->exprp(), FINAL, elemDtp);
         }
@@ -13988,9 +14016,10 @@ class WidthVisitor final : public VNVisitor {
         m_underCast = false;  // The lambda is checked independently of a cast of the result.
         // Should otherwise be underneath a method call
         AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
-        VL_RESTORER_COPY(m_withArgps);
-        m_withArgps[nodep->indexArgRefp()->name()] = nodep->indexArgRefp();
-        m_withArgps[nodep->valueArgRefp()->name()] = nodep->valueArgRefp();
+        const WithBinding<decltype(m_withArgps)> indexBinding{
+            m_withArgps, nodep->indexArgRefp()->name(), nodep->indexArgRefp()};
+        const WithBinding<decltype(m_withArgps)> valueBinding{
+            m_withArgps, nodep->valueArgRefp()->name(), nodep->valueArgRefp()};
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
         if (!nodep->exprp()) {
