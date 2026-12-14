@@ -1,28 +1,28 @@
-%Error: t/t_assoc_unsup.v:36:14: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1)
+%Error: t/t_assoc_unsup.v:33:14: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1)
                                : ... note: In instance 't'
-   36 |     qwv = qw.find() with (s);
+   33 |     qwv = qw.find() with (s);
       |              ^~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_assoc_unsup.v:37:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+%Error: t/t_assoc_unsup.v:34:12: Array reduction method 'sum' requires an integral or real 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
                                : ... note: In instance 't'
-   37 |     w = qw.sum() with (s);
+   34 |     w = qw.sum() with (s);
       |            ^~~
-%Error: t/t_assoc_unsup.v:38:14: Array method 'unique' attempts to compare by a 'with' clause of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
+%Error: t/t_assoc_unsup.v:35:14: Array method 'unique' attempts to compare by a 'with' clause of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
                                : ... note: In instance 't'
-   38 |     qwv = qw.unique() with (c);
+   35 |     qwv = qw.unique() with (c);
       |              ^~~~~~
-%Error: t/t_assoc_unsup.v:39:14: Array method 'max' attempts to order by a 'with' clause of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
+%Error: t/t_assoc_unsup.v:36:14: Array method 'max' attempts to order by a 'with' clause of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
                                : ... note: In instance 't'
-   39 |     qwv = qw.max() with (c);
+   36 |     qwv = qw.max() with (c);
       |              ^~~
-%Error: t/t_assoc_unsup.v:41:7: Assign RHS expects a CLASSREFDTYPE 'C', got BASICDTYPE 'bit'
+%Error: t/t_assoc_unsup.v:38:7: Assign RHS expects a CLASSREFDTYPE 'C', got BASICDTYPE 'bit'
                               : ... note: In instance 't'
-   41 |     h = qw.sum() with (item + 1);
+   38 |     h = qw.sum() with (item + 1);
       |       ^
-%Error: t/t_assoc_unsup.v:42:8: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assoc_unsup.v:39:8: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                               : ... note: In instance 't'
                               : ... Left-hand data type: 'struct t.us_t'
                               : ... Right-hand data type: 'bit[229:0]'
-   42 |     us = qw.product() with (item + 1);
+   39 |     us = qw.product() with (item + 1);
       |        ^
 %Error: Exiting due to
