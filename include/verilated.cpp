@@ -510,6 +510,11 @@ VlRNG::VlRNG() VL_MT_SAFE {
 VlRNG::VlRNG(uint64_t seed) VL_PURE { m_state = vl_rng_state_from_seed(seed); }
 void VlRNG::srandom(uint64_t n) VL_MT_UNSAFE { m_state = vl_rng_state_from_seed(n); }
 
+uint64_t VlRNGReseeds::newSeedingId() VL_MT_SAFE {
+    static std::atomic<uint64_t> s_lastId{0};
+    return ++s_lastId;
+}
+
 uint64_t VlRNG::rand64() VL_MT_UNSAFE {
     const uint64_t result = vl_rng_result(m_state);
     m_state = vl_rng_compute_new_state(m_state);

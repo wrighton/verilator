@@ -306,18 +306,24 @@ public:
 
 // VlRNG that also counts how often it was reseeded, for randomize() to notice.
 class VlRNGReseeds final : public VlRNG {
-    uint64_t m_reseeds = 0;  // Times the state was set from outside
+    // Identifies this generator as of the last time its state was set from outside, among all
+    // generators; 0 until asked for since then
+    uint64_t m_seedingId = 0;
+    static uint64_t newSeedingId() VL_MT_SAFE;
 
 public:
     void srandom(uint64_t n) VL_MT_UNSAFE {
         VlRNG::srandom(n);
-        ++m_reseeds;
+        m_seedingId = 0;
     }
     void set_randstate(const std::string& state) VL_MT_UNSAFE {
         VlRNG::set_randstate(state);
-        ++m_reseeds;
+        m_seedingId = 0;
     }
-    uint64_t reseeds() const VL_MT_UNSAFE { return m_reseeds; }
+    uint64_t seedingId() VL_MT_UNSAFE {
+        if (VL_UNLIKELY(!m_seedingId)) m_seedingId = newSeedingId();
+        return m_seedingId;
+    }
 };
 
 //===================================================================
@@ -334,7 +340,7 @@ class VlProcess final {
     std::shared_ptr<VlForkSyncState> m_forkSyncOnKillp
         = nullptr;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
-    VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
+    VlRNGReseeds m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
 
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
@@ -417,6 +423,7 @@ public:
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
     void srandom(uint64_t seed) VL_MT_UNSAFE { m_rng.srandom(seed); }
+    VlRNGReseeds& rng() VL_MT_UNSAFE { return m_rng; }
     std::string randstate() const VL_MT_UNSAFE;
     void randstate(const std::string& state) VL_MT_UNSAFE;
 
