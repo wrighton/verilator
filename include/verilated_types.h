@@ -895,6 +895,8 @@ public:
 // For dynamic arrays it is always zero
 template <typename T_Value, size_t N_MaxSize = 0>
 class VlQueue;
+template <typename T_Key, typename T_Value>
+class VlAssocArray;
 
 template <typename T_Value>
 class VlQueue<T_Value, 0> VL_NOT_FINAL {
@@ -931,6 +933,10 @@ protected:
     template <std::size_t N_Depth>
     void append(const VlUnpacked<T_Value, N_Depth>& rhs) {
         for (std::size_t i = 0; i < N_Depth; ++i) m_deque.push_back(rhs[i]);
+    }
+    template <typename T_Key>
+    void append(const VlAssocArray<T_Key, T_Value>& rhs) {
+        for (const auto& it : rhs) m_deque.push_back(it.second);
     }
     template <typename T_Subclass, size_t N_RhsMaxSize,
               typename = typename std::enable_if<
@@ -1553,6 +1559,8 @@ private:
     Map m_map;  // State of the assoc array
     T_Value m_defaultValue;  // Default value
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
+    template <typename, typename>
+    friend class VlAssocArray;  // For map()
 
 public:
     // CONSTRUCTORS
@@ -1752,11 +1760,13 @@ public:
         if (it == m_map.rend()) return VlQueue<T_Key>{};
         return VlQueue<T_Key>{it->first};
     }
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     template <typename T_Func>
-    VlQueue<WithFuncReturnType<T_Func>> map(T_Func with_func) const {
-        VlQueue<WithFuncReturnType<T_Func>> out;
-        for (const auto& i : m_map) out.push_back(with_func(i.first, i.second));
+    VlAssocArray<T_Key, WithFuncReturnType<T_Func>> map(T_Func with_func) const {
+        VlAssocArray<T_Key, WithFuncReturnType<T_Func>> out;
+        for (const auto& i : m_map) {
+            out.m_map.emplace_hint(out.m_map.end(), i.first, with_func(i.first, i.second));
+        }
         return out;
     }
 
