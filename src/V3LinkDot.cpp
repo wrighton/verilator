@@ -649,12 +649,20 @@ private:
     };
     // Keyed by the original formal in a concrete scope, not the canonical alias.
     std::unordered_map<const AstVarScope*, ForceConnectionError> m_forceConnectionErrors;
+    // Aliases and the symbol of their scope, joined once every scope's variables and the
+    // interfaces of interface ports are known, as one can name a variable of a scope above or
+    // beside its own, or through an interface port
+    std::vector<std::pair<AstAlias*, VSymEnt*>> m_deferredAliases;
     const VLinkDotStep m_step;  // Operational step
     std::unique_ptr<LinkDotAssertCtlSites> m_assertCtlSitesp;  // Parameter-elaborated sites
 
 public:
     // METHODS
 
+    void deferAlias(AstAlias* nodep, VSymEnt* modSymp) {
+        m_deferredAliases.emplace_back(nodep, modSymp);
+    }
+    std::vector<std::pair<AstAlias*, VSymEnt*>>& deferredAliases() { return m_deferredAliases; }
     void addForceConnectionError(const AstVarScope* vscp, const AstPin* pinp) {
         const bool inserted
             = m_forceConnectionErrors
@@ -4480,7 +4488,7 @@ private:
 
     // Alias two variables. An output port in the lower scope survives, unless the other
     // must keep its own storage.
-    void setVarAlias(AstVarScope* ap, AstVarScope* bp) {
+    static void setVarAlias(AstVarScope* ap, AstVarScope* bp) {
         UASSERT_OBJ(!ap->varp()->isIfaceRef(), ap, "Variable alias of interface");
         UASSERT_OBJ(!bp->varp()->isIfaceRef(), bp, "Variable alias of interface");
         ap = getAlias(ap);
@@ -4631,7 +4639,9 @@ private:
         iterateChildren(nodep);
     }
     void visit(AstAlias* nodep) override {  // ScopeVisitor::
-        // Track aliases
+        m_statep->deferAlias(nodep, m_modSymp);
+    }
+    static void processAlias(LinkDotState* statep, AstAlias* nodep, VSymEnt* modSymp) {
         UINFOTREE(9, nodep, "", "alias");
         AstVarScope* aliasVscp = nullptr;
         for (AstNode* const itemp : nodep->itemspList()) {
@@ -4639,14 +4649,25 @@ private:
             if (const AstVarRef* const refp = VN_CAST(itemp, VarRef)) {
                 vscp = refp->varScopep();
             } else {
-                // Reaches into the scope of an instance, look it up by name
+                // A port of an instance, or the variable a ref port's hierarchical connection
+                // names; both are looked up as hierarchical references, from the block that
+                // makes the connection
                 const AstVarXRef* const xrefp = VN_AS(itemp, VarXRef);
-                const string scopename = xrefp->dotted() + "." + xrefp->name();
                 string baddot;
                 VSymEnt* okSymp;
-                VSymEnt* const symp = m_statep->findDotted(xrefp->fileline(), m_modSymp, scopename,
-                                                           baddot, okSymp, false);
-                UASSERT_OBJ(symp, nodep, "No symbol for alias item: " << scopename);
+                VSymEnt* lookupSymp = modSymp;
+                if (!xrefp->inlinedDots().empty()) {
+                    lookupSymp = statep->findDotted(xrefp->fileline(), modSymp,
+                                                    AstNode::dedotName(xrefp->inlinedDots()),
+                                                    baddot, okSymp, false);
+                }
+                VSymEnt* const dotSymp = statep->findDotted(xrefp->fileline(), lookupSymp,
+                                                            xrefp->dotted(), baddot, okSymp, true);
+                const VSymEnt* const symp
+                    = statep->findSymPrefixed(dotSymp, xrefp->name(), baddot, true, false);
+                UASSERT_OBJ(symp, nodep,
+                            "No symbol for alias item: " << xrefp->dotted() << "."
+                                                         << xrefp->name());
                 vscp = VN_CAST(symp->nodep(), VarScope);
             }
             UASSERT_OBJ(vscp, nodep, "VarScope unset");
@@ -4656,8 +4677,7 @@ private:
                 aliasVscp = vscp;
             }
         }
-        iterateChildren(nodep);
-        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
     }
     void visit(AstRtmdIfaceRef* nodep) override {  // ScopeVisitor::
         // Defer until all alias scopes are resolved
@@ -4796,6 +4816,13 @@ public:
         processRtmdIfaceRefs();
     }
     ~LinkDotScopeVisitor() override = default;
+    // Join the aliases deferred by the visitor
+    static void processAliases(LinkDotState* statep) {
+        for (const auto& pair : statep->deferredAliases()) {
+            processAlias(statep, pair.first, pair.second);
+        }
+        statep->deferredAliases().clear();
+    }
 };
 
 //======================================================================
@@ -11518,6 +11545,7 @@ void V3LinkDot::linkDotGuts(AstNetlist* rootp, VLinkDotStep step) {
     state.computeIfaceModSyms();
     state.computeIfaceVarSyms();
     state.computeScopeAliases();
+    if (step == LDS_SCOPED) LinkDotScopeVisitor::processAliases(&state);
     state.dumpSelf("linkdot-preresolve");
     state.indexAssertCtlSites(rootp);
     // The final symbol dump still refers to inline scopes queued for deletion by the resolver.

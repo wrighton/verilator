@@ -214,7 +214,7 @@ class InstVisitor final : public VNVisitor {
             if (m_cellp->modp()->user2() > 1) return false;
         }
         // Only a whole variable can be aliased, anything else needs the assignment
-        AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef);
         if (!refp) return false;
         AstVar* const exprVarp = refp->varp();
         // A virtual interface port connected to a real interface can't be an alias
@@ -252,6 +252,8 @@ class InstVisitor final : public VNVisitor {
         exprVarp->propagateAttrFrom(modVarp);
         modVarp->propagateAttrFrom(exprVarp);
         refp->access(VAccess::READWRITE);
+        // Scoped V3LinkDot looks the variable up by its own name, which a modport may rename
+        refp->name(exprVarp->name());
         FileLine* const flp = exprp->fileline();
         AstNodeExpr* const itemsp
             = new AstVarXRef{flp, modVarp, m_cellp->name(), VAccess::READWRITE};
@@ -537,9 +539,16 @@ public:
         const AstBasicDType* const connBasicp = VN_CAST(connDTypep, BasicDType);
         AstAssignW* assignp = nullptr;
         //
-        if (!alwaysCvt && connectRefp && connDTypep->sameTree(pinDTypep)
+        if (!alwaysCvt && connectRefp
+            && (connDTypep->sameTree(pinDTypep)
+                // A ref port is bound to the variable, whose type V3Width checked is equivalent
+                // (IEEE 1800-2023 23.3.3.2), so is never a copy of it
+                || pinVarp->direction().isRef())
             && !connectRefp->varp()->isSc()) {  // Need the signal as a 'shell' to convert types
-            // Done. Same data type
+            // Done. Same data type, or a ref port
+        } else if (!alwaysCvt && connectXRefp && connectXRefp->varp()
+                   && pinVarp->direction().isRef()) {
+            // Done. A ref port is bound to the variable a hierarchical reference names
         } else if (!alwaysCvt && connectRefp && connectRefp->varp()->isIfaceRef()) {
             // Done. Interface
         } else if (!alwaysCvt && connectXRefp && connectXRefp->varp()
