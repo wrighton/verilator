@@ -141,16 +141,20 @@
                                             : ... Argument data type: 'int$[$]$[]$[$]'
   128 |     n = fm(msrc);
       |            ^~~~
-%Error: t/t_dynarray_queue_elem_bad.v:139:10: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
+%Error: t/t_dynarray_queue_elem_bad.v:135:28: Neither 'int$[$:1]$[$]' or 'int$[]$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+  135 |     eq = (lsrc.size() == 0 ? cqb : lsrc) == cqb;
+      |                            ^
+%Error: t/t_dynarray_queue_elem_bad.v:146:10: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
                                             : ... note: In instance 't'
                                             : ... Left-hand data type: 'int$[$:1]$[0:1]$[$]'
                                             : ... Right-hand data type: 'int$[$]$[0:2]$[$]'
-  139 |     zdst = zsrc;
+  146 |     zdst = zsrc;
       |          ^
-%Error: t/t_dynarray_queue_elem_bad.v:140:12: Illegal argument: Unmatched array sizes (IEEE 1800-2023 7.6)
+%Error: t/t_dynarray_queue_elem_bad.v:147:12: Illegal argument: Unmatched array sizes (IEEE 1800-2023 7.6)
                                             : ... note: In instance 't'
                                             : ... Port data type: 'int$[$:1]$[0:1]$[$]'
                                             : ... Argument data type: 'int$[$]$[0:2]$[$]'
-  140 |     n = fz(zsrc);
+  147 |     n = fz(zsrc);
       |            ^~~~
 %Error: Exiting due to

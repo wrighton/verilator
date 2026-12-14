@@ -128,6 +128,13 @@ module t;
     n = fm(msrc);
   end
 
+  // A conditional compared, of a dynamic array where the other side has a queue of a bound
+  initial begin
+    int cqb[$][$:1];
+    bit eq;
+    eq = (lsrc.size() == 0 ? cqb : lsrc) == cqb;
+  end
+
   // Fixed-size arrays of other sizes within, with queues of other bounds
   int zsrc[$][3][$];
   int zdst[$][2][$:1];

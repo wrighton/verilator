@@ -716,6 +716,13 @@ public:
                                   : "VL_CVT_UNPACK_TO_Q_REVERSED(%P, %li)";
         emitOpName(nodep, format, nodep->fromp(), elemDTypep, nullptr);
     }
+    void visit(AstCvtQueueBounds* nodep) override {
+        putns(nodep, "VL_CVT_QUEUE_BOUNDS<");
+        puts(nodep->dtypep()->cType("", false, false));
+        puts(">(");
+        iterateAndNextConstNull(nodep->fromp());
+        puts(")");
+    }
     void visit(AstCvtQueueToUnpack* nodep) override {
         // Whether each unpacked dimension is reversed, the first for the outermost
         std::vector<bool> reverses;

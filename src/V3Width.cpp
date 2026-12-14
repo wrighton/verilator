@@ -1135,7 +1135,12 @@ class WidthVisitor final : public VNVisitor {
                           || VN_IS(thenDTypeSkippedp, BasicDType))
                          && (elseDTypeSkippedp->isIntegralOrPacked()
                              || VN_IS(elseDTypeSkippedp, BasicDType)))) {
-                if (AstNode::computeCastable(elseDTypep, thenDTypep, nullptr).isAssignable()) {
+                if (queueBoundsDiffer(thenDTypep, elseDTypep)) {
+                    // Of queues differing only in bounds, the type holding either value, if one
+                    nodep->dtypep(queueBoundsHold(elseDTypep, thenDTypep) ? elseDTypep
+                                                                          : thenDTypep);
+                } else if (AstNode::computeCastable(elseDTypep, thenDTypep, nullptr)
+                               .isAssignable()) {
                     nodep->dtypep(elseDTypep);
                 } else {
                     // Set any type even if not castable
@@ -1222,7 +1227,8 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         if (m_vup->final()) {
-            AstNodeDType* const expDTypep = m_vup->dtypeOverridep(nodep->dtypep());
+            AstNodeDType* const ownDTypep = nodep->dtypep();
+            AstNodeDType* const expDTypep = m_vup->dtypeOverridep(ownDTypep);
             AstNodeDType* const subDTypep = expDTypep;
             nodep->dtypep(expDTypep);
             // Error report and change sizes for suboperands of this node.
@@ -1230,6 +1236,13 @@ class WidthVisitor final : public VNVisitor {
                          EXTEND_EXP);
             iterateCheck(nodep, "Conditional False", nodep->elsep(), CONTEXT_DET, FINAL, subDTypep,
                          EXTEND_EXP);
+            // To a type of the context, as an assignment converts the value; to its own type
+            // only where that holds the value
+            for (AstNodeExpr* const branchp : {nodep->thenp(), nodep->elsep()}) {
+                if (expDTypep != ownDTypep || queueBoundsHold(expDTypep, branchp->dtypep())) {
+                    convertQueueBounds(branchp, subDTypep);
+                }
+            }
         }
     }
     void visit(AstConcat* nodep) override {
@@ -3682,6 +3695,11 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->didWidthAndSet()) return;
         // Opaque returns, so arbitrary
         userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH, currentStreamUse()}.p());
+        // Type set in constructor
+    }
+    void visit(AstCvtQueueBounds* nodep) override {
+        if (nodep->didWidthAndSet()) return;
+        userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH}.p());
         // Type set in constructor
     }
     void visit(AstCvtQueueToUnpack* nodep) override {
@@ -13582,6 +13600,9 @@ class WidthVisitor final : public VNVisitor {
                     iterateCheckAssign(nodep, "Function Argument", pinp, FINAL, portDTypep,
                                        portp->direction().pinAccess());
                 }
+                if (portp->direction() == VDirection::INPUT) {
+                    convertQueueBounds(argp->exprp(), portDTypep);
+                }
                 // Not in constraints, which V3Randomize solves rather than executes
                 if (portp->isConstRef() && !m_solverExpr && !constRootRecurse(argp->exprp())) {
                     assocElemAtWriteRecurse(argp->exprp(), false, false);
@@ -15560,6 +15581,60 @@ class WidthVisitor final : public VNVisitor {
                                         "or associative array"
                                             << warnDTypes(pinp, dstDtp, srcDtp, dstName, srcName));
         }
+    }
+    // Whether types 'ap' and 'bp' are queues, dynamic or associative arrays of the same kinds
+    // below the first dimension (IEEE 1800-2023 7.6) and index types, at every level, of
+    // equivalent elements, differing only in bounds of queues in them
+    bool queueBoundsDiffer(const AstNodeDType* ap, const AstNodeDType* bp) {
+        bool differ = false;
+        for (bool below = false;; below = true) {
+            ap = ap->skipRefp();
+            bp = bp->skipRefp();
+            const AstAssocArrayDType* const aAssocp = VN_CAST(ap, AssocArrayDType);
+            const AstAssocArrayDType* const bAssocp = VN_CAST(bp, AssocArrayDType);
+            if ((VN_IS(ap, QueueDType) || VN_IS(ap, DynArrayDType))
+                && (VN_IS(bp, QueueDType) || VN_IS(bp, DynArrayDType))) {
+                if (below && VN_IS(ap, QueueDType) != VN_IS(bp, QueueDType)) return false;
+                const AstQueueDType* const aQueuep = VN_CAST(ap, QueueDType);
+                const AstQueueDType* const bQueuep = VN_CAST(bp, QueueDType);
+                if ((aQueuep ? aQueuep->maxSize() : 0) != (bQueuep ? bQueuep->maxSize() : 0)) {
+                    differ = true;
+                }
+            } else if (aAssocp && bAssocp) {
+                if (!assocIndexEquivalent(aAssocp, bAssocp, true)) return false;
+            } else if (!VN_IS(ap, WildcardArrayDType) || !VN_IS(bp, WildcardArrayDType)) {
+                return differ && isEquivalentDType(ap, bp);
+            }
+            ap = ap->subDTypep();
+            bp = bp->subDTypep();
+        }
+    }
+    // Whether type 'ap' holds every value of type 'bp', which differs from it only in bounds
+    // of queues in it
+    static bool queueBoundsHold(const AstNodeDType* ap, const AstNodeDType* bp) {
+        while (true) {
+            ap = ap->skipRefp();
+            bp = bp->skipRefp();
+            if (!VN_IS(ap, QueueDType) && !VN_IS(ap, DynArrayDType) && !VN_IS(ap, AssocArrayDType)
+                && !VN_IS(ap, WildcardArrayDType)) {
+                return true;
+            }
+            const AstQueueDType* const aQueuep = VN_CAST(ap, QueueDType);
+            const AstQueueDType* const bQueuep = VN_CAST(bp, QueueDType);
+            const uint64_t aMaxSize = aQueuep ? aQueuep->maxSize() : 0;
+            const uint64_t bMaxSize = bQueuep ? bQueuep->maxSize() : 0;
+            if (aMaxSize && (!bMaxSize || bMaxSize > aMaxSize)) return false;
+            ap = ap->subDTypep();
+            bp = bp->subDTypep();
+        }
+    }
+    // Convert 'nodep' to 'dtypep' where they differ only in bounds of queues, which the model
+    // represents as other types
+    void convertQueueBounds(AstNodeExpr* nodep, AstNodeDType* dtypep) {
+        if (!queueBoundsDiffer(dtypep, nodep->dtypep())) return;
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        relinker.relink(new AstCvtQueueBounds{nodep->fileline(), nodep, dtypep});
     }
     // Check the operands an unpacked array assignment copies through the branches of
     // conditionals, the initializer of a new[], slices and locator method results, where the
