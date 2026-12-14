@@ -1372,6 +1372,8 @@ class TristateForceWritersVisitor final : public VNVisitorConst {
         std::unordered_map<std::string, const AstNode*> blockps;  // Generate blocks, by name
     };
     std::unordered_map<const AstNode*, Items> m_itemps;  // Of each list of items, once found
+    // The statements of each module, once found
+    std::unordered_map<const AstNodeModule*, std::unordered_set<const AstNode*>> m_stmtps;
     // The code reading each variable, and the variables each code writes
     std::unordered_map<const AstVar*, std::vector<const void*>> m_readersps;
     std::unordered_map<const void*, std::vector<const AstVar*>> m_writtenps;
@@ -2123,10 +2125,14 @@ public:
             if (!foundp) return false;
             if (dot == std::string::npos) {
                 const AstNodeModule* const cellModp = VN_AS(foundp, Cell)->modp();
-                for (const AstNode* nodep = cellModp->stmtsp(); nodep; nodep = nodep->nextp()) {
-                    if (nodep == varp) return true;
+                const auto pair = m_stmtps.emplace(cellModp, std::unordered_set<const AstNode*>{});
+                if (pair.second) {
+                    for (const AstNode* nodep = cellModp->stmtsp(); nodep;
+                         nodep = nodep->nextp()) {
+                        pair.first->second.emplace(nodep);
+                    }
                 }
-                return false;
+                return pair.first->second.count(varp);
             }
             itemsp = VN_AS(foundp, GenBlock)->itemsp();
             pos = dot + 1;
@@ -2358,6 +2364,8 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     // Variables a continuous assignment drives with a z constant, by declaration: a variable
     // qualifies for every instance of its module when any assignment of it does
     std::unordered_set<const AstVar*> m_zDrivenps;
+    // The variables the value of each continuous assignment target reads
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_assignReadps;
     // Pulls on a formal propagate to the nets connected to its instances.
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
     // Written other than by a force or release, or forced with a value of an enable not known
@@ -2614,6 +2622,11 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visit(AstAssignW* nodep) override {
         const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
         if (lhsRefp && drivesZ(nodep->rhsp())) m_zDrivenps.emplace(lhsRefp->varp());
+        if (lhsRefp) {
+            std::vector<const AstVar*>& readps = m_assignReadps[lhsRefp->varp()];
+            nodep->rhsp()->foreach(
+                [&](const AstNodeVarRef* refp) { readps.push_back(refp->varp()); });
+        }
         // A strength may drop the inout's value, so such an assignment is another writer
         if (m_findRemote && !nodep->strengthSpecp() && forceTargetRuns(nodep->lhsp(), nullptr)) {
             std::vector<const AstVar*> writtenps;
@@ -3437,14 +3450,41 @@ public:
                 belowps[netp].push_back(portp);
             }
         }
+        // A port taking its enable from its force value hands an input port of a module below
+        // it only its value, so a net of tristate drivers that port reaches through continuous
+        // assignments and ports would not see its enable: such a port and the eligible ports
+        // below it stay separate. The variables reaching a net of tristate drivers, found from
+        // those nets back along what reads them:
+        std::unordered_map<const AstVar*, std::vector<const AstVar*>> actualps;
+        for (const auto& pair : visitor.m_readerps) {
+            for (const AstVar* const portp : pair.second) actualps[portp].push_back(pair.first);
+        }
+        std::unordered_set<const AstVar*> zReachps{visitor.m_zDrivenps.begin(),
+                                                   visitor.m_zDrivenps.end()};
+        std::vector<const AstVar*> reachps{zReachps.begin(), zReachps.end()};
+        while (!reachps.empty()) {
+            const AstVar* const varp = reachps.back();
+            reachps.pop_back();
+            for (const AstVar* const readp : visitor.m_assignReadps[varp]) {
+                if (zReachps.emplace(readp).second) reachps.push_back(readp);
+            }
+            for (const AstVar* const readp : actualps[varp]) {
+                if (zReachps.emplace(readp).second) reachps.push_back(readp);
+            }
+        }
+        std::vector<std::pair<const AstVar*, const char*>> seeds;
+        for (const AstVar* const portp : enabledps) {
+            for (const AstVar* const readerp : visitor.m_readerps[portp]) {
+                if (!enabledps.count(readerp) && zReachps.count(readerp)) {
+                    seeds.emplace_back(portp, "read by a port reaching a net of tristate drivers");
+                    break;
+                }
+            }
+        }
         size_t wrapperSeparate = 0;
-        for (const auto& seed : visitor.m_blockedps) {
-            if (!belowps.count(seed.first)) continue;
-            UINFO(4, "Input '" << visitor.m_portModps[seed.first]->prettyName() << "."
-                               << seed.first->prettyName() << "' separate from its connection: "
-                               << seed.second << ", over forced input ports");
-            ++wrapperSeparate;
-            std::vector<const AstVar*> separateps{seed.first};
+        // Separate the eligible ports below seedp, which is separate as whyp says
+        const auto separateBelow = [&](const AstVar* seedp, const char* whyp) {
+            std::vector<const AstVar*> separateps{seedp};
             while (!separateps.empty()) {
                 const auto it = belowps.find(separateps.back());
                 separateps.pop_back();
@@ -3454,12 +3494,33 @@ public:
                     ++wrapperSeparate;
                     UINFO(4, "Forced input '" << visitor.m_portModps[portp]->prettyName() << "."
                                               << portp->prettyName() << "' kept separate: under '"
-                                              << visitor.m_portModps[seed.first]->prettyName()
-                                              << "." << seed.first->prettyName() << "', "
-                                              << seed.second);
+                                              << visitor.m_portModps[seedp]->prettyName() << "."
+                                              << seedp->prettyName() << "', " << whyp);
                     separateps.push_back(portp);
                 }
             }
+        };
+        for (const auto& seed : visitor.m_blockedps) {
+            if (!belowps.count(seed.first)) continue;
+            UINFO(4, "Input '" << visitor.m_portModps[seed.first]->prettyName() << "."
+                               << seed.first->prettyName() << "' separate from its connection: "
+                               << seed.second << ", over forced input ports");
+            ++wrapperSeparate;
+            separateBelow(seed.first, seed.second);
+        }
+        size_t readerSeparate = 0;
+        for (const auto& seed : seeds) {
+            if (!result.inputps.erase(seed.first)) continue;
+            UINFO(4, "Forced input '" << visitor.m_portModps[seed.first]->prettyName() << "."
+                                      << seed.first->prettyName()
+                                      << "' kept separate: " << seed.second);
+            ++readerSeparate;
+            separateBelow(seed.first, seed.second);
+        }
+        if (readerSeparate) {
+            V3Stats::addStatSum(
+                "Tristate, Forced input ports kept separate for ports reading them",
+                readerSeparate);
         }
         // Counted in both passes, as folding may make a connection plain and seed another
         if (wrapperSeparate) {

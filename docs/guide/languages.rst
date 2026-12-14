@@ -587,11 +587,14 @@ all ``z`` bits:
   outside the force; and every instance of its module, when another
   instance has such a connection;
 
-* an instance below a collapsed port, reading it into a net of more than
-  one driver, at every time, inside the force as well as outside it.
+* an instance below a port forced to a constant, reading it into a net of
+  more than one driver, at every time, inside the force as well as outside
+  it.
 
-Both also happen without the collapse of this section, of a port forced to
-a constant.
+The first also happens without the collapse of this section, of a port
+forced to a constant. A port forced to a net or through a hierarchical
+reference stays separate when an instance below it reads it into a net
+with a driver of ``z``.
 
 Limitations: these cases keep the input a separate port even where the
 force could not loop:
