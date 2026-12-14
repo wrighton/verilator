@@ -2079,17 +2079,19 @@ class DispatchSkip final {
     }
 
     // The functions computing the triggers, which write the vectors before the body runs, and
-    // the functions they call
+    // the functions they call, directly or through the pool as parallel chunks
     static std::unordered_set<const AstCFunc*> trigFuncs(const TriggerKit& trigKit) {
         std::vector<AstCFunc*> funcps;
         for (AstCFunc* const funcp : {trigKit.compBasep(), trigKit.compExtp()}) {
             if (funcp) funcps.push_back(funcp);
         }
         std::unordered_set<const AstCFunc*> seen{funcps.begin(), funcps.end()};
+        const auto add = [&](AstCFunc* funcp) {
+            if (seen.emplace(funcp).second) funcps.push_back(funcp);
+        };
         for (size_t i = 0; i < funcps.size(); ++i) {
-            funcps[i]->foreach([&](AstNodeCCall* callp) {
-                if (seen.emplace(callp->funcp()).second) funcps.push_back(callp->funcp());
-            });
+            funcps[i]->foreach([&](AstNodeCCall* callp) { add(callp->funcp()); });
+            funcps[i]->foreach([&](AstAddrOfCFunc* refp) { add(refp->funcp()); });
         }
         return seen;
     }

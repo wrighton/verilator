@@ -287,6 +287,11 @@ public:
         return m_workers[index];
     }
 
+    /// Execute nTasks independent, non-null, non-blocking leaf tasks across pool workers and
+    /// the calling thread. The caller runs any task no worker has started, so it never waits
+    /// for a worker that is busy with other work.
+    void runParallel(int nTasks, const VlExecFnp* fnsp, void* selfp) VL_MT_SAFE;
+
 private:
     VL_UNCOPYABLE(VlThreadPool);
 
