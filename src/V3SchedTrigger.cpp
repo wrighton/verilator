@@ -37,6 +37,127 @@ namespace {
 
 using util::newArgument;
 
+// Inspect a trigger-computation statement for parallel-execution safety and read/write sets.
+class ParTriggerStmtVisitor final : public VNVisitorConst {
+    bool m_safe = true;
+    std::unordered_set<const AstVarScope*> m_reads;
+    std::unordered_set<const AstVarScope*> m_writes;
+
+    void visit(AstNodeVarRef* nodep) override {
+        const AstVarScope* const vscp = nodep->varScopep();
+        if (!vscp || nodep->isDouble()) {
+            m_safe = false;
+            return;
+        }
+        if (nodep->access().isReadOrRW()) m_reads.emplace(vscp);
+        if (nodep->access().isWriteOrRW()) m_writes.emplace(vscp);
+    }
+    void visit(AstNodeCCall*) override { m_safe = false; }
+    void visit(AstCMethodHard*) override { m_safe = false; }
+    void visit(AstMemberRef*) override { m_safe = false; }
+    void visit(AstSFormatF*) override { m_safe = false; }
+    void visit(AstRandRNG*) override { m_safe = false; }
+    void visit(AstCExpr*) override { m_safe = false; }
+    void visit(AstCStmt*) override { m_safe = false; }
+    void visit(AstNode* nodep) override {
+        if (!m_safe) return;
+        // Floating-point results depend on the floating-point environment of the evaluating thread
+        if (nodep->isOutputter() || !nodep->isPure() || !nodep->isPredictOptimizable()
+            || nodep->isDouble()) {
+            m_safe = false;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit ParTriggerStmtVisitor(const AstNode* nodep) {
+        iterateAndNextConstNull(const_cast<AstNode*>(nodep));
+    }
+    bool safe() const { return m_safe; }
+    const std::unordered_set<const AstVarScope*>& reads() const { return m_reads; }
+    const std::unordered_set<const AstVarScope*>& writes() const { return m_writes; }
+};
+
+// Verify that statements in a stage are side-effect-free and have pairwise disjoint writes
+// with no cross-statement read/write hazard.
+static bool canParallelizeUpdateStage(const std::vector<AstNodeStmt*>& stmts) {
+    std::unordered_map<const AstVarScope*, size_t> writtenBy;
+    std::vector<std::unordered_set<const AstVarScope*>> stmtReads;
+    stmtReads.reserve(stmts.size());
+    for (size_t i = 0; i < stmts.size(); ++i) {
+        const ParTriggerStmtVisitor v{stmts[i]};
+        if (!v.safe()) return false;
+        for (const AstVarScope* const wp : v.writes()) {
+            if (!writtenBy.emplace(wp, i).second) return false;
+        }
+        stmtReads.push_back(v.reads());
+    }
+    for (size_t i = 0; i < stmtReads.size(); ++i) {
+        for (const AstVarScope* const rp : stmtReads[i]) {
+            const auto it = writtenBy.find(rp);
+            if (it != writtenBy.end() && it->second != i) return false;
+        }
+    }
+    return true;
+}
+
+// Verify each trigger-word assignment writes a distinct word of trigVscp with a pure RHS.
+static bool canParallelizeTrigWords(const std::vector<AstNodeStmt*>& stmts,
+                                    const AstVarScope* trigVscp) {
+    std::unordered_set<int> words;
+    for (const AstNodeStmt* const sp : stmts) {
+        const AstAssign* const ap = VN_CAST(sp, Assign);
+        if (!ap) return false;
+        const AstArraySel* const selp = VN_CAST(ap->lhsp(), ArraySel);
+        if (!selp) return false;
+        const AstVarRef* const vrefp = VN_CAST(selp->fromp(), VarRef);
+        const AstConst* const idxp = VN_CAST(selp->bitp(), Const);
+        if (!vrefp || vrefp->varScopep() != trigVscp || !idxp) return false;
+        if (!words.emplace(idxp->toSInt()).second) return false;
+        const ParTriggerStmtVisitor rhs{ap->rhsp()};
+        if (!rhs.safe() || !rhs.writes().empty() || rhs.reads().count(trigVscp)) return false;
+    }
+    return !stmts.empty();
+}
+
+static constexpr size_t PARALLEL_MIN_WORDS_PER_CHUNK = 64;
+static constexpr size_t PARALLEL_MAX_CHUNKS = 16;
+
+// Emit a parallel runParallel() wave for one stage of independent trigger statements.
+static void emitParallelTriggerStage(AstNetlist* netlistp, AstCFunc* fp, FileLine* flp,
+                                     const std::string& name, const std::string& stageTag,
+                                     const std::vector<AstNodeStmt*>& stmts, size_t nPar,
+                                     bool slow) {
+    if (stmts.empty()) return;
+    std::vector<AstCFunc*> chunks;
+    chunks.reserve(nPar);
+    const size_t total = stmts.size();
+    for (size_t k = 0; k < nPar; ++k) {
+        const size_t lo = (total * k) / nPar;
+        const size_t hi = (total * (k + 1)) / nPar;
+        if (lo >= hi) continue;
+        AstCFunc* const subp = util::makeSubFunction(
+            netlistp, "_eval_triggers_vec__" + name + "_" + stageTag + "_p" + std::to_string(k),
+            slow);
+        subp->voidSelf(true);
+        subp->entryPoint(true);
+        subp->dontCombine(true);
+        for (size_t idx = lo; idx < hi; ++idx) subp->addStmtsp(stmts[idx]);
+        util::splitCheck(subp);
+        chunks.push_back(subp);
+    }
+    AstCStmt* const csp = new AstCStmt{flp};
+    csp->add("{\nstatic const VlExecFnp __VparFns[] = {");
+    for (size_t k = 0; k < chunks.size(); ++k) {
+        if (k) csp->add(", ");
+        csp->add(new AstAddrOfCFunc{flp, chunks[k]});
+    }
+    csp->add("};\nvlSymsp->__Vm_threadPoolp->runParallel(" + std::to_string(chunks.size())
+             + ", __VparFns, vlSelf);\n}");
+    fp->addStmtsp(csp);
+}
+
 AstVarScope* newLocal(AstCFunc* funcp, AstNodeDType* dtypep, const std::string& name) {
     FileLine* const flp = funcp->fileline();
     AstScope* const scopep = funcp->scopep();
@@ -734,9 +855,32 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     {
         AstCFunc* const fp = kit.m_compVecp;
         // Trigger computation
-        for (AstNodeStmt* const nodep : senResults.m_preUpdates) fp->addStmtsp(nodep);
-        fp->addStmtsp(trigStmtsp);
-        for (AstNodeStmt* const nodep : senResults.m_postUpdates) fp->addStmtsp(nodep);
+        std::vector<AstNodeStmt*> trigVec;
+        for (AstNode* np = trigStmtsp; np; np = np->nextp()) {
+            trigVec.push_back(VN_AS(np, NodeStmt));
+        }
+        const size_t maxChunks
+            = std::min<size_t>(PARALLEL_MAX_CHUNKS, static_cast<size_t>(v3Global.opt.threads()));
+        const size_t nPar
+            = std::min<size_t>(maxChunks, nSenseWords / PARALLEL_MIN_WORDS_PER_CHUNK);
+        const bool parTrig = nPar >= 2 && !v3Global.opt.hierChild() && !v3Global.opt.profExec()
+                             && name == "act" && canParallelizeUpdateStage(senResults.m_preUpdates)
+                             && canParallelizeTrigWords(trigVec, kit.m_vscp)
+                             && canParallelizeUpdateStage(senResults.m_postUpdates);
+        if (parTrig) {
+            for (size_t i = 1; i < trigVec.size(); ++i) trigVec[i]->unlinkFrBack();
+            emitParallelTriggerStage(netlistp, fp, flp, name, "pre", senResults.m_preUpdates, nPar,
+                                     slow);
+            emitParallelTriggerStage(netlistp, fp, flp, name, "trg", trigVec, nPar, slow);
+            emitParallelTriggerStage(netlistp, fp, flp, name, "pst", senResults.m_postUpdates,
+                                     nPar, slow);
+            fp->noLife(true);
+            V3Stats::addStat("Scheduling, parallel 'act' trigger chunks", nPar);
+        } else {
+            for (AstNodeStmt* const nodep : senResults.m_preUpdates) fp->addStmtsp(nodep);
+            fp->addStmtsp(trigStmtsp);
+            for (AstNodeStmt* const nodep : senResults.m_postUpdates) fp->addStmtsp(nodep);
+        }
         // Add the initialization time triggers
         if (initialTrigsp) {
             AstVarScope* const initVscp = topScopep->createTemp("__V" + name + "DidInit", 1);
