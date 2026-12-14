@@ -185,6 +185,7 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
   -?"-cost"             { FL; return yVLT_D_COST; }
   -?"-clock"            { FL; return yVLT_D_CLOCK; }
   -?"-d"                { FL; return yVLT_D_D; }
+  -?"-effects"          { FL; return yVLT_D_EFFECTS; }
   -?"-file"             { FL; return yVLT_D_FILE; }
   -?"-function"         { FL; return yVLT_D_FUNCTION; }
   -?"-hier-dpi"         { FL; return yVLT_D_HIER_DPI; }

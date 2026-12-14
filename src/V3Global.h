@@ -101,6 +101,7 @@ class V3Global final {
     bool m_needTraceDumper = false;  // Need __Vm_dumperp in symbols
     bool m_dpi = false;  // Need __Dpi include files
     bool m_libComboCache = false;  // Library's combinational update depends on its inputs alone
+    uint8_t m_libEvalEffects = 0;  // Summary of library eval effects for verilator_lib
     bool m_libComboGuard = false;  // Library's combo_update skips eval when inputs are unchanged
     bool m_usesDpiCache = false;  // A DPI import wrapper reuses results (see V3Task)
     bool m_fourstateResolved = false;  // No four-state types should be present in AST
@@ -205,6 +206,8 @@ public:
     }
     bool libComboCache() const { return m_libComboCache; }
     void libComboCache(bool flag) { m_libComboCache = flag; }
+    uint8_t libEvalEffects() const { return m_libEvalEffects; }
+    void libEvalEffects(uint8_t mask) { m_libEvalEffects = mask; }
     bool libComboGuard() const { return m_libComboGuard; }
     void libComboGuard(bool flag) { m_libComboGuard = flag; }
     bool usesDpiCache() const { return m_usesDpiCache; }

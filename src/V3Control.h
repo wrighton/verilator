@@ -62,6 +62,15 @@ public:
     static void addProfileData(FileLine* fl, const string& hierDpi, uint64_t cost);
     static void addProfileData(FileLine* fl, const string& model, const string& key,
                                uint64_t cost);
+    // Runtime effect summary flags recorded for a verilator_lib module's eval
+    static constexpr uint8_t LIB_EFFECT_KNOWN = 1U << 0;
+    static constexpr uint8_t LIB_EFFECT_SIDE_EFFECT = 1U << 1;
+    static constexpr uint8_t LIB_EFFECT_FOREIGN = 1U << 2;
+    static constexpr uint8_t LIB_EFFECT_CONTEXT_DPI = 1U << 3;
+    static constexpr uint8_t LIB_EFFECT_ALL = (1U << 4) - 1U;
+    static void addVerilatorLibEffects(FileLine* fl, const string& module, const V3Number& num);
+    static void markVerilatorLibEffectsUnknown(const string& module);
+    static uint8_t getVerilatorLibEffects(const AstNodeModule* modp);
     static void addScopeTraceOn(bool on, const string& scope, int levels);
     static void addVarAttr(FileLine* fl, const string& module, const string& ftask,
                            VarSpecKind kind, const string& pattern, VAttrType type,

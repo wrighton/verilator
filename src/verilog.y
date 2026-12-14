@@ -321,6 +321,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %token<fl>              yVLT_D_COST     "--cost"
 %token<fl>              yVLT_D_CLOCK    "--clock"
 %token<fl>              yVLT_D_D        "--d"
+%token<fl>              yVLT_D_EFFECTS  "--effects"
 %token<fl>              yVLT_D_FILE     "--file"
 %token<fl>              yVLT_D_FUNCTION "--function"
 %token<fl>              yVLT_D_HIER_DPI "--hier-dpi"
@@ -3459,7 +3460,6 @@ instParamItem<pinp>:            // IEEE: named_parameter_assignment + empty
                         { $$ = new AstPin{$<fl>2, PINNUMINC(), *$2,
                                           new AstParseRef{$<fl>2, *$2, nullptr, nullptr}};
                           $$->svDotName(true); $$->svImplicit(true); }
-        //                      // mintypmax is expanded here, as it might be a UDP or gate primitive
         //                      // data_type for 'parameter type' hookups
         |       '.' idAny '(' exprOrDataType ')'
                         { $$ = new AstPin{$<fl>2, PINNUMINC(), *$2, $4};
@@ -3793,7 +3793,7 @@ statement_item<nodeStmtp>:          // IEEE: statement_item
                           newfl->warnOff(V3ErrorCode::IGNOREDRETURN, true);
                           callp->fileline(newfl);
                           $$ = exprp->makeStmt(); }
-        |       yVOID yP_TICK '(' expr '.' task_method_call_body ')' ';'
+        |       yVOID yP_TICK '(' expr '.' task_subroutine_callNoMethod ')' ';'
                         { AstNodeExpr* const exprp = new AstDot{$5, false, $4, $6};
                           FileLine* const newfl = new FileLine{$6->fileline()};
                           newfl->warnOff(V3ErrorCode::IGNOREDRETURN, true);
@@ -4309,7 +4309,7 @@ task_subroutine_callNoSemi<nodeStmtp>:  // similar to IEEE task_subroutine_call 
         //                      // Expr included here to resolve our not knowing what is a method call
         //                      // Expr here must result in a subroutine_call
                 task_subroutine_callNoMethod            { $$ = $1->makeStmt(); }
-        |       fexpr '.' task_method_call_body         { $$ = (new AstDot{$<fl>2, false, $1, $3})->makeStmt(); }
+        |       fexpr '.' task_subroutine_callNoMethod  { $$ = (new AstDot{$<fl>2, false, $1, $3})->makeStmt(); }
         |       system_t_stmt_call                      { $$ = $1; }
         //                      // Any system function as a task
         |       system_f_or_t_expr_call                 { $$ = new AstStmtExpr{$<fl>1, $1}; }
@@ -4318,12 +4318,6 @@ task_subroutine_callNoSemi<nodeStmtp>:  // similar to IEEE task_subroutine_call 
         //                      // Way over-permissive;
         //                      // IEEE: [ ySUPER '.' yNEW [ '(' list_of_arguments ')' ] ';' ]
         |       fexpr '.' class_newNoScope              { $$ = (new AstDot{$<fl>2, false, $1, $3})->makeStmt(); }
-        ;
-
-task_method_call_body<nodeExprp>:  // IEEE: method_call_body (as task)
-                task_subroutine_callNoMethod            { $$ = $1; }
-        //                      // IEEE: randomize_call
-        |       randomize_callNoParen                   { $$ = $1; }
         ;
 
 task_subroutine_callNoMethod<nodeExprp>:    // function_subroutine_callNoMethod (as task)
@@ -4339,6 +4333,7 @@ task_subroutine_callNoMethod<nodeExprp>:    // function_subroutine_callNoMethod 
         //                      // We implement randomize as a normal funcRef, since randomize isn't a keyword
         //                      // Note yNULL is already part of expressions, so they come for free
         |       funcRef randomize_callWith              { $$ = GRAMMARP->scrubWithParse($1, $2); }
+        |       randomize_callNoParen                   { $$ = $1; }
         ;
 
 function_subroutine_callNoMethod<nodeExprp>:        // IEEE: function_subroutine_call (as function)
@@ -4360,12 +4355,14 @@ function_subroutine_callNoMethodNoWith<nodeExprp>:  // IEEE: part of function_su
         //                      // We implement randomize as a normal funcRef, since randomize isn't a keyword
         //                      // Note yNULL is already part of expressions, so they come for free
         |       funcRef randomize_callWith              { $$ = GRAMMARP->scrubWithParse($1, $2); }
+        |       randomize_callNoParen                   { $$ = $1; }
         ;
 
 randomize_callNoParen<nodeExprp>:  // IEEE: part of randomize_call
-        //                      // Method call with a 'with' clause but no argument parentheses.
-        //                      // Scope randomize requires the parentheses (IEEE 1800-2023 18.12
-        //                      // Syntax 18-11) and the parser cannot tell a bare call from one.
+        //                      // Call with a 'with' clause but no argument parentheses.
+        //                      // Scope randomize requires the parentheses
+        //                      // (IEEE 1800-2023 18.12 Syntax 18-11), which the parser
+        //                      // does not check.
                 idRandomize randomize_callWith
                         { $$ = GRAMMARP->scrubWithParse(new AstFuncRef{$<fl>1, *$1}, $2); }
         ;
@@ -5373,9 +5370,6 @@ expr<nodeExprp>:                // IEEE: part of expression/constant_expression/
                         { $$ = new AstDot{$2, false, $1, $3}; }
         |       ~l~expr '.' function_subroutine_callNoMethod part_select_rangeList
                         { $$ = GRAMMARP->scrubSel(new AstDot{$2, false, $1, $3}, $4); }
-        //                      // method_call: randomize_call
-        |       ~l~expr '.' randomize_callNoParen
-                        { $$ = new AstDot{$2, false, $1, $3}; }
         //                      // method_call:array_method requires a '.'
         |       ~l~expr '.' array_methodWith
                         { $$ = new AstDot{$2, false, $1, $3}; }
@@ -8943,7 +8937,11 @@ vltItem:
         |       yVLT_FSM_REGISTER_WRAPPER vltDModule vltDFsmD vltDFsmQ vltDFsmClock vltDFsmResetE vltDFsmResetValueE
                         { V3Control::addFsmRegisterWrapper($<fl>1, *$2, *$3, *$4, *$5, *$6, *$7); }
         |       yVLT_VERILATOR_LIB vltDModule
-                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB); }
+                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB);
+                          V3Control::markVerilatorLibEffectsUnknown(*$2); }
+        |       yVLT_VERILATOR_LIB vltDModule vltDEffects
+                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB);
+                          V3Control::addVerilatorLibEffects($<fl>1, *$2, *$3); }
         ;
 
 // Verilator extension: the worker of each instance, for an instance count and --threads
@@ -8996,6 +8994,10 @@ vltDContents<strp>:
 
 vltDCost<nump>:  // --cost <arg>
                 yVLT_D_COST yaINTNUM                    { $$ = $2; }
+        ;
+
+vltDEffects<nump>:  // --effects <arg>
+                yVLT_D_EFFECTS yaINTNUM                 { $$ = $2; }
         ;
 
 vltDFile<strp>:  // --file <arg>

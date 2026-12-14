@@ -1,0 +1,10 @@
+// DESCRIPTION: Verilator: Verilog Test configuration
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+`verilator_config
+verilator_lib -module "t" -effects 128'h1_0000_0000_0000_0001
+verilator_lib -module "t" -effects 32'd0
+verilator_lib -module "t" -effects 32'hx

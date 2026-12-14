@@ -538,9 +538,12 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         if (cfuncps.size() == 1) {
             AstCFunc* const cfuncp = cfuncps.front();
             if (cfuncp->dpiImportWrapper()) {
-                m_vtxp->m_sideEffect = true;
-                m_vtxp->m_foreign = true;
-                if (cfuncp->dpiContext()) m_vtxp->m_contextDpi = true;
+                if (util::addDpiImportEffects(cfuncp, m_vtxp->m_sideEffect, m_vtxp->m_foreign,
+                                              m_vtxp->m_contextDpi)) {
+                    // Generated library wrappers call eval entry points only from
+                    // processes that do not suspend
+                    return;  // LCOV_EXCL_LINE
+                }
             }
             addEdge(recordBody(cfuncp));
             return;

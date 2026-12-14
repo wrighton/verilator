@@ -363,9 +363,10 @@ private:
                 // Including the overriding functions a virtual call may run
                 for (AstCFunc* const funcp : m_callTargetsp->getTargets(callp)) {
                     if (funcp->dpiImportWrapper()) {
-                        body.m_sideEffect = true;
-                        body.m_foreign = true;
-                        if (funcp->dpiContext()) body.m_contextDpi = true;
+                        if (util::addDpiImportEffects(funcp, body.m_sideEffect, body.m_foreign,
+                                                      body.m_contextDpi)) {
+                            continue;
+                        }
                     }
                     if (visited.emplace(funcp).second) collect(funcp, body, visited);
                 }
