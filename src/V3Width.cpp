@@ -9941,8 +9941,11 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         } else if (proveNetPattern && patternNetExprMatches(newp, netProof)) {
             m_patternNetPinProofs.emplace(netPatternPinp, std::move(netProof));
+            // As wide as its port, so needing no sign, and kept as net bits the port drives back
+            nodep->replaceWith(newp);
+            return;
         }
-        nodep->replaceWith(newp);
+        nodep->replaceWith(patternPackedValue(nodep, newp));
     }
 
     AstNodeExpr* nestedvalueConcat_patternStruct(AstStructDType* memp_vdtypep,
@@ -9997,7 +10000,6 @@ class WidthVisitor final : public VNVisitor {
                 newp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 valuep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 newp = concatp;
-                newp->dtypeChgSigned(nodep->dtypep()->numeric());
             }
         }
         return newp;
@@ -10492,7 +10494,6 @@ class WidthVisitor final : public VNVisitor {
                         AstConcat* const concatp
                             = new AstConcat{valuep->fileline(), VN_AS(newp, NodeExpr), valuep};
                         newp = concatp;
-                        newp->dtypeChgSigned(nodep->dtypep()->numeric());
                     }
                 }
             }
@@ -10508,7 +10509,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3error("Assignment pattern with no members");
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
-        nodep->replaceWith(newp);
+        nodep->replaceWith(patternPackedValue(nodep, VN_AS(newp, NodeExpr)));
         // UINFOTREE(9, newp, "", "apat-out");
     }
     // Return the key of an array pattern member, which must be a constant expression,
@@ -10907,14 +10908,15 @@ class WidthVisitor final : public VNVisitor {
         AstNodeDType* const elemDtp = arrayDtp->subDTypep();
         return single || VN_IS(elemDtp->skipRefp(), QueueDType) ? elemDtp : arrayDtp;
     }
-    // Add the file lines of assignment patterns without a type that are operands of conditional
-    // 'condp', also of its conditionals, to 'flps'
-    static void condUntypedPatterns(const AstCond* condp, std::vector<FileLine*>& flps) {
-        for (const AstNodeExpr* const operandp : {condp->thenp(), condp->elsep()}) {
-            if (const AstCond* const nestedp = VN_CAST(operandp, Cond)) {
-                condUntypedPatterns(nestedp, flps);
+    // Add the assignment patterns without a type that are operands of conditional 'condp', also
+    // of its conditionals, to 'operands', each as its conditional and whether its then operand
+    static void condUntypedPatterns(AstCond* condp,
+                                    std::vector<std::pair<AstCond*, bool>>& operands) {
+        for (AstNodeExpr* const operandp : {condp->thenp(), condp->elsep()}) {
+            if (AstCond* const nestedp = VN_CAST(operandp, Cond)) {
+                condUntypedPatterns(nestedp, operands);
             } else if (isUntypedPattern(operandp)) {
-                flps.push_back(operandp->fileline());
+                operands.emplace_back(condp, operandp == condp->thenp());
             }
         }
     }
@@ -11012,8 +11014,13 @@ class WidthVisitor final : public VNVisitor {
         // An assignment pattern without a type there takes the type it takes as an item, the
         // element type for a fixed-size target, and braces beside it take that type too; else
         // braces beside an unpacked array take its type. Its conditionals take the same type.
+        std::vector<std::pair<AstCond*, bool>> untypedOperands;
+        condUntypedPatterns(condp, untypedOperands);
         std::vector<FileLine*> untypedFlps;
-        condUntypedPatterns(condp, untypedFlps);
+        for (const auto& operand : untypedOperands) {
+            untypedFlps.push_back(
+                (operand.second ? operand.first->thenp() : operand.first->elsep())->fileline());
+        }
         CondBracesMemo memo;
         AstNodeDType* dtypep = !untypedFlps.empty()
                                    ? fixed ? elemDtp : untypedConcatItemDType(arrayDtp, single)
@@ -11042,6 +11049,23 @@ class WidthVisitor final : public VNVisitor {
         if (V3Error::errorCount() != errors) return nullptr;
         for (FileLine* const flp : untypedFlps) {
             untypedConcatItemWarn(flp, dtypep, arrayDtp, true);
+        }
+        // Such a pattern of a signed element type, a signed value, beside an array is one element
+        // of the dynamic array or queue
+        for (const auto& operand : untypedOperands) {
+            AstNodeExpr* const operandp
+                = operand.second ? operand.first->thenp() : operand.first->elsep();
+            if (!VN_IS(operandp, Signed)
+                || !operand.first->dtypep()->skipRefp()->isNonPackedArray()) {
+                continue;
+            }
+            AstNodeExpr* const consp = newConsDynArrayOrQueue(operandp->fileline(), arrayDtp);
+            if (!consp) continue;
+            VNRelinker relinker;
+            operandp->unlinkFrBack(&relinker);
+            consp->dtypeFrom(arrayDtp);
+            addConsItem(consp, operandp);
+            relinker.relink(consp);
         }
         // The standard equivalent is a function, as only the selected operand is evaluated
         // (IEEE 1800-2023 11.4.11)
@@ -11368,7 +11392,6 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     AstConcat* const concatp = new AstConcat{valuep->fileline(), newp, valuep};
                     newp = concatp;
-                    newp->dtypeChgSigned(nodep->dtypep()->numeric());
                 }
             }
         }
@@ -11379,8 +11402,17 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3error("Assignment pattern with no members");
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
-        nodep->replaceWith(newp);
+        nodep->replaceWith(patternPackedValue(nodep, newp));
         // UINFOTREE(9, newp, "", "apat-out");
+    }
+    // A packed pattern's value has the pattern's signedness, which a concatenation lacks
+    // (IEEE 1800-2023 10.9, 11.8.1)
+    AstNodeExpr* patternPackedValue(AstPattern* nodep, AstNodeExpr* valuep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (!dtypep->isIntegralOrPacked() || !dtypep->isSigned()) return valuep;
+        AstNodeExpr* const newp = new AstSigned{valuep->fileline(), valuep};
+        newp->dtypeSetLogicSized(valuep->width(), VSigning::SIGNED);
+        return newp;
     }
     AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
         // Determine values - might be another ConsArray
