@@ -18,6 +18,12 @@ class Cls;
   endfunction
 endclass
 
+class SubCls extends Cls;
+  function new(int a);
+    super.new(a);
+  endfunction
+endclass
+
 module t;
   typedef struct packed {int x, y;} point;
   typedef struct packed {
@@ -41,6 +47,8 @@ module t;
     Cls cls;
     Cls cls_q[$];
     Cls cls_qv[$];
+    SubCls sub;
+    SubCls sub_q[$];
 
     points_q.push_back(point_3d'{point'{1, 2}, 3});
     points_q.push_back(point_3d'{point'{2, 3}, 5});
@@ -304,6 +312,13 @@ module t;
     `checkp(qv, "'{'h2, 'h4, 'h6, 'h8, 'ha}");
     qv = q.map(x) with (x + x.index);
     `checkp(qv, "'{'h1, 'h3, 'h5, 'h7, 'h9}");
+    qv = q.map() with (item + 1'b1);  // Elements differing only in signedness
+    `checkp(qv, "'{'h2, 'h3, 'h4, 'h5, 'h6}");
+    sub = new(7);
+    sub_q.push_back(sub);
+    cls_qv = sub_q.map() with (item);  // Handles of a derived class
+    `checkh(cls_qv.size, 1);
+    `checkh(cls_qv[0].x, 7);
     qe.delete();
     qv = qe.map() with (item * 2);
     `checkh(qv.size, 0);
