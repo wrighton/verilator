@@ -10463,11 +10463,14 @@ class WidthVisitor final : public VNVisitor {
             = !neverElement && AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
         const bool valueIsArray
             = valueDtp->isNonPackedArray() || VN_IS(valueDtp, WildcardArrayDType);
-        if (neverElement && (!valueIsArray || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
+        const auto neitherError = [&]() {
             valuep->v3error("Unpacked array concatenation item is neither an element nor"
                             " an array of elements of its target (IEEE 1800-2023 10.10)"
                             << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
             VL_DO_DANGLING(pushDeletep(valuep), valuep);
+        };
+        if (neverElement && (!valueIsArray || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
+            neitherError();
             return;
         }
         // A bounded queue to splice is constructed first, to truncate it, unless it has this
@@ -10491,7 +10494,32 @@ class WidthVisitor final : public VNVisitor {
                 return;
             }
         }
-        if (!isElement) valuep = newElementsConverted(valuep, arrayDtp->subDTypep());
+        const AstNodeDType* const subDtp = valueDtp->subDTypep();
+        const bool isWholeArray = !isElement && subDtp && !subDtp->similarDType(elemDtp)
+                                  && isArrayElement(valuep, elemDtp);
+        if (!isElement && !isWholeArray) {
+            // Each element that is an array must be one element of the target
+            const ElemMatch match = subDtp && subDtp->skipRefp()->isNonPackedArray()
+                                            && elemDtp->skipRefp()->isNonPackedArray()
+                                        ? arrayElemMatch(elemDtp, subDtp, false)
+                                        : ElemMatch::EQUIVALENT;
+            if (match == ElemMatch::NONE) {
+                neitherError();
+                return;
+            }
+            if (match == ElemMatch::UNSUPPORTED) {
+                valuep->v3error("Unsupported: Unpacked array concatenation item whose elements"
+                                " are arrays with ranges in the opposite direction of the"
+                                " target's");
+            } else if (match == ElemMatch::NONSTD) {
+                valuep->v3warn(NONSTD, "Unpacked array concatenation item has elements that are"
+                                       " not equivalent to the elements of the target"
+                                       " (IEEE 1800-2023 7.6)"
+                                           << warnDTypes(valuep, elemDtp, valuep->dtypep(),
+                                                         "Element", "Item"));
+            }
+            valuep = newElementsConverted(valuep, elemDtp);
+        }
         T_Item* const itemp = new T_Item{valuep->fileline(), valuep};
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
@@ -10500,18 +10528,169 @@ class WidthVisitor final : public VNVisitor {
             // (IEEE 1800-2023 10.7, 10.10).
             iterateCheck(itemp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
         } else {
-            userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
+            // An array that is one element keeps its own elements' order
+            userIterateAndNext(convertUnpackedOrder(valuep, isWholeArray ? elemDtp : arrayDtp),
                                WidthVP{arrayDtp, FINAL}.p());
         }
     }
+    // How array elements of type 'fromDtp' match array elements of type 'toDtp': not at all;
+    // as an unsupported order, if a range direction differs where 'reorder' does not hold;
+    // only as other simulators accept, as integral values held alike and widened without a
+    // sign extension; or as equivalent types (IEEE 1800-2023 6.22.2), taking a handle of a
+    // derived class as one of its base class as array assignments do, where 'upcast' holds
+    enum class ElemMatch : uint8_t { NONE, UNSUPPORTED, NONSTD, EQUIVALENT };
+    static int heldBytes(int width) {
+        return width <= 8    ? 1
+               : width <= 16 ? 2
+               : width <= 32 ? 4
+               : width <= 64 ? 8
+                             : 4 * VL_WORDS_I(width);
+    }
+    ElemMatch elemMatch(const AstNodeDType* toDtp, const AstNodeDType* fromDtp, bool upcast,
+                        bool reorder) {
+        toDtp = toDtp->skipRefToEnump();
+        fromDtp = fromDtp->skipRefToEnump();
+        if (toDtp == fromDtp) return ElemMatch::EQUIVALENT;
+        if (toDtp->isNonPackedArray() || fromDtp->isNonPackedArray()) {
+            // Only the slowest-varying dimension may differ in kind (IEEE 1800-2023 7.6)
+            if (toDtp->type() != fromDtp->type()) return ElemMatch::NONE;
+            ElemMatch order = ElemMatch::EQUIVALENT;
+            if (const AstUnpackArrayDType* const toFixedp = VN_CAST(toDtp, UnpackArrayDType)) {
+                const AstUnpackArrayDType* const fromFixedp = VN_AS(fromDtp, UnpackArrayDType);
+                if (toFixedp->elementsConst() != fromFixedp->elementsConst()) {
+                    return ElemMatch::NONE;
+                }
+                if (!reorder
+                    && toFixedp->declRange().ascending() != fromFixedp->declRange().ascending()) {
+                    order = ElemMatch::UNSUPPORTED;
+                }
+            } else {
+                reorder = false;
+            }
+            ElemMatch match = std::min(
+                order, elemMatch(toDtp->subDTypep(), fromDtp->subDTypep(), false, reorder));
+            if (const AstAssocArrayDType* const toAssocp = VN_CAST(toDtp, AssocArrayDType)) {
+                match = std::min(match, elemMatch(toAssocp->keyDTypep(),
+                                                  VN_AS(fromDtp, AssocArrayDType)->keyDTypep(),
+                                                  false, false));
+            }
+            return match;
+        }
+        const AstClassRefDType* const toClassp = VN_CAST(toDtp, ClassRefDType);
+        const AstClassRefDType* const fromClassp = VN_CAST(fromDtp, ClassRefDType);
+        if (toClassp || fromClassp) {
+            if (!toClassp || !fromClassp) return ElemMatch::NONE;
+            if (toClassp->classp() == fromClassp->classp()) return ElemMatch::EQUIVALENT;
+            return upcast
+                           && AstClass::isClassExtendedFrom(fromClassp->classp(),
+                                                            toClassp->classp())
+                       ? ElemMatch::EQUIVALENT
+                       : ElemMatch::NONE;
+        }
+        // An interface handle keeps its interface and modport (IEEE 1800-2023 25.9)
+        const AstIfaceRefDType* const toIfacep = VN_CAST(toDtp, IfaceRefDType);
+        const AstIfaceRefDType* const fromIfacep = VN_CAST(fromDtp, IfaceRefDType);
+        if (toIfacep || fromIfacep) {
+            return toIfacep && fromIfacep
+                           && toIfacep->ifaceViaCellp() == fromIfacep->ifaceViaCellp()
+                           && toIfacep->modportp() == fromIfacep->modportp()
+                       ? ElemMatch::EQUIVALENT
+                       : ElemMatch::NONE;
+        }
+        // An enum is equivalent only to itself (IEEE 1800-2023 6.22.1)
+        if (!VN_IS(toDtp, EnumDType) && !VN_IS(fromDtp, EnumDType)
+            && isEquivalentDType(toDtp, fromDtp)) {
+            return ElemMatch::EQUIVALENT;
+        }
+        if (toDtp->isIntegralOrPacked() && fromDtp->isIntegralOrPacked()
+            && heldBytes(toDtp->width()) == heldBytes(fromDtp->width())
+            && (toDtp->width() == fromDtp->width()
+                || (fromDtp->width() < toDtp->width() && !fromDtp->isSigned()))) {
+            return ElemMatch::NONSTD;
+        }
+        return ElemMatch::NONE;
+    }
+    // How an array of type 'valueDtp' matches array type 'elemDtp' as one element of it, as
+    // assignment compatible (IEEE 1800-2023 7.6): an associative array only with an associative
+    // array (IEEE 1800-2023 7.9.9), else as other simulators accept. Only a fixed-size array is
+    // put in the element type's order. 'whole' is whether the array would be kept as one element
+    // of the target, rather than be one element of an item to splice.
+    ElemMatch arrayElemMatch(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp,
+                             bool whole) {
+        const AstNodeDType* const elemSkipp = elemDtp->skipRefp();
+        const AstNodeDType* const valueSkipp = valueDtp->skipRefp();
+        if (!elemSkipp->isNonPackedArray() || !valueSkipp->isNonPackedArray()) {
+            return ElemMatch::NONE;
+        }
+        const bool valueAssoc
+            = VN_IS(valueSkipp, AssocArrayDType) || VN_IS(valueSkipp, WildcardArrayDType);
+        if (VN_IS(elemSkipp, AssocArrayDType) || VN_IS(elemSkipp, WildcardArrayDType)) {
+            // Other simulators take a string-indexed and a wildcard associative array item as
+            // alike, as a whole element of an element type not named by a typedef
+            const auto isStringIndexed = [](const AstNodeDType* dtypep) {
+                const AstAssocArrayDType* const assocp = VN_CAST(dtypep, AssocArrayDType);
+                return assocp && assocp->keyDTypep()->skipRefp()->isString();
+            };
+            if (whole && !VN_IS(elemDtp, RefDType)
+                && ((VN_IS(elemSkipp, WildcardArrayDType) && isStringIndexed(valueSkipp))
+                    || (isStringIndexed(elemSkipp) && VN_IS(valueSkipp, WildcardArrayDType)))) {
+                return std::min(
+                    ElemMatch::NONSTD,
+                    elemMatch(elemSkipp->subDTypep(), valueSkipp->subDTypep(), false, false));
+            }
+            return elemMatch(elemSkipp, valueSkipp, false, false);
+        }
+        const AstUnpackArrayDType* const valueFixedp = VN_CAST(valueSkipp, UnpackArrayDType);
+        const AstUnpackArrayDType* const elemFixedp = VN_CAST(elemSkipp, UnpackArrayDType);
+        if (elemFixedp
+            && (valueAssoc
+                || (valueFixedp && valueFixedp->elementsConst() != elemFixedp->elementsConst()))) {
+            return ElemMatch::NONE;
+        }
+        // A dynamic array or queue element takes handles of a derived class
+        const ElemMatch match
+            = elemMatch(elemSkipp->subDTypep(), valueSkipp->subDTypep(), !elemFixedp, valueFixedp);
+        // An associative array is assignable to a dynamic array or queue only as other simulators
+        // accept, and its elements are not converted one by one
+        if (valueAssoc) return whole ? std::min(match, ElemMatch::NONSTD) : ElemMatch::NONE;
+        return match;
+    }
+    // Whether array 'valuep' is one element of array type 'elemDtp', warning when it is only as
+    // other simulators accept
+    bool isArrayElement(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
+        const ElemMatch match = arrayElemMatch(elemDtp, valuep->dtypep(), true);
+        if (match == ElemMatch::NONE) return false;
+        const AstNodeDType* const valueSkipp = valuep->dtypep()->skipRefp();
+        if (VN_IS(elemDtp->skipRefp(), UnpackArrayDType) && !VN_IS(valueSkipp, UnpackArrayDType)) {
+            valuep->v3error("Unsupported: Unpacked array concatenation item that is a dynamic"
+                            " array or queue, used as one element of a fixed-size array");
+        } else if (match == ElemMatch::UNSUPPORTED) {
+            valuep->v3error("Unsupported: Unpacked array concatenation item used as one element,"
+                            " whose elements' ranges are in the opposite direction");
+        } else if ((VN_IS(valueSkipp, AssocArrayDType) || VN_IS(valueSkipp, WildcardArrayDType))
+                   && !VN_IS(elemDtp->skipRefp(), AssocArrayDType)
+                   && !VN_IS(elemDtp->skipRefp(), WildcardArrayDType)) {
+            valuep->v3warn(
+                NONSTD, "Unpacked array concatenation item is used as one element, but an"
+                        " associative array is assignable only to an associative array"
+                        " (IEEE 1800-2023 7.6)"
+                            << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
+        } else if (match == ElemMatch::NONSTD) {
+            valuep->v3warn(
+                NONSTD, "Unpacked array concatenation item is used as one element, but its"
+                        " elements are not equivalent to those of the element type"
+                        " (IEEE 1800-2023 7.6)"
+                            << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
+        }
+        return true;
+    }
     // Return array 'valuep' with its elements converted to 'elemDtp'
     AstNodeExpr* newElementsConverted(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
-        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); arrays of
-        // arrays are not converted
+        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10), in
+        // left-to-right order
         AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
-        if (!subDtp || subDtp->similarDType(elemDtp) || elemDtp->isNonPackedArray()) {
-            return valuep;
-        }
+        if (!subDtp || subDtp->similarDType(elemDtp)) return valuep;
+        valuep = convertUnpackedOrder(valuep, queueDTypeIndexedBy(subDtp));
         FileLine* const fl = valuep->fileline();
         AstLambdaArgRef* const indexArgp = new AstLambdaArgRef{fl, "item__DOT__index", true};
         // An associative array item, spliced in index order, is mapped by its keys
@@ -15881,9 +16060,10 @@ class WidthVisitor final : public VNVisitor {
         const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
         if (!arrayp || !arrayp->isReverseOf(exprp->dtypep())) return exprp;
         VNRelinker relinker;
-        exprp->unlinkFrBack(&relinker);
+        const bool linked = exprp->backp();
+        if (linked) exprp->unlinkFrBack(&relinker);
         AstNodeExpr* const newp = new AstCvtUnpackToUnpack{exprp->fileline(), exprp, dtypep};
-        relinker.relink(newp);
+        if (linked) relinker.relink(newp);
         return newp;
     }
 
