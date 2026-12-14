@@ -1114,14 +1114,11 @@ class VlRefPinBase VL_NOT_FINAL {
 
 protected:
     VL_ATTR_ALWINLINE VlRefPinBase(VlRefList& list, void* elemp, const void* opsp);
-    // Already outdated, kept alive by keptp
-    VlRefPinBase(VlRefKept* keptp, void* elemp)
+    // Not of a container's element, but of a value the pin holds
+    explicit VlRefPinBase(void* elemp)
         : m_elemp{elemp}
         , m_opsp{nullptr}
-        , m_listp{nullptr}
-        , m_keptp{keptp} {
-        ++keptp->m_pins;
-    }
+        , m_listp{nullptr} {}
     VL_ATTR_ALWINLINE ~VlRefPinBase();
     void* elemp() const { return m_elemp; }
 
@@ -1130,26 +1127,53 @@ public:
     VlRefPinBase& operator=(const VlRefPinBase&) = delete;
 };
 
-// Copy of a value passed to a const ref argument, as a missing associative array element
-template <typename T_Value>
-class VlRefValue final : public VlRefKept {
-public:
-    T_Value m_value;  // The value
-    explicit VlRefValue(const T_Value& value)
-        : m_value{value} {}
-};
-
 // Element passed to a ref argument
 template <typename T_Value>
 class VlRefPin final : public VlRefPinBase {
 public:
     VL_ATTR_ALWINLINE VlRefPin(VlRefList& list, T_Value& elem, const void* opsp)
         : VlRefPinBase{list, &elem, opsp} {}
-    // cppcheck-suppress noExplicitConstructor
-    VlRefPin(VlRefValue<T_Value>* keptp)
-        : VlRefPinBase{keptp, &keptp->m_value} {}
     VL_ATTR_ALWINLINE ~VlRefPin() {}
     operator T_Value&() const { return *static_cast<T_Value*>(elemp()); }
+    // The element, for a select within it, e.g. of a member of a struct element
+    T_Value& elem() const { return *static_cast<T_Value*>(elemp()); }
+};
+
+// Element only read, passed to a const ref argument; or a copy of a value passed instead, as
+// the default value for a missing associative array element or an index out of range, which
+// the pin holds itself if small, so a pin takes little stack, else allocates
+template <typename T_Value>
+class VlRefReadPin final : public VlRefPinBase {
+    static constexpr size_t MAX_HELD_SIZE = 64;  // Size of the largest copy held by the pin
+    static constexpr bool HELD = sizeof(T_Value) <= MAX_HELD_SIZE;  // A copy is held
+    static_assert(alignof(T_Value) <= alignof(std::max_align_t), "Copies are from operator new");
+    alignas(T_Value) unsigned char m_copy[HELD ? sizeof(T_Value) : 1];  // Storage of a copy held
+    const bool m_isCopy;  // Whether the copy is passed
+    // Storage of the copy
+    static void* copyStoragep(unsigned char* heldp) {
+        return HELD ? heldp : ::operator new(sizeof(T_Value));
+    }
+
+public:
+    // The storage of a copy is constructed only when a copy is passed
+    // cppcheck-suppress uninitMemberVar
+    VL_ATTR_ALWINLINE VlRefReadPin(VlRefList& list, T_Value& elem, const void* opsp)
+        : VlRefPinBase{list, &elem, opsp}
+        , m_isCopy{false} {}
+    // cppcheck-suppress noExplicitConstructor
+    // cppcheck-suppress uninitMemberVar
+    VlRefReadPin(const T_Value& value)
+        : VlRefPinBase{copyStoragep(m_copy)}
+        , m_isCopy{true} {
+        new (elemp()) T_Value(value);
+    }
+    VL_ATTR_ALWINLINE ~VlRefReadPin() {
+        if (VL_UNLIKELY(m_isCopy)) {
+            elem().~T_Value();
+            if (!HELD) ::operator delete(elemp());
+        }
+    }
+    operator T_Value&() const { return elem(); }
     // The element, for a select within it, e.g. of a member of a struct element
     T_Value& elem() const { return *static_cast<T_Value*>(elemp()); }
 };
@@ -1667,7 +1691,9 @@ public:
 
 private:
     // MEMBERS
-    VlRefList m_refs;  // Elements passed by reference; before m_deque, whose nodes may hold slots
+    // Elements passed by reference; before m_deque, whose nodes may hold slots. Mutable as a
+    // const ref pins an element of a const queue; like the queue, not thread safe.
+    mutable VlRefList m_refs;
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
     T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
@@ -2205,9 +2231,17 @@ public:
     VlRefPin<T_Value> atWriteAppendBackRef(int32_t index) {
         return {m_refs, atWriteAppendBack(index), &s_refOps};
     }
-    // Element only read, counted from the end, passed to a const ref argument, not appended
-    VlRefPin<T_Value> atWriteBackRef(int32_t index) {
-        return atWriteRef(m_deque.size() - 1 - index);
+    // Element only read, passed to a const ref argument; an element out of range is passed as a
+    // copy of the default value
+    VlRefReadPin<T_Value> atRef(int32_t index) const {
+        if (VL_UNLIKELY(index < 0 || index >= m_deque.size())) return {atDefault()};
+        return {m_refs, const_cast<T_Value&>(m_deque[index]), &s_refOps};
+    }
+    // Likewise counted from the end
+    VlRefReadPin<T_Value> atBackRef(int32_t index) const {
+        const int32_t fromFront = m_deque.size() - 1 - index;
+        if (VL_UNLIKELY(fromFront < 0 || fromFront >= m_deque.size())) return {atDefault()};
+        return {m_refs, const_cast<T_Value&>(m_deque[fromFront]), &s_refOps};
     }
     const T_Value& atBack(int32_t index) const { return at(m_deque.size() - 1 - index); }
 
@@ -3051,9 +3085,9 @@ public:
     }
     // Element passed to a const ref argument; a missing element is not created, but passed
     // as a copy of the default value
-    VlRefPin<T_Value> atRef(const T_Key& index) const {
+    VlRefReadPin<T_Value> atRef(const T_Key& index) const {
         const auto it = m_map.find(index);
-        if (it == m_map.end()) return {new VlRefValue<T_Value>{atDefault()}};
+        if (it == m_map.end()) return {atDefault()};
         return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
     }
 

@@ -974,8 +974,11 @@ public:
     void visit(AstAssocSel* nodep) override { emitAssocSel(nodep); }
     void visit(AstDynArraySel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
+        // An element only read by a const ref is pinned without making it writable
+        const bool constPin = nodep->refPin() && !nodep->writesAccessor();
         // Out of range writes go to a temporary (IEEE 1800-2023 7.4.6)
-        const std::string atFunc = nodep->refPin()           ? ".atWriteRef("
+        const std::string atFunc = constPin                  ? ".atRef("
+                                   : nodep->refPin()         ? ".atWriteRef("
                                    : nodep->writesAccessor() ? ".atWrite("
                                                              : ".at(";
         putns(nodep, atFunc);
@@ -986,8 +989,8 @@ public:
         iterateAndNextConstNull(nodep->fromp());
         std::string atFunc = ".at";
         if (nodep->refPin() && !nodep->isLValue()) {
-            // Only read by a const ref, so does not append, also counted from the back
-            putns(nodep, nodep->fromBack() ? ".atWriteBackRef(" : ".atWriteRef(");
+            // Only read by a const ref, so pinned without being made writable, not appended
+            putns(nodep, nodep->fromBack() ? ".atBackRef(" : ".atRef(");
             iterateAndNextConstNull(nodep->bitp());
             puts(")");
             return;
