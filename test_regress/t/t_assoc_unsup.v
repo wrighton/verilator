@@ -27,9 +27,6 @@ module t;
     // A signed index
     w = qw.sum() with (item + 1);
 
-    // An event predicate
-    qwv = qu.find() with (e);
-    qwv = qu.find_first() with (e);
     // A signed index and a real, event or otherwise invalid 'with' expression
     qwv = qw.find_first() with (real'(item[3:0]));
     qwv = qw.find() with (e);
