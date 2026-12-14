@@ -102,10 +102,12 @@ module t;
       `checkp(av, "'{'h4}");
       wc[1] = -9;
       wc[2] = 9;
+      // verilator lint_off NONSTD
       wcv = wc.min;
       `checkp(wcv, "'{'hfffffff7}");
       wcv = wc.max;
       `checkp(wcv, "'{'h9}");
+      // verilator lint_on NONSTD
     end
     $write("*-* All Finished *-*\n");
     $finish;

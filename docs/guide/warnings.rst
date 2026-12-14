@@ -1832,6 +1832,13 @@ List Of Warnings
    allow. Verilator uses it as the initial value of the net. Instead use a
    continuous assignment, or declare the port as a variable.
 
+   Also warns when a method returning an array of values, such as ``min``
+   or ``find``, is called on an associative array with a wildcard index,
+   which IEEE 1800-2023 7.8.1 does not allow. With the warning disabled,
+   they behave as on other arrays, where assigning a method's result to an
+   associative array or to a queue of a different element type can fail to
+   compile.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
