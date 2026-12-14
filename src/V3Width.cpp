@@ -5714,7 +5714,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ARRAY_MAP};
             newp->withp(withp);
-            newp->dtypep(queueDTypeIndexedBy(withp ? withp->dtypep() : adtypep->subDTypep()));
+            newp->dtypep(mapAssocDType(adtypep, withp ? withp->dtypep() : adtypep->subDTypep()));
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
@@ -5865,7 +5865,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ARRAY_MAP};
             newp->withp(withp);
-            newp->dtypep(queueDTypeIndexedBy(withp ? withp->dtypep() : adtypep->subDTypep()));
+            newp->dtypep(mapAssocDType(adtypep, withp ? withp->dtypep() : adtypep->subDTypep()));
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else {
             nodep->v3error("Unknown built-in associative array method " << nodep->prettyNameQ());
@@ -6605,6 +6605,16 @@ class WidthVisitor final : public VNVisitor {
             m_queueDTypeIndexed[indexDTypep] = newp;
             return newp;
         }
+    }
+    // Data type of map() on an associative array: the same index type, with the given elements
+    // (IEEE 1800-2023 7.12.5)
+    static AstNodeDType* mapAssocDType(AstNodeDType* adtypep, AstNodeDType* elemDTypep) {
+        if (adtypep->subDTypep() == elemDTypep) return adtypep;
+        AstNodeDType* const newp = adtypep->cloneTree(false);
+        newp->virtRefDTypep(elemDTypep);
+        newp->dtypep(newp);
+        v3Global.rootp()->typeTablep()->addTypesp(newp);
+        return newp;
     }
 
     // IEEE 1800-2023 9.7: Only process::self() creates process objects
@@ -7986,6 +7996,7 @@ class WidthVisitor final : public VNVisitor {
                 if (lhsRefp && rhsRefp) {
                     checkUnpackedArrayAssignmentCompatible<AstNodeVarRef, AstNodeVarRef>(
                         nodep, lhsRefp, rhsRefp);
+                } else if (checkMapAssign(nodep, lhsDtp, nodep->rhsp())) {
                 } else if (lhsDtp->isNonPackedArray() && rhsDtp->isNonPackedArray()
                            && lhsDtp->elemDTypep()->isFourstate()
                                   != rhsDtp->elemDTypep()->isFourstate()) {
@@ -8708,7 +8719,7 @@ class WidthVisitor final : public VNVisitor {
                         << (exprArrayp ? "" : " not") << " an array. (IEEE 1800-2023 7.6)");
                     UINFO(1, "    Related lo: " << modDTypep);
                     UINFO(1, "    Related hi: " << conDTypep);
-                } else {
+                } else if (!checkMapAssign(nodep, modDTypep, nodep->exprp())) {
                     checkUnpackedArrayAssignmentCompatible<AstVar, AstNodeVarRef>(
                         nodep, nodep->modVarp(), VN_CAST(nodep->exprp(), NodeVarRef));
                     UINFO(1, "    Related lo: " << modDTypep);
@@ -9222,6 +9233,7 @@ class WidthVisitor final : public VNVisitor {
                         relinkHandle.relink(newp);
                     }
                 }
+                checkMapAssign(pinp, portDTypep, pinp);
                 if (portp->direction() != VDirection::REF
                     && ((VN_IS(portDTypep, BasicDType) && pinDTypep->isNonPackedArray())
                         || (VN_IS(pinDTypep, BasicDType) && portDTypep->isNonPackedArray()))) {
@@ -10762,6 +10774,45 @@ class WidthVisitor final : public VNVisitor {
                            "1800-2023 6.22.2)"
                            << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
         }
+    }
+    // A map() result is copied whole into a target other than a fixed-size array, which converts
+    // each element. So it needs the target's kind of array and index type (IEEE 1800-2023 7.6,
+    // 7.12.5), and elements of the same width and state; signedness gives the same bits.
+    // Returns whether 'rhsp' is such a copy, then checked.
+    bool checkMapAssign(const AstNode* nodep, const AstNodeDType* lhsDtp, const AstNode* rhsp) {
+        const AstCMethodHard* const callp = VN_CAST(rhsp, CMethodHard);
+        if (!callp || callp->method() != VCMethod::ARRAY_MAP || !lhsDtp->isNonPackedArray()
+            || VN_IS(lhsDtp, UnpackArrayDType)) {
+            return false;
+        }
+        const AstNodeDType* const rhsDtp = rhsp->dtypep()->skipRefp();
+        if ((VN_IS(lhsDtp, AssocArrayDType) || VN_IS(lhsDtp, WildcardArrayDType))
+            != (VN_IS(rhsDtp, AssocArrayDType) || VN_IS(rhsDtp, WildcardArrayDType))) {
+            nodep->v3error("Illegal assignment: Associative arrays are assignment compatible "
+                           "only with associative arrays (IEEE 1800-2023 7.6)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp));
+            return true;
+        }
+        const AstAssocArrayDType* const lhsAssocp = VN_CAST(lhsDtp, AssocArrayDType);
+        const AstAssocArrayDType* const rhsAssocp = VN_CAST(rhsDtp, AssocArrayDType);
+        if (!lhsAssocp != !rhsAssocp
+            || (lhsAssocp && !isEquivalentDType(lhsAssocp->keyDTypep(), rhsAssocp->keyDTypep()))) {
+            nodep->v3error("Illegal assignment: types are not assignment compatible (IEEE "
+                           "1800-2023 7.6)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp));
+            return true;
+        }
+        const AstNodeDType* const lhsElemp = lhsDtp->subDTypep()->skipRefp();
+        const AstNodeDType* const rhsElemp = rhsDtp->subDTypep()->skipRefp();
+        if (!isEquivalentDType(lhsElemp, rhsElemp)
+            && !(lhsElemp->isIntegralOrPacked() && rhsElemp->isIntegralOrPacked()
+                 && lhsElemp->width() == rhsElemp->width()
+                 && lhsElemp->isFourstate() == rhsElemp->isFourstate())) {
+            nodep->v3error("Illegal assignment: Array element types are not equivalent (IEEE "
+                           "1800-2023 6.22.2)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp));
+        }
+        return true;
     }
     AstNodeExpr* checkClassAssign(const AstNode* nodep, const char* side, AstNodeExpr* rhsp,
                                   AstNodeDType* const lhsDTypep, bool isOutputArg = false) {

@@ -71,8 +71,8 @@
                                            : ... note: In instance 't'
    41 |     qi = qw.find_last_index with (item == 2);
       |             ^~~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assoc_unsup.v:45:14: Unsupported: `with` clause on assoc arrays with wide value types in method 'map'
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:45:13: Unsupported: `with` clause on assoc arrays with wide value types in method 'map'
                                            : ... note: In instance 't'
-   45 |     qwv = qw.map(el) with (el / 100);
-      |              ^~~
+   45 |     qw = qw.map(el) with (el / 100);
+      |             ^~~
 %Error: Exiting due to

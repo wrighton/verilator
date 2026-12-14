@@ -274,6 +274,8 @@ module t;
     `checkp(qv, "'{'h2, 'h4, 'h6, 'h8, 'ha}");
     qv = q.map(x) with (x + x.index);
     `checkp(qv, "'{'h1, 'h3, 'h5, 'h7, 'h9}");
+    qv = q.map() with (item + 1'b1);  // Elements differing only in signedness
+    `checkp(qv, "'{'h2, 'h3, 'h4, 'h5, 'h6}");
     qe.delete();
     qv = qe.map() with (item * 2);
     `checkh(qv.size, 0);
