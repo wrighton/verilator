@@ -398,6 +398,27 @@ class GateBuildVisitor final : public VNVisitorConst {
                     nodep, "Concat on LHS of assignment; V3Const should have deleted it");
         iterateChildrenConst(nodep);
     }
+    void visit(AstNodeSel* nodep) override {
+        // An element bound to a reference stays the element of the variable's own storage,
+        // outdated if an assignment replaces it (IEEE 1800-2023 13.5.2), so Gate does not
+        // replace the variable by the one it is assigned from.
+        if (nodep->refPin()) {
+            const AstNodeExpr* fromp = nodep->fromp();
+            while (true) {
+                if (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
+                    fromp = selp->fromp();
+                } else if (const AstStructSel* const selp = VN_CAST(fromp, StructSel)) {
+                    fromp = selp->fromp();
+                } else {
+                    break;
+                }
+            }
+            if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) {
+                m_graphp->makeVarVertex(refp->varScopep())->clearReducible("RefPin");
+            }
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
 
     //--------------------
     void visit(AstNode* nodep) override {
@@ -1023,8 +1044,12 @@ class GateDedupeHash final : public V3DupFinderUserSame {
     bool isSame(AstNode* node1p, AstNode* node2p) override {
         UASSERT_OBJ(node1p == m_currRhsp, m_currRhsp, "Comparing to unexpected node");
         const auto& aux2 = m_auxNodeExpr(VN_AS(node2p, NodeExpr));
+        // Variables a value converts differently to differ, see convertingCopy
+        const AstNodeDType* const lhs1p = m_auxCurRhsp.parentp->lhsp()->dtypep();
+        const AstNodeDType* const lhs2p = aux2.parentp->lhsp()->dtypep();
         return m_auxCurRhsp.parentp->type() == aux2.parentp->type()  //
-               && same(m_auxCurRhsp.condp, aux2.condp);
+               && same(m_auxCurRhsp.condp, aux2.condp)  //
+               && !convertingCopy(lhs1p, lhs2p) && !convertingCopy(lhs2p, lhs1p);
     }
 
 public:

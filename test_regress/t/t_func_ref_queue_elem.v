@@ -50,6 +50,18 @@ module sub_in (
   end
 endmodule
 
+typedef struct {int q[$];} elem_s_t;
+// Element of a queue member of an input port array
+module sub_in_s (
+    input var elem_s_t in_s[int]
+);
+  int first, last;
+  initial begin
+    #1;
+    watch(in_s[42].q[1], first, last);
+  end
+endmodule
+
 module t;
   // Element of a queue in an existing element of an array passed by const ref
   task automatic forward_queue(const ref int aq[int][$], output int first, output int last);
@@ -88,13 +100,27 @@ module t;
     `checkd(aqq_last, 54);
   end
 
+  // This port is assigned from the array, which replaces the element of the port, so a later
+  // write of the array is not seen through the argument
   int in_q[int][$];
   sub_in sub_in_i (.in_q);
   initial begin
     in_q[42] = '{11, 31};
-    #15;
+    #5;
+    in_q[42][1] = 54;
+    #10;
     `checkd(sub_in_i.first, 31);
     `checkd(sub_in_i.last, 31);
+  end
+  elem_s_t in_s[int];
+  sub_in_s sub_in_s_i (.in_s);
+  initial begin
+    in_s[42].q = '{11, 31};
+    #5;
+    in_s[42].q[1] = 54;
+    #10;
+    `checkd(sub_in_s_i.first, 31);
+    `checkd(sub_in_s_i.last, 31);
   end
 
   // Out of range, a copy of the default value, kept when the array is deleted, and not changed
