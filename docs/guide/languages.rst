@@ -510,11 +510,11 @@ An input port declared without a port kind is a net of the default net type
 (IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
 wire or tri. An input port of a design top, driven from outside the design,
 does not collapse with the ports it connects to. While the force is active,
-every reader of the shared net sees the forced value, with its drive state,
-a clocking block input when it samples. When the force is released, the
-shared net immediately takes the value of its drivers again, or high
-impedance if it has none (IEEE 1800-2023 10.6.2). Otherwise, the input
-remains a separate port.
+every reader of the shared net sees the forced value, including a clocking
+block input when it samples, and its drive state, except as described
+below. When the force is released, the shared net immediately takes the
+value of its drivers again, or high impedance if it has none (IEEE
+1800-2023 10.6.2). Otherwise, the input remains a separate port.
 
 When the force value is a net, or a variable read through a hierarchical
 reference, the input also requires that the value cannot depend within a
@@ -538,13 +538,13 @@ or a hierarchical reference only through constant folding, or a value that
 depends on a net that becomes joined with a forced port only through
 constant folding. The value may be written only by:
 
-* clocking blocks whose events are on edges of variables that, like any
+- clocking blocks whose events are on edges of variables that, like any
   ``iff`` expression, do not depend on those nets within the time step,
   whose outputs are driven by testbench code or by processes that do not
   depend on them, and whose inputs are sampled before the time step, as
   with the default input skew;
 
-* continuous assignments to the same reference reading only: the forced
+- continuous assignments to the same reference reading only: the forced
   port of the same instance, when the module of the port forces it through
   a local net or a net of an instance the module declares, named directly;
   variables written only by clocking blocks; and variables written only
@@ -562,7 +562,7 @@ separate port.
 
 Verilator assumes, for this rule:
 
-* testbench code does not respond within a time step to changes of the
+- testbench code does not respond within a time step to changes of the
   forced nets: it does not write variables, trigger events, drive clocking
   block outputs, or force or release nets in response to them. Testbench
   code is initial blocks, static initializers, and the class code,
@@ -572,55 +572,66 @@ Verilator assumes, for this rule:
   methods and the constraints of the objects randomized, and a DPI import
   any DPI export;
 
-* code outside the design writes only public or forceable variables, and
+- code outside the design writes only public or forceable variables, and
   through DPI exports, unless the design has ``$c`` code outside the
   standard package, which may write any variable.
 
 A collapsed port and the ports it is one net with carry the forced value,
-but not always a drive state, which only ``===``, ``case`` and the
-resolution of a net with more than one driver or a driver of ``z`` read;
-``==`` and ordinary reads take the value. Two shapes read such a port as
-all ``z`` bits:
+but not always a drive state, which only ``===``, ``case``, ``$countbits``
+and the resolution of a net with more than one driver or a driver of ``z``
+read; ``==`` and ordinary reads take the value. Two shapes read the drive
+state of such a port wrongly: ``===`` and ``case`` match neither its value
+nor ``z``, and a net it drives with another driver resolves as if it did
+not drive:
 
-* a port kept separate whose connection is not a net, such as a variable,
+- a port kept separate whose connection is not a net, such as a variable,
   an expression or a constant, while a port below it collapsed with it,
-  outside the force; and every instance of its module, when another
-  instance has such a connection;
+  outside the force, where its value and ``==`` still read the value of its
+  connection; and every instance of its module, when another instance has
+  such a connection. The port below may be an input port of an interface or
+  a bound interface, including one that the interface itself forces to a
+  constant;
 
-* an instance below a collapsed port, reading it into a net of more than
-  one driver, at every time, inside the force as well as outside it.
+- an instance below a port forced to a constant, reading it into a net of
+  more than one driver, at every time, inside the force as well as outside
+  it.
 
-Both also happen without the collapse of this section, of a port forced to
-a constant.
+The first also happens without the collapse of this section, of a port
+forced to a constant. A port forced to a net or through a hierarchical
+reference stays separate when a port of an instance below it passes its
+value, through continuous assignments and port connections, to a net that a
+``z`` reaches or that has a gate, a strength or a pull, to an inout port,
+or to a read of its drive state: ``===`` or ``!==`` with a ``z`` bit, or
+``$countbits`` of ``z``.
 
 Limitations: these cases keep the input a separate port even where the
 force could not loop:
 
-* writes are collected by declaration: a write in any instance of a module,
+- writes are collected by declaration: a write in any instance of a module,
   or to a class member through any object, counts for every instance and
   object, and a port kept separate in one instance of its module, including
   one connected to a port kept separate, is kept separate in all of them;
 
-* a process that reads a variable depending on those nets anywhere, even
+- a process that reads a variable depending on those nets anywhere, even
   after a delay, calls a task or a function with side effects, or has a
   cycle delay;
 
-* clocking events on any change or on expressions, and clocking block
+- clocking events on any change or on expressions, and clocking block
   inputs sampled within the time step, such as with a zero input skew;
 
-* a force or release of part of the port, a force or release of the port
+- a force or release of part of the port, a force or release of the port
   through a hierarchical reference when its module has more than one
   instance, a force value reading the port through a net other instances
   may reach, such as through an upward or absolute reference, an interface
   port or a nested instance, and a force value reading another input port,
   even one every instance ties to a constant;
 
-* a port forced to a net or through a hierarchical reference under a
+- a port forced to a net or through a hierarchical reference under a
   wrapper port whose plain connection is a public, forceable, pulled or
   aliased net or variable, or one written through a hierarchical reference,
   and the ports between them;
 
-* randomization by code other than testbench code, variables code outside
+- randomization by code other than testbench code, variables code outside
   the design may write, and events of a class, assigned from another event,
   or passed as an argument to a task, function or constructor, which count
   as triggered by any code.

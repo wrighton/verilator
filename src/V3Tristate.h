@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -52,8 +53,10 @@ public:
     // Connections marked forced only for the forces of ports eligible before constant folding
     std::unordered_set<AstVar*> markedps;
     // The variables each check of the force values of an input port relied on not depending
-    // on the nets; the code reading each variable, by number; and what each code writes
-    std::unordered_map<const AstVar*, std::unordered_set<const AstVar*>> queried;
+    // on the nets, in sets checks of one force value share; the code reading each variable, by
+    // number; and what each code writes
+    using VarSets = std::vector<std::shared_ptr<const std::unordered_set<const AstVar*>>>;
+    std::unordered_map<const AstVar*, VarSets> queried;
     std::unordered_map<const AstVar*, std::vector<size_t>> readerCodes;
     std::vector<std::vector<const AstVar*>> codeWrites;
 };
