@@ -1873,11 +1873,17 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
 
     openNewOutputSourceFile(symClassName(), true, true, "Symbol table implementation internals");
     emitSymImpPreamble();
-    // The class headers the statements not split out, and the tables need
+    // The class headers the statements not split out, the tables and the serialization of every
+    // instance need
     std::unordered_set<const AstNodeModule*> classps = m_tableClassps;
     for (const TextStmts* const stmtsp : {&ctorStmts, &dtorStmts}) {
         for (const TextStmts::Stmt& stmt : *stmtsp) {
             classps.insert(stmt.m_classps.begin(), stmt.m_classps.end());
+        }
+    }
+    if (v3Global.opt.savable()) {
+        for (const ScopeModPair& itpair : m_scopes) {
+            if (instByPointer(itpair.second)) classps.insert(itpair.second);
         }
     }
     puts(EmitCClassIncludes{}.includes(classps));
