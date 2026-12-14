@@ -14,7 +14,7 @@ test.scenarios('simulator')
 test.compile(verilator_flags2=["--binary", "--stats"])
 
 # Each block keeps a value on one path only, so is not synthesized
-test.file_grep(test.stats, r'DFG, Synthesis, synt / non-synthesizable \(latch\)\s+(\d+)', 3)
+test.file_grep(test.stats, r'DFG, Synthesis, synt / non-synthesizable \(latch\)\s+(\d+)', 6)
 
 test.execute()
 
