@@ -479,6 +479,7 @@ module t (/*AUTOARG*/
     r2i = int'(r);  // Real to integral: rounds
     if (r2i != 0) $write("");
     refports(q, assoc, dyn);
+    sum = read_cref_of(assoc);  // Element by const ref, its source line numbered
     sum = dpi_pure(1) + dpi_ctx(2) + dpi_renamed(3);
     sum = dpi_two(1, 2) + dpi_def();
     dpi_task_i(4);
@@ -890,6 +891,13 @@ module t (/*AUTOARG*/
     logic [3:0] a;
   } uarr_t[2];
   uarr_t uarr;
+
+  function automatic int read_cref(const ref int e);
+    return e;
+  endfunction
+  function automatic int read_cref_of(const ref int ca[string]);
+    return read_cref(ca["k"]);
+  endfunction
 endmodule
 
 module param_mod #(

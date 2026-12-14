@@ -2231,6 +2231,50 @@ List Of Warnings
    "Duplicate macro arguments with name".
 
 
+.. option:: REFCOPY
+
+   Warns at run time, once for each source line of a model, that a missing
+   associative array element passed to a const ref argument is passed as
+   a copy of the default value, so later writes of the element are not
+   seen through the argument.
+
+   The language allocates the element when passed by reference (IEEE
+   1800-2023 7.8.7), but it is not allocated where the array is only read,
+   such as when itself a const ref argument, a module input, or an
+   input-only modport member, as allocating would change it.
+
+   For example:
+
+   .. code-block:: sv
+      :linenos:
+      :emphasize-lines: 6
+
+      task automatic watch(const ref int e);
+         #10 $display(e);
+      endtask
+      int aa[int];
+      task automatic forward(const ref int aa[int]);
+         watch(aa[42]);  //<--- Warning, if aa[42] does not exist
+      endtask
+
+   Results at run time in:
+
+   .. code-block::
+
+      %Warning: example.v:6: REFCOPY: Missing associative array element passed to a const ref argument as the default value; later writes of the element are not seen (IEEE 1800-2023 7.8.7).
+
+   It is warned of also for an array with a default value given by the
+   user, as later writes of the element are still not seen. It is not
+   warned of for an element selected directly from a const array, in a
+   constraint expression, or for a cast or other expression of an element;
+   it still is through a const ref argument forwarded from a const array,
+   and in a function a constraint calls. To avoid the warning, create the
+   element before the call, or pass the array by ref.
+
+   Disabling this warning when Verilating, with lint_off or -Wno-REFCOPY,
+   omits the run-time check. As the warning is given at run time,
+   -Werror-REFCOPY has no effect.
+
 .. option:: RISEFALLDLY
 
    .. code-block:: sv
