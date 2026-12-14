@@ -939,6 +939,24 @@ class WidthVisitor final : public VNVisitor {
                          EXTEND_EXP);
         }
     }
+    // The packed type of the assignment pattern beside one without a type in conditional
+    // 'condp', if so, else nullptr
+    static AstNodeDType* condTypedPackedSiblingDType(const AstCond* condp) {
+        const AstPattern* const thenp = VN_CAST(condp->thenp(), Pattern);
+        const AstPattern* const elsep = VN_CAST(condp->elsep(), Pattern);
+        if (!thenp || !elsep || !thenp->childDTypep() == !elsep->childDTypep()) return nullptr;
+        AstNodeDType* const dtypep
+            = (thenp->childDTypep() ? thenp : elsep)->childDTypep()->skipRefp();
+        return dtypep->isIntegralOrPacked() ? dtypep : nullptr;
+    }
+    // Width item 'itemp' of a concatenation forming dynamic array or queue 'arrayDtp'. A
+    // conditional of an assignment pattern without a type beside one of a packed type takes
+    // that type, so is an element (IEEE 1800-2023 10.9).
+    void iterateConsItem(AstNodeExpr* itemp, AstNodeDType* arrayDtp) {
+        const AstCond* const condp = VN_CAST(itemp, Cond);
+        AstNodeDType* const typedDtp = condp ? condTypedPackedSiblingDType(condp) : nullptr;
+        userIterateAndNext(itemp, WidthVP{typedDtp ? typedDtp : arrayDtp, PRELIM}.p());
+    }
     void visit(AstConcat* nodep) override {
         // Real: Not allowed (assumed)
         // Signed: unsigned output, input either (assumed)
@@ -952,8 +970,8 @@ class WidthVisitor final : public VNVisitor {
         if (AstNodeExpr* const newp = newConsDynArrayOrQueue(nodep->fileline(), vdtypep)) {
             // IEEE 1800-2023 10.10 requires looking at argument data type
             // to determine if value or push
-            userIterateAndNext(nodep->lhsp(), WidthVP{vdtypep, PRELIM}.p());
-            userIterateAndNext(nodep->rhsp(), WidthVP{vdtypep, PRELIM}.p());
+            iterateConsItem(nodep->lhsp(), vdtypep);
+            iterateConsItem(nodep->rhsp(), vdtypep);
             newp->dtypeFrom(vdtypep);
             addConsItem(newp, nodep->lhsp()->unlinkFrBack());
             addConsItem(newp, nodep->rhsp()->unlinkFrBack());
@@ -6968,7 +6986,7 @@ class WidthVisitor final : public VNVisitor {
             newp = consp;
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7026,7 +7044,6 @@ class WidthVisitor final : public VNVisitor {
                 newp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 valuep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHCONCAT, true);
                 newp = concatp;
-                newp->dtypeChgSigned(nodep->dtypep()->numeric());
             }
         }
         return newp;
@@ -7181,7 +7198,6 @@ class WidthVisitor final : public VNVisitor {
                         AstConcat* const concatp
                             = new AstConcat{valuep->fileline(), VN_AS(newp, NodeExpr), valuep};
                         newp = concatp;
-                        newp->dtypeChgSigned(nodep->dtypep()->numeric());
                     }
                 }
             }
@@ -7192,7 +7208,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, VN_AS(newp, NodeExpr)));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
@@ -7556,17 +7572,33 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     AstConcat* const concatp = new AstConcat{valuep->fileline(), newp, valuep};
                     newp = concatp;
-                    newp->dtypeChgSigned(nodep->dtypep()->numeric());
                 }
             }
         }
         if (!patmap.empty()) nodep->v3error("Assignment pattern with too many elements");
         if (newp) {
-            nodep->replaceWith(newp);
+            nodep->replaceWith(patternPackedValue(nodep, newp));
         } else {
             nodep->v3error("Assignment pattern with no members");
         }
         // UINFOTREE(9, newp, "", "apat-out");
+    }
+    // A packed pattern's value has the pattern's signedness, which a concatenation lacks
+    // (IEEE 1800-2023 10.9, 11.8.1)
+    AstNodeExpr* patternPackedValue(AstPattern* nodep, AstNodeExpr* valuep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (!dtypep->isIntegralOrPacked()) return valuep;
+        AstNodeExpr* newp;
+        if (dtypep->isSigned()) {
+            newp = new AstSigned{valuep->fileline(), valuep};
+            newp->dtypeSetLogicSized(valuep->width(), VSigning::SIGNED);
+        } else if (!m_writerp && valuep->isSigned()) {
+            newp = new AstUnsigned{valuep->fileline(), valuep};
+            newp->dtypeSetLogicSized(valuep->width(), VSigning::UNSIGNED);
+        } else {
+            return valuep;
+        }
+        return newp;
     }
     AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
         // Determine values - might be another ConsArray
@@ -8603,6 +8635,15 @@ class WidthVisitor final : public VNVisitor {
                 nodep->exprp()->v3error("Streaming concatenation cannot be connected to '"
                                         << pinDirection.prettyName()
                                         << "' port (IEEE 1800-2023 11.4.14)");
+            }
+            if (pinDirection.isRef() && VN_IS(nodep->exprp(), Pattern)) {
+                nodep->exprp()->v3error("Ref connection " << nodep->modVarp()->prettyNameQ()
+                                                          << " requires a variable, not an"
+                                                             " assignment pattern"
+                                                             " (IEEE 1800-2023 23.3.3.2)");
+                AstNode* const exprp = nodep->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
+                return;
             }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
