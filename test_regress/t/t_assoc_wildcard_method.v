@@ -150,10 +150,14 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5): values spliced into a concatenation in index order
+    // (IEEE 1800-2023 10.10)
     q = '{"a": 100, "b": 200, "c": 300};
-    qv = q.map(el) with (el / 100);
-    `checkp(qv, "'{'h1, 'h2, 'h3}");
+    qv = {q.map(el) with (el / 100), 4};
+    `checkh(qv.size(), 4);
+    `checkh(qv[0], 1);
+    `checkh(qv[2], 3);
+    `checkh(qv[3], 4);
 
     $write("*-* All Finished *-*\n");
     $finish;

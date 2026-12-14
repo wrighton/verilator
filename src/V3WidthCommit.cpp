@@ -734,6 +734,18 @@ private:
         // Reference must have been resolved, can delete these
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
+    void visit(AstCMethodHard* nodep) override {
+        // A map() result of a wildcard associative array kept as an associative array, not as
+        // its values, whose keys and order the wildcard array does not keep for every index
+        if (nodep->method() == VCMethod::ARRAY_MAP
+            && VN_IS(nodep->dtypep()->skipRefp(), WildcardArrayDType)
+            && !nodep->fileline()->erroringOn()) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: map() of a wildcard associative array as an"
+                                         " associative array");
+        }
+        iterateChildren(nodep);
+        editDType(nodep);
+    }
     void visit(AstNode* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);

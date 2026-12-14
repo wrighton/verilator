@@ -14,5 +14,6 @@ test.scenarios('simulator')
 test.compile()
 
 test.execute()
+test.execute(all_run_flags=['+sel'])
 
 test.passes()

@@ -896,7 +896,6 @@ public:
 // For dynamic arrays it is always zero
 template <typename T_Value, size_t N_MaxSize = 0>
 class VlQueue;
-
 template <typename T_Value>
 class VlQueue<T_Value, 0> VL_NOT_FINAL {
 public:
@@ -1568,6 +1567,8 @@ private:
     Map m_map;  // State of the assoc array
     T_Value m_defaultValue;  // Default value
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
+    template <typename, typename, typename>
+    friend class VlAssocArray;  // For map()
 
 public:
     // CONSTRUCTORS
@@ -1771,9 +1772,26 @@ public:
         if (it == m_map.rend()) return VlQueue<T_Key>{};
         return VlQueue<T_Key>{it->first};
     }
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     template <typename T_Func>
-    VlQueue<WithFuncReturnType<T_Func>> map(T_Func with_func) const {
+    VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess> map(T_Func with_func) const {
+        VlAssocArray<T_Key, WithFuncReturnType<T_Func>, T_KeyLess> out;
+        // The 'with' expression may change the array (the results are then unpredictable,
+        // IEEE 1800-2023 7.12), so the entries it has first are visited, from a copy, and while
+        // it has fewer, each that is removed by then is skipped
+        const std::vector<std::pair<T_Key, T_Value>> entries{m_map.cbegin(), m_map.cend()};
+        for (const auto& entry : entries) {
+            if (m_map.size() < entries.size() && m_map.find(entry.first) == m_map.end()) {
+                continue;
+            }
+            out.m_map.emplace_hint(out.m_map.end(), entry.first,
+                                   with_func(entry.first, entry.second));
+        }
+        return out;
+    }
+    // The values of map(), in index order, for an unpacked array concatenation item
+    template <typename T_Func>
+    VlQueue<WithFuncReturnType<T_Func>> mapValues(T_Func with_func) const {
         VlQueue<WithFuncReturnType<T_Func>> out;
         for (const auto& i : m_map) out.push_back(with_func(i.first, i.second));
         return out;

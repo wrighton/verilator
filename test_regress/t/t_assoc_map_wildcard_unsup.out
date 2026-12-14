@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_assoc_map_wildcard_unsup.v:16:12: Unsupported: map() of a wildcard associative array as an associative array
+                                                        : ... note: In instance 't'
+   16 |     wk = w.map with (item);
+      |            ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
