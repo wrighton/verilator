@@ -428,27 +428,27 @@
                                                     : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
   785 |       cdo = {{cm}, ctail};
       |              ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:812:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:812:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   812 |         fqb = {sel ? {xb} : {xb, xb}, q};
       |                      ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:812:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:812:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   812 |         fqb = {sel ? {xb} : {xb, xb}, q};
       |                             ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:816:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:816:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   816 |         fqb = {sel ? {xb} : {7}, q};
       |                      ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:816:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:816:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   816 |         fqb = {sel ? {xb} : {7}, q};
       |                             ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:818:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:818:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   818 |         fqb = {sel ? {xb} : {xb, xb}, {xb}};
       |                      ^
-%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:818:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:818:29: Non-standard unpacked array concatenation as a conditional operand, whose other operand is braces too, for elements of the target that are arrays (IEEE 1800-2023 10.10.2).
                                                     : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
   818 |         fqb = {sel ? {xb} : {xb, xb}, {xb}};
       |                             ^
