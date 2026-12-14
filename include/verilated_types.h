@@ -977,6 +977,56 @@ inline bool VlUniqueSaw<double>::isNan(const double& value) {
     return std::isnan(value);
 }
 
+// A 'with' clause that may change its array, as it calls a task or function or writes a variable.
+// The array methods of such a clause walk the array as below; those of other clauses as before.
+template <typename T_Func>
+struct VlWithMayChange final {
+    T_Func m_func;  // The clause
+    template <typename T_Index, typename T_Item>
+    auto operator()(const T_Index& index, const T_Item& item) const
+        -> decltype(m_func(index, item)) {
+        return m_func(index, item);
+    }
+};
+template <typename T_Func>
+VlWithMayChange<T_Func> vlWithMayChange(T_Func func) {
+    return VlWithMayChange<T_Func>{func};
+}
+
+// Call 'body' with the index and a copy of each element of a queue's or a dynamic array's
+// 'array', in order (or in reverse), until it returns true. A 'with' clause called by 'body' may
+// grow or shrink the array, so each element is indexed, up to the smaller of the size the array
+// had first and the size it has at each step (or, in reverse, from below that size).
+template <typename T_Array, typename T_Body>
+void vl_with_each(const T_Array& array, bool reverse, T_Body body) {
+    const size_t firstSize = array.size();
+    for (size_t n = 0; n < firstSize; ++n) {
+        const size_t i = reverse ? firstSize - 1 - n : n;
+        if (i >= array.size()) {
+            if (reverse) continue;
+            return;
+        }
+        const auto value = array[i];
+        if (body(static_cast<IData>(i), value)) return;
+    }
+}
+// Call 'body' with the key and a copy of the value of each element of an associative array's
+// 'map', in order of key (or in reverse), until it returns true. A 'with' clause called by
+// 'body' may add or remove keys, so the keys the map has first are visited, unless removed.
+template <typename T_Map, typename T_Body>
+void vl_with_each_assoc(const T_Map& map, bool reverse, T_Body body) {
+    std::vector<typename T_Map::key_type> keys;
+    keys.reserve(map.size());
+    for (const auto& i : map) keys.push_back(i.first);
+    if (reverse) std::reverse(keys.begin(), keys.end());
+    for (const auto& key : keys) {
+        const auto it = map.find(key);
+        if (it == map.end()) continue;
+        const auto value = it->second;
+        if (body(key, value)) return;
+    }
+}
+
 // Return the index of the first element of the 'size()' elements of 'array' with the smallest (or
 // largest) 'with' value. 'with_func' gets each element's index and value, and may grow or shrink
 // the array, so each element is indexed, up to the smaller of the size the array had first and
@@ -1021,6 +1071,18 @@ void vl_sort_indexed(T_Array& array, IData size, T_Func with_func, bool largest)
     std::vector<std::pair<decltype(with_func(0, array[0])), IData>> keys;
     keys.reserve(size);
     for (IData i = 0; i < size; ++i) keys.emplace_back(with_func(i, array[i]), i);
+    vl_sort_by_keys(array, keys, largest);
+}
+// The same for a 'with' clause that may grow or shrink a queue or a dynamic array: the elements up
+// to the smaller of the size it had first and the size it has at each step get keys, and those it
+// still has are sorted.
+template <typename T_Array, typename T_Func>
+void vl_sort_indexed(T_Array& array, IData size, VlWithMayChange<T_Func> with_func, bool largest) {
+    std::vector<std::pair<decltype(with_func(0, array[0])), IData>> keys;
+    keys.reserve(size);
+    for (IData i = 0; i < size && i < array.size(); ++i)
+        keys.emplace_back(with_func(i, array[i]), i);
+    while (!keys.empty() && keys.back().second >= array.size()) keys.pop_back();
     vl_sort_by_keys(array, keys, largest);
 }
 
@@ -1464,6 +1526,120 @@ public:
             ++index;
         }
         return out;
+    }
+
+    // Methods of a 'with_func' that may change the queue, see vl_with_each()
+    template <typename T_Func>
+    VlQueue unique(VlWithMayChange<T_Func> with_func) const {
+        VlQueue out;
+        VlUniqueSaw<decltype(with_func(0, m_deque[0]))> saw;
+        vl_with_each(m_deque, false, [&](IData index, const T_Value& i) {
+            if (saw.insert(with_func(index, i))) out.push_back(i);
+            return false;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<IData, 0> unique_index(VlWithMayChange<T_Func> with_func) const {
+        VlQueue<IData, 0> out;
+        VlUniqueSaw<decltype(with_func(0, m_deque[0]))> saw;
+        vl_with_each(m_deque, false, [&](IData index, const T_Value& i) {
+            if (saw.insert(with_func(index, i))) out.push_back(index);
+            return false;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue find(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, false, false);
+    }
+    template <typename T_Func>
+    VlQueue<IData, 0> find_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, false, false);
+    }
+    template <typename T_Func>
+    VlQueue find_first(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, true, false);
+    }
+    template <typename T_Func>
+    VlQueue<IData, 0> find_first_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, true, false);
+    }
+    template <typename T_Func>
+    VlQueue find_last(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, true, true);
+    }
+    template <typename T_Func>
+    VlQueue<IData, 0> find_last_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, true, true);
+    }
+    // The elements (or the first or last one) for which 'with_func' is true
+    template <typename T_Func>
+    VlQueue findChanging(VlWithMayChange<T_Func> with_func, bool one, bool last) const {
+        VlQueue out;
+        vl_with_each(m_deque, last, [&](IData index, const T_Value& i) {
+            if (!with_func(index, i)) return false;
+            out.push_back(i);
+            return one;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<IData, 0> findIndexChanging(VlWithMayChange<T_Func> with_func, bool one,
+                                        bool last) const {
+        VlQueue<IData, 0> out;
+        vl_with_each(m_deque, last, [&](IData index, const T_Value& i) {
+            if (!with_func(index, i)) return false;
+            out.push_back(index);
+            return one;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<WithFuncReturnType<T_Func>, 0> map(VlWithMayChange<T_Func> with_func) const {
+        VlQueue<WithFuncReturnType<T_Func>, 0> out;
+        vl_with_each(m_deque, false, [&](IData index, const T_Value& i) {
+            out.push_back(with_func(index, i));
+            return false;
+        });
+        return out;
+    }
+    // A reduction with 'op' of the values of 'with_func', from 'init'
+    template <typename T_Func, typename T_Op>
+    WithFuncReturnType<T_Func> reduceChanging(VlWithMayChange<T_Func> with_func,
+                                              WithFuncReturnType<T_Func> init, T_Op op) const {
+        vl_with_each(m_deque, false, [&](IData index, const T_Value& i) {
+            op(init, with_func(index, i));
+            return false;
+        });
+        return init;
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_sum(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out += v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_product(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        if (m_deque.empty()) return R(0);  // The big three do it this way
+        return reduceChanging(with_func, R(1), [](R& out, const R& v) { out *= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_and(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        if (m_deque.empty()) return R(0);  // The big three do it this way
+        return reduceChanging(with_func, ~R(0), [](R& out, const R& v) { out &= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_or(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out |= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_xor(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out ^= v; });
     }
 
     // Reduction operators
@@ -1921,6 +2097,146 @@ public:
         VlQueue<WithFuncReturnType<T_Func>> out;
         for (const auto& i : m_map) out.push_back(with_func(i.first, i.second));
         return out;
+    }
+    // Methods of a 'with_func' that may change the array, see vl_with_each_assoc()
+    template <typename T_Func>
+    VlQueue<T_Value> unique(VlWithMayChange<T_Func> with_func) const {
+        VlQueue<T_Value> out;
+        VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
+            if (saw.insert(with_func(key, value))) out.push_back(value);
+            return false;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> unique_index(VlWithMayChange<T_Func> with_func) const {
+        VlQueue<T_Key> out;
+        VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
+            if (saw.insert(with_func(key, value))) out.push_back(key);
+            return false;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> find(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, false, false);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, false, false);
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> find_first(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, true, false);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_first_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, true, false);
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> find_last(VlWithMayChange<T_Func> with_func) const {
+        return findChanging(with_func, true, true);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_last_index(VlWithMayChange<T_Func> with_func) const {
+        return findIndexChanging(with_func, true, true);
+    }
+    // The elements (or the first or last one) for which 'with_func' is true
+    template <typename T_Func>
+    VlQueue<T_Value> findChanging(VlWithMayChange<T_Func> with_func, bool one, bool last) const {
+        VlQueue<T_Value> out;
+        vl_with_each_assoc(m_map, last, [&](const T_Key& key, const T_Value& value) {
+            if (!with_func(key, value)) return false;
+            out.push_back(value);
+            return one;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> findIndexChanging(VlWithMayChange<T_Func> with_func, bool one,
+                                     bool last) const {
+        VlQueue<T_Key> out;
+        vl_with_each_assoc(m_map, last, [&](const T_Key& key, const T_Value& value) {
+            if (!with_func(key, value)) return false;
+            out.push_back(key);
+            return one;
+        });
+        return out;
+    }
+    template <typename T_Func>
+    VlQueue<WithFuncReturnType<T_Func>> map(VlWithMayChange<T_Func> with_func) const {
+        VlQueue<WithFuncReturnType<T_Func>> out;
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
+            out.push_back(with_func(key, value));
+            return false;
+        });
+        return out;
+    }
+    // Min and max, evaluating 'with_func' once for each element; none if it removed the one found
+    template <typename T_Func>
+    VlQueue<T_Value> min(VlWithMayChange<T_Func> with_func) const {
+        return extremeChanging(with_func, false);
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> max(VlWithMayChange<T_Func> with_func) const {
+        return extremeChanging(with_func, true);
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> extremeChanging(VlWithMayChange<T_Func> with_func, bool largest) const {
+        bool found = false;
+        T_Key bestKey{};
+        WithFuncReturnType<T_Func> bestValue{};
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& item) {
+            const auto value = with_func(key, item);
+            if (!found || (largest ? bestValue < value : value < bestValue)) {
+                found = true;
+                bestKey = key;
+                bestValue = value;
+            }
+            return false;
+        });
+        const auto it = found ? m_map.find(bestKey) : m_map.end();
+        if (it == m_map.end()) return VlQueue<T_Value>{};
+        return VlQueue<T_Value>{it->second};
+    }
+    // A reduction with 'op' of the values of 'with_func', from 'init'
+    template <typename T_Func, typename T_Op>
+    WithFuncReturnType<T_Func> reduceChanging(VlWithMayChange<T_Func> with_func,
+                                              WithFuncReturnType<T_Func> init, T_Op op) const {
+        vl_with_each_assoc(m_map, false, [&](const T_Key& key, const T_Value& value) {
+            op(init, with_func(key, value));
+            return false;
+        });
+        return init;
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_sum(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out += v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_product(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        if (m_map.empty()) return R(0);  // The big three do it this way
+        return reduceChanging(with_func, R(1), [](R& out, const R& v) { out *= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_and(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        if (m_map.empty()) return R(0);  // The big three do it this way
+        return reduceChanging(with_func, ~R(0), [](R& out, const R& v) { out &= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_or(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out |= v; });
+    }
+    template <typename T_Func>
+    WithFuncReturnType<T_Func> r_xor(VlWithMayChange<T_Func> with_func) const {
+        using R = WithFuncReturnType<T_Func>;
+        return reduceChanging(with_func, R(0), [](R& out, const R& v) { out ^= v; });
     }
 
     // Reduction operators
