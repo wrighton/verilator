@@ -13,6 +13,12 @@ test.scenarios('simulator')
 
 test.compile()
 
+if test.vlt_all:
+    # Signed min and max of queues and dynamic and associative arrays compare elements by value
+    files = test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*.cpp")
+    test.file_grep_any(files, r'\.min_signed<')
+    test.file_grep_any(files, r'\.max_signed<')
+
 test.execute()
 
 test.passes()

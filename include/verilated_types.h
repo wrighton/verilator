@@ -1680,6 +1680,36 @@ struct VlInvalidRead final {
     static T_Value value() { return T_Value{}; }
 };
 
+// Order of signed values of 'N_Width' bits, held as unsigned C values, by value: with their
+// sign bit inverted, the C values order as the values
+template <typename T_Value, int N_Width>
+struct VlSignedLess final {
+    static constexpr T_Value sign() { return static_cast<T_Value>(1ULL << (N_Width - 1)); }
+    bool operator()(T_Value a, T_Value b) const { return (a ^ sign()) < (b ^ sign()); }
+};
+
+// The smallest (or largest) of the signed values of 'N_Width' bits, held as unsigned C values,
+// of [beginit, endit), which is not empty
+template <typename T_Value, int N_Width, typename T_Iter>
+T_Value vl_signed_extreme(T_Iter beginit, T_Iter endit, bool largest) {
+    // Keys in a loop for each direction, as std::min_element comparing keys, or one loop for
+    // both directions, compiles to slower code
+    const T_Value sign = VlSignedLess<T_Value, N_Width>::sign();
+    T_Value bestKey = *beginit ^ sign;
+    if (largest) {
+        for (T_Iter it = beginit; ++it != endit;) {
+            const T_Value key = *it ^ sign;
+            if (VL_UNLIKELY(bestKey < key)) bestKey = key;
+        }
+    } else {
+        for (T_Iter it = beginit; ++it != endit;) {
+            const T_Value key = *it ^ sign;
+            if (VL_UNLIKELY(key < bestKey)) bestKey = key;
+        }
+    }
+    return bestKey ^ sign;
+}
+
 //===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
@@ -2626,6 +2656,19 @@ public:
         const auto it = std::max_element(m_deque.cbegin(), m_deque.cend());
         return VlQueue{*it};
     }
+    // min and max of signed elements of 'N_Width' bits
+    template <int N_Width>
+    VlQueue<T_Value, 0> min_signed() const {
+        if (m_deque.empty()) return VlQueue<T_Value, 0>{};
+        return VlQueue<T_Value, 0>{
+            vl_signed_extreme<T_Value, N_Width>(m_deque.cbegin(), m_deque.cend(), false)};
+    }
+    template <int N_Width>
+    VlQueue<T_Value, 0> max_signed() const {
+        if (m_deque.empty()) return VlQueue<T_Value, 0>{};
+        return VlQueue<T_Value, 0>{
+            vl_signed_extreme<T_Value, N_Width>(m_deque.cbegin(), m_deque.cend(), true)};
+    }
     template <typename T_Func>
     VlQueue max(T_Func with_func) const {
         if (m_deque.empty()) return VlQueue{};
@@ -3310,6 +3353,29 @@ public:
             [](const std::pair<T_Key, T_Value>& a, const std::pair<T_Key, T_Value>& b) {
                 return a.second < b.second;
             });
+        return VlQueue<T_Value>{it->second};
+    }
+    // min and max of signed elements of 'N_Width' bits
+    template <int N_Width>
+    VlQueue<T_Value> min_signed() const {
+        if (m_map.empty()) return VlQueue<T_Value>();
+        const auto it
+            = std::min_element(m_map.cbegin(), m_map.cend(),
+                               [](const std::pair<const T_Key, T_Value>& a,
+                                  const std::pair<const T_Key, T_Value>& b) {
+                                   return VlSignedLess<T_Value, N_Width>{}(a.second, b.second);
+                               });
+        return VlQueue<T_Value>{it->second};
+    }
+    template <int N_Width>
+    VlQueue<T_Value> max_signed() const {
+        if (m_map.empty()) return VlQueue<T_Value>();
+        const auto it
+            = std::max_element(m_map.cbegin(), m_map.cend(),
+                               [](const std::pair<const T_Key, T_Value>& a,
+                                  const std::pair<const T_Key, T_Value>& b) {
+                                   return VlSignedLess<T_Value, N_Width>{}(a.second, b.second);
+                               });
         return VlQueue<T_Value>{it->second};
     }
     template <typename T_Func>

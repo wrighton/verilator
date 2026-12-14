@@ -7990,13 +7990,25 @@ class WidthVisitor final : public VNVisitor {
         return nullptr;
     }
     // Return the 'with' clause of an ordering method ('sort', 'rsort', 'min' or 'max'), whose
-    // key without a clause is the element. The runtime orders keys by their unsigned C values,
-    // so a signed integral key is compared with its sign bit inverted, which orders it by
-    // value (IEEE 1800-2023 7.12.1, 7.12.2).
+    // key without a clause is the element, and set 'methodr', the method of the call, to its
+    // runtime method. The runtime orders keys by their unsigned C values, so a signed integral key
+    // is compared with its sign bit inverted, which orders it by value (IEEE 1800-2023 7.12.1,
+    // 7.12.2).
     AstWith* methodOrderWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
-                                   AstNodeDType* valueDtp) {
+                                   AstNodeDType* valueDtp, VCMethod& methodr) {
         const AstNodeDType* const elemDtp = valueDtp->skipRefp();
         if (!nodep->withp() && elemDtp->isIntegralOrPacked() && elemDtp->isSigned()) {
+            // The runtime orders signed elements of up to 64 bits by value for min and max of
+            // queues and dynamic and associative arrays. Fixed-size arrays keep the clause, as
+            // the runtime's loop over their storage measured slower on some processors and
+            // compilers
+            const bool fixed = VN_IS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+            if ((methodr == VCMethod::ARRAY_MIN || methodr == VCMethod::ARRAY_MAX)
+                && !elemDtp->isWide() && !fixed) {
+                methodr = methodr == VCMethod::ARRAY_MIN ? VCMethod::ARRAY_MIN_SIGNED
+                                                         : VCMethod::ARRAY_MAX_SIGNED;
+                return nullptr;
+            }
             FileLine* const flp = nodep->fileline();
             nodep->withp(new AstWith{flp, new AstLambdaArgRef{flp, "__Vorder__DOT__index", true},
                                      new AstLambdaArgRef{flp, "__Vorder", false},
@@ -8225,16 +8237,16 @@ class WidthVisitor final : public VNVisitor {
             newp->withp(withp);
             newp->dtypeFrom(withp ? withp->dtypep() : adtypep->subDTypep());
         } else if (nodep->name() == "min" || nodep->name() == "max" || nodep->name() == "unique") {
+            VCMethod method = VCMethod::arrayMethod(nodep->name());
             AstWith* const withp
                 = nodep->name() == "unique"
                       ? methodWithClause(nodep, false, true, nullptr, adtypep->findStringDType(),
                                          adtypep->subDTypep())
                       : methodOrderWithClause(nodep, adtypep->findStringDType(),
-                                              adtypep->subDTypep());
+                                              adtypep->subDTypep(), method);
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
-            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
-                                      VCMethod::arrayMethod(nodep->name())};
+            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(), method};
             newp->withp(withp);
             newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
@@ -8366,15 +8378,16 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypeFrom(withp ? withp->dtypep() : adtypep->subDTypep());
         } else if (nodep->name() == "min" || nodep->name() == "max" || nodep->name() == "unique"
                    || nodep->name() == "unique_index") {
+            VCMethod method = VCMethod::arrayMethod(nodep->name());
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
-                      ? methodOrderWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep())
+                      ? methodOrderWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep(),
+                                              method)
                       : methodWithClause(nodep, false, true, nullptr, adtypep->keyDTypep(),
                                          adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
-            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
-                                      VCMethod::arrayMethod(nodep->name())};
+            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(), method};
             newp->withp(withp);
             if (nodep->name() == "unique_index") {
                 newp->dtypep(queueDTypeIndexedBy(adtypep->keyDTypep()));
@@ -8516,27 +8529,29 @@ class WidthVisitor final : public VNVisitor {
 
         if (nodep->name() == "reverse" || nodep->name() == "shuffle" || nodep->name() == "sort"
             || nodep->name() == "rsort") {
+            VCMethod method = VCMethod::arrayMethod(nodep->name());
             AstWith* withp = nullptr;
             if (nodep->name() == "sort" || nodep->name() == "rsort") {
-                withp = methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
+                withp = methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep(),
+                                              method);
             }
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
-            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
-                                      VCMethod::arrayMethod(nodep->name())};
+            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(), method};
             newp->withp(withp);
             newp->dtypeSetVoid();
         } else if (nodep->name() == "min" || nodep->name() == "max" || nodep->name() == "unique"
                    || nodep->name() == "unique_index") {
+            VCMethod method = VCMethod::arrayMethod(nodep->name());
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
-                      ? methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep())
+                      ? methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep(),
+                                              method)
                       : methodWithClause(nodep, false, true, nullptr, nodep->findIntDType(),
                                          adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
-            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
-                                      VCMethod::arrayMethod(nodep->name())};
+            newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(), method};
             newp->withp(withp);
             if (nodep->name() == "unique_index") {
                 newp->dtypep(newp->findQueueIndexDType());
