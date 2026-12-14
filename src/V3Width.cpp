@@ -8653,7 +8653,6 @@ class WidthVisitor final : public VNVisitor {
                                           VCMethod::DYN_CLEAR};
                 newp->dtypeSetVoid();
             } else {
-                iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
                 AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
                 if (index_exprp->isZero()) {  // delete(0) is a pop_front
                     newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8668,7 +8667,6 @@ class WidthVisitor final : public VNVisitor {
             }
         } else if (nodep->name() == "insert") {
             methodOkArguments(nodep, 2, 2);
-            iterateCheckSigned32(nodep, "index", methodArg(nodep, 0), BOTH);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
             AstArg* const argp = VN_AS(nodep->argsp()->nextp(), Arg);
@@ -8723,9 +8721,15 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     AstNodeExpr* methodCallQueueIndexExpr(AstMethodCall* nodep) {
-        AstNode* const index_exprp = nodep->argsp()->exprp();
-        iterateCheckSigned32(nodep, "index", index_exprp, BOTH);
-        VL_DANGLING(index_exprp);  // May have been edited
+        AstNodeExpr* const indexp = nodep->argsp()->exprp();
+        // An index holding an assignment pattern is evaluated self-determined, so an untyped one
+        // is unsupported, as how a pattern's unknown and sign bits convert is not implemented.
+        if (indexp->exists([](const AstPattern*) { return true; })) {
+            iterateCheckSigned32(nodep, "index", indexp, BOTH);
+        } else {
+            // The index is an argument of type integer (IEEE 1800-2023 7.10.2)
+            iterateCheckIndex(nodep, "index", indexp, nodep->findIntegerDType(), BOTH);
+        }
         return nodep->argsp()->exprp();
     }
     void methodCallWarnTiming(AstNodeFTaskRef* const nodep, const std::string& className) {
@@ -15670,10 +15674,10 @@ class WidthVisitor final : public VNVisitor {
     }
     // Convert an integral value narrower than an integral 'keyDTypep' to it as by assigning it
     // to a variable of that type (IEEE 1800-2023 6.24.1, 10.7, 10.8), as an associative array
-    // index (7.8.4) or a value put into a queue (7.10.2), without width warnings, as the extension
-    // loses nothing. Other values, which a conversion would truncate or not change, and streaming
-    // concatenations, which are not implicitly cast (11.4.14), are checked as operands determined
-    // as 'determ'.
+    // index (7.8.4), a value put into a queue or the integer index of a queue method (7.10.2),
+    // without width warnings, as the extension loses nothing. Other values, which a conversion
+    // would truncate or not change, and streaming concatenations, which are not implicitly cast
+    // (11.4.14), are checked as operands determined as 'determ'.
     void iterateCheckIndex(AstNode* parentp, const char* side, AstNode* indexp,
                            AstNodeDType* keyDTypep, Stage stage, Determ determ = SELF) {
         if (stage & PRELIM) {
