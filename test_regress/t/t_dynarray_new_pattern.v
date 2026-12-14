@@ -10,6 +10,12 @@
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
+interface ifm;
+  int x;
+  modport M(input x);
+  modport N(input x);
+endinterface
+
 module t;
 
   localparam int N = 3;
@@ -31,6 +37,8 @@ module t;
       super.new(v);
     endfunction
   endclass
+
+  ifm im ();
 
   initial begin
     automatic int ad[] = new[n] ('{default: 1});
@@ -493,6 +501,258 @@ module t;
       end
       // verilator lint_on WIDTHTRUNC
       // verilator lint_on WIDTHEXPAND
+    end
+    begin  // An array is one element of a queue or dynamic array of arrays of a typedef type
+      typedef int iq_t[$];
+      typedef Base bq_t[$];
+      iq_t qq[$];
+      iq_t dq[];
+      bq_t bqq[$];
+      int qqn[$][$];
+      Base bqqn[$][$];
+      int fa[2];
+      int d[];
+      Base bfa[2];
+      fa = '{4, 5};
+      d = '{6, 7};
+      bfa[0] = new(21);
+      qq = {fa};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h5);
+      qq = {fa, fa};
+      `checkh(qq.size, 2);
+      `checkh(qq[1].size, 2);
+      `checkh(qq[1][0], 'h4);
+      dq = {fa};
+      `checkh(dq.size, 1);
+      `checkh(dq[0].size, 2);
+      `checkh(dq[0][0], 'h4);
+      qq = {d};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h7);
+      bqq = {bfa};
+      `checkh(bqq.size, 1);
+      `checkh(bqq[0].size, 2);
+      `checkh(bqq[0][0].v, 21);
+      qqn = {fa};
+      `checkh(qqn.size, 1);
+      `checkh(qqn[0].size, 2);
+      `checkh(qqn[0][1], 'h5);
+      bqqn = {bfa};
+      `checkh(bqqn.size, 1);
+      `checkh(bqqn[0].size, 2);
+      `checkh(bqqn[0][0].v, 21);
+    end
+    begin  // An array is one element of an array element type only with equivalent elements
+      typedef int iq_t[$];
+      typedef int iqf_t[$][2];
+      typedef string sq_t[$];
+      iq_t qq[$];
+      iqf_t fqq[$];
+      sq_t sqq[$];
+      int qqn[$][$];
+      int f22[2][2];
+      int qa[$][2];
+      bit signed [31:0] bs[2];
+      string s2[2];
+      f22 = '{'{1, 2}, '{3, 4}};
+      qa = '{'{5, 6}, '{7, 8}, '{9, 10}};
+      bs = '{11, 12};
+      s2 = '{"a", "b"};
+      qq = {f22};
+      `checkh(qq.size, 2);
+      `checkh(qq[1].size, 2);
+      `checkh(qq[1][0], 'h3);
+      qqn = {f22, f22};
+      `checkh(qqn.size, 4);
+      `checkh(qqn[2][1], 'h2);
+      qq = {qa};
+      `checkh(qq.size, 3);
+      `checkh(qq[2][1], 'ha);
+      qqn = {qa};
+      `checkh(qqn.size, 3);
+      `checkh(qqn[1][0], 'h7);
+      fqq = {f22};
+      `checkh(fqq.size, 1);
+      `checkh(fqq[0].size, 2);
+      `checkh(fqq[0][1][0], 'h3);
+      qq = {bs};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'hc);
+      sqq = {s2};
+      `checkh(sqq.size, 1);
+      `checkh(sqq[0].size, 2);
+      `checks(sqq[0][1], "b");
+      begin
+        int aq[$][int];
+        int aa[int];
+        aa[9] = 15;
+        aq = {aa};
+        `checkh(aq.size, 1);
+        `checkh(aq[0].size, 1);
+        `checkh(aq[0][9], 'hf);
+        begin
+          typedef int ia_t[int];
+          ia_t aqt[$];
+          aqt = {aa, aa};
+          `checkh(aqt.size, 2);
+          `checkh(aqt[1][9], 'hf);
+        end
+      end
+      begin
+        bit [31:0] u32[2];
+        u32 = '{13, 14};
+        // verilator lint_off NONSTD
+        qq = {u32};
+        // verilator lint_on NONSTD
+        `checkh(qq.size, 1);
+        `checkh(qq[0].size, 2);
+        `checkh(qq[0][1], 'he);
+      end
+      begin
+        int ka[int];
+        int sa[string];
+        ka[9] = 17;
+        ka[-2] = 16;
+        sa["b"] = 19;
+        sa["a"] = 18;
+        // verilator lint_off NONSTD
+        qq = {ka};
+        qqn = {sa, ka};
+        // verilator lint_on NONSTD
+        `checkh(qq.size, 1);
+        `checkh(qq[0].size, 2);
+        `checkh(qq[0][0], 'h10);
+        `checkh(qq[0][1], 'h11);
+        `checkh(qqn.size, 2);
+        `checkh(qqn[0][0], 'h12);
+        `checkh(qqn[0][1], 'h13);
+        `checkh(qqn[1][1], 'h11);
+      end
+      begin
+        bit [4:0] u5[2];
+        bit [7:0] bqq8[$][$];
+        int qk[$][int];
+        int ua[int unsigned];
+        u5 = '{5'h1f, 5'h3};
+        ua[7] = 20;
+        // verilator lint_off NONSTD
+        bqq8 = {u5};
+        qk = {ua};
+        // verilator lint_on NONSTD
+        `checkh(bqq8[0][0], 8'h1f);
+        `checkh(qk[0][7], 'h14);
+      end
+    end
+    begin  // Elements keep their left-to-right order (IEEE 1800-2023 7.6)
+      typedef int iq_t[$];
+      typedef int iqa_t[$][0:1];
+      iq_t qq[$];
+      iqa_t aqq[$];
+      int qqn[$][$];
+      int q8[$];
+      int rr[4:3][9:8];
+      int ir[2][1:0];
+      bit [31:0] dr[1:0];
+      bit [7:0] br[1:0];
+      rr[4] = '{1, 2};
+      rr[3] = '{3, 4};
+      ir[0] = '{5, 6};
+      ir[1] = '{7, 8};
+      dr[1] = 32'h12;
+      dr[0] = 32'h34;
+      qq = {rr};
+      `checkh(qq[0][0], 'h1);
+      `checkh(qq[1][1], 'h4);
+      qqn = {rr};
+      `checkh(qqn[0][1], 'h2);
+      `checkh(qqn[1][0], 'h3);
+      aqq = {ir};
+      `checkh(aqq[0][0][0], 'h5);
+      `checkh(aqq[0][1][1], 'h8);
+      q8 = {dr};
+      `checkh(q8[0], 'h12);
+      `checkh(q8[1], 'h34);
+      br[1] = 8'h56;
+      br[0] = 8'h78;
+      // verilator lint_off WIDTHEXPAND
+      q8 = {br};
+      // verilator lint_on WIDTHEXPAND
+      `checkh(q8.size, 2);
+      `checkh(q8[0], 'h56);
+      `checkh(q8[1], 'h78);
+      begin
+        typedef int rq_t[$][7:6];
+        rq_t rqq[$];
+        int dd[3:1][8:7][3:4];
+        dd[3] = '{'{11, 12}, '{13, 14}};
+        dd[1] = '{'{15, 16}, '{17, 18}};
+        rqq = {dd};
+        `checkh(rqq.size, 3);
+        `checkh(rqq[0][0][7], 'hb);
+        `checkh(rqq[0][0][6], 'hc);
+        `checkh(rqq[2][1][7], 'h11);
+      end
+    end
+    begin  // Arrays of packed or class elements as elements
+      logic [15:0] lqq[$][$];
+      bit [3:0][3:0] pa[2];
+      Base bqq[$][$];
+      Sub sk[int];
+      pa[0] = 16'h1234;
+      sk[3] = new(24);
+      // verilator lint_off NONSTD
+      lqq = {pa};
+      bqq = {sk};
+      // verilator lint_on NONSTD
+      `checkh(lqq[0][0], 16'h1234);
+      `checkh(bqq[0][0].v, 24);
+    end
+    begin  // String-indexed and wildcard associative arrays as elements
+      int sqq[$][string];
+      int wqq[$] [*];
+      int wa[*];
+      int sa[string];
+      wa["k"] = 25;
+      sa["m"] = 26;
+      // verilator lint_off NONSTD
+      sqq = {wa};
+      wqq = {sa};
+      // verilator lint_on NONSTD
+      `checkh(sqq[0]["k"], 25);
+      `checkh(wqq[0]["m"], 26);
+    end
+    begin  // An array of virtual interfaces of the same modport is one element
+      typedef virtual ifm.M vm_t[$];
+      vm_t vmq[$];
+      virtual ifm.M va[2];
+      im.x = 27;
+      va[1] = im;
+      vmq = {va};
+      `checkh(vmq.size, 1);
+      `checkh(vmq[0][1].x, 27);
+      begin
+        virtual ifm.M mqq[$][$];
+        virtual ifm.M mfq[$][2];
+        virtual ifm nqq[$][$];
+        virtual ifm vn[2];
+        virtual ifm.N vo[2];
+        vn[0] = im;
+        vo[1] = im;
+        // verilator lint_off NONSTD
+        mqq = {vn, vo};
+        mfq = {vn};
+        nqq = {va};
+        // verilator lint_on NONSTD
+        `checkh(mqq.size, 2);
+        `checkh(mqq[0][0].x, 27);
+        `checkh(mqq[1][1].x, 27);
+        `checkh(mfq[0][0].x, 27);
+        `checkh(nqq[0][1].x, 27);
+      end
     end
 
     $write("*-* All Finished *-*\n");

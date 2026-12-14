@@ -1887,6 +1887,19 @@ List Of Warnings
    interface, and it is an error if the instances reach different
    declarations.
 
+   Also warns when an unpacked array concatenation item is an array used as
+   one element of its target, or has arrays as elements, whose integral
+   elements are not of a type equivalent to the target's, which IEEE
+   1800-2023 7.6 does not allow, such as a :code:`bit [31:0]` array item of
+   a queue of :code:`int` queues, or a :code:`bit [4:0]` array item of a
+   queue of :code:`bit [7:0]` queues, whose elements are widened without a
+   sign extension. Likewise when such an item is an associative array,
+   which IEEE 1800-2023 7.6 allows to be assigned only to an associative
+   array; its elements are taken in index order. Likewise when such an
+   item holds virtual interface handles of another modport than the
+   target's, as a modport is part of a virtual interface's type (IEEE
+   1800-2023 25.9).
+
    Also warns on an inout port declared as a variable, such as ``inout var
    logic y``, and on a variable connected to an inout port of an instance,
    which IEEE 1800-2023 23.3.3.2 does not allow. Verilator simulates them as

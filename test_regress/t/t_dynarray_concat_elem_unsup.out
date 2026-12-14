@@ -1,0 +1,14 @@
+%Error: t/t_dynarray_concat_elem_unsup.v:16:12: Unsupported: Unpacked array concatenation item that is a dynamic array or queue, used as one element of a fixed-size array
+   16 |     fqq = {d};
+      |            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_dynarray_concat_elem_unsup.v:17:12: Unsupported: Unpacked array concatenation item that is a dynamic array or queue, used as one element of a fixed-size array
+   17 |     fqq = {q};
+      |            ^
+%Error: t/t_dynarray_concat_elem_unsup.v:18:12: Unsupported: Unpacked array concatenation item used as one element, whose elements' ranges are in the opposite direction
+   18 |     rqq = {rq};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_unsup.v:19:12: Unsupported: Unpacked array concatenation item whose elements are arrays with ranges in the opposite direction of the target's
+   19 |     rqq = {rq2};
+      |            ^~~
+%Error: Exiting due to

@@ -38,14 +38,6 @@
                                             : ... note: In instance 't'
    51 |     bqq = {sel ? dq : {b}};
       |                ^
-%Error: t/t_unpacked_concat_item_bad.v:51:16: element 'class ClsD' cannot be assigned to non-class 'class ClsB$[$]'
-   51 |     bqq = {sel ? dq : {b}};
-      |                ^
-%Error: t/t_unpacked_concat_item_bad.v:51:16: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
-                                            : ... Left-hand data type: 'class ClsB$[$]'
-                                            : ... Right-hand data type: 'class ClsD'
-   51 |     bqq = {sel ? dq : {b}};
-      |                ^
 %Error: t/t_unpacked_concat_item_bad.v:53:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                             : ... Element data type: 'class ClsD'
                                             : ... Item data type: 'class ClsB$[$]$[$]'

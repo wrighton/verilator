@@ -1,0 +1,185 @@
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:83:11: Unpacked array concatenation item is used as one element, but its elements are not equivalent to those of the element type (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'int$[$]'
+                                                     : ... Item data type: 'bit[31:0]$[0:1]'
+   83 |     qq = {u32};
+      |           ^~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:84:12: Unpacked array concatenation item is used as one element, but its elements are not equivalent to those of the element type (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'int$[$]'
+                                                     : ... Item data type: 'bit[31:0]$[0:1]'
+   84 |     qqn = {u32};
+      |            ^~~
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:86:11: Unpacked array concatenation item is used as one element, but an associative array is assignable only to an associative array (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'int$[$]'
+                                                     : ... Item data type: 'int$[int]'
+   86 |     qq = {aa};
+      |           ^~
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:87:12: Unpacked array concatenation item is used as one element, but an associative array is assignable only to an associative array (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'int$[$]'
+                                                     : ... Item data type: 'int$[*]'
+   87 |     qqn = {wa};
+      |            ^~
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:89:12: Unpacked array concatenation item has elements that are not equivalent to the elements of the target (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'int$[$]' (2-state)
+                                                     : ... Item data type: 'logic[31:0]$[0:1][0:1]' (4-state)
+   89 |     qqn = {l22};
+      |            ^~~
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:91:12: Unpacked array concatenation item is used as one element, but its elements are not equivalent to those of the element type (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'enum t.e_t$[$]'
+                                                     : ... Item data type: 'int$[0:1]'
+   91 |     eqq = {ffa};
+      |            ^~~
+%Warning-NONSTD: t/t_dynarray_concat_elem_bad.v:93:12: Unpacked array concatenation item is used as one element, but its elements are not equivalent to those of the element type (IEEE 1800-2023 7.6)
+                                                     : ... Element data type: 'virtual interface ifa$[$]'
+                                                     : ... Item data type: 'virtual interface ifa.M$[0:1]'
+   93 |     vqd = {vm};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:95:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'int$[$]'
+                                            : ... Right-hand data type: 'bit[7:0]'
+   95 |     qq = {b8};
+      |           ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_dynarray_concat_elem_bad.v:96:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'int$[$]'
+                                            : ... Right-hand data type: 'bit[7:0]'
+   96 |     qqn = {b8};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:97:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'int$[$]'
+                                            : ... Right-hand data type: 'bit[7:0]'
+   97 |     qq = {ba};
+      |           ^~
+%Error: t/t_dynarray_concat_elem_bad.v:98:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'int$[0:1]'
+                                            : ... Right-hand data type: 'int'
+   98 |     fqq = {f3};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:99:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'int$[0:1]'
+                                            : ... Right-hand data type: 'int'
+   99 |     fqq = {aa};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:100:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[int]'
+                                             : ... Right-hand data type: 'int'
+  100 |     aqq = {fa};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:101:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[*]'
+                                             : ... Right-hand data type: 'longint'
+  101 |     wqq = {wl};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:102:12: element 'class Base' cannot be assigned to non-class 'class Sub$[$]'
+  102 |     sqq = {bfa};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:102:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'class Sub$[$]'
+                                             : ... Right-hand data type: 'class Base'
+  102 |     sqq = {bfa};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:103:13: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'logic[15:0]$[$]'
+                                             : ... Right-hand data type: 'logic[12:0]'
+  103 |     l16q = {s13};
+      |             ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:104:16: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[7:0]'
+  104 |     qq = {i22, b8};
+      |                ^~
+%Error: t/t_dynarray_concat_elem_bad.v:105:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[$]'
+                                             : ... Item data type: 'byte$[0:1][0:1]'
+  105 |     qqn = {y22};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:106:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[0:1]$[$]'
+                                             : ... Item data type: 'int$[0:1][0:2]'
+  106 |     fqq3 = {i23};
+      |             ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:107:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[int]'
+                                             : ... Right-hand data type: 'int'
+  107 |     aqq = {sa};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:108:12: element 'class Sub' cannot be assigned to non-class 'class Base$[int]'
+  108 |     baq = {sa1};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:108:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'class Base$[int]'
+                                             : ... Right-hand data type: 'class Sub'
+  108 |     baq = {sa1};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:109:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'virtual interface ifa$[$]'
+                                             : ... Right-hand data type: 'virtual interface ifb'
+  109 |     vqq = {vb};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:109:12: Operator WITH expected non-interface on element but 'item' is an interface.
+  109 |     vqq = {vb};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:110:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'virtual interface ifa$[$]'
+                                             : ... Right-hand data type: 'virtual interface ifa.M'
+  110 |     vqq = {vm};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:110:12: Operator WITH expected non-interface on element but 'item' is an interface.
+  110 |     vqq = {vm};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:111:13: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'virtual interface ifa.M$[$]'
+                                             : ... Right-hand data type: 'virtual interface ifa'
+  111 |     vmqq = {va};
+      |             ^~
+%Error: t/t_dynarray_concat_elem_bad.v:111:13: Operator WITH expected non-interface on element but 'item' is an interface.
+  111 |     vmqq = {va};
+      |             ^~
+%Error: t/t_dynarray_concat_elem_bad.v:112:13: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'virtual interface ifa.M$[$]'
+                                             : ... Right-hand data type: 'virtual interface ifa.N'
+  112 |     vmqq = {vn};
+      |             ^~
+%Error: t/t_dynarray_concat_elem_bad.v:112:13: Operator WITH expected non-interface on element but 'item' is an interface.
+  112 |     vmqq = {vn};
+      |             ^~
+%Error: t/t_dynarray_concat_elem_bad.v:113:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[string]'
+                                             : ... Item data type: 'int$[*]$[0:0]'
+  113 |     sxq = {wxa};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:114:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[string]'
+                                             : ... Item data type: 'int$[*]$[0:0]'
+  114 |     sqn = {wa1};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:115:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[string]'
+                                             : ... Right-hand data type: 'int'
+  115 |     sxq = {wa};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:116:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int$[*]'
+                                             : ... Right-hand data type: 'int'
+  116 |     wxq = {sa};
+      |            ^~
+%Error: t/t_dynarray_concat_elem_bad.v:117:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[$]'
+                                             : ... Item data type: 'int$[int]$[0:1]'
+  117 |     qqn = {aq2};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:118:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'int$[$]'
+                                             : ... Item data type: 'int$[int]$[$]'
+  118 |     qqn = {aqs};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:119:12: element 'class Sub' cannot be assigned to non-class 'class Base$[0:1]'
+  119 |     b2q = {sfa};
+      |            ^~~
+%Error: t/t_dynarray_concat_elem_bad.v:119:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'class Base$[0:1]'
+                                             : ... Right-hand data type: 'class Sub'
+  119 |     b2q = {sfa};
+      |            ^~~
+%Error: Exiting due to
