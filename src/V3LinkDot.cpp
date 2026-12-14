@@ -93,10 +93,12 @@ static string extractDottedPath(AstNode* nodep, bool& hasPartSelect) {
         return refp->name();
     } else if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
         return refp->name();
+    } else if (AstClassOrPackageRef* const refp = VN_CAST(nodep, ClassOrPackageRef)) {
+        return refp->name();
     } else if (AstDot* const dotp = VN_CAST(nodep, Dot)) {
         const string lhs = extractDottedPath(dotp->lhsp(), hasPartSelect);
         const string rhs = extractDottedPath(dotp->rhsp(), hasPartSelect);
-        return VString::dot(lhs, ".", rhs);
+        return VString::dot(lhs, dotp->colon() ? "::" : ".", rhs);
     } else if (VN_IS(nodep, SelBit) || VN_IS(nodep, SelExtract) || VN_IS(nodep, SelPlus)
                || VN_IS(nodep, SelMinus)) {
         hasPartSelect = true;
@@ -632,6 +634,8 @@ private:
     std::unordered_map<const AstNodeModule*, std::vector<VSymEnt*>> m_modInstSyms;
     std::unordered_set<const AstIface*> m_virtIfaceps;  // Interfaces with a virtual reference
     std::unordered_set<const AstIface*> m_virtIfaceWarnedps;  // Warned about a reference out
+    // Symbols of modport expression ports that may not be written, see readOnlyModportSym
+    std::unordered_set<const VSymEnt*> m_readOnlyExprPortSyms;
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
     // Defparam -> the symbol of its scope in each instance of its module
     std::unordered_map<const AstDefParam*, std::vector<VSymEnt*>> m_defParamInstScopes;
@@ -1355,6 +1359,15 @@ public:
         m_ifaceVarSyms.clear();
     }
 
+    void readOnlyExprPort(const VSymEnt* symp) { m_readOnlyExprPortSyms.emplace(symp); }
+    // Whether a symbol is a port of a modport that may not be written. The symbol of a modport
+    // expression port is its variable, which has no direction of its own.
+    bool readOnlyModportSym(const VSymEnt* symp) const {
+        if (const AstModportVarRef* const mvarp = VN_CAST(symp->nodep(), ModportVarRef)) {
+            return mvarp->direction().isReadOnly();
+        }
+        return m_readOnlyExprPortSyms.count(symp);
+    }
     void insertScopeAlias(SAMNum samn, VSymEnt* lhsp, VSymEnt* rhsp) {
         // Track and later insert scope aliases; an interface referenced by
         // a child cell connecting to that interface
@@ -4807,12 +4820,16 @@ class LinkDotIfaceVisitor final : public VNVisitor {
     VSymEnt* m_curSymp = nullptr;  // Symbol Entry for current table, where to lookup/insert
     // AstModportVarRefs to delete once all interface instances are processed
     std::vector<AstModportVarRef*> m_doneModportVarRefps;
+    // Expression ports of the current modport by name, to report duplicates, as the symbols
+    // of two ports naming one variable are the same
+    std::unordered_map<std::string, const AstModportVarRef*> m_exprPortps;
 
     // VISITORS
     void visit(AstModport* nodep) override {  // IfaceVisitor::
         // Modport: Remember its name for later resolution
         UINFO(5, "   fiv: " << nodep);
         VL_RESTORER(m_curSymp);
+        VL_RESTORER_CLEAR(m_exprPortps);
         {
             // Create symbol table for the vars
             m_curSymp = m_statep->insertBlock(m_curSymp, nodep->name(), nodep, nullptr);
@@ -4829,8 +4846,12 @@ class LinkDotIfaceVisitor final : public VNVisitor {
         } else if (AstNodeFTask* const ftaskp = VN_CAST(symp->nodep(), NodeFTask)) {
             // Make symbol under modport that points at the _interface_'s var, not the modport.
             nodep->ftaskp(ftaskp);
+            // The task keeps its own symbol, so its body names items of the interface, not
+            // ports of the modport
+            VSymEnt* const ftaskSymp = LinkDotState::getNodeSym(ftaskp);
             VSymEnt* const subSymp
                 = m_statep->insertSym(m_curSymp, nodep->name(), ftaskp, nullptr /*package*/);
+            ftaskp->user1p(ftaskSymp);
             m_statep->insertScopeAlias(LinkDotState::SAMN_MODPORT, subSymp, symp);
         } else {
             nodep->v3error("Modport item is not a function/task: " << nodep->prettyNameQ());
@@ -4901,18 +4922,30 @@ class LinkDotIfaceVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // Whether a dotted path starts in the interface whose table is ifSymp: with one of its
+    // items, or with the interface's own name (IEEE 1800-2023 23.8, 25.5.4)
+    static bool startsInIface(VSymEnt* ifSymp, const string& dottedPath) {
+        const string first = dottedPath.substr(0, dottedPath.find('.'));
+        if (ifSymp->findIdFlat(first)) return true;
+        const AstNodeModule* modp = VN_CAST(ifSymp->nodep(), NodeModule);
+        if (const AstCell* const cellp = VN_CAST(ifSymp->nodep(), Cell)) modp = cellp->modp();
+        return modp && modp->origName() == first;
+    }
     // Resolve a modport expression to find the referenced symbol
     VSymEnt* resolveModportExpression(FileLine* fl, AstNodeExpr* exprp) {
         UINFO(5, "     resolveModportExpression: " << exprp);
+        // An expression names items of the interface, not ports of the modport, which may have
+        // the same names, nor items outside the interface (IEEE 1800-2023 25.5.4)
+        VSymEnt* const ifSymp = m_curSymp->fallbackp();
         VSymEnt* symp = nullptr;
         if (AstParseRef* const refp = VN_CAST(exprp, ParseRef)) {
             // Simple variable reference: modport mp(input .a(sig_a))
-            symp = m_curSymp->findIdFallback(refp->name());
+            symp = ifSymp->findIdFallback(refp->name());
         } else if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
             // Already resolved VarRef (can happen if iterateChildren resolved it).
             // Look up by name, as during scope creation its varScopep() may be
             // that of another instance of the interface.
-            symp = m_curSymp->findIdFallback(refp->varp()->name());
+            symp = ifSymp->findIdFallback(refp->varp()->name());
         } else if (AstVarXRef* const refp = VN_CAST(exprp, VarXRef)) {
             // Resolved VarXRef (dotted reference resolved by earlier pass)
             if (refp->varp()) {
@@ -4930,7 +4963,7 @@ class LinkDotIfaceVisitor final : public VNVisitor {
                 const string fullPath = refp->dotted() + "." + refp->name();
                 string baddot;
                 VSymEnt* okSymp = nullptr;
-                symp = m_statep->findDotted(fl, m_curSymp, fullPath, baddot, okSymp, true);
+                symp = m_statep->findDotted(fl, ifSymp, fullPath, baddot, okSymp, true);
                 // Handle nested interface path when findDotted had partial match
                 if (!symp) symp = resolveNestedInterfacePath(fl, okSymp, baddot);
             }
@@ -4945,7 +4978,7 @@ class LinkDotIfaceVisitor final : public VNVisitor {
             } else {
                 string baddot;
                 VSymEnt* okSymp = nullptr;
-                symp = m_statep->findDotted(fl, m_curSymp, dottedPath, baddot, okSymp, true);
+                symp = m_statep->findDotted(fl, ifSymp, dottedPath, baddot, okSymp, true);
 
                 // Handle nested interface path when findDotted had partial match
                 if (okSymp && !baddot.empty()) {
@@ -4953,7 +4986,12 @@ class LinkDotIfaceVisitor final : public VNVisitor {
                     if (resolvedp) symp = resolvedp;
                 }
 
-                if (!symp || !baddot.empty()) {
+                if (symp && baddot.empty() && !startsInIface(ifSymp, dottedPath)) {
+                    // A name outside the interface, e.g. of an instance beside it
+                    fl->v3error("Modport expression target is not an item of the interface: "
+                                << AstNode::prettyNameQ(dottedPath) << " (IEEE 1800-2023 25.5.4)");
+                    symp = nullptr;
+                } else if (!symp || !baddot.empty()) {
                     const AstVar* const varp = VN_CAST(okSymp->nodep(), Var);
                     // Typedefs are not yet resolved, so only a basic type is known to have no
                     // members
@@ -4997,12 +5035,24 @@ class LinkDotIfaceVisitor final : public VNVisitor {
             // (Need modport still to test input/output markings)
             nodep->varp(varp);
             if (nodep->exprp()) {
+                const auto pair = m_exprPortps.emplace(nodep->name(), nodep);
+                if (!pair.second) {
+                    const AstModportVarRef* const origp = pair.first->second;
+                    nodep->v3error("Duplicate declaration of modport port: "
+                                   << nodep->prettyNameQ() << " (IEEE 1800-2023 25.5.4)\n"
+                                   << nodep->warnContextPrimary() << '\n'
+                                   << origp->warnOther()
+                                   << "... Location of original declaration\n"
+                                   << origp->warnContextSecondary());
+                    return;
+                }
                 // For modport expressions, insert symbol pointing to the underlying var (not the
                 // ModportVarRef which will be deleted during scope creation). The virtual port
                 // name maps to the real signal's var.
                 VSymEnt* const subSymp
                     = m_statep->insertSym(m_curSymp, nodep->name(), varp, nullptr /*package*/);
                 m_statep->insertScopeAlias(LinkDotState::SAMN_MODPORT, subSymp, symp);
+                if (nodep->direction().isReadOnly()) m_statep->readOnlyExprPort(subSymp);
             } else {
                 // For regular modport items, insert symbol pointing to ModportVarRef for
                 // input/output marking tests.
@@ -5329,26 +5379,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     AstVar* foundToVarp(const VSymEnt* symp, AstNode* nodep, VAccess access) {
         // Return a variable if possible, auto converting a modport to variable
-        if (!symp) {
-            return nullptr;
-        } else if (VN_IS(symp->nodep(), Var)) {
-            return VN_AS(symp->nodep(), Var);
-        } else if (VN_IS(symp->nodep(), ModportVarRef)) {
-            AstModportVarRef* const snodep = VN_AS(symp->nodep(), ModportVarRef);
-            AstVar* const varp = snodep->varp();
-            if (access.isWriteOrRW() && snodep->direction().isReadOnly()) {
-                nodep->v3error("Attempt to drive input-only modport: " << nodep->prettyNameQ());
-            }  // else other simulators don't warn about reading, and IEEE doesn't say illegal
-            // Keep the permission for writes found later, e.g. in V3LinkLValue and V3Width
-            if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
-                if (m_statep->forParamed() && snodep->direction().isReadOnly()) {
-                    xrefp->readOnlyModport(true);
-                }
-            }
-            return varp;
-        } else {
-            return nullptr;
+        if (!symp) return nullptr;
+        const AstModportVarRef* const snodep = VN_CAST(symp->nodep(), ModportVarRef);
+        AstVar* const varp = snodep ? snodep->varp() : VN_CAST(symp->nodep(), Var);
+        if (!varp || !m_statep->readOnlyModportSym(symp)) return varp;
+        // A write through a modport expression port is reported by V3LinkLValue, which tells a
+        // write of a member of an object from one of its handle (IEEE 1800-2023 6.20.6)
+        if (snodep && access.isWriteOrRW()) {
+            nodep->v3error("Attempt to drive input-only modport: " << nodep->prettyNameQ());
+        }  // else other simulators don't warn about reading, and IEEE doesn't say illegal
+        // Keep the permission for writes found later, e.g. in V3LinkLValue and V3Width
+        if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
+            if (m_statep->forParamed()) xrefp->readOnlyModport(true);
         }
+        return varp;
     }
 
     // Look up a virtual port through modport expression mapping.
