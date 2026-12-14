@@ -428,6 +428,42 @@ module t;
       `checkh(iq[1], 250);
     end
     begin
+      // An insert() or delete() index is an integer argument, so keeps its carry
+      typedef struct packed {logic [7:0] a;} ps8_t;
+      int iq[$];
+      logic [6:0] index;
+      index = 7'($urandom_range(64, 64));
+      iq = '{1, 2, 3};
+      iq.insert(index + index, 9);
+      `checkh(iq.size(), 3);
+      `checkh(iq[0], 1);
+      iq.delete(index + index);
+      `checkh(iq.size(), 3);
+      index = 7'($urandom_range(1, 1));
+      iq.insert(index + index, 9);
+      `checkh(iq[2], 9);
+      iq.delete(index + index);
+      `checkh(iq[2], 3);
+      // An explicitly typed assignment pattern index keeps its own type, so a negative one
+      // leaves the queue unchanged
+      // verilator lint_off WIDTHEXPAND
+      iq.delete(byte '{0: 1'b1, default: 1'b0});
+      // verilator lint_on WIDTHEXPAND
+      `checkh(iq.size(), 2);
+      `checkh(iq[1], 3);
+      iq = {};
+      for (int k = 0; k < 200; ++k) iq.push_back(k);
+      // verilator lint_off WIDTHEXPAND
+      iq.delete(byte '{7: 1'b1, default: 1'b0});
+      // verilator lint_on WIDTHEXPAND
+      `checkh(iq.size(), 200);
+      // verilator lint_off WIDTHEXPAND
+      iq.delete(ps8_t '{a: 8'h80});
+      // verilator lint_on WIDTHEXPAND
+      `checkh(iq.size(), 199);
+      `checkh(iq[128], 129);
+    end
+    begin
       // A wider-than-64-bit element type with an offset range, with a value that is not constant
       typedef logic [80:10] wide_t;
       wide_t wq[$];
