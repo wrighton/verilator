@@ -839,6 +839,15 @@ module t;
       `checkh(r.size(), 2);
       `checkh(r[0], 16'h0102);
     end
+    // For a fixed-size target, a pattern without a type takes the element type
+    begin
+      s_t sf2[2];
+      sf2 = {'{1, 2}, '{3, 4}};
+      `checkh(sf2[0].a, 1);
+      `checkh(sf2[0].b, 2);
+      `checkh(sf2[1].a, 3);
+      `checkh(sf2[1].b, 4);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

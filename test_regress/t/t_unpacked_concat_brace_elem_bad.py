@@ -11,6 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.lint(fails=True, expect_filename=test.golden_filename)
+# Report every error: the default limit of 50 would stop the golden short
+test.lint(fails=True,
+          verilator_flags2=['--error-limit', '200'],
+          expect_filename=test.golden_filename)
 
 test.passes()

@@ -58,6 +58,10 @@ module t;
   qt tq;
   bit sel;
   int calls;
+  // Nested braces initializing an array of arrays, and their standard form
+  int m23[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  localparam int LM23[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  int m23s[2][3] = '{'{1, 2, 3}, '{4, 5, 6}};
 
   // Standard equivalents of braces and patterns as conditional operands, evaluated only if
   // selected (IEEE 1800-2023 11.4.11)
@@ -644,6 +648,178 @@ module t;
       `checkd(eq[0].size(), eqs[0].size());
       foreach (eqs[0][i]) `checkd(eq[0][i], eqs[0][i]);
       `checkd(eq[0][1], 2);
+    end
+    // Braces forming an element of a fixed-size target
+    begin
+      iq_t fq2[2];
+      iq_t fq2s[2];
+      int f2[2];
+      fq2 = {{4, 5, 6}, {7}};
+      fq2s = '{{4, 5, 6}, {7}};
+      foreach (fq2s[i]) begin
+        `checkd(fq2[i].size(), fq2s[i].size());
+        foreach (fq2s[i][j]) `checkd(fq2[i][j], fq2s[i][j]);
+      end
+      `checkd(fq2[0].size(), 3);
+      `checkd(fq2[0][2], 6);
+      `checkd(fq2[1][0], 7);
+      // Beside a queue of the elements, the number of elements known at run time
+      qq = '{iq_t'{1}};
+      fq2 = {{4, 5}, qq};
+      fq2s = {iq_t'{4, 5}, qq};
+      foreach (fq2s[i]) begin
+        `checkd(fq2[i].size(), fq2s[i].size());
+        foreach (fq2s[i][j]) `checkd(fq2[i][j], fq2s[i][j]);
+      end
+      `checkd(fq2[1][0], 1);
+      q = '{7, 8};
+      f2 = {{q[0]}, 2};
+      `checkd(f2[0], 7);
+      `checkd(f2[1], 2);
+    end
+    // Braces taken as the assignment pattern of an element of a fixed-size target, holding one
+    // of its elements
+    begin
+      typedef int row_t[3:2];
+      typedef row_t tile_t[8:8];
+      row_t row;
+      tile_t tile;
+      tile_t tiles[1];
+      tile_t tilesStd[1];
+      row = '{1, 2};
+      tiles = {{row}};
+      tile = {row};
+      tilesStd = {tile};
+      `checkd(tiles[0][8][3], 1);
+      `checkd(tiles[0][8][2], 2);
+      `checkd(tilesStd[0][8][3], tiles[0][8][3]);
+    end
+    // A pattern without a type as a conditional operand, for a fixed-size target, takes the
+    // element type
+    begin
+      typedef int r2_t[3:2];
+      r2_t rx;
+      r2_t ry;
+      r2_t rd[2];
+      r2_t rds[2];
+      rx = '{1, 2};
+      ry = '{3, 4};
+      for (int k = 0; k < 2; ++k) begin
+        sel = k[0];
+        rd = {sel ? '{9, 8} : rx, ry};
+        rds = {sel ? r2_t'{9, 8} : rx, ry};
+        foreach (rds[i]) foreach (rds[i][j]) `checkd(rd[i][j], rds[i][j]);
+        `checkd(rd[0][3], sel ? 9 : 1);
+      end
+    end
+    // Braces in a conditional operand beside an element that is a queue, for a fixed-size target,
+    // take its type, as items there are elements
+    begin
+      iq_t fqc[2];
+      iq_t ef;
+      int xv;
+      q = '{1, 2};
+      xv = 5;
+      for (int k = 0; k < 2; ++k) begin
+        sel = k[0];
+        fqc = {sel ? q : {xv}, q};
+        ef = {xv};
+        `checkd(fqc[0].size(), sel ? 2 : 1);
+        `checkd(fqc[0][0], sel ? 1 : 5);
+        `checkd(fqc[1][1], 2);
+        fqc = {sel ? {xv} : q, q};
+        `checkd(fqc[0][0], sel ? 5 : 1);
+        fqc = {(sel ? q : {xv}), q};
+        `checkd(fqc[0][0], sel ? 1 : 5);
+        fqc = {sel ? q : {5}, {6}};
+        `checkd(fqc[0][0], sel ? 1 : 5);
+        `checkd(fqc[1][0], 6);
+        fqc = {sel ? q : {7}, q};
+        `checkd(fqc[0][0], sel ? 1 : 7);
+        fqc = {sel ? q : {7, 8}, q};
+        `checkd(fqc[0].size(), 2);
+        `checkd(fqc[0][0], sel ? 1 : 7);
+        `checkd(fqc[0][1], sel ? 2 : 8);
+        fqc = {sel ? q : ef, q};
+        `checkd(fqc[0][0], sel ? 1 : 5);
+      end
+    end
+    // The same in a declaration, a parameter and an assignment
+    begin
+      int pm23[2][3];
+      pm23 = {{1, 2, 3}, {4, 5, 6}};
+      foreach (m23s[i, j]) begin
+        `checkd(m23[i][j], m23s[i][j]);
+        `checkd(LM23[i][j], m23s[i][j]);
+        `checkd(pm23[i][j], m23s[i][j]);
+      end
+      `checkd(pm23[1][2], 6);
+    end
+    // Braces holding an array of rows whose range descends, which keep their left-to-right
+    // order, as the array does without braces (IEEE 1800-2023 10.10)
+    begin
+      typedef int irow_t[9:8];
+      typedef ClsB crow_t[9:8];
+      int im[3:2][3:2];
+      ClsB cm[3:2][3:2];
+      irow_t iqo[$];
+      irow_t ido[];
+      irow_t itail;
+      crow_t cqo[$];
+      crow_t cdo[];
+      crow_t ctail;
+      im[3] = '{1, 2};
+      im[2] = '{3, 4};
+      itail = '{5, 6};
+      foreach (cm[i, j]) begin
+        cm[i][j] = new;
+        cm[i][j].x = im[i][j];
+      end
+      foreach (ctail[j]) begin
+        ctail[j] = new;
+        ctail[j].x = itail[j];
+      end
+      iqo = {{im}, itail};
+      ido = {{im}, itail};
+      cqo = {{cm}, ctail};
+      cdo = {{cm}, ctail};
+      for (int k = 0; k < 3; ++k) begin
+        `checkd(iqo[k][9], 2 * k + 1);
+        `checkd(iqo[k][8], 2 * k + 2);
+        `checkd(ido[k][9], 2 * k + 1);
+        `checkd(ido[k][8], 2 * k + 2);
+        `checkd(cqo[k][9].x, 2 * k + 1);
+        `checkd(cqo[k][8].x, 2 * k + 2);
+        `checkd(cdo[k][9].x, 2 * k + 1);
+        `checkd(cdo[k][8].x, 2 * k + 2);
+      end
+      iqo = {im, itail};
+      cqo = {cm, ctail};
+      `checkd(iqo[0][9], 1);
+      `checkd(iqo[1][8], 4);
+      `checkd(cqo[0][9].x, 1);
+      `checkd(cqo[1][8].x, 4);
+    end
+    // Braces as both operands of a conditional item, for a fixed-size target of elements that
+    // are queues, take the element type
+    begin
+      iq_t fqb[2];
+      int xb;
+      q = '{1, 2};
+      xb = 5;
+      for (int k = 0; k < 2; ++k) begin
+        sel = k[0];
+        fqb = {sel ? {xb} : {xb, xb}, q};
+        `checkd(fqb[0].size(), sel ? 1 : 2);
+        `checkd(fqb[0][0], 5);
+        `checkd(fqb[1][1], 2);
+        fqb = {sel ? {xb} : {7}, q};
+        `checkd(fqb[0][0], sel ? 5 : 7);
+        fqb = {sel ? {xb} : {xb, xb}, {xb}};
+        `checkd(fqb[0].size(), sel ? 1 : 2);
+        `checkd(fqb[1].size(), 1);
+        `checkd(fqb[1][0], 5);
+      end
     end
     $write("*-* All Finished *-*\n");
     $finish;
