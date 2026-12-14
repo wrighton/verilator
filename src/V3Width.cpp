@@ -5581,6 +5581,14 @@ class WidthVisitor final : public VNVisitor {
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
             if (readsIndexp) *readsIndexp = m_withIndexes[name].read;
             if (sideEffectp) *sideEffectp = m_withSideEffect;
+            // The runtime walks a queue, a dynamic array or an associative array that such a
+            // clause may change by index or by a copy of its keys
+            const AstNodeDType* const fromDtp
+                = callp ? callp->fromp()->dtypep()->skipRefp() : nullptr;
+            withp->mayChange(m_withSideEffect
+                             && (VN_IS(fromDtp, QueueDType) || VN_IS(fromDtp, DynArrayDType)
+                                 || VN_IS(fromDtp, AssocArrayDType)
+                                 || VN_IS(fromDtp, WildcardArrayDType)));
             if (shadowed.argp) {
                 m_withIndexes[name] = shadowed;
             } else {
@@ -6086,9 +6094,9 @@ class WidthVisitor final : public VNVisitor {
                                       VCMethod::arrayMethod(nodep->name())};
             newp->withp(withp);
             orderSigned(newp, adtypep->subDTypep());
-            // A 'with' clause reading its own item.index gets each element's key, with the
-            // element's index, before any element moves
-            if (readsIndex) {
+            // A 'with' clause reading its own item.index, or that may change a queue or dynamic
+            // array, gets each element's key, with the element's index, before any element moves
+            if (readsIndex || (withp && withp->mayChange())) {
                 newp->method(nodep->name() == "sort" ? VCMethod::ARRAY_SORT_INDEXED
                                                      : VCMethod::ARRAY_RSORT_INDEXED);
             }
