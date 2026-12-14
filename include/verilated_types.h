@@ -2262,18 +2262,18 @@ public:
                       return with_func(0, a) < with_func(0, b);
                   });
     }
-    // std::rbegin/std::rend not available until C++14
+    // Comparing reversed, by <, as wide values have < but not >
     void rsort() {
-        std::sort(std::begin(m_storage), std::end(m_storage), std::greater<T_Value>());
+        std::sort(std::begin(m_storage), std::end(m_storage),
+                  [](const T_Value& a, const T_Value& b) { return b < a; });
     }
     template <typename T_Func>
     void rsort(T_Func with_func) {
         // with_func returns arbitrary type to use for the sort comparison
-        // std::rbegin/std::rend not available until C++14, so using > below
         std::sort(std::begin(m_storage), std::end(m_storage),
                   [=](const T_Value& a, const T_Value& b) {
                       // with_func does not read item.index, see sort_indexed
-                      return with_func(0, a) > with_func(0, b);
+                      return with_func(0, b) < with_func(0, a);
                   });
     }
     // Sort and rsort of a 'with_func' that reads item.index

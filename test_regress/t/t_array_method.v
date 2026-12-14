@@ -48,7 +48,6 @@ module t;
     `checkp(q, "'{'h1, 'h2, 'h2, 'h3, 'h4}");
 
     // These require an with clause or are illegal
-    // TODO add a lint check that with clause is provided
     qv = q.find with (item == 2);
     `checkp(qv, "'{'h2, 'h2}");
     qv = q.find_first with (item == 2);
@@ -409,6 +408,192 @@ module t;
       `checkp(dqi, "'{'h4}");
       dqv = dt.find_last with (item < 6);
       `checkp(dqv, "'{'h5}");
+    end
+    begin
+      // rsort and sort of values wider than 64 bits, as elements or keys
+      typedef struct packed {
+        bit [5:0] hi;
+        bit [63:0] lo;
+      } wps_t;
+      typedef enum bit [69:0] {
+        WE_LO = 70'h1,
+        WE_MID = 70'h2_0000_0000_0000_0000,
+        WE_HI = 70'h3_0000_0000_0000_0000
+      } we_t;
+      typedef struct {
+        bit [69:0] w;
+        int k;
+      } wst_t;
+      bit [69:0] wa[4];
+      bit [69:0] wb[4];
+      bit [69:0] wn[5:7];
+      bit [69:0] wm[3][2];
+      bit [69:0] wd[200];
+      logic [69:0] wl[3];
+      bit signed [64:0] s65[2];
+      bit signed [95:0] s96[2];
+      bit signed [127:0] s128[2];
+      bit signed [160:0] s161[2];
+      bit [160:0] u161[2];
+      int unsigned nk[5];
+      wps_t wps[3];
+      we_t we[3];
+      wst_t wst[3];
+      int cnt[4];
+      bit [69:0] base;
+      bit [31:0] lfsr;
+      bit [69:0] wr[16];
+      bit [69:0] wx;
+      base = 70'h1 << 68;
+      wa = '{1, base | 1, 2, 0};
+      wa.rsort;
+      `checkh(wa[0], base | 1);
+      `checkh(wa[1], 70'h2);
+      `checkh(wa[2], 70'h1);
+      `checkh(wa[3], 70'h0);
+      wa = '{1, base | 1, 2, 0};
+      wa.rsort with (item ^ 70'h1);
+      `checkh(wa[0], base | 1);
+      `checkh(wa[1], 70'h2);
+      `checkh(wa[2], 70'h0);
+      `checkh(wa[3], 70'h1);
+      // rsort is sort reversed
+      wa = '{base | 5, 7, base | 4, 7};
+      wb = wa;
+      wa.sort;
+      wb.rsort;
+      for (int j = 0; j < 4; ++j) `checkh(wb[j], wa[3-j]);
+      wn = '{1, base, 2};
+      wn.rsort;
+      `checkh(wn[5], base);
+      `checkh(wn[6], 70'h2);
+      `checkh(wn[7], 70'h1);
+      // By a wide key of a conditional of a constant and the element
+      begin
+        bit [69:0] wc[3];
+        wc = '{70'h1, 70'h2, 70'h3};
+        wc.rsort(x) with (x[1:0] == 2'd2 ? 70'h3f << 64 : x);
+        `checkh(wc[0], 70'h2);
+        `checkh(wc[1], 70'h3);
+        `checkh(wc[2], 70'h1);
+      end
+      // Of narrow elements by a wide key
+      for (int j = 0; j < 5; ++j) nk[j] = j * 5 + 1;
+      nk.rsort with ({item[1:0], 70'(item)});
+      `checkh(nk[0], 11);
+      `checkh(nk[1], 6);
+      `checkh(nk[2], 21);
+      `checkh(nk[3], 1);
+      `checkh(nk[4], 16);
+      // Of unpacked struct elements by a wide member
+      for (int j = 0; j < 3; ++j) begin
+        wst[j].w = base >> j;
+        wst[j].k = j;
+      end
+      wst.rsort with (item.w ^ (70'h3 << 67));
+      `checkh(wst[0].k, 2);
+      `checkh(wst[1].k, 1);
+      `checkh(wst[2].k, 0);
+      // Of arrays by a wide element
+      for (int j = 0; j < 3; ++j) wm[j][1] = base * 70'(j % 2) + 70'(j);
+      wm.rsort with (item[1]);
+      `checkh(wm[0][1], base | 1);
+      `checkh(wm[1][1], 70'h2);
+      `checkh(wm[2][1], 70'h0);
+      // Of wide packed structs, enums and four-state values, which have < but not >
+      for (int j = 0; j < 3; ++j) wps[j] = '{hi: 6'(j * 2 % 3), lo: 64'(j)};
+      wps.rsort;
+      `checkh(wps[0].lo, 64'h1);
+      `checkh(wps[1].lo, 64'h2);
+      `checkh(wps[2].lo, 64'h0);
+      we = '{WE_MID, WE_LO, WE_HI};
+      we.rsort;
+      `checkh(we[0], WE_HI);
+      `checkh(we[1], WE_MID);
+      `checkh(we[2], WE_LO);
+      for (int j = 0; j < 3; ++j) wl[j] = base >> (2 * j);
+      wl.rsort with (item >> 1);
+      `checkh(wl[0], base);
+      `checkh(wl[2], base >> 4);
+      // Of runtime values, with many duplicates, in order and with every element kept
+      lfsr = 32'hace1;
+      cnt = '{0, 0, 0, 0};
+      for (int j = 0; j < 200; ++j) begin
+        lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+        wd[j] = base * 70'(lfsr[1]) + 70'(lfsr[0]);
+        ++cnt[lfsr[1:0]];
+      end
+      for (int j = 0; j < 4; ++j) `checkh(cnt[j] > 20, 1'b1);
+      wd.rsort;
+      for (int j = 1; j < 200; ++j) `checkh(wd[j-1] < wd[j], 1'b0);
+      for (int j = 0; j < 200; ++j) --cnt[{wd[j][68], wd[j][0]}];
+      for (int j = 0; j < 4; ++j) `checkh(cnt[j], 0);
+      wd.rsort with (~item);
+      for (int j = 1; j < 200; ++j) `checkh(wd[j-1] > wd[j], 1'b0);
+      wx = 0;
+      for (int j = 0; j < 16; ++j) begin
+        lfsr = {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+        wr[j] = {6'(lfsr >> 7), lfsr ^ 32'h5a5a_5a5a, lfsr};
+        wx ^= wr[j];
+      end
+      wr.rsort;
+      for (int j = 1; j < 16; ++j) `checkh(wr[j-1] < wr[j], 1'b0);
+      for (int j = 0; j < 16; ++j) wx ^= wr[j];
+      `checkh(wx, 70'h0);
+      wr.rsort with (item ^ base);
+      for (int j = 1; j < 16; ++j) `checkh((wr[j-1] ^ base) < (wr[j] ^ base), 1'b0);
+      // Signed elements and keys order by value
+      s65 = '{-65'sd1, 65'sd1};
+      s65.rsort;
+      `checkh(s65[0], 65'sd1);
+      `checkh(s65[1], -65'sd1);
+      s96 = '{-96'sd1, 96'sd1};
+      s96.rsort;
+      `checkh(s96[0], 96'sd1);
+      `checkh(s96[1], -96'sd1);
+      s128 = '{-128'sd1, 128'sd1};
+      s128.rsort;
+      `checkh(s128[0], 128'sd1);
+      `checkh(s128[1], -128'sd1);
+      s161 = '{-161'sd1, 161'sd1};
+      s161.rsort;
+      `checkh(s161[0], 161'sd1);
+      `checkh(s161[1], -161'sd1);
+      s161.sort;
+      `checkh(s161[0], -161'sd1);
+      `checkh(s161[1], 161'sd1);
+      u161 = '{{161{1'b1}}, 161'd1};
+      u161.rsort with ($signed(item));
+      `checkh(u161[0], 161'd1);
+      `checkh(u161[1], {161{1'b1}});
+    end
+    begin
+      // An integral, real or string key of aggregate elements orders them
+      int fa2[3][2];
+      string ss[3];
+      real rr[3];
+      int ka[3];
+      int kw[*];
+      for (int j = 0; j < 3; ++j) fa2[j] = '{(j * 2) % 3, j};
+      fa2.rsort with (item[0]);
+      `checkh(fa2[0][1], 1);
+      `checkh(fa2[1][1], 2);
+      `checkh(fa2[2][1], 0);
+      ss = '{"b", "c", "a"};
+      ss.rsort;
+      `checks(ss[0], "c");
+      `checks(ss[2], "a");
+      rr = '{0.5, -1.5, 2.5};
+      rr.rsort;
+      `checkh(rr[0] == 2.5 && rr[2] == -1.5, 1'b1);
+      kw[10] = 3;
+      kw[20] = 1;
+      kw[30] = 2;
+      ka = '{10, 20, 30};
+      ka.rsort with (kw[item]);
+      `checkh(ka[0], 10);
+      `checkh(ka[1], 30);
+      `checkh(ka[2], 20);
     end
     $write("*-* All Finished *-*\n");
     $finish;
