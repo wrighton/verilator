@@ -56,6 +56,8 @@ class LinkIncVisitor final : public VNVisitor {
     int m_tmpNum = 0;  // Temporary variable name counter
     const char* m_illegalReasonp = nullptr;  // Where ++/-- is illegal, if under such
     bool m_staticTemps = false;  // Temporaries must be static
+    bool m_underWith = false;  // Under a 'with' expression
+    AstVar* m_withTempsp = nullptr;  // Temporaries to declare in the 'with', see lowerIncDec
 
     // METHODS
     // Return a new temporary of the type of 'typeExprp', declared in the current container
@@ -64,6 +66,15 @@ class LinkIncVisitor final : public VNVisitor {
         AstVar* const varp = new AstVar{
             flp, VVarType::BLOCKTEMP, name, VFlagChildDType{},
             new AstRefDType{flp, AstRefDType::FlagTypeOfExpr{}, typeExprp->cloneTree(true)}};
+        // Its type may reference a lambda argument, which is bound only inside the 'with'
+        if (m_underWith) {
+            const bool inFTask = VN_IS(m_containerp, NodeFTask);
+            varp->lifetime(inFTask && !m_staticTemps ? VLifetime::AUTOMATIC_EXPLICIT
+                                                     : VLifetime::STATIC_EXPLICIT);
+            varp->funcLocal(inFTask);
+            m_withTempsp = AstNode::addNext(m_withTempsp, varp);
+            return varp;
+        }
         // Declare at the top of the container. Must not unlink the statements,
         // as one of them is being iterated.
         if (AstNodeFTask* const ftaskp = VN_CAST(m_containerp, NodeFTask)) {
@@ -182,6 +193,12 @@ class LinkIncVisitor final : public VNVisitor {
 
         // Replace the node with the temporary, after the statements
         stmtsp = AstNode::addNextNull(hoistedp, stmtsp);
+        if (m_withTempsp) {
+            AstBegin* const blockp = new AstBegin{flp, "", stmtsp, true};
+            blockp->addDeclsp(m_withTempsp);
+            m_withTempsp = nullptr;
+            stmtsp = blockp;
+        }
         nodep->replaceWith(new AstExprStmt{flp, stmtsp, new AstVarRef{flp, varp, VAccess::READ}});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         lowerCompound(incp);
@@ -234,6 +251,11 @@ class LinkIncVisitor final : public VNVisitor {
     void visit(AstGenFor* nodep) override {
         VL_RESTORER(m_containerp);
         m_containerp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstWith* nodep) override {
+        VL_RESTORER(m_underWith);
+        m_underWith = true;
         iterateChildren(nodep);
     }
     // Temporaries of static variable initializers must be static
