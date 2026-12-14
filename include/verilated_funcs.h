@@ -351,6 +351,15 @@ inline void _vl_cvt_q_to_unpack(VlUnpacked<T, N_Depth>& to,
     }
 }
 
+// Return 'from' converted to T_To, a type differing only in bounds of queues in it, as an
+// assignment to a variable of T_To converts it
+template <typename T_To, typename T_From>
+inline T_To VL_CVT_QUEUE_BOUNDS(const T_From& from) VL_MT_SAFE {
+    T_To to;
+    to = from;
+    return to;
+}
+
 // Return unpacked array copied from a dynamic array or queue
 template <typename T_To, int... T_Reverse, typename T_From>
 inline T_To VL_CVT_Q_TO_UNPACK(const T_From& from) VL_MT_SAFE {

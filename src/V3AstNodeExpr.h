@@ -1587,6 +1587,26 @@ public:
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
 };
+class AstCvtQueueBounds final : public AstNodeExpr {
+    // Convert a queue, dynamic or associative array to a type differing only in bounds of queues
+    // in it, which the model represents as another type, as an assignment to a variable of that
+    // type converts it (IEEE 1800-2023 7.10.5)
+    // @astgen op1 := fromp : AstNodeExpr
+public:
+    // cppcheck-suppress constParameterPointer
+    // cppcheck-suppress constParameterCallback
+    AstCvtQueueBounds(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp)
+        : ASTGEN_SUPER_CvtQueueBounds(fl) {
+        this->fromp(fromp);
+        dtypeFrom(dtp);
+    }
+    ASTGEN_MEMBERS_AstCvtQueueBounds;
+    string emitVerilog() override { V3ERROR_NA_RETURN(""); }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return true; }
+    // Warns of elements a bound drops
+    bool isPure() override { return false; }
+};
 class AstCvtQueueToUnpack final : public AstNodeExpr {
     // Copy a dynamic array or queue to a fixed-size unpacked array.
     // The sizes must match at runtime. Elements keep their left-to-right order,

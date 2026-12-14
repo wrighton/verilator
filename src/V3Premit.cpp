@@ -528,6 +528,10 @@ class PremitVisitor final : public VNVisitor {
         checkNode(nodep);
         if (!VN_IS(nodep->backp(), NodeAssign)) createTemp(nodep);
     }
+    void visit(AstCvtQueueBounds* nodep) override {
+        iterateChildren(nodep);
+        checkNode(nodep);
+    }
     void visit(AstCvtQueueToUnpack* nodep) override {
         iterateChildren(nodep);
         checkNode(nodep);
