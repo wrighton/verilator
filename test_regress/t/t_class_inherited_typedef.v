@@ -108,6 +108,42 @@ endclass
 interface class IDeep extends IPlain, IMid;
 endclass
 
+// Typedefs inherited through 'extends' qualify names in an interface class
+interface class IUse extends IBase#(shortint);
+  typedef public_t::value_t value_t;
+endclass
+
+// Typedefs inherited through a non-parameterized base qualify names
+class MidUser extends Mid;
+  public_t::value_t value;
+endclass
+
+package hidden_pkg;
+  class Bag #(int N = 1);
+    logic [N-1:0] v;
+  endclass
+endpackage
+
+interface class IHide #(int N = 1);
+  typedef Wrapper#(int) hidden_pkg;
+endclass
+
+interface class IHideExt #(int N = 1) extends IHide#(N);
+endclass
+
+// Typedefs are not inherited through 'implements', so the package is named
+class ImplHide implements IHide#(2);
+  hidden_pkg::Bag#(7) bag;
+endclass
+
+class ImplHideExt implements IHideExt#(3);
+  hidden_pkg::Bag#(5) bag;
+endclass
+
+class ImplHideSub extends ImplHide;
+  hidden_pkg::Bag#(9) other;
+endclass
+
 module t;
   Leaf::public_t::value_t leaf_value;
   Wide::public_t::value_t wide_value;
@@ -148,6 +184,26 @@ module t;
     `checkd($bits(deep_value), 16);
     `checkd(ISecond::public_t::width(), 32);
     `checkd(IDeep::public_t::width(), 16);
+    `checkd($bits(IUse::value_t), 16);
+    begin
+      MidUser mid_user;
+      mid_user = new;
+      `checkd($bits(mid_user.value), 16);
+    end
+    begin
+      ImplHide hide;
+      ImplHideExt hide_ext;
+      ImplHideSub hide_sub;
+      hide = new;
+      hide.bag = new;
+      `checkd($bits(hide.bag.v), 7);
+      hide_ext = new;
+      hide_ext.bag = new;
+      `checkd($bits(hide_ext.bag.v), 5);
+      hide_sub = new;
+      hide_sub.other = new;
+      `checkd($bits(hide_sub.other.v), 9);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

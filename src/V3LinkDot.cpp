@@ -3563,6 +3563,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     std::set<AstClass*> m_extendsParam;  // Classes that have a parameterized super class
                                          // (except the default instances)
                                          // They are added to the set only in linkDotPrimary.
+    // Classes from m_extendsParam that may inherit types from a parameterized super class
+    std::set<AstClass*> m_extendsParamTypes;
     bool m_insideClassExtParam = false;  // Inside a class from m_extendsParam
     AstNew* m_explicitSuperNewp = nullptr;  // Hit a "super.new" call inside a "new" function
     std::map<AstNode*, AstPin*> m_usedPins;  // Pin used in this cell, map to duplicate
@@ -5600,7 +5602,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
             const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
                 m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
+                deferOuter ? &m_extendsParamTypes : nullptr);
             if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
         }
         AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
@@ -6794,14 +6796,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
                 iterate(cextp);
                 if (m_statep->forPrimary()) {
+                    AstClassRefDType* const classRefp
+                        = VN_CAST(cextp->childDTypep(), ClassRefDType);
+                    // Types are not inherited through 'implements' (IEEE 1800-2023 8.26.3).
+                    // An operand not resolved to a class is kept conservatively.
+                    const bool inheritsTypes = !cextp->isImplements() || !classRefp;
                     if (cextp->parameterized()) {
                         // Parameters in extends statement.
                         // The class can't be resolved in the current pass.
                         m_extendsParam.insert(nodep);
+                        if (inheritsTypes) m_extendsParamTypes.insert(nodep);
                         m_insideClassExtParam = true;
                     }
-                    if (AstClassRefDType* const classRefp
-                        = VN_CAST(cextp->childDTypep(), ClassRefDType)) {
+                    if (classRefp) {
                         AstClass* const classp = classRefp->classp();
                         if (classp != nodep) iterate(classp);
                         if (m_extendsParam.find(classp) != m_extendsParam.end()) {
@@ -6809,6 +6816,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             // Some links may not be resolved in the first pass.
                             m_extendsParam.insert(nodep);
                             m_insideClassExtParam = true;
+                        }
+                        if (inheritsTypes && m_extendsParamTypes.count(classp)) {
+                            m_extendsParamTypes.insert(nodep);
                         }
                     }
                 }
