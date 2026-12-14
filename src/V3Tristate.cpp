@@ -472,6 +472,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // assign be recognised as a tristate contributor even
                                      // though that module's own graph has no Z on the net.
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
+        VStrength portStrength = VStrength::HIGHZ;  // Strength all drivers of an output port
+                                                    // drive both values with; highz if unknown
+        bool untrackedDriver = false;  // Written other than by a whole-net continuous
+                                       // assignment or output port connection
+        std::vector<std::pair<AstPin*, AstCell*>> portDrivers;  // Output port connections
+                                                                // driving the whole net
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -528,6 +534,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
+    std::vector<AstVar*> m_portDrivenps;  // Nets with AuxAstVar::portDrivers, in visit order
     AssignEnableMap m_assignEnps;  // Raw enable expression for each procedural assignment
     ProceduralEnableMap m_proceduralEnables;  // Enable updates to merge into assignments
     int m_unique = 0;
@@ -1588,6 +1595,92 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    void markUntrackedDrivers(AstNodeExpr* lhsp) {
+        // An assignment left out of the graph still writes its variables
+        lhsp->foreach([this](const AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW()) m_varAux(refp->varp()).untrackedDriver = true;
+        });
+    }
+    bool isTrackedDriver(const AstNodeVarRef* refp) const {
+        // A whole-net continuous assignment (see addToAssignmentList), or a whole-net
+        // connection of an output port without tristate (see AuxAstVar::portDrivers)
+        if (const AstAssignW* const assignp = VN_CAST(m_logicp, AssignW)) {
+            return VN_IS(refp, VarRef) && assignp->lhsp() == refp && !assignp->timingControlp();
+        }
+        if (const AstPin* const pinp = VN_CAST(m_logicp, Pin)) {
+            return pinp->exprp() == refp && pinp->modVarp()->direction() == VDirection::OUTPUT
+                   && !pinp->modVarp()->user1p();
+        }
+        return false;
+    }
+    void addPortStrength(AstAssignW* assignp, AstVar* portVarp) {
+        // The connection of an output port drives with the strength of the port's drivers
+        const VStrength strength = m_varAux(portVarp).portStrength;
+        if (strength == VStrength::HIGHZ || strength == VStrength::STRONG
+            || !VN_IS(assignp->lhsp(), VarRef)) {
+            return;
+        }
+        assignp->strengthSpecp(new AstStrengthSpec{assignp->fileline(), strength, strength});
+    }
+    bool driverStrengths(AstVar* varp, std::unordered_set<uint8_t>& strengths) {
+        // The strengths the drivers of a net drive both values with; false if a driver drives
+        // 0 and 1 with different strengths, has an unknown strength, or is not tracked
+        const AuxAstVar& aux = m_varAux(varp);
+        if (aux.untrackedDriver) return false;
+        const auto it = m_assigns.find(varp);
+        if (it != m_assigns.end()) {
+            for (const AstAssignW* const assignp : it->second) {
+                const uint8_t strength0 = getStrength(assignp, 0);
+                if (getStrength(assignp, 1) != strength0) return false;
+                strengths.emplace(strength0);
+            }
+        }
+        for (const std::pair<AstPin*, AstCell*>& driver : aux.portDrivers) {
+            const VStrength strength = m_varAux(driver.first->modVarp()).portStrength;
+            if (strength == VStrength::HIGHZ) return false;
+            strengths.emplace(strength);
+        }
+        return true;
+    }
+    void connectPortDriversByStrength() {
+        // An output port drives the net it connects to with the strength of the port's
+        // drivers (IEEE 1800-2023 28.12.1). Where the drivers of a net without tristate differ
+        // in strength, connect its ports through assignments, so strength resolution sees them.
+        for (AstVar* const varp : m_portDrivenps) {
+            AuxAstVar& aux = m_varAux(varp);
+            std::unordered_set<uint8_t> strengths;
+            if (m_tgraph.isTristate(varp) || !driverStrengths(varp, strengths)
+                || strengths.size() < 2) {
+                continue;
+            }
+            for (const std::pair<AstPin*, AstCell*>& driver : aux.portDrivers) {
+                AstAssignW* const assignp
+                    = V3Inst::pinReconnectSimple(driver.first, driver.second, false, true);
+                addPortStrength(assignp, driver.first->modVarp());
+                // The connection's reference, now the left-hand side, is already graphed
+                addToAssignmentList(assignp);
+                VL_RESTORER(m_logicp);
+                m_logicp = assignp;
+                assignp->user2Or(U2_GRAPHING);
+                iterateAndNextNull(assignp->rhsp());
+                associateLogic(assignp->rhsp(), assignp);
+                associateLogic(assignp, assignp->lhsp());
+            }
+            aux.portDrivers.clear();
+        }
+    }
+    void notePortStrength(AstVar* varp) {
+        // Strength the connections of an output port drive the outside net with; a variable
+        // drives it as a continuous assignment would (IEEE 1800-2023 23.3.3.2)
+        if (varp->direction() != VDirection::OUTPUT) return;
+        std::unordered_set<uint8_t> strengths;
+        if (!varp->isNet()) {
+            m_varAux(varp).portStrength = VStrength::STRONG;
+        } else if (driverStrengths(varp, strengths) && strengths.size() == 1) {
+            m_varAux(varp).portStrength = VStrength{*strengths.begin()};
+        }
+    }
+
     // VISITORS
     void visit(AstConst* nodep) override {
         UINFO(9, dbgState() << nodep);
@@ -1916,10 +2009,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         if (m_graphing) {
             if (AstAssignW* assignWp = VN_CAST(nodep, AssignW)) {
-                if (assignWp->getLhsNetDelay()) return;
-                if (assignWp->timingControlp() && !m_currentDelayp) return;
                 // Separate data and enable assignments cannot preserve distinct rise/fall delays.
-                if (m_currentDelayp && m_currentDelayp->fallDelay()) return;
+                if (assignWp->getLhsNetDelay() || (assignWp->timingControlp() && !m_currentDelayp)
+                    || (m_currentDelayp && m_currentDelayp->fallDelay())) {
+                    markUntrackedDrivers(assignWp->lhsp());
+                    return;
+                }
                 if (!assignWp->timingControlp()) addToAssignmentList(assignWp);
             }
 
@@ -2260,7 +2355,18 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const enModVarp = static_cast<AstVar*>(nodep->modVarp()->user1p());
             if (!enModVarp) {
                 // May have an output only that later connects to a tristate, so simplify now.
-                V3Inst::pinReconnectSimple(nodep, m_cellp, false);
+                AstAssignW* const assignp = V3Inst::pinReconnectSimple(nodep, m_cellp, false);
+                if (assignp) {
+                    addPortStrength(assignp, nodep->modVarp());
+                } else if (nodep->modVarp()->direction() == VDirection::OUTPUT) {
+                    // A whole net, possibly reconnected later (connectPortDriversByStrength)
+                    const AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+                    if (refp && refp->varp()->isNet() && !refp->varp()->isWiredNet()) {
+                        AuxAstVar& aux = m_varAux(refp->varp());
+                        if (aux.portDrivers.empty()) m_portDrivenps.push_back(refp->varp());
+                        aux.portDrivers.emplace_back(nodep, m_cellp);
+                    }
+                }
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
             }
@@ -2431,6 +2537,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) {
             if (nodep->access().isWriteOrRW()) associateLogic(nodep, nodep->varp());
             if (nodep->access().isReadOrRW()) associateLogic(nodep->varp(), nodep);
+            if (nodep->access().isWriteOrRW() && !isTrackedDriver(nodep)) {
+                m_varAux(nodep->varp()).untrackedDriver = true;
+            }
             // A plain (non-Z) cross-hierarchy driver has no Z in its own module's graph, so
             // mark a net already known tristate (interface net, or a net whose module already
             // created its __en) tristate here. Interface nets collect the driver as a
@@ -2529,6 +2638,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_unique);
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
+        VL_RESTORER_CLEAR(m_portDrivenps);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
@@ -2553,9 +2663,17 @@ class TristateVisitor final : public TristateBaseVisitor {
         removeAssignmentsNotStrongerThanUniformConstant();
         // Use graph to find tristate signals
         m_tgraph.graphWalk(nodep);
+        {
+            VL_RESTORER(m_graphing);
+            m_graphing = true;
+            connectPortDriversByStrength();
+        }
 
         // Remove all assignments not stronger than the strongest non-tristate RHS
         removeAssignmentsNotStrongerThanNonTristate();
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (AstVar* const varp = VN_CAST(stmtp, Var)) notePortStrength(varp);
+        }
 
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
