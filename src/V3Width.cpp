@@ -892,7 +892,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup && m_vup->prelim()) {
             // See similar handling in visit_cmp_eq_gt where created
             iterateCheckString(nodep, "LHS", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
+            iterateCheckIndex(nodep, "RHS", nodep->rhsp(), nodep->findIntDType(), BOTH);
             nodep->dtypeSetBitSized(8, VSigning::UNSIGNED);
         }
     }
@@ -902,7 +902,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup && m_vup->prelim()) {
             // See similar handling in visit_cmp_eq_gt where created
             iterateCheckString(nodep, "LHS", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
+            iterateCheckIndex(nodep, "RHS", nodep->rhsp(), nodep->findIntDType(), BOTH);
             nodep->dtypeSetBitSized(8, VSigning::UNSIGNED);
         }
     }
@@ -1572,14 +1572,15 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {  // First stage evaluation
             iterateCheckSigned32(nodep, "seed", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
+            // The other arguments have type integer (IEEE 1800-2023 20.14.2)
+            iterateCheckIndex(nodep, "RHS", nodep->rhsp(), nodep->findIntegerDType(), BOTH);
         }
     }
     void visit(AstNodeDistTriop* nodep) override {
         if (m_vup->prelim()) {  // First stage evaluation
             iterateCheckSigned32(nodep, "seed", nodep->lhsp(), BOTH);
-            iterateCheckSigned32(nodep, "RHS", nodep->rhsp(), BOTH);
-            iterateCheckSigned32(nodep, "THS", nodep->thsp(), BOTH);
+            iterateCheckIndex(nodep, "RHS", nodep->rhsp(), nodep->findIntegerDType(), BOTH);
+            iterateCheckIndex(nodep, "THS", nodep->thsp(), nodep->findIntegerDType(), BOTH);
         }
     }
     bool streamImplicitUseAllowed(const AstNodeStream* nodep) const {
@@ -3120,10 +3121,8 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             nodep->dtypeSetUInt32();  // IEEE 1800-2023 18.13.2
             AstNodeDType* const expDTypep = nodep->findUInt32DType();
-            userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
-            userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
-            iterateCheck(nodep, "LHS", nodep->lhsp(), SELF, FINAL, expDTypep, EXTEND_EXP);
-            iterateCheck(nodep, "RHS", nodep->rhsp(), SELF, FINAL, expDTypep, EXTEND_EXP);
+            iterateCheckIndex(nodep, "LHS", nodep->lhsp(), expDTypep, BOTH);
+            iterateCheckIndex(nodep, "RHS", nodep->rhsp(), expDTypep, BOTH);
         }
     }
     // Whether nodep is the actual argument of an untyped sequence or property formal
@@ -8860,7 +8859,8 @@ class WidthVisitor final : public VNVisitor {
             handleRandomizeArgs(nodep, first_classp);
         } else if (nodep->name() == "srandom") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            // srandom(int seed) (IEEE 1800-2023 9.7, 18.13.3)
+            iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), nodep->findIntDType(), BOTH);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             if (first_classp->baseMostClassp()->isInterfaceClass()) {
                 // No srandom() of an interface class, which would be ambiguous with the
@@ -9212,6 +9212,17 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWith(callp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    // itoa(), hextoa(), octtoa() and bintoa() take an integer (IEEE 1800-2023 6.16.11-6.16.14)
+    void methodCallStringIntegerArg(AstMethodCall* nodep) {
+        iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), nodep->findIntegerDType(), BOTH);
+        // The value is formatted as the signed integer it was converted to
+        AstNodeExpr* const argp = methodArg(nodep, 0);
+        VNRelinker relinkHandle;
+        argp->unlinkFrBack(&relinkHandle);
+        AstNodeExpr* const newp = new AstSigned{argp->fileline(), argp};
+        newp->dtypep(nodep->findIntegerDType());
+        relinkHandle.relink(newp);
+    }
     void methodCallString(AstMethodCall* nodep, AstBasicDType*) {
         // Method call on string
         if (nodep->name() == "len") {
@@ -9222,19 +9233,19 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (nodep->name() == "itoa") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            methodCallStringIntegerArg(nodep);
             VL_DO_DANGLING(replaceWithSFormat(nodep, "%0d"), nodep);
         } else if (nodep->name() == "hextoa") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            methodCallStringIntegerArg(nodep);
             VL_DO_DANGLING(replaceWithSFormat(nodep, "%0x"), nodep);
         } else if (nodep->name() == "octtoa") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            methodCallStringIntegerArg(nodep);
             VL_DO_DANGLING(replaceWithSFormat(nodep, "%0o"), nodep);
         } else if (nodep->name() == "bintoa") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            methodCallStringIntegerArg(nodep);
             VL_DO_DANGLING(replaceWithSFormat(nodep, "%0b"), nodep);
         } else if (nodep->name() == "realtoa") {
             methodOkArguments(nodep, 1, 1);
@@ -9264,8 +9275,10 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else if (nodep->name() == "putc") {
             methodOkArguments(nodep, 2, 2);
-            iterateCheckSigned32(nodep, "argument 0", methodArg(nodep, 0), BOTH);
-            iterateCheckSigned8(nodep, "argument 1", methodArg(nodep, 1), BOTH);
+            iterateCheckIndex(nodep, "argument 0", methodArg(nodep, 0), nodep->findIntDType(),
+                              BOTH);
+            iterateCheckIndex(nodep, "argument 1", methodArg(nodep, 1),
+                              nodep->findBasicDType(VBasicDTypeKwd::BYTE), BOTH);
             AstArg* const arg0p = nodep->argsp();
             AstArg* const arg1p = VN_AS(arg0p->nextp(), Arg);
             // Clone a variable without a side effect before marking fromp as written, so the clone
@@ -9291,7 +9304,7 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->backp()->replaceWith(newp), nodep);
         } else if (nodep->name() == "getc") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckSigned32(nodep, "argument", methodArg(nodep, 0), BOTH);
+            iterateCheckIndex(nodep, "argument", methodArg(nodep, 0), nodep->findIntDType(), BOTH);
             AstArg* const arg0p = nodep->argsp();
             AstNodeExpr* const lhsp = nodep->fromp()->unlinkFrBack();
             AstNodeExpr* const rhsp = arg0p->exprp()->unlinkFrBack();
@@ -9300,8 +9313,10 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else if (nodep->name() == "substr") {
             methodOkArguments(nodep, 2, 2);
-            iterateCheckSigned32(nodep, "argument 0", methodArg(nodep, 0), BOTH);
-            iterateCheckSigned32(nodep, "argument 1", methodArg(nodep, 1), BOTH);
+            iterateCheckIndex(nodep, "argument 0", methodArg(nodep, 0), nodep->findIntDType(),
+                              BOTH);
+            iterateCheckIndex(nodep, "argument 1", methodArg(nodep, 1), nodep->findIntDType(),
+                              BOTH);
             AstArg* const arg0p = nodep->argsp();
             AstArg* const arg1p = VN_AS(arg0p->nextp(), Arg);
             AstNodeExpr* const lhsp = nodep->fromp()->unlinkFrBack();

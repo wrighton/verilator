@@ -29,6 +29,14 @@ module t;
   string s;
 
   initial begin
+    begin
+      // The arguments are int unsigned, so keep the carry of a narrower value
+      logic [2:0] w3;
+      int unsigned v;
+      w3 = 3'($urandom_range(4, 4));
+      v = $urandom_range(w3 + w3, w3 + w3);
+      if (v != 8) $fatal(1, "$urandom_range(w3 + w3, w3 + w3) = %0d", v);
+    end
 `ifdef PROC
     if (p != null) $stop;
     p = process::self();

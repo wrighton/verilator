@@ -404,4 +404,61 @@ module t (
     end
   end
 
+  initial begin
+    // An int, integer or byte argument keeps the carry of a narrower value (IEEE 1800-2023 6.16)
+    string cs;
+    logic [1:0] i2;
+    logic [3:0] n4;
+    logic signed [1:0] s2;
+    logic [2:0] j3;
+    logic [30:0] a31;
+    i2 = 2'($urandom_range(2, 2));
+    n4 = 4'($urandom_range(12, 12));
+    s2 = 2'($urandom_range(3, 3));
+    j3 = 3'($urandom_range(1, 1));
+    a31 = 31'($urandom_range(32'h7fff_ffff, 32'h7fff_ffff));
+    cs = "abcdef";
+    `checkh(cs.getc(i2 + i2), "e");
+    `checks(cs.substr(i2 + i2, i2 + i2 + 1), "ef");
+    `checks(cs.substr(i2, i2 + i2), "cde");
+    cs.putc(i2 + i2, "z");
+    `checks(cs, "abcdzf");
+    cs.putc(0, n4 + n4);
+    `checkh(cs.getc(0), 8'd24);
+    cs.itoa(i2 + i2);
+    `checks(cs, "4");
+    cs.hextoa(n4 + n4);
+    `checks(cs, "18");
+    cs.octtoa(i2 + i2);
+    `checks(cs, "4");
+    cs.bintoa(i2 + i2);
+    `checks(cs, "100");
+    // The argument is converted to a signed integer
+    cs.itoa(~i2);
+    `checks(cs, "-3");
+    cs.hextoa(~i2);
+    `checks(cs, "fffffffd");
+    cs.octtoa(~i2);
+    `checks(cs, "37777777775");
+    cs.itoa(s2);
+    `checks(cs, "-1");
+    cs.bintoa(s2);
+    `checks(cs, "11111111111111111111111111111111");
+    cs.itoa(32'hffff_fffd);
+    `checks(cs, "-3");
+    cs.itoa(-i2);
+    `checks(cs, "-2");
+    cs.itoa(j3 - i2);
+    `checks(cs, "-1");
+    cs.itoa(a31 + a31);
+    `checks(cs, "-2");
+    cs.itoa('{31: 1'b1, 1: 1'b1, default: 1'b0});
+    `checks(cs, "-2147483646");
+    // A string index is the same int index as of getc() and putc()
+    cs = "abcdef";
+    `checkh(cs[i2+i2], cs.getc(i2 + i2));
+    `checkh(cs[i2+i2], "e");
+    cs[i2+i2] = "z";
+    `checks(cs, "abcdzf");
+  end
 endmodule
