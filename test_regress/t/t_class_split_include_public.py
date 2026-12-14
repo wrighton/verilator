@@ -14,7 +14,8 @@ test.top_filename = "t/t_class_split_include.v"
 
 # As t_class_split_include, with every variable public, which splits the classes differently
 test.compile(verilator_flags2=[
-    '--binary', '--vpi', '--public-flat-rw', '--output-split 1', '--output-split-cfuncs 1'
+    '--binary', '--vpi', '--public-flat-rw', '--output-split 1', '--output-split-cfuncs 1',
+    '-CFLAGS -Werror=delete-incomplete'
 ],
              make_flags=['VM_PARALLEL_BUILDS=1'])
 

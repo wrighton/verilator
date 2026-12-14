@@ -1200,6 +1200,10 @@ void EmitCSyms::emitSymHdr() {
     }
     if (v3Global.hasClasses()) puts("VlDeleter __Vm_deleter;\n");
     puts("bool& __Vm_didInit;\n");
+    if (std::any_of(m_scopes.begin(), m_scopes.end(),
+                    [](const ScopeModPair& itpair) { return instByPointer(itpair.second); })) {
+        puts("size_t __Vm_classPackagesMade = 0;  // Class packages held by pointer made\n");
+    }
     if (const size_t sites = v3Global.refCopySites()) {
         // One bit for each source line, see VlAssocArray::copyWarning
         puts("std::atomic<uint32_t> __Vm_refCopyWarned[" + std::to_string((sites + 31) / 32)
@@ -1508,7 +1512,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
         const std::string namep = EmitCUtil::instNameExpr(scopep->prettyName(), scopep->protect());
         if (instByPointer(modp)) {
             stmts.add("vlSymsp->" + instName(scopep) + " = new "
-                          + EmitCUtil::prefixNameProtect(modp) + "{vlSymsp, " + namep + "};",
+                          + EmitCUtil::prefixNameProtect(modp) + "{vlSymsp, " + namep
+                          + "}; ++vlSymsp->__Vm_classPackagesMade;",
                       {modp});
         } else {
             stmts.add("VL_INPLACE_CONSTRUCT(vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
@@ -1873,6 +1878,16 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
 
     openNewOutputSourceFile(symClassName(), true, true, "Symbol table implementation internals");
     emitSymImpPreamble();
+    // Declarations of the functions deleting the instances held by pointer, defined with them, so
+    // this file needs not their headers
+    bool needsDeleteNewLine = false;
+    for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (!instByPointer(modp)) continue;
+        const std::string modName = EmitCUtil::prefixNameProtect(modp);
+        putns(modp, "void " + modName + "__Vdelete(" + modName + "* p);\n");
+        needsDeleteNewLine = true;
+    }
+    if (needsDeleteNewLine) puts("\n");
     // The class headers the statements not split out, and the tables need
     std::unordered_set<const AstNodeModule*> classps = m_tableClassps;
     for (const TextStmts* const stmtsp : {&ctorStmts, &dtorStmts}) {
@@ -1921,7 +1936,30 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("    , _vm_pgoProfiler{" + std::to_string(v3Global.currentHierBlockCost()) + "}\n");
     }
     puts("{\n");
+    // The instances held by pointer are made in this order. If making any of them fails, those
+    // made already are deleted.
+    std::vector<std::pair<std::string, std::string>> byPointer;  // Instance and its class
+    for (const ScopeModPair& itpair : m_scopes) {
+        if (!instByPointer(itpair.second)) continue;
+        byPointer.emplace_back(instName(itpair.first),
+                               EmitCUtil::prefixNameProtect(itpair.second));
+    }
+    if (!byPointer.empty()) {
+        puts("struct Undo final {\n");
+        puts(symClassName() + "* const symsp;\n");
+        puts("bool done = false;\n");
+        puts("~Undo() {\n");
+        puts("if (done) return;\n");
+        puts("const size_t made = symsp->__Vm_classPackagesMade;\n");
+        for (size_t i = byPointer.size(); i-- > 0;) {
+            puts("if (made > " + std::to_string(i) + ") " + byPointer[i].second
+                 + "__Vdelete(symsp->" + byPointer[i].first + ");\n");
+        }
+        puts("}\n");
+        puts("} undo{this};\n");
+    }
     puts(symClassName() + "__ctor(this, namep);\n");
+    if (!byPointer.empty()) puts("undo.done = true;\n");
     puts("}\n");
 
     if (EmitCUtil::isVpiLibrary()) {
