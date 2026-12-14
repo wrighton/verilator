@@ -6450,6 +6450,7 @@ void AstWith::dump(std::ostream& str) const {
         }
         str << "}]";
     }
+    if (m_mayChange) str << " [MAYCHANGE]";
 }
 void AstWith::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "restricted", m_restricted);
@@ -6463,6 +6464,7 @@ void AstWith::dumpJson(std::ostream& str) const {
         }
         dumpJsonStr(str, "restrictedNames", joined);
     }
+    dumpJsonBoolIf(str, "mayChange", m_mayChange);
     dumpJsonGen(str);
 }
 bool AstWith::isPure() {
