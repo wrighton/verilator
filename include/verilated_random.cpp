@@ -972,6 +972,23 @@ bool VlRandomizer::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rn
 
 bool VlRandomizer::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
 
+void VlRandomizer::selectUnigen2State(uint64_t id) {
+    // Another process drew last, or this generator was reseeded, which makes its old state stale
+    Unigen2State resumed;
+    for (auto it = m_ug2Parked.begin(); it != m_ug2Parked.end(); ++it) {
+        if (it->rngSeedingId == id) {
+            resumed = std::move(*it);
+            m_ug2Parked.erase(it);
+            break;
+        }
+    }
+    if (m_ug2.rngSeedingId) {
+        m_ug2Parked.emplace_back(std::move(m_ug2));
+        if (m_ug2Parked.size() > UG2_PARKED_MAX) m_ug2Parked.erase(m_ug2Parked.begin());
+    }
+    m_ug2 = std::move(resumed);
+}
+
 bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // No rand variables: randomize() still checks the constraints (IEEE 1800-2023 18.11.1)
     if (!checkOnly && m_vars.empty() && m_uniqueArrays.empty() && m_constraints.empty()) {
@@ -994,8 +1011,9 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
         }
     }
 
-    // Reseeded from outside, so everything cached came from the old seed.
-    if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
+    // Everything cached was drawn with one seeding of one generator
+    const uint64_t seedingId = rngr.seedingId();
+    if (m_ug2.rngSeedingId != seedingId) selectUnigen2State(seedingId);
 
     // Pinned vars make phase ordering moot; skip phased path in check-only.
     bool result;
@@ -1004,7 +1022,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     } else {
         result = nextFlat(rngr, sess, uniqueExprs);
     }
-    m_ug2.rngReseeds = rngr.reseeds();
+    m_ug2.rngSeedingId = seedingId;
     m_checkOnly = false;
     return result;
 }

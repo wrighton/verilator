@@ -356,10 +356,15 @@ class VlRandomizer VL_NOT_FINAL {
         int hashBits = 0;  // How many XOR equations to cut the space with
         int loThresh = 0;  // Smallest usable cell, and how many samples to take
         int hiThresh = 0;  // First cell size counted as too big
-        uint64_t rngReseeds = 0;  // rngr.reseeds() as of the last call
+        uint64_t rngSeedingId = 0;  // rngr.seedingId() they were drawn with
         int lastSuccessI = -1;  // Hash-bit count that worked last time, -1 if none
     };
-    Unigen2State m_ug2;
+    Unigen2State m_ug2;  // Of the generator drawn from last
+    // Of the other generators drawn from recently, as of other processes, oldest first
+    std::vector<Unigen2State> m_ug2Parked;
+    static constexpr size_t UG2_PARKED_MAX = 16;  // Most states in m_ug2Parked
+    // Make the state drawn with seeding 'id' current, parking the current one
+    void selectUnigen2State(uint64_t id);
 
     void solveDiversity(VlRNG& rngr, VlSolverSession& sess);
     void solveDiversityPins(VlRNG& rngr, VlSolverSession& sess);
@@ -981,7 +986,14 @@ public:
 // Light wrapper for RNG used by std::randomize() to support scope-level randomization.
 class VlStdRandomizer final : public VlRandomizer {
     // MEMBERS
-    VlRNGReseeds m_rng;  // Random number generator
+    VlRNGReseeds m_rng;  // Random number generator outside any process
+
+    // The generator of the calling process, which seeding the process seeds
+    // (IEEE 1800-2023 18.14), else its scope's own
+    VlRNGReseeds& rng() {
+        VlProcess* const processp = VlProcess::currentp();
+        return processp ? processp->rng() : m_rng;
+    }
 
 public:
     // CONSTRUCTORS
@@ -993,7 +1005,7 @@ private:
     template <typename T>
     typename std::enable_if<VlIsVlWide<T>::value, bool>::type
     basicStdRandomizationImpl(T& value, size_t width) {
-        VL_RANDOM_RNG_W(m_rng, width, value);
+        VL_RANDOM_RNG_W(rng(), width, value);
         // Mask off garbage bits in last word
         const int words = VL_WORDS_I(width);
         const int bitsInLastWord = width & VL_SIZEBITS_I;
@@ -1006,9 +1018,9 @@ private:
     typename std::enable_if<!VlIsVlWide<T>::value, bool>::type
     basicStdRandomizationImpl(T& value, size_t width) {
         if (width <= 32) {
-            value = VL_MASK_I(width) & VL_RANDOM_RNG_I(m_rng);
+            value = VL_MASK_I(width) & VL_RANDOM_RNG_I(rng());
         } else {
-            value = VL_MASK_Q(width) & VL_RANDOM_RNG_Q(m_rng);
+            value = VL_MASK_Q(width) & VL_RANDOM_RNG_Q(rng());
         }
         return true;
     }
@@ -1043,7 +1055,7 @@ public:
         }
         return true;
     }
-    bool next() { return VlRandomizer::next(m_rng); }
+    bool next() { return VlRandomizer::next(rng()); }
 };
 
 #endif  // Guard
