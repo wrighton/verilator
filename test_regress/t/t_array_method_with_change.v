@@ -27,6 +27,10 @@ module t;
     dd = new[dd.size() + 1] (dd);
     return v;
   endfunction
+  function automatic int shrink(int v);
+    if (dd.size() > 1) dd = new[dd.size() - 1] (dd);
+    return v;
+  endfunction
 
   initial begin
     // Test: a 'with' clause of min and max that grows the queue. The results are unpredictable
@@ -52,6 +56,30 @@ module t;
     r = dd.max with (grow(item));
     dd = '{5, 9, 3};
     r = dd.min with (grow(item));
+    // Test: a 'with' clause that shrinks the array. The result is unpredictable (IEEE 1800-2023
+    // 7.12), so only that it is at most one element, and that the array shrank, is checked
+    q = {};
+    for (int i = 0; i < 1000; ++i) q.push_back(i);
+    r = q.max with (q.pop_back() + item);
+    `checkh(r.size() <= 1, 1'b1);
+    `checkh(q.size() < 1000, 1'b1);
+    q = {};
+    for (int i = 0; i < 1000; ++i) q.push_back(i);
+    r = q.min with (q.pop_front() + item);
+    `checkh(r.size() <= 1, 1'b1);
+    `checkh(q.size() < 1000, 1'b1);
+    dd = new[1000];
+    for (int i = 0; i < 1000; ++i) dd[i] = i;
+    r = dd.max with (shrink(item));
+    `checkh(r.size() <= 1, 1'b1);
+    `checkh(dd.size() < 1000, 1'b1);
+    // The element of the largest value stays, but the index found moves past the end, so it
+    // is not returned. IEEE 1800-2023 7.12 leaves this unpredictable; the check pins the
+    // result this simulator gives
+    q = '{101, 102, 103};
+    r = q.max with (q.pop_front() + item);
+    `checkh(r.size(), 0);
+    `checkh(q.size() < 3, 1'b1);
     // Test: one of the elements of the smallest or largest 'with' value is taken (7.12.1)
     q = '{30, 10, 11, 20, 31};
     r = q.min with (item / 10);

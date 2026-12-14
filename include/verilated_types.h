@@ -977,14 +977,16 @@ inline bool VlUniqueSaw<double>::isNan(const double& value) {
     return std::isnan(value);
 }
 
-// Return the index of the first element of the 'size' elements of 'array' with the smallest (or
-// largest) 'with' value. 'with_func' gets each element's index and value, and may grow the
-// array, so each element is indexed.
-template <typename T_Array, typename T_Func>
-IData vl_with_extreme_index(const T_Array& array, IData size, T_Func with_func, bool largest) {
+// Return the index of the first element of the 'size()' elements of 'array' with the smallest (or
+// largest) 'with' value. 'with_func' gets each element's index and value, and may grow or shrink
+// the array, so each element is indexed, up to the smaller of the size the array had first and
+// the size it has at each step
+template <typename T_Array, typename T_Size, typename T_Func>
+IData vl_with_extreme_index(const T_Array& array, T_Size size, T_Func with_func, bool largest) {
+    const IData firstSize = size();
     IData bestIndex = 0;
     auto bestValue = with_func(0, array[0]);
-    for (IData i = 1; i < size; ++i) {
+    for (IData i = 1; i < firstSize && i < size(); ++i) {
         const auto value = with_func(i, array[i]);
         if (largest ? bestValue < value : value < bestValue) {
             bestIndex = i;
@@ -1479,16 +1481,23 @@ public:
                                          });
         return VlQueue{*it};
     }
-    // Min and max of a 'with_func', which may read item.index or grow the queue
+    // Min and max of a 'with_func', which may read item.index or grow or shrink the queue
     template <typename T_Func>
     VlQueue min_indexed(T_Func with_func) const {
-        if (m_deque.empty()) return VlQueue{};
-        return VlQueue{m_deque[vl_with_extreme_index(m_deque, m_deque.size(), with_func, false)]};
+        return extreme_indexed(with_func, false);
     }
     template <typename T_Func>
     VlQueue max_indexed(T_Func with_func) const {
+        return extreme_indexed(with_func, true);
+    }
+    template <typename T_Func>
+    VlQueue extreme_indexed(T_Func with_func, bool largest) const {
         if (m_deque.empty()) return VlQueue{};
-        return VlQueue{m_deque[vl_with_extreme_index(m_deque, m_deque.size(), with_func, true)]};
+        const IData index = vl_with_extreme_index(
+            m_deque, [this]() { return m_deque.size(); }, with_func, largest);
+        // An element the clause removed is not returned
+        if (index >= m_deque.size()) return VlQueue{};
+        return VlQueue{m_deque[index]};
     }
 
     VL_ATTR_NOINLINE VlQueue<T_Value, 0> max() const {
@@ -2423,13 +2432,15 @@ public:
     // Min and max of a 'with_func' that reads item.index
     template <typename T_Func>
     VlQueue<T_Value> min_indexed(T_Func with_func) const {
+        const auto depth = []() { return N_Depth; };
         return VlQueue<T_Value>{
-            m_storage[vl_with_extreme_index(m_storage, N_Depth, with_func, false)]};
+            m_storage[vl_with_extreme_index(m_storage, depth, with_func, false)]};
     }
     template <typename T_Func>
     VlQueue<T_Value> max_indexed(T_Func with_func) const {
+        const auto depth = []() { return N_Depth; };
         return VlQueue<T_Value>{
-            m_storage[vl_with_extreme_index(m_storage, N_Depth, with_func, true)]};
+            m_storage[vl_with_extreme_index(m_storage, depth, with_func, true)]};
     }
     VlQueue<T_Value> max() const {
         const auto it = std::max_element(std::begin(m_storage), std::end(m_storage));
