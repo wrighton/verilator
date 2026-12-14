@@ -1191,18 +1191,16 @@ class TaskVisitor final : public VNVisitor {
 
     // Make an access to an element of a queue, dynamic or associative array, passed to a ref
     // argument, access it through a pin, which keeps a removed element alive while the call
-    // runs (IEEE 1800-2023 13.5.2); return whether it does. For a const ref, an associative
-    // array element is not created if missing, unless V3Width made the select create it.
-    static bool pinElement(AstNodeExpr* exprp) {
+    // runs (IEEE 1800-2023 13.5.2); return whether it does. For a const ref, an element is only
+    // read, so the selects leading to it are not made writable, and an associative array
+    // element is not created if missing, unless V3Width made the select create it.
+    static bool pinElement(AstNodeExpr* exprp, bool constRef) {
         if (!VN_IS(exprp, DynArraySel) && !VN_IS(exprp, QueueSel) && !VN_IS(exprp, AssocSel)
             && !VN_IS(exprp, WildcardSel)) {
             return false;
         }
         AstNodeSel* const selp = VN_AS(exprp, NodeSel);
-        if (VN_IS(selp, QueueSel)) {
-            // Also a queue element only read, by a const ref, selected writably to be pinned
-            writerRecurse(selp);
-        } else if (VN_IS(selp, DynArraySel)) {
+        if (!constRef && (VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel))) {
             writerRecurse(selp->fromp());
         }
         selp->refPin(true);
@@ -1246,7 +1244,7 @@ class TaskVisitor final : public VNVisitor {
                 bool refArgOk = false;
                 if (VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)) {
                     refArgOk = true;
-                } else if (pinElement(pinp)) {
+                } else if (pinElement(pinp, portp->isConstRef())) {
                     refArgOk = true;
                 } else if (VN_IS(pinp, StructSel) || VN_IS(pinp, ArraySel)) {
                     refArgOk = true;
@@ -1261,7 +1259,7 @@ class TaskVisitor final : public VNVisitor {
                             break;
                         }
                     }
-                    if (pinElement(basep)) {
+                    if (pinElement(basep, portp->isConstRef())) {
                         VNRelinker relinker;
                         basep->unlinkFrBack(&relinker);
                         AstCMethodHard* const elemp = new AstCMethodHard{basep->fileline(), basep,
