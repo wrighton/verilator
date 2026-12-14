@@ -491,6 +491,42 @@ public:
 };
 
 //######################################################################
+// Whether assigning a value of type rhsp to a variable of type lhsp changes it, so the variable
+// is not a copy: a bounded queue keeps no more elements than its bound allows (IEEE 1800-2023
+// 7.10.5), and queues of other bounds in elements are of other types in the model, which one
+// cannot always be substituted for the other in
+
+static uint64_t queueCapacity(const AstNodeDType* dtypep) {
+    const AstQueueDType* const queuep = VN_CAST(dtypep, QueueDType);
+    return queuep ? queuep->maxSize() : 0;
+}
+// Containers the model converts between element by element; not a fixed-size array
+static bool isContainer(const AstNodeDType* dtypep) {
+    return VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+           || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
+}
+// The type of the value of rhsp: a fixed-size array converted to a queue holds all its elements
+static const AstNodeDType* rhsDTypep(const AstNodeExpr* rhsp) {
+    if (const AstCvtUnpackToQueue* const cvtp = VN_CAST(rhsp, CvtUnpackToQueue)) {
+        return cvtp->fromp()->dtypep();
+    }
+    return rhsp->dtypep();
+}
+static bool convertingCopy(const AstNodeDType* lhsp, const AstNodeDType* rhsp) {
+    lhsp = lhsp->skipRefp();
+    rhsp = rhsp->skipRefp();
+    const uint64_t lhsCapacity = queueCapacity(lhsp);
+    const uint64_t rhsCapacity = queueCapacity(rhsp);
+    if (lhsCapacity && (!rhsCapacity || rhsCapacity > lhsCapacity)) return true;
+    while (isContainer(lhsp) && isContainer(rhsp)) {
+        lhsp = lhsp->subDTypep()->skipRefp();
+        rhsp = rhsp->subDTypep()->skipRefp();
+        if (queueCapacity(lhsp) != queueCapacity(rhsp)) return true;
+    }
+    return false;
+}
+
+//######################################################################
 // Is this a simple expression with a single input and single output?
 
 class GateOkVisitor final : public VNVisitorConst {
@@ -549,6 +585,8 @@ class GateOkVisitor final : public VNVisitorConst {
             clearSimple("ASSIGN(non-VARREF)");
         } else if (nodep->isTimingControl()) {
             clearSimple("Timing control");
+        } else if (convertingCopy(nodep->lhsp()->dtypep(), rhsDTypep(nodep->rhsp()))) {
+            clearSimple("Converting copy");
         } else {
             iterateChildrenConst(nodep);
         }
