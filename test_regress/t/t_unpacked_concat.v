@@ -106,6 +106,11 @@ module t;
       int i4d[4:1];
       string str3[3];
       int_q_t qa[2];
+      int_q_t qe[1];
+      int_q_t qe2[2];
+      int i3d[3:1];
+      int s2d[2:1];
+      int i4[4];
       q = {1, 2};
       d = new[2];
       d[0] = 5;
@@ -136,6 +141,58 @@ module t;
       `checkd(qa[1][1], 2);
       qa = {q, q};  // Elements
       `checkd(qa[1][0], 1);
+      // A dynamic array assignable to a queue element is that element
+      qe = {d};
+      `checkd(qe[0].size(), 2);
+      `checkd(qe[0][0], 5);
+      `checkd(qe[0][1], 6);
+      qe2 = {d, q};
+      `checkd(qe2[0].size(), 2);
+      `checkd(qe2[0][1], 6);
+      `checkd(qe2[1].size(), 2);
+      `checkd(qe2[1][0], 1);
+      // Also a queue for an element that is a dynamic array, and of an equivalent element type
+      begin
+        typedef int da_t[];
+        typedef int unsigned uq_t[$];
+        da_t de[2];
+        uq_t ue[1];
+        bit [31:0] bd[];
+        de = {q, q};
+        `checkd(de[1].size(), 2);
+        `checkd(de[1][1], 2);
+        bd = new[1];
+        bd[0] = 32'd9;
+        ue = {bd};
+        `checkd(ue[0].size(), 1);
+        `checkd(ue[0][0], 9);
+      end
+      // Also of the same enum
+      begin
+        typedef enum bit [6:0] {EA = 7'd13, EB = 7'd42} e_t;
+        typedef e_t eq_t[$];
+        eq_t ee[1];
+        e_t ed[];
+        ed = new[2];
+        ed[0] = EB;
+        ed[1] = EA;
+        ee = {ed};
+        `checkd(ee[0].size(), 2);
+        `checkd(ee[0][0], EB);
+        `checkd(ee[0][1], EA);
+      end
+      // Descending fixed-size target and item, in left-to-right order
+      i3d = {q, 9};
+      `checkd(i3d[3], 1);
+      `checkd(i3d[2], 2);
+      `checkd(i3d[1], 9);
+      s2d[2] = 7;
+      s2d[1] = 8;
+      i4 = {s2d, q};
+      `checkd(i4[0], 7);
+      `checkd(i4[1], 8);
+      `checkd(i4[2], 1);
+      `checkd(i4[3], 2);
     end
 
     s0 = 3'd1;
