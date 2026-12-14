@@ -497,7 +497,9 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("#include \"" + m_topName + ".h\"\n");
         txtp->add("#include \"verilated_dpi.h\"\n\n");
         txtp->add("#include <cstdio>\n");
-        txtp->add("#include <cstdlib>\n\n");
+        txtp->add("#include <cstdlib>\n");
+        if (v3Global.libComboGuard()) txtp->add("#include <cstring>\n");
+        txtp->add("\n");
         const AstCFunc* const assertCtlBindp = v3Global.rootp()->assertCtlExportFuncp();
         string assertCtlBindName;
         if (assertCtlBindp) {
@@ -513,6 +515,10 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("class " + m_topName + "_container: public " + m_topName + " {\n");
         txtp->add("public:\n");
         txtp->add("unsigned long long m_seqnum = 0;\n");
+        if (v3Global.libComboGuard()) {
+            txtp->add("bool __Vm_didEval = false;\n");
+            if (v3Global.opt.vpi()) txtp->add("bool __Vm_vpiDirty = false;\n");
+        }
         if (v3Global.opt.vpi()) {
             txtp->add("void (*m_vpiWriteCbp)(VerilatedSyms*) = nullptr;\n");
             txtp->add("VerilatedSyms* m_vpiWriteSymsp = nullptr;\n");
@@ -576,6 +582,7 @@ class ProtectVisitor final : public VNVisitor {
             addComment(txtp, fl, "after a write through the VPI into its model");
             txtp->add("static void " + m_libName + "_protectlib_vpi_write(void* vhandlep__V) {\n");
             castPtr(fl, txtp);
+            if (v3Global.libComboGuard()) txtp->add(/**/ "handlep__V->__Vm_vpiDirty = true;\n");
             txtp->add(/**/ "handlep__V->m_vpiWriteCbp(handlep__V->m_vpiWriteSymsp);\n");
             addComment(txtp, fl, "That model may itself be an instance of a library");
             txtp->add(/**/ "const VerilatedSyms* const symsp__V = handlep__V->m_vpiWriteSymsp;\n");
@@ -611,8 +618,22 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add(m_cComboParamsp);
         m_cComboInsp = new AstTextBlock{fl};
         castPtr(fl, m_cComboInsp);
+        if (v3Global.libComboGuard()) {
+            m_cComboInsp->add(
+                v3Global.opt.vpi()
+                    ? "bool __Vchanged = !handlep__V->__Vm_didEval || handlep__V->__Vm_vpiDirty;\n"
+                    : "bool __Vchanged = !handlep__V->__Vm_didEval;\n");
+        }
         txtp->add(m_cComboInsp);
-        txtp->add("handlep__V->eval();\n");
+        if (v3Global.libComboGuard()) {
+            txtp->add("if (__Vchanged) {\n");
+            txtp->add("handlep__V->eval();\n");
+            txtp->add("handlep__V->__Vm_didEval = true;\n");
+            if (v3Global.opt.vpi()) txtp->add("handlep__V->__Vm_vpiDirty = false;\n");
+            txtp->add("}\n");
+        } else {
+            txtp->add("handlep__V->eval();\n");
+        }
         m_cComboOutsp = new AstTextBlock{fl};
         txtp->add(m_cComboOutsp);
         txtp->add("return handlep__V->m_seqnum++;\n");
@@ -629,6 +650,10 @@ class ProtectVisitor final : public VNVisitor {
             castPtr(fl, m_cSeqClksp);
             txtp->add(m_cSeqClksp);
             txtp->add("handlep__V->eval();\n");
+            if (v3Global.libComboGuard()) {
+                txtp->add("handlep__V->__Vm_didEval = true;\n");
+                if (v3Global.opt.vpi()) txtp->add("handlep__V->__Vm_vpiDirty = false;\n");
+            }
             m_cSeqOutsp = new AstTextBlock{fl};
             txtp->add(m_cSeqOutsp);
             txtp->add("return handlep__V->m_seqnum++;\n");
@@ -748,7 +773,14 @@ class ProtectVisitor final : public VNVisitor {
         m_comboIgnorePortsp->add(varp->cloneTree(false));
         if (m_comboIgnoreParamsp) m_comboIgnoreParamsp->add(svPortName(varp));
         m_cComboParamsp->add(varp->dpiArgType(true, false));
-        m_cComboInsp->add(cInputConnection(varp));
+        if (v3Global.libComboGuard()) {
+            const string field = "handlep__V->" + varp->name();
+            m_cComboInsp->add("{\nconst auto __Vprev = " + field + ";\n" + cInputConnection(varp)
+                              + "if (std::memcmp(&__Vprev, &" + field
+                              + ", sizeof(__Vprev)) != 0) __Vchanged = true;\n}\n");
+        } else {
+            m_cComboInsp->add(cInputConnection(varp));
+        }
         m_cIgnoreParamsp->add(varp->dpiArgType(true, false));
         if (v3Global.opt.vpi() && m_hasSeqUpdate) {
             // The update of the clocks updates all inputs, as it follows writes through the VPI
@@ -858,6 +890,10 @@ class ProtectVisitor final : public VNVisitor {
         castPtr(fl, m_cLowClksp);
         m_cLowp->add(m_cLowClksp);
         m_cLowp->add("handlep__V->eval();\n");
+        if (v3Global.libComboGuard()) {
+            m_cLowp->add("handlep__V->__Vm_didEval = true;\n");
+            if (v3Global.opt.vpi()) m_cLowp->add("handlep__V->__Vm_vpiDirty = false;\n");
+        }
         m_cLowp->add("}\n\n");
         // An evaluation of the library like the other updates, so likewise not a DPI hazard
         m_lowProfilep->add("profile_data -hier-dpi \"" + m_lowName + "\" -cost 64'd"
@@ -930,6 +966,10 @@ class ProtectVisitor final : public VNVisitor {
         m_cSettlep->add(m_cSettleParamsp);
         castPtr(fl, m_cSettlep);
         m_cSettlep->add("handlep__V->eval();\n");
+        if (v3Global.libComboGuard()) {
+            m_cSettlep->add("handlep__V->__Vm_didEval = true;\n");
+            if (v3Global.opt.vpi()) m_cSettlep->add("handlep__V->__Vm_vpiDirty = false;\n");
+        }
         m_cSettleOutsp = new AstTextBlock{fl};
         m_cSettlep->add(m_cSettleOutsp);
         m_cSettlep->add("return 0;\n");
