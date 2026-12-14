@@ -12,4 +12,33 @@
         t/t_param_complex_unsup.v:14:39: ... Called from 'evaluate_array_union()' with parameters:
    14 |   localparam int ARRAY_UNION_RESULT = evaluate_array_union();
       |                                       ^~~~~~~~~~~~~~~~~~~~
+%Error: t/t_param_complex_unsup.v:34:37: Expecting expression to be constant, but can't determine constant for FUNCREF 'evaluate_queue_arg'
+                                       : ... note: In instance 't'
+        t/t_param_complex_unsup.v:34:56: ... Location of non-constant CONSQUEUE: Unsupported: dynamic array, queue or associative array value
+   34 |   localparam int QUEUE_ARG_RESULT = evaluate_queue_arg('{1, 2});
+      |                                     ^~~~~~~~~~~~~~~~~~
+%Error: t/t_param_complex_unsup.v:35:35: Expecting expression to be constant, but can't determine constant for FUNCREF 'evaluate_dyn_arg'
+                                       : ... note: In instance 't'
+        t/t_param_complex_unsup.v:35:52: ... Location of non-constant CONSDYNARRAY: Unsupported: dynamic array, queue or associative array value
+   35 |   localparam int DYN_ARG_RESULT = evaluate_dyn_arg('{1, 2});
+      |                                   ^~~~~~~~~~~~~~~~
+%Error: t/t_param_complex_unsup.v:36:37: Expecting expression to be constant, but can't determine constant for FUNCREF 'evaluate_assoc_arg'
+                                       : ... note: In instance 't'
+        t/t_param_complex_unsup.v:36:56: ... Location of non-constant CONSASSOC: Unsupported: dynamic array, queue or associative array value
+   36 |   localparam int ASSOC_ARG_RESULT = evaluate_assoc_arg('{1: 2});
+      |                                     ^~~~~~~~~~~~~~~~~~
+%Error: t/t_param_complex_unsup.v:37:36: Expecting expression to be constant, but can't determine constant for FUNCREF 'evaluate_wild_arg'
+                                       : ... note: In instance 't'
+        t/t_param_complex_unsup.v:37:54: ... Location of non-constant CONSWILDCARD: Unsupported: dynamic array, queue or associative array value
+   37 |   localparam int WILD_ARG_RESULT = evaluate_wild_arg('{1: 2});
+      |                                    ^~~~~~~~~~~~~~~~~
+%Error: t/t_param_complex_unsup.v:38:59: Expecting expression to be constant, but can't convert a 'size' to constant.
+                                       : ... note: In instance 't'
+   38 |   localparam int SIZE_ARG_RESULT = evaluate_int_arg(QUEUE.size());
+      |                                                           ^~~~
+%Error: t/t_param_complex_unsup.v:38:36: Expecting expression to be constant, but can't determine constant for FUNCREF 'evaluate_int_arg'
+                                       : ... note: In instance 't'
+        t/t_param_complex_unsup.v:38:59: ... Location of non-constant 'size': Known unhandled node type CMETHODHARD
+   38 |   localparam int SIZE_ARG_RESULT = evaluate_int_arg(QUEUE.size());
+      |                                    ^~~~~~~~~~~~~~~~
 %Error: Exiting due to
