@@ -10423,7 +10423,9 @@ class WidthVisitor final : public VNVisitor {
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
         if (isElement) {
-            iterateCheckTyped(itemp, "value", valuep, elemDtp, FINAL);
+            // Keep the value's own width, then extend it by its own signedness, as when assigned
+            // (IEEE 1800-2023 10.7, 10.10).
+            iterateCheck(itemp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
         } else {
             userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
                                WidthVP{arrayDtp, FINAL}.p());
