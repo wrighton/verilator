@@ -1,0 +1,121 @@
+%Error: t/t_assoc_wildcard_with_bad.v:23:26: 'with' statement is required for .find method
+                                           : ... note: In instance 't'
+   23 |     q = w.find() with (q.find().size() != 0);
+      |                          ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assoc_wildcard_with_bad.v:24:26: The 1 arguments passed to .len method does not match its requiring 0 arguments
+                                           : ... note: In instance 't'
+   24 |     q = w.find() with (s.len(2) > 0);
+      |                          ^~~
+%Error-UNSUPPORTED: t/t_assoc_wildcard_with_bad.v:25:29: Unsupported: Member call on object LAMBDAARGREF 'item' which is a BASICDTYPE 'int'
+                                                       : ... note: In instance 't'
+   25 |     q = w.find() with (item.foo > 1);
+      |                             ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_assoc_wildcard_with_bad.v:26:29: Operator ADD expects a numeric RHS operand, but it has data type 'struct t.st_t' (IEEE 1800-2023 11.3)
+                                           : ... note: In instance 't'
+   26 |     q = w.find() with (item + st > 1);
+      |                             ^
+%Error-UNSUPPORTED: t/t_assoc_wildcard_with_bad.v:27:28: Unsupported: Member call on object LAMBDAARGREF 'item' which is a BASICDTYPE 'int'
+                                                       : ... note: In instance 't'
+   27 |     q = w.map() with (item.foo);
+      |                            ^~~
+%Error: t/t_assoc_wildcard_with_bad.v:28:45: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   28 |     q = w.find() with ((w2.sum() with (item.index)) > 0);
+      |                                             ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:29:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   29 |     q = w.find() with (item.index > 0 && w2.sum() > 0);
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:31:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   31 |     q = w.find() with (item.index > 0 && w2.min().size() > 0);
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:34:33: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   34 |     r = w.sum() with (int'(item.index.getc(0)));
+      |                                 ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:35:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   35 |     r = w.sum() with (item.index.substr(0, 1).len());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:36:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   36 |     r = w.sum() with (item.index.len() + item.index.substr(0, 1).len());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:36:47: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   36 |     r = w.sum() with (item.index.len() + item.index.substr(0, 1).len());
+      |                                               ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:37:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   37 |     q = w.map() with (item.index.tolower().len());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:38:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   38 |     r = w.sum() with (item.index[0]);
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:39:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   39 |     r = w.sum() with (item.index[10]);
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:40:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   40 |     r = w.map() with (item.index)[0].len();
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:42:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   42 |     r = w.sum() with (item.index.substr(0, item.index.len()).len());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:42:49: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   42 |     r = w.sum() with (item.index.substr(0, item.index.len()).len());
+      |                                                 ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:44:30: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   44 |     q = tw.find() with (item.index == "a");
+      |                              ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:47:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   47 |     q = w.sum() with (item.index == "a");
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:47:7: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                          : ... note: In instance 't'
+                                          : ... Left-hand data type: 'int$[$]'
+                                          : ... Right-hand data type: 'bit'
+   47 |     q = w.sum() with (item.index == "a");
+      |       ^
+%Error: t/t_assoc_wildcard_with_bad.v:48:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                           : ... note: In instance 't'
+   48 |     q = w.map() with (item.index)[0].len();
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_with_bad.v:50:11: Operator ASSOCSEL expects a numeric Associative select operand, but it has data type 'struct t.st_t' (IEEE 1800-2023 11.3)
+                                           : ... note: In instance 't'
+   50 |     q = wi[st].min();
+      |           ^
+%Error: t/t_assoc_wildcard_with_bad.v:52:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1)
+                                           : ... note: In instance 't'
+   52 |     q = w.find() with (s);
+      |           ^~~~
+%Error: t/t_assoc_wildcard_with_bad.v:53:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'struct t.st_t' (IEEE 1800-2023 7.12.1)
+                                           : ... note: In instance 't'
+   53 |     q = w.find() with (st);
+      |           ^~~~
+%Warning-WIDTHEXPAND: t/t_assoc_wildcard_with_bad.v:55:29: Operator EQ expects 33 bits on the LHS, but LHS's LAMBDAARGREF 'item' generates 32 bits.
+                                                         : ... note: In instance 't'
+   55 |     q = w.find() with (item == 33'h1);
+      |                             ^~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_assoc_wildcard_with_bad.v:55:11: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                    : ... note: In instance 't'
+   55 |     q = w.find() with (item == 33'h1);
+      |           ^~~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_assoc_wildcard_with_bad.v:57:11: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                    : ... note: In instance 't'
+   57 |     q = w.find() with (e);
+      |           ^~~~
+%Error: Exiting due to

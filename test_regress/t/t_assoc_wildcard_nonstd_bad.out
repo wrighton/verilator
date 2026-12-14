@@ -1,0 +1,47 @@
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:21:11: Non-standard array method 'min', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   21 |     q = w.min();
+      |           ^~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:24:11: Non-standard array method 'max', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   24 |     q = w.max();
+      |           ^~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:27:11: Non-standard array method 'unique', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   27 |     q = w.unique();
+      |           ^~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:32:11: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   32 |     q = w.find() with (item > 1);
+      |           ^~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:36:11: Non-standard array method 'find_first', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   36 |     q = w.find_first() with (item > 1);
+      |           ^~~~~~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:39:11: Non-standard array method 'find_last', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   39 |     q = w.find_last() with (item < 3);
+      |           ^~~~~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:42:11: Non-standard array method 'map', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   42 |     q = w.map() with (item + 1);
+      |           ^~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:53:13: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   53 |       q = w.find() with (real'(item) - 1.0);
+      |             ^~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:55:13: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   55 |       q = w.find() with (item == 1 ? h : null);
+      |             ^~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:58:13: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   58 |       q = w.find() with (c);
+      |             ^~~~
+%Warning-NONSTD: t/t_assoc_wildcard_nonstd.v:60:13: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                                  : ... note: In instance 't'
+   60 |       q = w.find() with (null);
+      |             ^~~~
+%Error: Exiting due to

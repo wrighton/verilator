@@ -572,9 +572,12 @@ class WidthVisitor final : public VNVisitor {
     const AstNode* m_writerp = nullptr;  // Assign, driving pin, alias, etc. of the iterated lvalue
     // Arguments of the enclosing 'with' clauses, by name, innermost shadowing outer
     std::map<std::string, const AstLambdaArgRef*> m_withArgps;
-    // For each item.index name in scope: its 'with' argument, and the declared index of the
-    // array's storage index 0
-    std::map<std::string, std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
+    struct WithIndex final {
+        const AstLambdaArgRef* argp;  // The clause's index argument
+        int lo;  // Declared index of the array's storage index 0
+        bool wildcard;  // Whether of a wildcard array, whose indices are not legal
+    };
+    std::map<std::string, WithIndex> m_withIndexes;  // By item.index name in scope
     std::unordered_set<const AstNodeFTask*> m_varStepFTasks;  // Functions with variable enum step
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
@@ -7934,6 +7937,7 @@ class WidthVisitor final : public VNVisitor {
         UINFO(5, "   METHODCALL " << nodep);
         if (nodep->didWidth()) return;
         UINFOTREE(9, nodep, "", "mts-in");
+        const int errors = V3Error::errorReports();  // Before the receiver is checked
         VL_RESTORER(m_receiverValuep);
         m_receiverValuep = nullptr;
         // Should check types the method requires, but at present we don't do much
@@ -7964,7 +7968,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (AstAssocArrayDType* const adtypep = VN_CAST(fromDtp, AssocArrayDType)) {
             methodCallAssoc(nodep, adtypep);
         } else if (AstWildcardArrayDType* const adtypep = VN_CAST(fromDtp, WildcardArrayDType)) {
-            methodCallWildcard(nodep, adtypep);
+            methodCallWildcard(nodep, adtypep, errors);
         } else if (AstDynArrayDType* const adtypep = VN_CAST(fromDtp, DynArrayDType)) {
             methodCallDyn(nodep, adtypep);
         } else if (AstQueueDType* const adtypep = VN_CAST(fromDtp, QueueDType)) {
@@ -7984,8 +7988,13 @@ class WidthVisitor final : public VNVisitor {
         } else if (basicp && basicp->isString()) {
             methodCallString(nodep, basicp);
         } else if (nodep->fromp()->fileline()->erroringOn()) {
-            // No follow-on error for an object that reported an error
-            nodep->dtypeSetVoid();
+            // No follow-on error for an object that reported an error, nor for its result;
+            // its arguments may have errors of their own
+            for (AstArg* argp = nodep->argsp(); argp; argp = VN_AS(argp->nextp(), Arg)) {
+                if (argp->exprp()) userIterate(argp->exprp(), WidthVP{SELF, BOTH}.p());
+            }
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Member call on object "
                                              << nodep->fromp()->prettyTypeNameQ() << " which is a "
@@ -8001,10 +8010,12 @@ class WidthVisitor final : public VNVisitor {
             withp->indexArgRefp()->dtypep(indexDtp);
             withp->valueArgRefp()->dtypep(valueDtp);
             const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+            // skipRefp() of a wildcard array is defensive, as its typedefs resolve before here
             const WithBinding<decltype(m_withIndexes)> indexBinding{
                 m_withIndexes,
                 withp->indexArgRefp()->name(),
-                {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0}};
+                {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0,
+                 callp && VN_IS(callp->fromp()->dtypep()->skipRefp(), WildcardArrayDType)}};
             VL_RESTORER(m_solverExpr);
             m_solverExpr = m_solverExpr || nodep->name() == "randomize";
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
@@ -8216,8 +8227,27 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3error("Unknown built-in enum method " << nodep->prettyNameQ());
         }
     }
-    void methodCallWildcard(AstMethodCall* nodep, AstWildcardArrayDType* adtypep) {
+    // Check that the 'with' clause of a find method of a wildcard array is a Boolean value: an
+    // integral, real, chandle, event, class handle or null value (IEEE 1800-2023 7.12.1)
+    static void methodWildcardFindCheck(AstMethodCall* nodep, const AstWith* withp) {
+        if (!withp) return;
+        const AstNodeDType* const dtypep = withp->dtypep()->skipRefp();
+        const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+        if (dtypep->isIntegralOrPacked() || VN_IS(dtypep, ClassRefDType)
+            || (basicp
+                && (basicp->isDouble() || basicp->isCHandle() || basicp->isEvent()
+                    || basicp->keyword() == VBasicDTypeKwd::NULLTYPE))) {
+            return;
+        }
+        nodep->v3error("Array method "
+                       << nodep->prettyNameQ()
+                       << " requires a Boolean 'with' expression, but has data type "
+                       << withp->dtypep()->prettyDTypeNameQ() << " (IEEE 1800-2023 7.12.1)");
+    }
+    // 'errors' is the count of errors reported before the call, its receiver included
+    void methodCallWildcard(AstMethodCall* nodep, AstWildcardArrayDType* adtypep, int errors) {
         AstCMethodHard* newp = nullptr;
+        bool values = false;  // Whether a method returning an array of values
         if (nodep->name() == "num"  // function int num()
             || nodep->name() == "size") {
             methodOkArguments(nodep, 0, 0);
@@ -8290,17 +8320,20 @@ class WidthVisitor final : public VNVisitor {
                                       VCMethod::arrayMethod(nodep->name())};
             newp->withp(withp);
             newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
+            values = true;
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
             AstWith* const withp
                 = methodWithClause(nodep, true, false, nodep->findBitDType(),
                                    adtypep->findStringDType(), adtypep->subDTypep());
+            methodWildcardFindCheck(nodep, withp);
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name())};
             newp->withp(withp);
             newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
+            values = true;
         } else if (nodep->name() == "map") {
             AstWith* const withp
                 = methodWithClause(nodep, true, false, adtypep->subDTypep(),
@@ -8311,9 +8344,24 @@ class WidthVisitor final : public VNVisitor {
                                       VCMethod::ARRAY_MAP};
             newp->withp(withp);
             newp->dtypep(queueDTypeIndexedBy(withp ? withp->dtypep() : adtypep->subDTypep()));
+            values = true;
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+        }
+        // IEEE 1800-2023 7.8.1 forbids methods returning arrays of values; warn of a call with no
+        // error, also within its arguments and 'with' clause
+        const bool erroring = V3Error::errorReports() != errors;
+        if (values && !erroring) {
+            nodep->v3warn(NONSTD, "Non-standard array method "
+                                      << nodep->prettyNameQ()
+                                      << ", returning an array of values, on a wildcard"
+                                         " associative array (IEEE 1800-2023 7.8.1).");
+        }
+        if (newp && erroring) {  // No further errors of the result of an erroring call
+            FileLine* const flp = new FileLine{newp->fileline()};
+            flp->erroringOn(true);
+            newp->fileline(flp);
         }
         if (newp) {
             newp->protect(false);
@@ -14051,9 +14099,17 @@ class WidthVisitor final : public VNVisitor {
             // The name may be of an enclosing 'with'
             const auto it = m_withIndexes.find(nodep->name());
             UASSERT_OBJ(it != m_withIndexes.end(), nodep, "item.index outside its 'with'");
-            nodep->dtypeFrom(it->second.first);
+            nodep->dtypeFrom(it->second.argp);
+            // IEEE 1800-2023 7.8.1 forbids the index of a wildcard array, as given by 7.12.4
+            if (it->second.wildcard) {
+                nodep->v3error(nodep->prettyNameQ() << " not legal on wildcard associative arrays"
+                                                    << " (IEEE 1800-2023 7.8.1, 7.12.4).");
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
             // The lambda gets the storage index, item.index is the declared index
-            if (const int lo = it->second.second) {
+            if (const int lo = it->second.lo) {
                 FileLine* const fl = nodep->fileline();
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
@@ -16079,7 +16135,8 @@ class WidthVisitor final : public VNVisitor {
         if (determ == ASSIGN && expDtp->isAggregateType() && !underDtp->isAggregateType()
             && !VN_IS(underDtp, EmptyQueueDType) && !VN_IS(underp, NodeStream)
             && !(VN_IS(parentp, Pin) && VN_IS(expDtp, UnpackArrayDType))
-            && !underp->fileline()->erroringOn()) {
+            // A value that reported an error keeps its type, unlike a constant standing for it
+            && !(VN_IS(underp, Const) && underp->fileline()->erroringOn())) {
             parentp->v3error("Illegal assignment: types are not assignment compatible (IEEE "
                              "1800-2023 7.6)"
                              << warnDTypes(parentp, expDtp, underDtp));

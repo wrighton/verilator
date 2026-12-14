@@ -38,6 +38,7 @@ module t;
     //q.shuffle;  // Not legal on assoc - see t_assoc_meth_bad
 
     `checkp(qe, "'{}");
+    // verilator lint_off NONSTD
     qv = q.unique;
     `checkp(qv, "'{'h1, 'h2, 'h4, 'h3}");
     qv = qe.unique;
@@ -70,8 +71,6 @@ module t;
     `checkp(qv, "'{'h4}");
     qv = q.min with (-item);
     `checkp(qv, "'{'h4}");
-    qv = q.max with (item.index == "a" ? 9 : item);
-    `checkp(qv, "'{'h1}");
     qv = q.unique with (item % 2);
     `checkp(qv, "'{'h1, 'h2}");
     begin
@@ -89,6 +88,7 @@ module t;
     `checkp(qv, "'{}");
     qv = qe.max;
     `checkp(qv, "'{}");
+    // verilator lint_on NONSTD
 
     // Reduction methods
 
@@ -166,9 +166,19 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
+    // item.index of a nested clause on another array is legal
+    begin
+      int qi[$];
+      qi = '{5, 6, 7};
+      i = q.sum() with (qi.sum() with (item.index));
+      `checkh(i, 32'(q.size() * 3));
+    end
+
     // Map method (IEEE 1800-2023 7.12.5)
     q = '{"a": 100, "b": 200, "c": 300};
+    // verilator lint_off NONSTD
     qv = q.map(el) with (el / 100);
+    // verilator lint_on NONSTD
     `checkp(qv, "'{'h1, 'h2, 'h3}");
 
     begin
@@ -179,9 +189,11 @@ module t;
       o["AB"] = 2;
       o[8'h80] = 5;
       o[8'h7f] = 4;
+      // verilator lint_off NONSTD
       qv = o.find with (item > 0);
       `checkp(qv, "'{'h1, 'h4, 'h5, 'h3, 'h2}");
       qv = o.find_last with (item > 0);
+      // verilator lint_on NONSTD
       `checkp(qv, "'{'h2}");
     end
 

@@ -171,6 +171,7 @@ void V3ErrorGuarded::v3errorEndGuts(const std::ostringstream& sstr, const string
         }
     }
     if (m_errorSuppressed) msg = firstLine;
+    if (isError(m_message.code(), m_errorSuppressed)) ++m_errReports;
     // Suppress duplicate messages
     if (!m_messages.insert(firstLine).second) return;
 
