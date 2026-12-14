@@ -1,0 +1,68 @@
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:38:17: Unsupported: Unpacked array concatenation item that is an array of elements of another integral type, for a fixed-size target.
+   38 |     A9_logic = {A3, 4, 5, A3, 6};
+      |                 ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:38:27: Unsupported: Unpacked array concatenation item that is an array of elements of another integral type, for a fixed-size target.
+   38 |     A9_logic = {A3, 4, 5, A3, 6};
+      |                           ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:39:21: Unsupported: Unpacked array concatenation item that is an array of elements of another integral type, for a fixed-size target.
+   39 |     A9_logic = {lq, A3};
+      |                     ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:40:11: Unsupported: Unpacked array concatenation item that is an array of elements of another integral type, for a fixed-size target.
+   40 |     f2 = {sq};
+      |           ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:41:13: Unsupported: Unpacked array concatenation item that is an array of elements of another integral type, for a fixed-size target.
+   41 |     idst = {es, 1};
+      |             ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:44:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   44 |     fe2 = {vo, vo};
+      |            ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:44:16: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   44 |     fe2 = {vo, vo};
+      |                ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:45:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   45 |     fe2 = {vod, vod};
+      |            ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:45:17: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   45 |     fe2 = {vod, vod};
+      |                 ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:46:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   46 |     fq2 = {vq2, vq2};
+      |            ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:46:17: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   46 |     fq2 = {vq2, vq2};
+      |                 ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:47:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   47 |     fq3 = {dq2, dq2};
+      |            ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:47:17: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   47 |     fq3 = {dq2, dq2};
+      |                 ^~~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:48:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   48 |     fr2 = {iq, iq};
+      |            ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:48:16: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   48 |     fr2 = {iq, iq};
+      |                ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:49:12: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   49 |     fr2 = {id, id};
+      |            ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:49:16: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   49 |     fr2 = {id, id};
+      |                ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:50:11: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   50 |     fq = {fa, fa};
+      |           ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:50:15: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   50 |     fq = {fa, fa};
+      |               ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:51:11: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   51 |     fd = {fa, fa};
+      |           ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:51:15: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   51 |     fd = {fa, fa};
+      |               ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_unsup.v:59:15: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, beside a queue or dynamic array of its elements.
+   59 |     qa = {qq, d};
+      |               ^
+%Error: Exiting due to
