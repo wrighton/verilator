@@ -236,9 +236,9 @@ public:
     ~V3List() {
 #ifdef VL_DEBUG
         // cppcheck-suppress intToPointerCast
-        m_headp = reinterpret_cast<T_Element*>(1);
+        m_headp = reinterpret_cast<T_Base*>(1);
         // cppcheck-suppress intToPointerCast
-        m_lastp = reinterpret_cast<T_Element*>(1);
+        m_lastp = reinterpret_cast<T_Base*>(1);
 #endif
     }
     VL_UNCOPYABLE(V3List);
