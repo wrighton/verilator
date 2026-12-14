@@ -7230,8 +7230,10 @@ class WidthVisitor final : public VNVisitor {
             userIterate(patp->keyExprp(), WidthVP{keyDTypep, PRELIM}.p());
             keySigned = patp->keyExprp()->isSigned();
             const int width = std::max(patp->keyExprp()->width(), keyDTypep->width());
-            AstNodeDType* const contextDTypep
-                = keyDTypep->findBitOrLogicDType(width, width, keyDTypep->numeric(), true);
+            // The key keeps its own signedness, only its width comes from the key type
+            // (IEEE 1800-2023 11.8.1)
+            AstNodeDType* const contextDTypep = keyDTypep->findBitOrLogicDType(
+                width, width, patp->keyExprp()->dtypep()->numeric(), true);
             iterateCheckIndex(patp, "key", patp->keyExprp(), contextDTypep, FINAL, CONTEXT_DET);
         }
         AstConst* const constp = patternConstKeyp(patp);
