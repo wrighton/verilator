@@ -1,0 +1,72 @@
+%Error: t/t_unpacked_concat_item_bad.v:22:15: Replication value isn't a constant.
+                                            : ... note: In instance 't'
+   22 |     r = {5, {n{a}}};
+      |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_item_bad.v:23:15: Replication value isn't a constant.
+                                            : ... note: In instance 't'
+   23 |     r = {5, {n{q}}};
+      |               ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_item_bad.v:25:12: Operator CONSQUEUEITEM expects 16 bits on the value, but value's REPLICATE generates 24 bits.
+   25 |     shq = {{b8, b8, b8}, 2};
+      |            ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_item_bad.v:35:11: element expects a CLASSREFDTYPE 'ClsD', got CLASSREFDTYPE 'ClsB'
+   35 |     dq = {bq};
+      |           ^~
+%Error: t/t_unpacked_concat_item_bad.v:37:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[0:0]'
+   37 |     dh2 = {bh, bh};
+      |            ^~
+%Error: t/t_unpacked_concat_item_bad.v:37:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[0:0]'
+   37 |     dh2 = {bh, bh};
+      |                ^~
+%Error: t/t_unpacked_concat_item_bad.v:50:15: Neither 'class ClsD$[$]' or 'class ClsB$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   50 |     bq = {sel ? dq : {b, b}, b};
+      |               ^
+%Error: t/t_unpacked_concat_item_bad.v:51:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsB$[$]'
+                                            : ... Item data type: 'class ClsB'
+   51 |     bqq = {sel ? dq : {b}};
+      |                        ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: Neither 'class ClsD$[$]' or 'class ClsB$[$]$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: element 'class ClsD' cannot be assigned to non-class 'class ClsB$[$]'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'class ClsB$[$]'
+                                            : ... Right-hand data type: 'class ClsD'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:53:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[$]$[$]'
+   53 |     dqq = {{bqq}, dq};
+      |             ^~~
+%Error: t/t_unpacked_concat_item_bad.v:54:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsB'
+                                            : ... Item data type: 'class ClsD$[$]$[$]'
+   54 |     bqq = {{dqq}, bq};
+      |             ^~~
+%Error: t/t_unpacked_concat_item_bad.v:66:12: element expects a CLASSREFDTYPE 'ClsD', got CLASSREFDTYPE 'ClsB'
+   66 |     dq = {{bq}, d};
+      |            ^~
+%Error: t/t_unpacked_concat_item_bad.v:68:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'int'
+                                            : ... Item data type: 'class ClsD$[$]'
+   68 |     r = {{dq}, 5};
+      |           ^~
+%Error: t/t_unpacked_concat_item_bad.v:69:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'int$[$]'
+   69 |     dqq = {{iq}, dq};
+      |             ^~
+%Error: Exiting due to

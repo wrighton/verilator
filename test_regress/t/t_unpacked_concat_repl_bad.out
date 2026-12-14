@@ -1,0 +1,45 @@
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:21:15: Unsupported: Non-1 replication to form 'int$[$]' data type
+                                                        : ... note: In instance 't'
+   21 |     r = {5, {0{a}}};
+      |               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:22:15: Unsupported: Non-1 replication to form 'int$[$]' data type
+                                                        : ... note: In instance 't'
+   22 |     r = {5, {2{q}}};
+      |               ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:23:15: Unsupported: Non-1 replication to form 'int$[$]' data type
+                                                        : ... note: In instance 't'
+   23 |     r = {5, {Z{a}}};
+      |               ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:24:12: Unsupported: Non-1 replication to form 'int$[$]' data type
+                                                        : ... note: In instance 't'
+   24 |     r = {{0{"x"}}, 5};
+      |            ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:25:14: Unsupported: Non-1 replication to form 'int$[$]$[$]' data type
+                                                        : ... note: In instance 't'
+   25 |     iqq = {{2{q}}, xq};
+      |              ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:27:13: Unsupported: Non-1 replication to form 'string$[$]' data type
+                                                        : ... note: In instance 't'
+   27 |     sq = {{0{"x", 8'h21}}, "y"};
+      |             ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:28:13: Unsupported: Non-1 replication to form 'string$[$]' data type
+                                                        : ... note: In instance 't'
+   28 |     sq = {{0{{"x", 8'h21}}}, "y"};
+      |             ^
+%Error: t/t_unpacked_concat_repl_bad.v:30:12: Value of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+                                            : ... Source data type: 'string'
+                                            : ... Destination data type: 'int'
+                                            : ... Suggest use an explicit cast to the destination type
+   30 |     r = {{0{{sq[0]}}}, 5};
+      |            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_unpacked_concat_repl_bad.v:32:22: Unsupported: Non-1 replication to form 'int$[$]' data type
+                                                        : ... note: In instance 't'
+   32 |     r = {sel ? q : {2{32'd1, 32'd2}}, 5};
+      |                      ^
+%Error: t/t_unpacked_concat_repl_bad.v:33:22: Replication value isn't a constant.
+                                            : ... note: In instance 't'
+   33 |     r = {sel ? q : {n{32'd1, 32'd2}}, 5};
+      |                      ^
+%Error: Exiting due to

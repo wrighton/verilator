@@ -8,6 +8,7 @@
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 // Unpacked array concatenations of strings, and of a single item
@@ -22,11 +23,18 @@ class Cls;
   int x;
 endclass
 
+class ClsD extends Cls;
+endclass
+
 module t;
   typedef string str_q[$];
   typedef struct {int a; int b;} s_t;
   typedef struct packed {logic [7:0] a; logic [7:0] b;} ps_t;
   typedef enum {A, B, C} e_t;
+  typedef int iq_t[$];
+  typedef e_t eq_t[$];
+  typedef logic [1:0][7:0] pa_t;
+  typedef Cls cq_t[$];
   s_t sq[$];
   s_t sd[];
   ps_t pq[$];
@@ -51,6 +59,9 @@ module t;
   int id[];
   Cls cq[$];
   Cls cr[$];
+  bit pick;
+  int calls;
+  int nrep;
 
   function automatic str_q get(int sel);
     str_q result;
@@ -63,6 +74,10 @@ module t;
   endfunction
   function automatic int cnt(str_q q);
     return q.size();
+  endfunction
+  function automatic string counted(string x);
+    ++calls;
+    return x;
   endfunction
 
   initial begin
@@ -121,30 +136,139 @@ module t;
     `checkp(shq, "'{'h3, 'h102}");
     shq = {4, {2{by1}}};
     `checkp(shq, "'{'h4, 'h101}");
-    iqq = {{4, 5, 6}, {7}};
-    `checkp(iqq, "'{'{'h4, 'h5, 'h6}, '{'h7}}");
 
-    // Assignment pattern items
-    sq = {'{1, 2}};
-    `checkp(sq, "'{'{a:'h1, b:'h2}}");
-    sq = {'{3, 4}, '{5, 6}, sq};
-    `checkp(sq, "'{'{a:'h3, b:'h4}, '{a:'h5, b:'h6}, '{a:'h1, b:'h2}}");
-    sd = {'{7, 8}};
-    `checkp(sd, "'{'{a:'h7, b:'h8}}");
-    pq = {'{8'h1, 8'h2}};
-    `checkp(pq, "'{'h102}");
-    pq = {'{8'h3, 8'h4}, '{8'h5, 8'h6}};
-    `checkp(pq, "'{'h304, 'h506}");
-    ir = {'{1, 2}, 3};
-    `checkp(ir, "'{'h1, 'h2, 'h3}");
-    ir = {'{4, 5}};
-    `checkp(ir, "'{'h4, 'h5}");
-    iqq = {'{6, 7}};
-    `checkp(iqq, "'{'{'h6, 'h7}}");
-    eq = {'{A, C}};
-    `checkp(eq, "'{'h0, 'h2}");
-    paq = {'{8'h1, 8'h2}};
-    `checkp(paq, "'{'h102}");
+    // Typed assignment pattern items, an element or an array of elements by their type
+    sq = {s_t'{1, 2}};
+    `checkd(sq.size(), 1);
+    `checkd(sq[0].a, 1);
+    `checkd(sq[0].b, 2);
+    sq = {s_t'{3, 4}, s_t'{5, 6}, sq};
+    `checkd(sq.size(), 3);
+    `checkd(sq[0].a, 3);
+    `checkd(sq[1].b, 6);
+    `checkd(sq[2].a, 1);
+    sd = {s_t'{7, 8}};
+    `checkd(sd.size(), 1);
+    `checkd(sd[0].a, 7);
+    `checkd(sd[0].b, 8);
+    pq = {ps_t'{8'h1, 8'h2}};
+    `checkd(pq.size(), 1);
+    `checkd(pq[0], 16'h102);
+    pq = {ps_t'{8'h3, 8'h4}, ps_t'{8'h5, 8'h6}};
+    `checkd(pq.size(), 2);
+    `checkd(pq[0], 16'h304);
+    `checkd(pq[1], 16'h506);
+    ir = {iq_t'{1, 2}, 3};
+    `checkd(ir.size(), 3);
+    `checkd(ir[0], 1);
+    `checkd(ir[1], 2);
+    `checkd(ir[2], 3);
+    ir = {iq_t'{4, 5}};
+    `checkd(ir.size(), 2);
+    `checkd(ir[0], 4);
+    `checkd(ir[1], 5);
+    iqq = {iq_t'{6, 7}};
+    `checkd(iqq.size(), 1);
+    `checkd(iqq[0].size(), 2);
+    `checkd(iqq[0][0], 6);
+    `checkd(iqq[0][1], 7);
+    eq = {eq_t'{A, C}};
+    `checkd(eq.size(), 2);
+    `checkd(eq[0], A);
+    `checkd(eq[1], C);
+    paq = {pa_t'{8'h1, 8'h2}};
+    `checkd(paq.size(), 1);
+    `checkd(paq[0], 16'h102);
+
+    // A conditional item is typed by its operands, so braces there are a concatenation
+    for (int k = 0; k < 2; ++k) begin
+      pick = k[0];
+      r = {pick ? {"a", one} : {one, "a"}};
+      `checkd(r.size(), 1);
+      `checks(r[0], pick ? "az" : "za");
+      r = {pick ? {"a", one} : {one, "a"}, "c"};
+      `checkd(r.size(), 2);
+      `checks(r[0], pick ? "az" : "za");
+      `checks(r[1], "c");
+      by1 = 8'h0a;
+      by2 = 8'h0b;
+      shq = {pick ? {by1, by2} : {by2, by1}};
+      `checkd(shq.size(), 1);
+      `checkd(shq[0], pick ? 16'h0a0b : 16'h0b0a);
+      shq = {pick ? {by1, by2} : {by2, by1}, 16'h0c};
+      `checkd(shq.size(), 2);
+      `checkd(shq[0], pick ? 16'h0a0b : 16'h0b0a);
+      `checkd(shq[1], 16'h000c);
+      shq = {pick ? {by1, by2} : 16'h0c0d, 16'h0e};
+      `checkd(shq.size(), 2);
+      `checkd(shq[0], pick ? 16'h0a0b : 16'h0c0d);
+      `checkd(shq[1], 16'h000e);
+    end
+    pick = 1'b0;
+    // A conditional of arrays is an array, spliced
+    for (int k = 0; k < 2; ++k) begin
+      pick = k[0];
+      ir = {pick ? iq_t'{1, 2} : iq_t'{3, 4}};
+      `checkd(ir.size(), 2);
+      `checkd(ir[0], pick ? 1 : 3);
+      `checkd(ir[1], pick ? 2 : 4);
+    end
+    pick = 1'b0;
+    for (int k = 0; k < 2; ++k) begin
+      pick = k[0];
+      iq = '{1, 2};
+      ir = '{3};
+      ir = {pick ? iq : ir, 4};
+      `checkd(ir.size(), pick ? 3 : 2);
+      `checkd(ir[0], pick ? 1 : 3);
+      `checkd(ir[ir.size() - 1], 4);
+    end
+    pick = 1'b0;
+
+    // A string may be replicated no times, giving the empty string, or a number of times that
+    // is not constant (IEEE 1800-2023 11.4.12.2)
+    r = {{0{one}}};
+    `checkd(r.size(), 1);
+    `checks(r[0], "");
+    d = {{0{one}}};
+    `checkd(d.size(), 1);
+    `checks(d[0], "");
+    calls = 0;
+    r = {{0{counted(one)}}};
+    `checkd(r.size(), 1);
+    `checks(r[0], "");
+    `checkd(calls, 1);
+    nrep = 3;
+    r = {{nrep{one}}, "x"};
+    `checkd(r.size(), 2);
+    `checks(r[0], "zzz");
+    `checks(r[1], "x");
+    // Also string literals, for string elements
+    r = {{0{"x"}}, "y"};
+    `checkd(r.size(), 2);
+    `checks(r[0], "");
+    `checks(r[1], "y");
+    d = {{0{"x"}}, "y"};
+    `checkd(d.size(), 2);
+    `checks(d[0], "");
+    r = {{2{"x"}}, "y"};
+    `checks(r[0], "xx");
+    `checks(r[1], "y");
+    d = {{2{"x"}}, "y"};
+    `checks(d[0], "xx");
+    r = {{nrep{"x"}}, "y"};
+    `checks(r[0], "xxx");
+    d = {{nrep{"x"}}, "y"};
+    `checks(d[0], "xxx");
+    `checks(d[1], "y");
+    // Also of nested braces
+    r = {{0{{one, one}}}, "y"};
+    `checkd(r.size(), 2);
+    `checks(r[0], "");
+    r = {{0{{"a", "b"}}}, "y"};
+    `checkd(r.size(), 2);
+    `checks(r[0], "");
+    `checks(r[1], "y");
 
     c = new;
     c.x = 5;
@@ -152,12 +276,30 @@ module t;
     cr = {cq};
     `checkd(cr.size(), 1);
     `checkd(cr[0].x, 5);
-    cr = {'{c, null}, c};
+    cr = {cq_t'{c, null}, c};
     `checkd(cr.size(), 3);
     if (cr[1] != null || cr[2] != c) `stop;
     cr = {null};
     `checkd(cr.size(), 1);
     if (cr[0] != null) `stop;
+
+    begin
+      // An array of a derived class as an item for elements of its base class
+      ClsD dh;
+      ClsD dq[$];
+      ClsD df[1];
+      Cls bd[];
+      dh = new;
+      dh.x = 6;
+      dq.push_back(dh);
+      df[0] = dh;
+      cr = {dq, df};
+      `checkd(cr.size(), 2);
+      `checkd(cr[1].x, 6);
+      bd = {df, dq};
+      `checkd(bd.size(), 2);
+      `checkd(bd[0].x, 6);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

@@ -1,0 +1,551 @@
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:19:14: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's CONST '?32?sh4' generates 32 or 3 bits.
+                                                                 : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |              ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:19:17: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's CONST '?32?sh5' generates 32 or 3 bits.
+                                                                 : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |                 ^
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 29
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 28
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 27
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 26
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 25
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 24
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 23
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 22
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 21
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 20
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 19
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 18
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 17
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 16
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 15
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 14
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 13
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 12
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 11
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 10
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 9
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 8
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 7
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 6
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 5
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 4
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 3
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 2
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 1
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:19:12: Assignment pattern missed initializing elements: 0
+                                                    : ... note: In instance 't'
+   19 |       r = {'{4, 5}};
+      |            ^~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_elem_bad.v:19:17: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONCAT generates 2 bits.
+   19 |       r = {'{4, 5}};
+      |                 ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:23:14: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's CONST '?32?sh4' generates 32 or 3 bits.
+                                                                 : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |              ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:23:17: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's CONST '?32?sh5' generates 32 or 3 bits.
+                                                                 : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |                 ^
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 29
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 28
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 27
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 26
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 25
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 24
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 23
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 22
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 21
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 20
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 19
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 18
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 17
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 16
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 15
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 14
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 13
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 12
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 11
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 10
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 9
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 8
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 7
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 6
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 5
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 4
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 3
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 2
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 1
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:23:12: Assignment pattern missed initializing elements: 0
+                                                    : ... note: In instance 't'
+   23 |       r = {'{4, 5}};
+      |            ^~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_elem_bad.v:23:17: Operator CONSDYNARRAYITEM expects 32 bits on the value, but value's CONCAT generates 2 bits.
+   23 |       r = {'{4, 5}};
+      |                 ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:27:14: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's ENUMITEMREF 'A' generates 32 bits.
+                                                                 : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |              ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:27:17: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's ENUMITEMREF 'C' generates 32 bits.
+                                                                 : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |                 ^
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 29
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 28
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 27
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 26
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 25
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 24
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 23
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 22
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 21
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 20
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 19
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 18
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 17
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 16
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 15
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 14
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 13
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 12
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 11
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 10
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 9
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 8
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 7
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 6
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 5
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 4
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 3
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 2
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 1
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:27:12: Assignment pattern missed initializing elements: 0
+                                                    : ... note: In instance 't'
+   27 |       r = {'{A, C}};
+      |            ^~
+%Error-ENUMVALUE: t/t_unpacked_concat_untyped_elem_bad.v:27:17: Implicit conversion to enum 'enum t.e_t' from 'bit[1:0]' (IEEE 1800-2023 6.19.3)
+                                                              : ... Suggest use enum's mnemonic, or static cast
+   27 |       r = {'{A, C}};
+      |                 ^
+                  t/t_unpacked_concat_untyped_elem_bad.v:19:17: ... Source data type: 'bit[1:0]'
+   19 |       r = {'{4, 5}};
+      |                 ^
+                  t/t_unpacked_concat_untyped_elem_bad.v:8:11: ... Target enum data type: 'enum t.e_t'
+    8 |   typedef enum {A, B, C} e_t;
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_elem_bad.v:27:17: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONCAT generates 2 bits.
+   27 |       r = {'{A, C}};
+      |                 ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:31:14: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's ENUMITEMREF 'A' generates 32 bits.
+                                                                 : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |              ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_untyped_elem_bad.v:31:17: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's ENUMITEMREF 'C' generates 32 bits.
+                                                                 : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |                 ^
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 29
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 28
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 27
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 26
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 25
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 24
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 23
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 22
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 21
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 20
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 19
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 18
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 17
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 16
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 15
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 14
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 13
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 12
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 11
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 10
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 9
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 8
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 7
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 6
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 5
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 4
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 3
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 2
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 1
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error: t/t_unpacked_concat_untyped_elem_bad.v:31:12: Assignment pattern missed initializing elements: 0
+                                                    : ... note: In instance 't'
+   31 |       r = {'{A, C}};
+      |            ^~
+%Error-ENUMVALUE: t/t_unpacked_concat_untyped_elem_bad.v:31:17: Implicit conversion to enum 'enum t.e_t' from 'bit[1:0]' (IEEE 1800-2023 6.19.3)
+                                                              : ... Suggest use enum's mnemonic, or static cast
+   31 |       r = {'{A, C}};
+      |                 ^
+                  t/t_unpacked_concat_untyped_elem_bad.v:19:17: ... Source data type: 'bit[1:0]'
+   19 |       r = {'{4, 5}};
+      |                 ^
+                  t/t_unpacked_concat_untyped_elem_bad.v:8:11: ... Target enum data type: 'enum t.e_t'
+    8 |   typedef enum {A, B, C} e_t;
+      |           ^~~~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_elem_bad.v:31:17: Operator CONSDYNARRAYITEM expects 32 bits on the value, but value's CONCAT generates 2 bits.
+   31 |       r = {'{A, C}};
+      |                 ^
+%Error: Exiting due to
