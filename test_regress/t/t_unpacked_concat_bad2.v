@@ -11,10 +11,6 @@ module t;
   logic [7:0] s2[1:4];
   logic [7:0] s3[2][2];
 
-  typedef int AI3[1:3];
-  AI3 A3;
-  logic [31:0] A9_logic[1:9];
-
   initial begin
     // RHS has too many elements.
     s1 = {s0, s2};
@@ -22,14 +18,9 @@ module t;
     // Incompatible type
     s2 = {s0, s3};
 
-    A9_logic = {A3, 4, 5, A3, 6};
     begin
       string sq[$];
       s1 = {sq};  // Queue of other elements
-    end
-    begin
-      logic [31:0] lq[$];
-      A9_logic = {lq, A3};  // Array of other elements, with a queue of the elements
     end
     $write("*-* All Finished *-*\n");
     $finish;
@@ -38,6 +29,8 @@ module t;
   class Cls;
   endclass
   class Other;
+  endclass
+  class ClsD extends Cls;
   endclass
 
   initial begin
@@ -113,5 +106,67 @@ module t;
     dq = {dq, 5};
     sq = {sq, 5};
     iq = {iq, s};
+  end
+
+  typedef struct {int a;} ust_t;
+
+  initial begin
+    string sa[2];
+    int iq[$];
+    int f3[3];
+    ust_t usf[2];
+    int ia[2];
+    // A fixed-size target with a queue item, and an item in error
+    f3 = {iq, sa};
+    // An array of integral elements for elements that are not integral
+    usf = {ia};
+  end
+
+  initial begin
+    typedef int iq_t[$];
+    Cls cq[$];
+    iq_t fq[1];
+    // A queue that is neither an element that is a queue, nor an array of them
+    fq = {cq};
+  end
+
+  initial begin
+    typedef int p2[2];
+    int d3[3];
+    p2 fq[1];
+    // An array of another number of elements than an element that is a fixed-size array
+    fq = {d3};
+  end
+
+  initial begin
+    typedef ClsD dq_t[$];
+    typedef Cls bq_t[$];
+    Cls bq[$];
+    ClsD dq[$];
+    dq_t dqe[1];
+    bq_t bqe[1];
+    // A queue of a base class for an element that is a queue of a derived class, and the
+    // reverse, as element types of arrays are equivalent only if the same class
+    dqe = {bq};
+    bqe = {dq};
+  end
+
+  initial begin
+    typedef int iq_t[$];
+    typedef iq_t iqq_t[$];
+    typedef int p2[2];
+    typedef ClsD dq_t[$];
+    int q[$];
+    int m22[2][2];
+    int d21[2][1];
+    iqq_t fe[1];
+    iq_t fq[1];
+    p2 fp[1];
+    dq_t dqi[1];
+    // Arrays of other dimensions than an element that is an array, or of other element types
+    fe = {q};
+    fq = {m22};
+    fp = {d21};
+    dqi = {q};
   end
 endmodule

@@ -1,156 +1,191 @@
-%Error: t/t_unpacked_concat_bad2.v:20:10: Unpacked array concatenation has 5 elements, but its target has 2 (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:16:10: Unpacked array concatenation has 5 elements, but its target has 2 (IEEE 1800-2023 10.10)
                                         : ... note: In instance 't'
-   20 |     s1 = {s0, s2};
+   16 |     s1 = {s0, s2};
       |          ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_unpacked_concat_bad2.v:21:10: Unpacked array concatenation has 5 elements, but its target has 4 (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:17:10: Unpacked array concatenation has 5 elements, but its target has 4 (IEEE 1800-2023 10.10)
                                         : ... note: In instance 't'
-   21 |     s2 = {s1, s0, s0, s0};
+   17 |     s2 = {s1, s0, s0, s0};
       |          ^
-%Error: t/t_unpacked_concat_bad2.v:23:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:19:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'logic[7:0]'
                                         : ... Item data type: 'logic[7:0]$[0:1][0:1]'
-   23 |     s2 = {s0, s3};
+   19 |     s2 = {s0, s3};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:25:17: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                        : ... Element data type: 'logic[31:0]' (4-state)
-                                        : ... Item data type: 'int$[1:3]' (2-state)
-   25 |     A9_logic = {A3, 4, 5, A3, 6};
-      |                 ^~
-%Error: t/t_unpacked_concat_bad2.v:25:27: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                        : ... Element data type: 'logic[31:0]' (4-state)
-                                        : ... Item data type: 'int$[1:3]' (2-state)
-   25 |     A9_logic = {A3, 4, 5, A3, 6};
-      |                           ^~
-%Error: t/t_unpacked_concat_bad2.v:28:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:23:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'logic[7:0]' (4-state)
                                         : ... Item data type: 'string$[$]' (2-state)
-   28 |       s1 = {sq};   
+   23 |       s1 = {sq};   
       |             ^~
-%Error: t/t_unpacked_concat_bad2.v:32:23: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                        : ... Element data type: 'logic[31:0]' (4-state)
-                                        : ... Item data type: 'int$[1:3]' (2-state)
-   32 |       A9_logic = {lq, A3};   
-      |                       ^~
-%Error: t/t_unpacked_concat_bad2.v:48:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:41:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other'
-   48 |     cq = {cq, o};
+   41 |     cq = {cq, o};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:49:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:42:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other'
-   49 |     cd = {o, cd};
+   42 |     cd = {o, cd};
       |           ^
-%Error: t/t_unpacked_concat_bad2.v:50:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:43:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other'
-   50 |     cq = '{o};
+   43 |     cq = '{o};
       |            ^
-%Error: t/t_unpacked_concat_bad2.v:60:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:53:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other$[$]'
-   60 |     cq = {cq, oq};
+   53 |     cq = {cq, oq};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:61:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:54:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other$[]'
-   61 |     cq = {od, cq};
+   54 |     cq = {od, cq};
       |           ^~
-%Error: t/t_unpacked_concat_bad2.v:62:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:55:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other$[0:1]'
-   62 |     cq = {cq, ou};
+   55 |     cq = {cq, ou};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:63:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:56:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other$[$:2]'
-   63 |     cq = {cq, ob};
+   56 |     cq = {cq, ob};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:72:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:65:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int'
                                         : ... Item data type: 'class Cls'
-   72 |     iq = {iq, c};
+   65 |     iq = {iq, c};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:73:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:66:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int'
                                         : ... Item data type: 'class Cls'
-   73 |     id = {c, id};
+   66 |     id = {c, id};
       |           ^
-%Error: t/t_unpacked_concat_bad2.v:74:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:67:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int'
                                         : ... Item data type: 'class Cls'
-   74 |     iq = '{c};
+   67 |     iq = '{c};
       |            ^
-%Error: t/t_unpacked_concat_bad2.v:75:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:68:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'bit[31:0]'
-   75 |     cq = {cq, 5};
+   68 |     cq = {cq, 5};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:76:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:69:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int'
                                         : ... Item data type: 'class Cls$[$]'
-   76 |     iq = {iq, cq};
+   69 |     iq = {iq, cq};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:77:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:70:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'int$[$]'
-   77 |     cq = {cq, iq};
+   70 |     cq = {cq, iq};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:88:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:81:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other'
-   88 |     tq = {tq, o};
+   81 |     tq = {tq, o};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:89:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:82:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'class Cls'
                                         : ... Item data type: 'class Other$[$]'
-   89 |     tq = {tq, oq};
+   82 |     tq = {tq, oq};
       |               ^~
-%Error: t/t_unpacked_concat_bad2.v:98:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:91:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int$[$]'
                                         : ... Item data type: 'class Cls'
-   98 |     qq = {qq, c};
+   91 |     qq = {qq, c};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:99:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_unpacked_concat_bad2.v:92:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                         : ... note: In instance 't'
                                         : ... Left-hand data type: 'int$[$]'
                                         : ... Right-hand data type: 'class Cls'
-   99 |     qq = '{c};
+   92 |     qq = '{c};
       |            ^
-%Error: t/t_unpacked_concat_bad2.v:99:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:92:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'int$[$]'
                                         : ... Item data type: 'class Cls'
-   99 |     qq = '{c};
+   92 |     qq = '{c};
       |            ^
-%Error: t/t_unpacked_concat_bad2.v:100:17: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                         : ... Element data type: 'class Cls$[$]'
-                                         : ... Item data type: 'int$[$]'
-  100 |     cqq = {cqq, iq};
+%Error: t/t_unpacked_concat_bad2.v:93:17: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                        : ... Element data type: 'class Cls$[$]'
+                                        : ... Item data type: 'int$[$]'
+   93 |     cqq = {cqq, iq};
       |                 ^~
-%Error: t/t_unpacked_concat_bad2.v:101:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                         : ... Element data type: 'int$[$]'
-                                         : ... Item data type: 'bit[31:0]'
-  101 |     qq = {qq, 5};
+%Error: t/t_unpacked_concat_bad2.v:94:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                        : ... Element data type: 'int$[$]'
+                                        : ... Item data type: 'bit[31:0]'
+   94 |     qq = {qq, 5};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:102:17: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                         : ... Element data type: 'class Cls$[$]'
-                                         : ... Item data type: 'bit[31:0]'
-  102 |     cqq = {cqq, 5};
+%Error: t/t_unpacked_concat_bad2.v:95:17: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                        : ... Element data type: 'class Cls$[$]'
+                                        : ... Item data type: 'bit[31:0]'
+   95 |     cqq = {cqq, 5};
       |                 ^
-%Error: t/t_unpacked_concat_bad2.v:113:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:106:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                          : ... Element data type: 'int$[$]'
                                          : ... Item data type: 'bit[31:0]'
-  113 |     dq = {dq, 5};
+  106 |     dq = {dq, 5};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:114:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:107:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                          : ... Element data type: 'struct t.ustruct_t'
                                          : ... Item data type: 'bit[31:0]'
-  114 |     sq = {sq, 5};
+  107 |     sq = {sq, 5};
       |               ^
-%Error: t/t_unpacked_concat_bad2.v:115:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_unpacked_concat_bad2.v:108:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                          : ... Element data type: 'int'
                                          : ... Item data type: 'struct t.ustruct_t'
-  115 |     iq = {iq, s};
+  108 |     iq = {iq, s};
       |               ^
+%Error: t/t_unpacked_concat_bad2.v:120:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int'
+                                         : ... Item data type: 'string$[0:1]'
+  120 |     f3 = {iq, sa};
+      |               ^~
+%Error: t/t_unpacked_concat_bad2.v:122:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'struct t.ust_t'
+                                         : ... Item data type: 'int$[0:1]'
+  122 |     usf = {ia};
+      |            ^~
+%Error: t/t_unpacked_concat_bad2.v:130:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int$[$]'
+                                         : ... Item data type: 'class Cls$[$]'
+  130 |     fq = {cq};
+      |           ^~
+%Error: t/t_unpacked_concat_bad2.v:138:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int$[0:1]'
+                                         : ... Item data type: 'int$[0:2]'
+  138 |     fq = {d3};
+      |           ^~
+%Error: t/t_unpacked_concat_bad2.v:150:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'class ClsD$[$]'
+                                         : ... Item data type: 'class Cls$[$]'
+  150 |     dqe = {bq};
+      |            ^~
+%Error: t/t_unpacked_concat_bad2.v:151:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'class Cls$[$]'
+                                         : ... Item data type: 'class ClsD$[$]'
+  151 |     bqe = {dq};
+      |            ^~
+%Error: t/t_unpacked_concat_bad2.v:167:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int$[$]$[$]'
+                                         : ... Item data type: 'int$[$]'
+  167 |     fe = {q};
+      |           ^
+%Error: t/t_unpacked_concat_bad2.v:168:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int$[$]'
+                                         : ... Item data type: 'int$[0:1][0:1]'
+  168 |     fq = {m22};
+      |           ^~~
+%Error: t/t_unpacked_concat_bad2.v:169:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'int$[0:1]'
+                                         : ... Item data type: 'int$[0:1][0:0]'
+  169 |     fp = {d21};
+      |           ^~~
+%Error: t/t_unpacked_concat_bad2.v:170:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                         : ... Element data type: 'class ClsD$[$]'
+                                         : ... Item data type: 'int$[$]'
+  170 |     dqi = {q};
+      |            ^
 %Error: Exiting due to

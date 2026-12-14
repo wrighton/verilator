@@ -1,0 +1,96 @@
+%Error: t/t_unpacked_concat_elem_dims_bad.v:24:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1][0:1]'
+                                                 : ... Item data type: 'int$[$]$[0:1]'
+   24 |     fe2 = {vq, vq};
+      |            ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_elem_dims_bad.v:24:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1][0:1]'
+                                                 : ... Item data type: 'int$[$]$[0:1]'
+   24 |     fe2 = {vq, vq};
+      |                ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:25:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1][0:1]'
+                                                 : ... Item data type: 'int$[]$[0:1]'
+   25 |     fe2 = {vd, vd};
+      |            ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:25:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1][0:1]'
+                                                 : ... Item data type: 'int$[]$[0:1]'
+   25 |     fe2 = {vd, vd};
+      |                ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:27:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1]'
+                                                 : ... Item data type: 'byte$[$]'
+   27 |     f2 = {bq, bq};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:27:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[0:1]'
+                                                 : ... Item data type: 'byte$[$]'
+   27 |     f2 = {bq, bq};
+      |               ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:28:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'byte$[0:1]'
+   28 |     fq = {b2, b2};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:28:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'byte$[0:1]'
+   28 |     fq = {b2, b2};
+      |               ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:44:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'int$[int]'
+   44 |     aq = {aa};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:45:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'int$[*]'
+   45 |     aq = {wa};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:46:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[int]'
+                                                 : ... Item data type: 'int$[$]'
+   46 |     ai = {q};
+      |           ^
+%Error: t/t_unpacked_concat_elem_dims_bad.v:47:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[int]'
+                                                 : ... Item data type: 'int$[]'
+   47 |     ai = {d};
+      |           ^
+%Error: t/t_unpacked_concat_elem_dims_bad.v:48:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[int]'
+                                                 : ... Item data type: 'int$[string]'
+   48 |     ai = {sa};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:49:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[string]'
+                                                 : ... Item data type: 'int$[int]'
+   49 |     as = {aa};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:57:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'class Cls'
+   57 |     q1 = {c};
+      |           ^
+%Error-UNSUPPORTED: t/t_unpacked_concat_elem_dims_bad.v:65:11: Unsupported: Unpacked array concatenation item as an array element of a fixed-size target, unless both are one-dimensional queues or dynamic arrays.
+   65 |     fq = {fa};
+      |           ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_unpacked_concat_elem_dims_bad.v:79:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'enum t.e_t$[$]'
+                                                 : ... Item data type: 'bit[6:0]$[]'
+   79 |     eq = {d7};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:80:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'enum t.e_t$[$]'
+                                                 : ... Item data type: 'enum t.f_t$[]'
+   80 |     eq = {df};
+      |           ^~
+%Error: t/t_unpacked_concat_elem_dims_bad.v:81:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'bit[6:0]$[$]'
+                                                 : ... Item data type: 'enum t.e_t$[]'
+   81 |     bq7 = {de};
+      |            ^~
+%Error: Exiting due to
