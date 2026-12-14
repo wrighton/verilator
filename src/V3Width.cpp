@@ -8765,14 +8765,16 @@ class WidthVisitor final : public VNVisitor {
             return AstClass::isClassExtendedFrom(classp->classp(), elemClassp->classp()) ? dtypep
                                                                                          : nullptr;
         }
-        // A class type is equivalent only to itself, also as the innermost element type of
-        // arrays (IEEE 1800-2023 6.22.2)
-        const AstNodeDType* const subInnerp = innermostDType(subDtp);
-        const AstNodeDType* const elemInnerp = innermostDType(elemDtp);
-        if (VN_IS(subInnerp, ClassRefDType) && !subInnerp->similarDType(elemInnerp)) {
-            return nullptr;
+        return isEquivalentElemDType(subDtp, elemDtp) ? dtypep : nullptr;
+    }
+    // Whether type 'dtypep' is equivalent to 'elemDtp' (IEEE 1800-2023 6.22.2), where a class
+    // type is equivalent only to itself, also as the innermost element type of arrays
+    bool isEquivalentElemDType(const AstNodeDType* dtypep, const AstNodeDType* elemDtp) {
+        const AstNodeDType* const innerp = innermostDType(dtypep);
+        if (VN_IS(innerp, ClassRefDType) && !innerp->similarDType(innermostDType(elemDtp))) {
+            return false;
         }
-        return isEquivalentDType(subDtp, elemDtp) ? dtypep : nullptr;
+        return isEquivalentDType(dtypep, elemDtp);
     }
     // Whether the innermost element type of array 'dtypep' is assignable to that of element type
     // 'elemDtp' as an enum: only the same enum is assignable to an enum (IEEE 1800-2023 6.19.3),
@@ -8909,6 +8911,29 @@ class WidthVisitor final : public VNVisitor {
     void iterateConcatElement(AstNode* parentp, AstNodeExpr* valuep, AstNodeDType* elemDtp) {
         iterateCheck(parentp, "value", valuep, SELF, FINAL, elemDtp, EXTEND_LHS);
     }
+    // Whether 'dtypep' is a fixed-size array, a queue or a dynamic array, so not an associative
+    // array, which is assignment compatible only with an associative array (IEEE 1800-2023 7.6)
+    static bool isQueueDynOrFixed(const AstNodeDType* dtypep) {
+        return VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+               || VN_IS(dtypep, DynArrayDType);
+    }
+    // Whether a value of unpacked array type 'valueDtp' is assignable to an element of unpacked
+    // array type 'elemDtp': neither an associative array, with as many elements if both are
+    // fixed-size, and equivalent element types, where an enum is equivalent only to itself
+    // (IEEE 1800-2023 6.22.2, 7.6)
+    bool isArrayElement(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
+        elemDtp = elemDtp->skipRefp();
+        valueDtp = valueDtp->skipRefp();
+        if (!isQueueDynOrFixed(elemDtp) || !isQueueDynOrFixed(valueDtp)) return false;
+        const AstUnpackArrayDType* const elemArrayp = VN_CAST(elemDtp, UnpackArrayDType);
+        const AstUnpackArrayDType* const valueArrayp = VN_CAST(valueDtp, UnpackArrayDType);
+        if (elemArrayp && valueArrayp
+            && elemArrayp->elementsConst() != valueArrayp->elementsConst()) {
+            return false;
+        }
+        return isEquivalentElemDType(valueDtp->subDTypep(), elemDtp->subDTypep())
+               && enumAssignable(valueDtp, elemDtp);
+    }
     // Width and return the value of item 'patp' of an unpacked array concatenation of fixed-size
     // array type 'arrayDtp': an element, or an array of the elements, by its own type
     // (IEEE 1800-2023 10.10)
@@ -8968,6 +8993,7 @@ class WidthVisitor final : public VNVisitor {
         // Each item, with its type if an array of the elements, else nullptr
         std::vector<std::pair<AstNodeExpr*, const AstNodeDType*>> items;
         bool dynamic = false;  // An item is a queue or dynamic array of the elements
+        std::vector<AstNodeExpr*> arrayElements;  // Items that are arrays, as elements
         bool error = false;  // Reported an error, so the value is not complete
         for (AstPatternItem* const patp : nodep->itemspList()) {
             if (arrayBracesItems.count(patp)) {
@@ -8988,11 +9014,31 @@ class WidthVisitor final : public VNVisitor {
                 if (!VN_IS(itemArrayDtp, UnpackArrayDType)) dynamic = true;
                 continue;
             }
-            const VCastable castable = AstNode::computeCastable(
-                arrayDtp->subDTypep()->skipRefp(), valuep->dtypep()->skipRefp(), valuep);
-            if (!castable.isSameish() && !castable.isCompatible()) {
-                // An empty queue '{}' was reported by visit(AstEmptyQueue)
-                if (!VN_IS(valuep, EmptyQueue)) {
+            const AstNodeDType* const elemDtp = arrayDtp->subDTypep()->skipRefp();
+            const AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
+            const VCastable castable = AstNode::computeCastable(elemDtp, valueDtp, valuep);
+            if (castable.isSameish() || castable.isCompatible()) continue;
+            if (isArrayElement(elemDtp, valueDtp)) {
+                if (VN_IS(elemDtp, UnpackArrayDType) || VN_IS(valueDtp, UnpackArrayDType)
+                    || elemDtp->subDTypep()->skipRefp()->isNonPackedArray()) {
+                    // Only a queue or dynamic array of one dimension is converted to one
+                    valuep->v3warn(E_UNSUPPORTED, "Unsupported: Unpacked array concatenation item"
+                                                  " as an array element of a fixed-size target,"
+                                                  " unless both are one-dimensional queues or"
+                                                  " dynamic arrays.");
+                    error = true;
+                }
+                arrayElements.push_back(valuep);
+            } else {
+                if (isQueueDynOrFixed(valueDtp) && elemDtp->isIntegralOrPacked()
+                    && valueDtp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                    && enumAssignable(valueDtp, arrayDtp->subDTypep())) {
+                    // Integral elements of another type, which are assignment compatible
+                    valuep->v3warn(E_UNSUPPORTED, "Unsupported: Unpacked array concatenation item"
+                                                  " that is an array of elements of another"
+                                                  " integral type, for a fixed-size target.");
+                } else if (!VN_IS(valuep, EmptyQueue)) {
+                    // An empty queue '{}' was reported by visit(AstEmptyQueue)
                     valuep->v3error("Unpacked array concatenation item is neither an element nor"
                                     " an array of elements of its target (IEEE 1800-2023 10.10)"
                                     << warnDTypes(valuep, arrayDtp->subDTypep(), valuep->dtypep(),
@@ -9013,13 +9059,24 @@ class WidthVisitor final : public VNVisitor {
             error = true;
         };
         if (!error && dynamic && !arrayBraces.empty()) reportArrayBraces();
+        // Nor is an array that is an element converted in the queue formed for a run-time size
+        if (!error && dynamic) {
+            for (AstNodeExpr* const valuep : arrayElements) {
+                valuep->v3warn(E_UNSUPPORTED, "Unsupported: Unpacked array concatenation item as"
+                                              " an array element of a fixed-size target, beside a"
+                                              " queue or dynamic array of its elements.");
+                error = true;
+            }
+        }
         if (!error && dynamic) {
             // The number of elements is only known at run time, so form a queue, and copy it to
             // the target, which checks its size (IEEE 1800-2023 7.6)
             AstConsQueue* const consp = new AstConsQueue{nodep->fileline()};
             consp->dtypep(queueDTypeIndexedBy(arrayDtp->subDTypep()));
             for (const auto& item : items) addConsItem(consp, item.first);
-            nodep->replaceWith(new AstCvtQueueToUnpack{nodep->fileline(), consp, arrayDtp});
+            AstCvtQueueToUnpack* const cvtp
+                = new AstCvtQueueToUnpack{nodep->fileline(), consp, arrayDtp};
+            nodep->replaceWith(cvtp);
             concatBracesWarnAccepted(braces, errors);
             return;
         }
