@@ -35,4 +35,22 @@ module t;
     $display(ra.sum());
     $display(ra.product());
   end
+
+  // Reduction 'with' expressions must be integral
+  initial begin
+    int qi[$];
+    bit [64:0] wi[int];
+    string s;
+    $display(qi.sum() with (item == 1 ? s : "b"));
+    $display(wi.sum() with (s));
+    $display(wi.product() with (s));
+    $display(wi.and() with (s));
+    $display(wi.or() with (s));
+    $display(wi.xor() with (s));
+    $display(qi.and() with (real'(item)));
+    $display(qa.or() with (item));
+    // Legal
+    $display(qi.sum() with (real'(item)));
+    $display(wi.sum() with (item.index));
+  end
 endmodule

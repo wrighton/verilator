@@ -35,4 +35,36 @@
                                     : ... note: In instance 't'
    32 |     $display(ra.xor());
       |                 ^~~
+%Error: t/t_array_reduce_bad.v:44:17: Array reduction method 'sum' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   44 |     $display(qi.sum() with (item == 1 ? s : "b"));
+      |                 ^~~
+%Error: t/t_array_reduce_bad.v:45:17: Array reduction method 'sum' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   45 |     $display(wi.sum() with (s));
+      |                 ^~~
+%Error: t/t_array_reduce_bad.v:46:17: Array reduction method 'product' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   46 |     $display(wi.product() with (s));
+      |                 ^~~~~~~
+%Error: t/t_array_reduce_bad.v:47:17: Array reduction method 'and' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   47 |     $display(wi.and() with (s));
+      |                 ^~~
+%Error: t/t_array_reduce_bad.v:48:17: Array reduction method 'or' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   48 |     $display(wi.or() with (s));
+      |                 ^~
+%Error: t/t_array_reduce_bad.v:49:17: Array reduction method 'xor' requires an integral 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   49 |     $display(wi.xor() with (s));
+      |                 ^~~
+%Error: t/t_array_reduce_bad.v:50:17: Array reduction method 'and' requires an integral 'with' expression, but has data type 'real' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   50 |     $display(qi.and() with (real'(item)));
+      |                 ^~~
+%Error: t/t_array_reduce_bad.v:51:17: Array reduction method 'or' requires an integral 'with' expression, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   51 |     $display(qa.or() with (item));
+      |                 ^~
 %Error: Exiting due to
