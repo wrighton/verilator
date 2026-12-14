@@ -18,6 +18,10 @@ package pattern_types;
     bit [6:0] high;
     bit low;
   } bits_t;
+  typedef struct packed signed {
+    logic [6:0] high;
+    logic low;
+  } signed_pair_t;
   typedef struct packed {
     logic [3:0] high;
     logic [3:0] low;
@@ -181,6 +185,13 @@ module pattern_cases(output bit done);
       .p(pair_t'{ph, pl}),
       .value(value)
   );
+  // A pattern of a signed type returns too
+  wire [6:0] sh;
+  wire sl;
+  pattern_sink #(.T(signed_pair_t)) signed_positional (
+      .p(signed_pair_t'{sh, sl}),
+      .value(value)
+  );
   pattern_sink select_net (
       // A narrow constant index selects its exact bit, so it is a destination too
       .p(pair_t'{selected[14:8], selected[4'd0]}),
@@ -299,6 +310,7 @@ module pattern_cases(output bit done);
     `checkh({wide_selected[14:8], wide_selected[0]}, value);
     `checkh(counted, value);
     `checkh({ph, pl}, value);
+    `checkh({sh, sl}, value);
     `checkh({selected[14:8], selected[0]}, value);
     `checkh(variable_h, 7'h12);
     `checkh(variable_l, 0);
@@ -335,6 +347,7 @@ module pattern_cases(output bit done);
     `checkh({wide_selected[14:8], wide_selected[0]}, value);
     `checkh(counted, value);
     `checkh({ph, pl}, value);
+    `checkh({sh, sl}, value);
     `checkh({selected[14:8], selected[0]}, value);
     // A proved positional net destination still returns on this input formal.
     `checkh({mh, ml}, value);
