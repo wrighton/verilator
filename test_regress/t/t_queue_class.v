@@ -5,6 +5,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 module t;
+  typedef class Base;
+  typedef Base bq_t[$];
+  typedef Base bd_t[];
+
   class Cls;
     int que[$];
 
@@ -56,6 +60,42 @@ module t;
     if (qq.size() != 1) $stop;
     if (qq[0].size() != 2) $stop;
     if (qq[0][1] != 2) $stop;
+  end
+
+  function automatic bq_t handles(Base b);
+    return {b, b};
+  endfunction
+
+  initial begin
+    // An array of handles is one element of a queue of such arrays
+    bq_t bqq[$];
+    bd_t bdq[$];
+    Base bq[$];
+    Base bd[];
+    Impl implq[$];
+    Base b;
+    Impl impl;
+    b = new;
+    bq = {b, null};
+    bqq = {bq};
+    if (bqq.size() != 1 || bqq[0].size() != 2) $stop;
+    if (bqq[0][0] != b || bqq[0][1] != null) $stop;
+    bqq = '{bq};
+    if (bqq.size() != 1 || bqq[0].size() != 2) $stop;
+    bd = new[2];
+    bd[0] = b;
+    bdq = {bd};
+    if (bdq.size() != 1 || bdq[0].size() != 2) $stop;
+    if (bdq[0][0] != b || bdq[0][1] != null) $stop;
+    bqq = {handles(b)};
+    if (bqq.size() != 1 || bqq[0].size() != 2) $stop;
+    bqq = {bq.find(h) with (h == h)};
+    if (bqq.size() != 1 || bqq[0].size() != 2) $stop;
+    // A queue of handles of a derived class still converts to one of its base class
+    impl = new;
+    implq.push_back(impl);
+    bq = {implq};
+    if (bq.size() != 1 || bq[0] != impl) $stop;
   end
 
   initial begin
