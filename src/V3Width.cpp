@@ -367,6 +367,44 @@ public:
 };
 
 //######################################################################
+// Whether the expression of a 'with' statement may change an array: whether it calls a task or
+// function, or $c, or writes a variable, also through the 'with' item, e.g. by a built-in method
+// that changes its array, apart from inner 'with' statements, whose side effects are found as they
+// are visited, so nesting costs linear time
+
+class WidthWithSideEffectVisitor final : public VNVisitorConst {
+    bool m_sideEffect = false;  // Result
+    void visit(AstWith*) override {}
+    void visit(AstNodeFTaskRef*) override { m_sideEffect = true; }
+    void visit(AstCExprUser* nodep) override {
+        if (!nodep->isPure()) m_sideEffect = true;
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) m_sideEffect = true;
+    }
+    // Also of a member through the 'with' item, e.g. by a built-in method changing its array
+    void visit(AstMemberRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) m_sideEffect = true;
+        iterateChildrenConst(nodep);
+    }
+    // An assignment, other than to a temporary, whose reference is not marked as written within a
+    // 'with' clause, e.g. to a member through the 'with' item
+    void visit(AstNodeAssign* nodep) override {
+        const AstNodeVarRef* const refp = VN_CAST(nodep->lhsp(), NodeVarRef);
+        // Defensive: a compiler temporary assigned in the clause is not a user write
+        if (!refp || !refp->varp()->isTemp()) m_sideEffect = true;
+        if (!m_sideEffect) iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (!m_sideEffect) iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit WidthWithSideEffectVisitor(AstNode* nodep) { iterateAndNextConstNull(nodep); }
+    bool sideEffect() const { return m_sideEffect; }
+};
+
+//######################################################################
 
 #define accept in_WidthVisitor_use_AstNode_iterate_instead_of_AstNode_accept
 
@@ -577,6 +615,9 @@ class WidthVisitor final : public VNVisitor {
     // array's storage index 0
     std::map<std::string, std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
     const AstWith* m_randomizeWithp = nullptr;  // Enclosing randomize-with object scope
+    // For each current 'with' statement, whether an inner one has a side effect
+    std::vector<bool> m_withSideEffects;
+    bool m_withSideEffect = false;  // Whether the 'with' statement last visited has a side effect
     std::unordered_set<const AstNodeFTask*> m_varStepFTasks;  // Functions with variable enum step
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
@@ -8070,6 +8111,15 @@ class WidthVisitor final : public VNVisitor {
                 withp->indexArgRefp()->name(),
                 {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0}};
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
+            // The runtime walks a queue, a dynamic array or an associative array that a clause
+            // calling a task or function, or writing a variable, may change by index or by a copy
+            // of its keys
+            const AstNodeDType* const fromDtp
+                = callp ? callp->fromp()->dtypep()->skipRefp() : nullptr;
+            withp->mayChange(m_withSideEffect
+                             && (VN_IS(fromDtp, QueueDType) || VN_IS(fromDtp, DynArrayDType)
+                                 || VN_IS(fromDtp, AssocArrayDType)
+                                 || VN_IS(fromDtp, WildcardArrayDType)));
             withp->unlinkFrBack();
             return withp;
         }
@@ -15021,6 +15071,7 @@ class WidthVisitor final : public VNVisitor {
             m_withArgps, nodep->valueArgRefp()->name(), nodep->valueArgRefp()};
         VL_RESTORER(m_randomizeWithp);
         if (nodep->valueArgRefp()->randomizeTarget()) m_randomizeWithp = nodep;
+        m_withSideEffects.push_back(false);
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
         if (!nodep->exprp()) {
@@ -15052,6 +15103,10 @@ class WidthVisitor final : public VNVisitor {
                                    nodep->dtypep());
             }
         }
+        m_withSideEffect
+            = m_withSideEffects.back() || WidthWithSideEffectVisitor{nodep->exprp()}.sideEffect();
+        m_withSideEffects.pop_back();
+        if (m_withSideEffect && !m_withSideEffects.empty()) m_withSideEffects.back() = true;
     }
     void visit(AstLambdaArgRef* nodep) override {
         // Visited again by the 'with' expression's final check; add the offset once
