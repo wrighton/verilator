@@ -47,7 +47,7 @@ module t;
       `checks($sformatf("%0d %p", 0, a.unique_index()), "0 '{'h1}");
       `checks($sformatf("%0d %p", 0, a.find(x) with (x > 1)), "0 '{'h64, 'h64}");
       `checks($sformatf("%0d %p", 0, a.find_index(x) with (x > 1)), "0 '{'h1, 'h2}");
-      `checks($sformatf("%0d %p", 0, a.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checks($sformatf("%0d %p", 0, a.map(x) with (x + 1)), "0 '{'h1:'h65, 'h2:'h65}");
       `checks($sformatf("%0d %p", 0, a.unique()), {"0 ", $sformatf("%p", a.unique())});
     end
     begin
@@ -56,7 +56,7 @@ module t;
       `checks($sformatf("%0d %0d", 0, w.sum()), "0 72");
       `checks($sformatf("%0d %p", 0, w.min()), "0 '{'h64}");
       `checks($sformatf("%0d %p", 0, w.find(x) with (x > 1)), "0 '{'h64, 'h64}");
-      `checks($sformatf("%0d %p", 0, w.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checks($sformatf("%0d %p", 0, w.map(x) with (x + 1)), "0 '{\"\\001\":'h65, \"\\002\":'h65}");
     end
     // Negated membership matches the equivalent comparisons
     begin
