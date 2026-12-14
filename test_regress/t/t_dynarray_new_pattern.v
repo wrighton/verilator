@@ -409,6 +409,49 @@ module t;
       // verilator lint_on WIDTHTRUNC
       // verilator lint_on WIDTHEXPAND
     end
+    begin  // An array is one element of a queue or dynamic array of arrays of a typedef type
+      typedef int iq_t[$];
+      typedef Base bq_t[$];
+      iq_t qq[$];
+      iq_t dq[];
+      bq_t bqq[$];
+      int qqn[$][$];
+      Base bqqn[$][$];
+      int fa[2];
+      int d[];
+      Base bfa[2];
+      fa = '{4, 5};
+      d = '{6, 7};
+      bfa[0] = new(21);
+      qq = {fa};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h5);
+      qq = {fa, fa};
+      `checkh(qq.size, 2);
+      `checkh(qq[1].size, 2);
+      `checkh(qq[1][0], 'h4);
+      dq = {fa};
+      `checkh(dq.size, 1);
+      `checkh(dq[0].size, 2);
+      `checkh(dq[0][0], 'h4);
+      qq = {d};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h7);
+      bqq = {bfa};
+      `checkh(bqq.size, 1);
+      `checkh(bqq[0].size, 2);
+      `checkh(bqq[0][0].v, 21);
+      qqn = {fa};
+      `checkh(qqn.size, 1);
+      `checkh(qqn[0].size, 2);
+      `checkh(qqn[0][1], 'h5);
+      bqqn = {bfa};
+      `checkh(bqqn.size, 1);
+      `checkh(bqqn[0].size, 2);
+      `checkh(bqqn[0][0].v, 21);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
