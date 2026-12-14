@@ -42,7 +42,9 @@
 
 #include "V3Sched.h"
 
+#include "V3CallTargets.h"
 #include "V3Const.h"
+#include "V3Control.h"
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
 #include "V3Hasher.h"
@@ -3119,8 +3121,91 @@ VirtIfaceTriggers::IfaceTrigMap VirtIfaceTriggers::makeIfaceToTrigMap(const Trig
     return map;
 }
 
+// Summarize runtime effects of a library's eval-time processes so callers'
+// zero-delay partitioning can keep pure hierarchical children in 'nba' while
+// preserving ordering for runtime I/O, user C/DPI, exports, $finish/$stop, or VPI.
+static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicClasses,
+                              const TimingKit& timingKit) {
+    if (v3Global.opt.vpi()) return 0;
+    if (netlistp->exists([](const AstCFunc* fp) { return fp->dpiExportImpl(); })) return 0;
+
+    const std::unique_ptr<V3CallTargets> callTargetsp = V3CallTargets::build();
+    bool sideEffect = false;
+    bool foreign = false;
+    bool contextDpi = false;
+    bool unknown = false;
+    std::unordered_set<const AstCFunc*> visited;
+    std::function<void(AstNode*)> scan = [&](AstNode* nodep) {
+        if (unknown) return;
+        nodep->foreach([&](AstNode* np) {
+            if (unknown) return;
+            if (const AstNodeCCall* const callp = VN_CAST(np, NodeCCall)) {
+                for (AstCFunc* const funcp : callTargetsp->getTargets(callp)) {
+                    if (funcp->dpiImportWrapper()) {
+                        const AstNodeModule* const modp
+                            = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
+                        if (!util::addDpiImportEffects(funcp, sideEffect, foreign, contextDpi)) {
+                            if (modp && modp->verilatorLib()) {
+                                unknown = true;
+                                return;
+                            }
+                        }
+                        continue;
+                    }
+                    if (visited.emplace(funcp).second) scan(funcp);
+                }
+            } else if (util::accessesRuntimeState(np)) {
+                if (VN_IS(np, Finish) || VN_IS(np, Stop)) {
+                    // Keep conservative fallback so active vs NBA-triggered termination
+                    // preserves exact base partitioning behavior.
+                    unknown = true;
+                    return;
+                }
+                sideEffect = true;
+                if (VN_IS(np, CExprUser) || VN_IS(np, CStmtUser)) foreign = true;
+            }
+        });
+    };
+    for (const ProcessList* const listp :
+         {&logicClasses.m_comb, &logicClasses.m_clocked, &logicClasses.m_hybrid,
+          &logicClasses.m_changed, &logicClasses.m_observed, &logicClasses.m_reactive,
+          &logicClasses.m_postponed, &timingKit.m_procList}) {
+        for (const Process& process : *listp) scan(process.m_procp);
+    }
+    for (const Process& process : logicClasses.m_initial) {
+        if (process.m_procp->isSuspendable()) scan(process.m_procp);
+    }
+    netlistp->foreach([&](AstCFunc* funcp) {
+        if (funcp->isCoroutine() && visited.emplace(funcp).second) scan(funcp);
+    });
+    if (unknown) return 0;
+    uint8_t eff = V3Control::LIB_EFFECT_KNOWN;
+    if (sideEffect) eff |= V3Control::LIB_EFFECT_SIDE_EFFECT;
+    if (foreign) eff |= V3Control::LIB_EFFECT_FOREIGN;
+    if (contextDpi) eff |= V3Control::LIB_EFFECT_CONTEXT_DPI;
+    return eff;
+}
+
 //============================================================================
 // Top level entry-point to scheduling
+
+bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign,
+                               bool& contextDpi) {
+    const AstNodeModule* const modp = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
+    const bool isEvalEntry
+        = modp && modp->verilatorLib() && V3Control::getProfileData(funcp->cname()) != 0;
+    const uint8_t eff = isEvalEntry ? V3Control::getVerilatorLibEffects(modp) : 0;
+    if (eff & V3Control::LIB_EFFECT_KNOWN) {
+        if (eff & V3Control::LIB_EFFECT_SIDE_EFFECT) sideEffect = true;
+        if (eff & V3Control::LIB_EFFECT_FOREIGN) foreign = true;
+        if ((eff & V3Control::LIB_EFFECT_CONTEXT_DPI) || funcp->dpiContext()) contextDpi = true;
+        return true;
+    }
+    sideEffect = true;
+    foreign = true;
+    if (funcp->dpiContext()) contextDpi = true;
+    return false;
+}
 
 void schedule(AstNetlist* netlistp) {
     const auto addSizeStat = [](const string& name, const ProcessList& procList) {
@@ -3160,6 +3245,7 @@ void schedule(AstNetlist* netlistp) {
     if (!v3Global.opt.libCreate().empty()) {
         libRegOutTaints = regOutTaints(logicClasses, virtIfaceTriggers);
         v3Global.libComboCache(libComboCacheable(logicClasses, virtIfaceTriggers));
+        v3Global.libEvalEffects(libEvalEffects(netlistp, logicClasses, timingKit));
     }
 
     if (v3Global.opt.stats()) {

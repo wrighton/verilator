@@ -321,6 +321,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %token<fl>              yVLT_D_COST     "--cost"
 %token<fl>              yVLT_D_CLOCK    "--clock"
 %token<fl>              yVLT_D_D        "--d"
+%token<fl>              yVLT_D_EFFECTS  "--effects"
 %token<fl>              yVLT_D_FILE     "--file"
 %token<fl>              yVLT_D_FUNCTION "--function"
 %token<fl>              yVLT_D_HIER_DPI "--hier-dpi"
@@ -8936,7 +8937,11 @@ vltItem:
         |       yVLT_FSM_REGISTER_WRAPPER vltDModule vltDFsmD vltDFsmQ vltDFsmClock vltDFsmResetE vltDFsmResetValueE
                         { V3Control::addFsmRegisterWrapper($<fl>1, *$2, *$3, *$4, *$5, *$6, *$7); }
         |       yVLT_VERILATOR_LIB vltDModule
-                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB); }
+                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB);
+                          V3Control::markVerilatorLibEffectsUnknown(*$2); }
+        |       yVLT_VERILATOR_LIB vltDModule vltDEffects
+                        { V3Control::addModulePragma(*$2, VPragmaType::VERILATOR_LIB);
+                          V3Control::addVerilatorLibEffects($<fl>1, *$2, *$3); }
         ;
 
 // Verilator extension: the worker of each instance, for an instance count and --threads
@@ -8989,6 +8994,10 @@ vltDContents<strp>:
 
 vltDCost<nump>:  // --cost <arg>
                 yVLT_D_COST yaINTNUM                    { $$ = $2; }
+        ;
+
+vltDEffects<nump>:  // --effects <arg>
+                yVLT_D_EFFECTS yaINTNUM                 { $$ = $2; }
         ;
 
 vltDFile<strp>:  // --file <arg>
