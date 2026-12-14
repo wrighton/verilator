@@ -380,7 +380,11 @@ void V3Number::create(const char* sourcep) {
 
     // If was unsized, trim width per IEEE 1800-2023 5.7.1
     if (!userSized && !m_data.m_autoExtend) {
-        width(std::max(32, base_align * ((widthToFit() + base_align - 1) / base_align)), false);
+        // Wide signed decimal digits give a positive value, so keep a zero sign bit above it
+        const int fit = widthToFit();
+        const bool signBit = isSigned() && std::tolower(base) == 'd' && fit > 32;
+        const int fitWidth = signBit ? fit + 1 : fit;
+        width(std::max(32, base_align * ((fitWidth + base_align - 1) / base_align)), false);
     }
 
     // Z or X extend specific width values.  Spec says we don't 1 extend.
