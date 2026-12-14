@@ -12,9 +12,17 @@ module t;
   bit bad_parent;
   sub sub (.bad_sub_ref(bad_parent));  // Type mismatch
 
+  int bad_nested_parent[$][$];
+  sub_nested sub_nested (.bad_sub_ref(bad_nested_parent));  // Element type mismatch
+
 endmodule
 
 module sub (
     ref real bad_sub_ref
+);
+endmodule
+
+module sub_nested (
+    ref int bad_sub_ref[][$]
 );
 endmodule

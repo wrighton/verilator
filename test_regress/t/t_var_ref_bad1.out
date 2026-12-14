@@ -3,4 +3,8 @@
    13 |   sub sub (.bad_sub_ref(bad_parent));   
       |             ^~~~~~~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_var_ref_bad1.v:16:27: Ref connection 'bad_sub_ref' requires matching types; ref requires 'int$[$]$[]' data type but connection is 'int$[$]$[$]' data type.
+                                : ... note: In instance 't'
+   16 |   sub_nested sub_nested (.bad_sub_ref(bad_nested_parent));   
+      |                           ^~~~~~~~~~~
 %Error: Exiting due to
