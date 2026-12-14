@@ -71,6 +71,124 @@ module mod5 (
   assign i.alo = i.ali + 7'h1;
 endmodule
 
+// Ports named as the other's variable
+interface my_if6;
+  logic [6:0] x;
+  logic [6:0] y;
+  modport mp(input .x(y), input .y(x));
+endinterface
+
+// Ports named as the other's variable, written through
+interface my_if6w;
+  logic [6:0] x;
+  logic [6:0] y;
+  modport mp(output .x(y), output .y(x));
+endinterface
+
+module mod6w (
+    my_if6w.mp i,
+    input logic [6:0] vx,
+    input logic [6:0] vy
+);
+  assign i.x = vx;
+  assign i.y = vy;
+endmodule
+
+// Ports named as the other's variable, by reference
+interface my_if6r;
+  int a;
+  int b;
+  modport mp(ref .a(b), ref .b(a));
+endinterface
+
+module mod6r (
+    my_if6r.mp i
+);
+  initial begin
+    for (int n = 1; n < 4; ++n) begin
+      i.a = n * 3;
+      i.b = n * 5;
+      #2;
+    end
+  end
+endmodule
+
+// Tasks and functions imported through such a modport, naming the interface's items
+interface my_if6f;
+  int a;
+  int b;
+  task automatic write_b(int v);
+    b = v;
+  endtask
+  function automatic int read_a();
+    return a;
+  endfunction
+  modport mp(input .a(b), input .b(a), import write_b, import read_a);
+endinterface
+
+module mod6f (
+    my_if6f.mp i,
+    input int v,
+    output int o
+);
+  always_comb i.write_b(v);
+  assign o = i.read_a();
+endmodule
+
+// An expression naming an item through the interface's own name
+interface my_if9;
+  logic [6:0] x;
+  modport mp(input .q(my_if9.x));
+endinterface
+
+module mod9 (
+    my_if9.mp i,
+    output logic [6:0] oq
+);
+  assign oq = i.q;
+endmodule
+
+// A port of the interface's item, then one naming the item in an expression
+interface my_if8;
+  logic [6:0] b;
+  modport mp(input b, input .a(b));
+endinterface
+
+module mod8 (
+    my_if8.mp i,
+    output logic [6:0] oa,
+    output logic [6:0] ob
+);
+  assign oa = i.a;
+  assign ob = i.b;
+endmodule
+
+// A port named like a nested interface another port's expression names
+interface my_if7_inner;
+  logic [6:0] s;
+endinterface
+interface my_if7;
+  my_if7_inner inner ();
+  logic [6:0] z;
+  modport mp(input .inner(z), input .q(inner.s));
+endinterface
+
+module mod7 (
+    my_if7.mp i,
+    output logic [6:0] oq
+);
+  assign oq = i.q;
+endmodule
+
+module mod6 (
+    my_if6.mp i,
+    output logic [6:0] ox,
+    output logic [6:0] oy
+);
+  assign ox = i.x;
+  assign oy = i.y;
+endmodule
+
 module top ();
   my_if #(.WIDTH(8)) myIf ();
 
@@ -89,6 +207,110 @@ module top ();
   mod2 mod2i (myIf.mp2);
   mod3 mod3i (myIf.mp3);
   mod4 mod4i (myIf.mp4);
+
+  my_if6 if6 ();
+  logic [6:0] o6x, o6y;
+  assign if6.x = 7'h11, if6.y = 7'h22;
+  mod6 mod6i (
+      .i(if6),
+      .ox(o6x),
+      .oy(o6y)
+  );
+  initial begin
+    #1;
+    `checkh(o6x, 7'h22);
+    `checkh(o6y, 7'h11);
+  end
+
+  my_if6w if6w ();
+  logic [6:0] v6x = 7'h0, v6y = 7'h0;
+  mod6w mod6wi (
+      .i(if6w),
+      .vx(v6x),
+      .vy(v6y)
+  );
+  initial begin
+    for (int n = 1; n < 4; ++n) begin
+      v6x = 7'(n * 3);
+      v6y = 7'(n * 5);
+      #1;
+      `checkh(if6w.y, 7'(n * 3));
+      `checkh(if6w.x, 7'(n * 5));
+    end
+  end
+
+  my_if6r if6r ();
+  mod6r mod6ri (.i(if6r));
+  initial begin
+    #1;
+    for (int n = 1; n < 4; ++n) begin
+      `checkh(if6r.b, n * 3);
+      `checkh(if6r.a, n * 5);
+      #2;
+    end
+  end
+
+  my_if6f if6f ();
+  int v6f = 0, o6f;
+  mod6f mod6fi (
+      .i(if6f),
+      .v(v6f),
+      .o(o6f)
+  );
+  initial begin
+    for (int n = 1; n < 4; ++n) begin
+      if6f.a = n * 7;
+      v6f = n * 11;
+      #1;
+      `checkh(if6f.b, n * 11);
+      `checkh(o6f, n * 7);
+    end
+  end
+
+  my_if9 if9a ();
+  my_if9 if9b ();
+  logic [6:0] o9a, o9b;
+  assign if9a.x = 7'h19;
+  assign if9b.x = 7'h29;
+  mod9 mod9ai (
+      .i(if9a),
+      .oq(o9a)
+  );
+  mod9 mod9bi (
+      .i(if9b),
+      .oq(o9b)
+  );
+  initial begin
+    #1;
+    `checkh(o9a, 7'h19);
+    `checkh(o9b, 7'h29);
+  end
+
+  my_if8 if8 ();
+  logic [6:0] o8a, o8b;
+  assign if8.b = 7'h55;
+  mod8 mod8i (
+      .i(if8),
+      .oa(o8a),
+      .ob(o8b)
+  );
+  initial begin
+    #1;
+    `checkh(o8a, 7'h55);
+    `checkh(o8b, 7'h55);
+  end
+
+  my_if7 if7 ();
+  logic [6:0] o7q;
+  assign if7.inner.s = 7'h33, if7.z = 7'h44;
+  mod7 mod7i (
+      .i(if7),
+      .oq(o7q)
+  );
+  initial begin
+    #1;
+    `checkh(o7q, 7'h33);
+  end
 
   my_if5 if5a ();
   my_if5 if5b ();

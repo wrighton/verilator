@@ -26,8 +26,19 @@ interface iface_port (
   modport mp4(input .in(vec.foo));
 endinterface
 
+// Names outside the interface, of an instance and a variable beside it
+interface iface_peer;
+  logic z;
+  modport mp5(input .peer(z), input .q(peer.v));
+  modport mp6(input .q2(sib));
+  modport mp7(input .q3(peer.v));
+endinterface
+
 module t;
   iface intf ();
   iface_inner inner ();
   iface_port intf_port (inner);
+  iface_inner peer ();
+  logic sib;
+  iface_peer intf_peer ();
 endmodule
