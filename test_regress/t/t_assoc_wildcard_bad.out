@@ -94,4 +94,115 @@
                                      : ... Right-hand data type: 'int$[0:2]$[*]'
    60 |     n2 = n3;   
       |        ^
+%Error: t/t_assoc_wildcard_bad.v:71:13: 'with' statement is required for .find method
+                                      : ... note: In instance 't'
+   71 |       q = a.find();
+      |             ^~~~
+%Error: t/t_assoc_wildcard_bad.v:72:37: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                      : ... note: In instance 't'
+   72 |       q = a.find_first() with (item.index == "a");
+      |                                     ^~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:83:11: Non-standard array method 'min', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   83 |     q = w.min();
+      |           ^~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:84:11: Non-standard array method 'max', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   84 |     q = w.max();
+      |           ^~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:85:11: Non-standard array method 'unique', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   85 |     q = w.unique();
+      |           ^~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:86:11: Non-standard array method 'find', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   86 |     q = w.find() with (item > 1);
+      |           ^~~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:87:11: Non-standard array method 'find_first', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   87 |     q = w.find_first() with (item > 1);
+      |           ^~~~~~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:88:11: Non-standard array method 'find_last', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   88 |     q = w.find_last() with (item > 1);
+      |           ^~~~~~~~~
+%Warning-NONSTD: t/t_assoc_wildcard_bad.v:89:11: Non-standard array method 'map', returning an array of values, on a wildcard associative array (IEEE 1800-2023 7.8.1).
+                                               : ... note: In instance 't'
+   89 |     q = w.map() with (item + 1);
+      |           ^~~
+%Error: t/t_assoc_wildcard_bad.v:90:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                      : ... note: In instance 't'
+   90 |     q = w.find() with (item.index == "a");
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:91:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                      : ... note: In instance 't'
+   91 |     r = w.sum() with (item.index == "a" ? item : 0);
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:92:41: 'x.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                      : ... note: In instance 't'
+   92 |     r = w.sum(x) with (q.sum(y) with (x.index == "a" ? y : 0));
+      |                                         ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:93:11: Array method 'find_index' not legal on wildcard associative arrays
+                                      : ... note: In instance 't'
+   93 |     q = w.find_index() with (item > 1);
+      |           ^~~~~~~~~~
+%Error: t/t_assoc_wildcard_bad.v:94:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                      : ... note: In instance 't'
+   94 |     r = w.sum() with (item.index);
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:95:11: 'with' statement is required for .find method
+                                      : ... note: In instance 't'
+   95 |     q = w.find();
+      |           ^~~~
+%Error: t/t_assoc_wildcard_bad.v:96:11: 'with' statement is required for .find_first method
+                                      : ... note: In instance 't'
+   96 |     q = w.find_first;
+      |           ^~~~~~~~~~
+%Error: t/t_assoc_wildcard_bad.v:97:11: 'with' statement is required for .map method
+                                      : ... note: In instance 't'
+   97 |     q = w.map;
+      |           ^~~
+%Error: t/t_assoc_wildcard_bad.v:98:11: The 1 arguments passed to .min method does not match its requiring 0 arguments
+                                      : ... note: In instance 't'
+   98 |     q = w.min(1);
+      |           ^~~
+%Error: t/t_assoc_wildcard_bad.v:99:18: 'with' not legal on this method
+                                      : ... note: In instance 't'
+   99 |     q = w.unique with (c);
+      |                  ^~~~
+%Error: t/t_assoc_wildcard_bad.v:100:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  100 |     r = w.sum() with (item.index.len());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:101:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  101 |     r = w.sum() with ({item.index, item});
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:102:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  102 |     q = w.find() with (item.index == "a" && item > 0);
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:103:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  103 |     r = w.sum() with (item.index.substr(0, 0) == "a");
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:104:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  104 |     r = w.sum() with (item.index.toupper() == "A");
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:105:28: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  105 |     r = w.sum() with (item.index.atoi());
+      |                            ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:106:29: 'item.index' not legal on wildcard associative arrays (IEEE 1800-2023 7.8.1, 7.12.4).
+                                       : ... note: In instance 't'
+  106 |     r = w.sum() with ({item.index, "x"});
+      |                             ^~~~~
+%Error: t/t_assoc_wildcard_bad.v:109:13: Array method 'min' attempts to order elements of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                       : ... note: In instance 't'
+                                       : ... Suggest add a 'with' clause selecting an integral, real or string key
+  109 |     cq = cw.min();
+      |             ^~~
 %Error: Exiting due to

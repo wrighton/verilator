@@ -619,6 +619,15 @@ public:
 
 AstNode* V3Width::widthSelNoIterEdit(AstNode* nodep) {
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    // A select of the constant or method result standing for a value that reported an error is
+    // erroring too, so that it adds no further error
+    const AstNodeExpr* const fromp = VN_AS(nodep, NodePreSel)->fromp();
+    if ((VN_IS(fromp, Const) || VN_IS(fromp, CMethodHard)) && fromp->fileline()->erroringOn()) {
+        AstNode* const newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        return newp;
+    }
     WidthSelVisitor visitor;
     nodep = visitor.mainAcceptEdit(nodep);
     return nodep;
