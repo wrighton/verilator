@@ -843,6 +843,8 @@ class WidthVisitor final : public VNVisitor {
                                    << elseDTypep->prettyTypeNameQ());
                     nodep->dtypeFrom(thenDTypep);
                 }
+            } else if (mapArmsSpliced(nodep)) {
+                nodep->dtypeFrom(nodep->thenp());
             } else if (!((thenDTypeSkippedp->isIntegralOrPacked()
                           || VN_IS(thenDTypeSkippedp, BasicDType))
                          && (elseDTypeSkippedp->isIntegralOrPacked()
@@ -1312,6 +1314,11 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             m_streamConcat = true;
+            // An associative map() result is streamed as its values (IEEE 1800-2023 11.4.14)
+            if (mayBeMapCall(nodep->lhsp())) {
+                userIterateAndNext(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+                mapAsValues(nodep->lhsp());
+            }
             iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
             if (VN_IS(nodep->lhsp(), NodeStream) && VN_IS(nodep->lhsp()->dtypep(), StreamDType)) {
                 // A stream of unknown width is a queue of its bits (IEEE 1800-2023 11.4.14)
@@ -2996,6 +3003,8 @@ class WidthVisitor final : public VNVisitor {
         case VAttrType::DIM_LOW:
         case VAttrType::DIM_RIGHT:
         case VAttrType::DIM_SIZE: {
+            // Of an associative map() result, those of its values, as for other array methods
+            if (AstNodeExpr* const fromp = VN_CAST(nodep->fromp(), NodeExpr)) mapAsValues(fromp);
             AstNodeDType* const dtypep = fromDTypep(nodep->fromp());
             UASSERT_OBJ(dtypep, nodep, "Unsized expression");
             // Only worth asking while parameters are still being worked out.
@@ -3495,6 +3504,11 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstCastDynamic* nodep) override {
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
         AstNodeDType* const toDtp = nodep->top()->dtypep()->skipRefToEnump();
+        // An associative map() result cast to other than an associative array is cast as its
+        // values
+        if (!VN_IS(toDtp, AssocArrayDType) && !VN_IS(toDtp, WildcardArrayDType)) {
+            mapAsValues(nodep->fromp());
+        }
         AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
         FileLine* const fl = nodep->fileline();
         const auto castable = AstNode::computeCastable(toDtp, fromDtp, nodep->fromp());
@@ -3607,6 +3621,11 @@ class WidthVisitor final : public VNVisitor {
             }
             UINFOTREE(9, nodep, "", "CastDit");
             AstNodeDType* const toDtp = nodep->dtypep()->skipRefToEnump();
+            // An associative map() result cast to other than an associative array is cast as its
+            // values
+            if (!VN_IS(toDtp, AssocArrayDType) && !VN_IS(toDtp, WildcardArrayDType)) {
+                mapAsValues(nodep->fromp());
+            }
             AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
             // Packed values cast to byte arrays use the existing packed-to-array lowering.
             if (isByteArrayDType(toDtp, false) && fromDtp->isIntegralOrPacked()
@@ -4378,6 +4397,11 @@ class WidthVisitor final : public VNVisitor {
                 = nodep->isIO() || nodep->lifetime().isStatic() ? m_ftaskp : nullptr;
             // AstPattern requires assignments to pass datatype on PRELIM
             userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
+            // The default of an argument is copied to it as an input (IEEE 1800-2023 13.5.3)
+            if (nodep->isIO()) {
+                checkMapUse(nodep, MapUse::COPY, nodep->dtypep()->skipRefp(),
+                            VN_AS(nodep->valuep(), NodeExpr));
+            }
             iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL, nodep->dtypep());
         }
         userIterateAndNext(nodep->delayp(), WidthVP{nodep->dtypep(), PRELIM}.p());
@@ -5673,6 +5697,9 @@ class WidthVisitor final : public VNVisitor {
                    || nodep->name() == "reverse" || nodep->name() == "shuffle") {
             nodep->v3error("Array method " << nodep->prettyNameQ()
                                            << " not legal on associative arrays");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
             // All value return
@@ -5714,7 +5741,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ARRAY_MAP};
             newp->withp(withp);
-            newp->dtypep(queueDTypeIndexedBy(withp ? withp->dtypep() : adtypep->subDTypep()));
+            newp->dtypep(mapAssocDType(adtypep, withp ? withp->dtypep() : adtypep->subDTypep()));
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
@@ -5808,6 +5835,9 @@ class WidthVisitor final : public VNVisitor {
                    || nodep->name() == "reverse" || nodep->name() == "shuffle") {
             nodep->v3error("Array method " << nodep->prettyNameQ()
                                            << " not legal on associative arrays");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {
             // All value return
@@ -5865,7 +5895,7 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::ARRAY_MAP};
             newp->withp(withp);
-            newp->dtypep(queueDTypeIndexedBy(withp ? withp->dtypep() : adtypep->subDTypep()));
+            newp->dtypep(mapAssocDType(adtypep, withp ? withp->dtypep() : adtypep->subDTypep()));
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else {
             nodep->v3error("Unknown built-in associative array method " << nodep->prettyNameQ());
@@ -6057,6 +6087,8 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
             AstArg* const argp = VN_AS(nodep->argsp()->nextp(), Arg);
             iterateCheckTyped(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            // Of the kind and index type only, as are the elements of other arrays here
+            checkMapUse(argp, MapUse::COPY_KIND, adtypep->subDTypep()->skipRefp(), argp->exprp());
             if (index_exprp->isZero()) {  // insert(0, ...) is a push_front
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::DYN_PUSH_FRONT, argp->exprp()->unlinkFrBack()};
@@ -6080,6 +6112,8 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstArg* const argp = nodep->argsp();
             iterateCheckTyped(nodep, "push value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            // Of the kind and index type only, as are the elements of other arrays here
+            checkMapUse(argp, MapUse::COPY_KIND, adtypep->subDTypep()->skipRefp(), argp->exprp());
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name()),
                                       argp->exprp()->unlinkFrBack()};
@@ -6606,6 +6640,16 @@ class WidthVisitor final : public VNVisitor {
             return newp;
         }
     }
+    // Data type of map() on an associative array: the same index type, with the given elements
+    // (IEEE 1800-2023 7.12.5)
+    static AstNodeDType* mapAssocDType(AstNodeDType* adtypep, AstNodeDType* elemDTypep) {
+        if (adtypep->subDTypep() == elemDTypep) return adtypep;
+        AstNodeDType* const newp = adtypep->cloneTree(false);
+        newp->virtRefDTypep(elemDTypep);
+        newp->dtypep(newp);
+        v3Global.rootp()->typeTablep()->addTypesp(newp);
+        return newp;
+    }
 
     // IEEE 1800-2023 9.7: Only process::self() creates process objects
     void processNewCheck(AstNodeExpr* nodep) {
@@ -6703,6 +6747,8 @@ class WidthVisitor final : public VNVisitor {
         }
         if (nodep->rhsp()) {
             iterateCheckTyped(nodep, "Dynamic array new RHS", nodep->rhsp(), adtypep, BOTH);
+            // Of the kind and index type only, as are the elements of other arrays here
+            checkMapUse(nodep->rhsp(), MapUse::COPY_KIND, adtypep, nodep->rhsp());
             // A keyed or defaulted initializer became a constructor, which takes the size
             AstConsDynArray* const consp = VN_CAST(nodep->rhsp(), ConsDynArray);
             if (consp && (consp->defaultp() || (consp->itemsp() && consp->itemsp()->keyp()))) {
@@ -7394,6 +7440,90 @@ class WidthVisitor final : public VNVisitor {
         }
         return AstNode::computeCastable(toDtp, fromDtp, nullptr) == VCastable::INCOMPATIBLE;
     }
+    // Whether 'valuep' is an associative or wildcard map() result, or a conditional choosing
+    // between such results with elements of the same C++ type, as spliceMapValues() takes
+    static bool isSpliceableMap(const AstNodeExpr* valuep) {
+        if (const AstCond* const condp = VN_CAST(valuep, Cond)) {
+            if (!isSpliceableMap(condp->thenp()) || !isSpliceableMap(condp->elsep())) {
+                return false;
+            }
+            const AstNodeDType* const thenDtp = condp->thenp()->dtypep()->skipRefp();
+            const AstNodeDType* const elseDtp = condp->elsep()->dtypep()->skipRefp();
+            const AstNodeDType* const thenElemp = thenDtp->subDTypep()->skipRefp();
+            const AstNodeDType* const elseElemp = elseDtp->subDTypep()->skipRefp();
+            return thenElemp->similarDType(elseElemp)
+                   || (thenElemp->isIntegralOrPacked() && elseElemp->isIntegralOrPacked()
+                       && thenElemp->width() == elseElemp->width()
+                       && thenElemp->isFourstate() == elseElemp->isFourstate());
+        }
+        const AstCMethodHard* const callp = VN_CAST(valuep, CMethodHard);
+        if (!callp || callp->method() != VCMethod::ARRAY_MAP) return false;
+        const AstNodeDType* const dtp = callp->dtypep()->skipRefp();
+        return VN_IS(dtp, AssocArrayDType) || VN_IS(dtp, WildcardArrayDType);
+    }
+    // Whether conditional 'condp', an unpacked array concatenation item, chooses between an
+    // associative map() result and an array of another index type or kind, so that each map()
+    // result then gives its values, in its own index order (IEEE 1800-2023 10.10)
+    bool mapArmsSpliced(AstCond* condp) {
+        const AstNode* const backp = condp->backp();
+        const AstPatternItem* const patp = VN_CAST(backp, PatternItem);
+        if (!VN_IS(backp, Concat) && !(patp && patp->isConcat())) return false;
+        const auto assocMap = [](const AstNodeExpr* exprp) {
+            const AstCMethodHard* const callp = VN_CAST(exprp, CMethodHard);
+            if (!callp || callp->method() != VCMethod::ARRAY_MAP) return false;
+            const AstNodeDType* const dtp = callp->dtypep()->skipRefp();
+            return VN_IS(dtp, AssocArrayDType) || VN_IS(dtp, WildcardArrayDType);
+        };
+        const bool thenMap = assocMap(condp->thenp());
+        const bool elseMap = assocMap(condp->elsep());
+        if (!thenMap && !elseMap) return false;
+        const AstNodeDType* const thenDtp = condp->thenp()->dtypep()->skipRefp();
+        const AstNodeDType* const elseDtp = condp->elsep()->dtypep()->skipRefp();
+        if (AstNode::computeCastable(elseDtp, thenDtp, nullptr).isAssignable()
+            || AstNode::computeCastable(thenDtp, elseDtp, nullptr).isAssignable()) {
+            return false;
+        }
+        // The other operand, if not such a result, is an array of other than associative kind
+        const AstNodeDType* const otherDtp = thenMap ? elseDtp : thenDtp;
+        if (!(thenMap && elseMap)
+            && (!otherDtp->isNonPackedArray() || VN_IS(otherDtp, AssocArrayDType)
+                || VN_IS(otherDtp, WildcardArrayDType))) {
+            return false;
+        }
+        const AstNodeDType* const thenElemp = thenDtp->subDTypep()->skipRefp();
+        const AstNodeDType* const elseElemp = elseDtp->subDTypep()->skipRefp();
+        if (!thenElemp->similarDType(elseElemp)) return false;
+        if (thenMap) spliceMapValues(condp->thenp());
+        if (elseMap) spliceMapValues(condp->elsep());
+        return true;
+    }
+    // An associative or wildcard map() result 'valuep', or a conditional choosing one, used
+    // other than as an associative array (streamed, cast or queried), is taken as its values in
+    // index order, as a queue
+    static bool isAssocDType(const AstNode* nodep) {
+        const AstNodeDType* const dtp = nodep->dtypep() ? nodep->dtypep()->skipRefp() : nullptr;
+        return VN_IS(dtp, AssocArrayDType) || VN_IS(dtp, WildcardArrayDType);
+    }
+    void mapAsValues(AstNode* valuep) {
+        if (AstNodeExpr* const exprp = VN_CAST(valuep, NodeExpr)) spliceMapValues(exprp);
+    }
+    // An associative or wildcard map() result 'valuep' spliced as an unpacked array
+    // concatenation item only gives its values in index order (IEEE 1800-2023 10.10), so it is
+    // made a queue of them, rather than an associative array copied again. A conditional
+    // choosing between such results has each operand made so, as only the one chosen is
+    // evaluated.
+    void spliceMapValues(AstNodeExpr* valuep) {
+        if (!isSpliceableMap(valuep)) return;
+        if (AstCond* const condp = VN_CAST(valuep, Cond)) {
+            spliceMapValues(condp->thenp());
+            spliceMapValues(condp->elsep());
+            condp->dtypeFrom(condp->thenp());
+            return;
+        }
+        AstCMethodHard* const callp = VN_AS(valuep, CMethodHard);
+        callp->method(VCMethod::ARRAY_MAP_VALUES);
+        callp->dtypep(queueDTypeIndexedBy(callp->dtypep()->skipRefp()->subDTypep()));
+    }
     // Add 'valuep' to a dynamic array or queue constructor: as one element, or as an array whose
     // elements are spliced in. A constructor being spliced (e.g. a concatenation's left operand)
     // has its items moved over, or added one by one to convert them if its kind or element type
@@ -7403,10 +7533,35 @@ class WidthVisitor final : public VNVisitor {
     void addConsItem(T_Cons* consp, AstNodeExpr* valuep) {
         AstNodeDType* const arrayDtp = consp->dtypep()->skipRefp();
         AstNodeDType* const elemDtp = arrayDtp->subDTypep();
-        const AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
+        // A conditional choosing map() results has the type of its operands, not one given it
+        // as an element
+        const AstCond* const mapCondp = VN_CAST(valuep, Cond);
+        const AstNodeDType* valueDtp
+            = (mapCondp && isSpliceableMap(mapCondp) ? mapCondp->thenp() : valuep)
+                  ->dtypep()
+                  ->skipRefp();
         // An element if assignable to the element type, else an array of such elements
         // (IEEE 1800-2023 10.10)
-        const bool isElement = AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+        bool isElement = AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+        // An associative array is not an element of another kind of array (IEEE 1800-2023 7.6),
+        // so it gives its elements, which need to be elements of the target
+        const bool valueAssoc
+            = VN_IS(valueDtp, AssocArrayDType) || VN_IS(valueDtp, WildcardArrayDType);
+        const AstNodeDType* const elemSkipDtp = elemDtp->skipRefp();
+        if (valueAssoc && elemSkipDtp->isNonPackedArray() && !VN_IS(elemSkipDtp, AssocArrayDType)
+            && !VN_IS(elemSkipDtp, WildcardArrayDType) && !valuep->fileline()->erroringOn()) {
+            isElement = false;
+            const AstNodeDType* const valueElemDtp = valueDtp->subDTypep()->skipRefp();
+            if (!valueElemDtp->isNonPackedArray()
+                || !AstNode::computeCastable(elemDtp, valueElemDtp, nullptr).isAssignable()) {
+                valuep->v3error(
+                    "Unpacked array concatenation item is neither an element nor"
+                    " an array of elements of its target (IEEE 1800-2023 10.10)"
+                    << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
+                VL_DO_DANGLING(pushDeletep(valuep), valuep);
+                return;
+            }
+        }
         if (!isElement && isNeverAssignable(elemDtp, valueDtp)
             && (!valueDtp->isNonPackedArray()
                 || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
@@ -7415,6 +7570,30 @@ class WidthVisitor final : public VNVisitor {
                             << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
             VL_DO_DANGLING(pushDeletep(valuep), valuep);
             return;
+        }
+        if (!isElement) {
+            checkMapUse(valuep, MapUse::SPLICE, nullptr, valuep);
+            valueDtp = valuep->dtypep()->skipRefp();
+            // An associative array variable, rather than the values of a map() result, unless
+            // a conditional whose operands were reported as not castable
+            const AstCond* const valueCondp = VN_CAST(valuep, Cond);
+            const bool condReported
+                = valueCondp
+                  && !AstNode::computeCastable(valueCondp->thenp()->dtypep(),
+                                               valueCondp->elsep()->dtypep(), nullptr)
+                          .isAssignable()
+                  && !AstNode::computeCastable(valueCondp->elsep()->dtypep(),
+                                               valueCondp->thenp()->dtypep(), nullptr)
+                          .isAssignable();
+            if ((VN_IS(valueDtp, AssocArrayDType) || VN_IS(valueDtp, WildcardArrayDType))
+                && !valuep->fileline()->erroringOn() && !condReported) {
+                valuep->v3warn(E_UNSUPPORTED, "Unsupported: Associative array as an unpacked"
+                                              " array concatenation item"
+                                                  << warnDTypes(valuep, elemDtp, valuep->dtypep(),
+                                                                "Element", "Item"));
+                VL_DO_DANGLING(pushDeletep(valuep), valuep);
+                return;
+            }
         }
         // A bounded queue to splice is constructed first, to truncate it, unless it has this
         // constructor's type (e.g. a nested concatenation), as truncating once keeps the same
@@ -7498,7 +7677,7 @@ class WidthVisitor final : public VNVisitor {
             return;
         }
         for (AstPatternItem* const patp : nodep->itemspList()) {
-            addConsItem(newp, patternMemberValueIterate(patp, arrayp->subDTypep()));
+            addConsItem(newp, patternMemberValueIterate(patp, arrayp->subDTypep(), true));
         }
         nodep->replaceWith(newp);
         // UINFOTREE(9, newp, "", "apat-out");
@@ -7568,9 +7747,43 @@ class WidthVisitor final : public VNVisitor {
         }
         // UINFOTREE(9, newp, "", "apat-out");
     }
-    AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
+    // Whether map() result 'valuep', or a conditional choosing one, has elements assignable to
+    // 'elemDtp', so that as an item of a queue or dynamic array it gives them (IEEE 1800-2023
+    // 10.10), rather than being one element
+    static bool mapGivesElements(const AstNode* valuep, const AstNodeDType* elemDtp) {
+        if (const AstCond* const condp = VN_CAST(valuep, Cond)) {
+            return mapGivesElements(condp->thenp(), elemDtp);
+        }
+        const AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
+        return subDtp && subDtp->skipRefp()->isNonPackedArray() == elemDtp->isNonPackedArray()
+               && AstNode::computeCastable(elemDtp, subDtp, nullptr).isAssignable();
+    }
+    // Whether 'nodep', not yet widthed, may be a map() result or a conditional choosing one
+    static bool mayBeMapCall(const AstNode* nodep) {
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            return mayBeMapCall(condp->thenp()) && mayBeMapCall(condp->elsep());
+        }
+        const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+        return (callp && callp->name() == "map") || isMapResult(nodep);
+    }
+    AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep,
+                                           bool spliceable = false) {
+        // An item of a queue or dynamic array that is a map() result giving its elements is
+        // not widthed as one element: addConsItem() splices them
+        if (spliceable && mayBeMapCall(patp->lhssp())) {
+            userIterate(patp->lhssp(), WidthVP{SELF, PRELIM}.p());
+            if (isMapResult(patp->lhssp())
+                && mapGivesElements(patp->lhssp(), dtypep->skipRefp())) {
+                return patp->lhssp()->unlinkFrBack();
+            }
+        }
         // Determine values - might be another ConsArray
         userIterate(patp, WidthVP{dtypep, BOTH}.p());
+        // Assigned to the member or element type (IEEE 1800-2023 10.9), checked for the kind and
+        // index type only, as are the elements of other arrays here
+        const AstMemberDType* const memberDtp = VN_CAST(dtypep, MemberDType);
+        checkMapUse(patp->lhssp(), MapUse::COPY_KIND,
+                    (memberDtp ? memberDtp->subDTypep() : dtypep)->skipRefp(), patp->lhssp());
         // Convert to ConsArray or constify immediately
         AstNodeExpr* valuep = patp->lhssp()->unlinkFrBack();
         if (VN_IS(valuep, Const)) {
@@ -7986,7 +8199,8 @@ class WidthVisitor final : public VNVisitor {
                 if (lhsRefp && rhsRefp) {
                     checkUnpackedArrayAssignmentCompatible<AstNodeVarRef, AstNodeVarRef>(
                         nodep, lhsRefp, rhsRefp);
-                } else if (lhsDtp->isNonPackedArray() && rhsDtp->isNonPackedArray()
+                } else if (!checkMapUse(nodep, MapUse::COPY, lhsDtp, nodep->rhsp())
+                           && lhsDtp->isNonPackedArray() && rhsDtp->isNonPackedArray()
                            && lhsDtp->elemDTypep()->isFourstate()
                                   != rhsDtp->elemDTypep()->isFourstate()) {
                     nodep->v3error("Assignment between 2-state and 4-state types requires "
@@ -8634,6 +8848,11 @@ class WidthVisitor final : public VNVisitor {
             AstNodeDType* subDTypep = modDTypep;
             const int modwidth = modDTypep->width();
             int conwidth = conDTypep->width();
+            // A map() result connected to other than an input needs a variable
+            const bool mapNotAssignable
+                = nodep->modVarp()->direction() != VDirection::INPUT
+                  && checkMapUse(nodep, MapUse::NOT_ASSIGNABLE, modDTypep,
+                                 VN_AS(nodep->exprp(), NodeExpr), nodep->modVarp());
             if (conDTypep == modDTypep  // If match, we're golden
                 || conDTypep->similarDType(modDTypep)) {
                 userIterateAndNext(nodep->exprp(),
@@ -8649,7 +8868,7 @@ class WidthVisitor final : public VNVisitor {
                     conDTypep = pinSkipRefp(nodep->exprp()->dtypep());
                     conwidth = conDTypep->width();
                 }
-                if (nodep->modVarp()->direction() == VDirection::REF) {
+                if (nodep->modVarp()->direction() == VDirection::REF && !mapNotAssignable) {
                     nodep->v3error("Ref connection "
                                    << nodep->modVarp()->prettyNameQ()
                                    << " requires matching types;" << " ref requires "
@@ -8657,7 +8876,8 @@ class WidthVisitor final : public VNVisitor {
                                    << " data type but connection is "
                                    << conDTypep->prettyDTypeNameQ() << " data type.");
                 } else if (nodep->modVarp()->isTristate()) {
-                    if (modwidth != conwidth) {
+                    // A map() result was reported as not assignable
+                    if (modwidth != conwidth && !isMapResult(nodep->exprp())) {
                         // Ideally should call pinReconnectSimple which would tolerate this
                         // then have a conversion warning
                         nodep->v3warn(E_UNSUPPORTED,
@@ -8690,6 +8910,9 @@ class WidthVisitor final : public VNVisitor {
                 // TODO Simple dtype checking, should be a more general check
                 const AstNodeArrayDType* const exprArrayp = VN_CAST(conDTypep, UnpackArrayDType);
                 const AstNodeArrayDType* const modArrayp = VN_CAST(modDTypep, UnpackArrayDType);
+                const bool mapChecked = mapNotAssignable
+                                        || checkMapUse(nodep, MapUse::COPY, modDTypep,
+                                                       VN_AS(nodep->exprp(), NodeExpr));
                 if (exprArrayp && modArrayp && VN_IS(conDTypep->elemDTypep(), IfaceRefDType)
                     && unpackedArraySize(conDTypep) != unpackedArraySize(modDTypep)) {
                     nodep->v3error("Illegal "
@@ -8700,7 +8923,8 @@ class WidthVisitor final : public VNVisitor {
                                    << unpackedArraySize(conDTypep) << ".");
                     UINFO(1, "    Related lo: " << modDTypep);
                     UINFO(1, "    Related hi: " << conDTypep);
-                } else if ((exprArrayp && !modArrayp) || (!exprArrayp && modArrayp)) {
+                } else if (!mapChecked
+                           && ((exprArrayp && !modArrayp) || (!exprArrayp && modArrayp))) {
                     nodep->v3error(
                         "Illegal "
                         << nodep->prettyOperatorName() << "," << " mismatch between port which is"
@@ -9191,7 +9415,14 @@ class WidthVisitor final : public VNVisitor {
                                                    ? ifaceCastable.isSameish()
                                                    : similarDTypeRecurse(portDTypep, pinDTypep);
                 const bool pinIsNull = VN_IS(pinp, Const) && VN_AS(pinp, Const)->num().isNull();
-                if ((portp->isRef() || portp->isConstRef()) && !matchingRefDTypes) {
+                // An input is copied to the port, an output back to the argument
+                const bool mapActual
+                    = checkMapUse(pinp,
+                                  portp->direction() == VDirection::INPUT ? MapUse::COPY
+                                                                          : MapUse::NOT_ASSIGNABLE,
+                                  portDTypep, pinp, portp);
+                if (mapActual) {
+                } else if ((portp->isRef() || portp->isConstRef()) && !matchingRefDTypes) {
                     if (portIfacep) {
                         pinp->v3error("Ref virtual interface argument "
                                       << portp->prettyNameQ()
@@ -9222,7 +9453,10 @@ class WidthVisitor final : public VNVisitor {
                         relinkHandle.relink(newp);
                     }
                 }
-                if (portp->direction() != VDirection::REF
+                // A map() result was reported as not assignable, so is not also checked as
+                // the port's type
+                if (mapActual && portp->direction() != VDirection::INPUT) continue;
+                if (!mapActual && portp->direction() != VDirection::REF
                     && ((VN_IS(portDTypep, BasicDType) && pinDTypep->isNonPackedArray())
                         || (VN_IS(pinDTypep, BasicDType) && portDTypep->isNonPackedArray()))) {
                     pinp->v3error("Function Argument expects " << portDTypep->prettyDTypeNameQ()
@@ -9894,6 +10128,10 @@ class WidthVisitor final : public VNVisitor {
                 userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
                 userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             }
+            // An associative map() result compared with other than an associative array is
+            // compared as its values
+            if (!isAssocDType(nodep->rhsp())) mapAsValues(nodep->lhsp());
+            if (!isAssocDType(nodep->lhsp())) mapAsValues(nodep->rhsp());
 
             const string wildSuggestQ = VN_IS(nodep, EqWild) ? "'=='" : "'!='";
             const bool isAggrLhs = isAggregateType(nodep->lhsp());
@@ -10763,6 +11001,174 @@ class WidthVisitor final : public VNVisitor {
                            << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
         }
     }
+    // Whether a map() result's element or index type 'rhsp' fits 'lhsp': the same enum or class,
+    // or a derived class if 'upcastOk', equivalent arrays of such types, or packed types of the
+    // same width and state, and of the same signedness unless 'signOk'
+    bool mapDTypeFits(const AstNodeDType* lhsp, const AstNodeDType* rhsp, bool signOk,
+                      bool upcastOk) {
+        lhsp = lhsp->skipRefToEnump();
+        rhsp = rhsp->skipRefToEnump();
+        if (lhsp == rhsp) return true;
+        const AstClassRefDType* const lClassp = VN_CAST(lhsp, ClassRefDType);
+        const AstClassRefDType* const rClassp = VN_CAST(rhsp, ClassRefDType);
+        if (lClassp || rClassp) {
+            return lClassp && rClassp
+                   && (upcastOk ? isBaseClassRecurse(lClassp->classp(), rClassp->classp())
+                                : lClassp->classp() == rClassp->classp());
+        }
+        if (VN_IS(lhsp, EnumDType) || VN_IS(rhsp, EnumDType)) return false;
+        if (lhsp->isNonPackedArray() || rhsp->isNonPackedArray()) {
+            return lhsp->isNonPackedArray() && rhsp->isNonPackedArray()
+                   && isEquivalentDType(lhsp, rhsp)
+                   && mapDTypeFits(lhsp->subDTypep(), rhsp->subDTypep(), false, false);
+        }
+        if (lhsp->isIntegralOrPacked() && rhsp->isIntegralOrPacked()) {
+            return lhsp->width() == rhsp->width() && lhsp->isFourstate() == rhsp->isFourstate()
+                   && (signOk || lhsp->isSigned() == rhsp->isSigned());
+        }
+        const AstBasicDType* const lBasicp = VN_CAST(lhsp, BasicDType);
+        const AstBasicDType* const rBasicp = VN_CAST(rhsp, BasicDType);
+        if (lBasicp && rBasicp) return lBasicp->keyword() == rBasicp->keyword();
+        return isEquivalentDType(lhsp, rhsp);
+    }
+    // Error assigning 'rhsp' to 'lhsDtp' if 'rhsp' is a map() result, or a conditional choosing
+    // one: 1 for the kind of array, 2 for the index type, 3 for the elements, else 0, with
+    // 'rhsDtpr' the type of the result in error. 'isMap' is set if 'rhsp' is such a value.
+    int mapAssignError(const AstNodeDType* lhsDtp, const AstNode* rhsp,
+                       const AstNodeDType*& rhsDtpr, bool& isMap) {
+        if (const AstCond* const condp = VN_CAST(rhsp, Cond)) {
+            // No follow-on error for operands that are not castable to each other, as reported
+            // by visit(AstCond)
+            const AstNodeDType* const thenDtp = condp->thenp()->dtypep();
+            const AstNodeDType* const elseDtp = condp->elsep()->dtypep();
+            if (!AstNode::computeCastable(elseDtp, thenDtp, nullptr).isAssignable()
+                && !AstNode::computeCastable(thenDtp, elseDtp, nullptr).isAssignable()) {
+                isMap = isMapResult(condp);
+                return 0;
+            }
+            const int error = mapAssignError(lhsDtp, condp->thenp(), rhsDtpr, isMap);
+            return error ? error : mapAssignError(lhsDtp, condp->elsep(), rhsDtpr, isMap);
+        }
+        const AstCMethodHard* const callp = VN_CAST(rhsp, CMethodHard);
+        if (!callp || callp->method() != VCMethod::ARRAY_MAP) return 0;
+        rhsDtpr = rhsp->dtypep()->skipRefp();
+        const bool lhsAssoc = VN_IS(lhsDtp, AssocArrayDType) || VN_IS(lhsDtp, WildcardArrayDType);
+        const bool rhsAssoc
+            = VN_IS(rhsDtpr, AssocArrayDType) || VN_IS(rhsDtpr, WildcardArrayDType);
+        if (!lhsDtp->isNonPackedArray() || (VN_IS(lhsDtp, UnpackArrayDType) && !rhsAssoc)) {
+            return 0;
+        }
+        isMap = true;
+        if (lhsAssoc != rhsAssoc) return 1;
+        const AstAssocArrayDType* const lhsAssocp = VN_CAST(lhsDtp, AssocArrayDType);
+        const AstAssocArrayDType* const rhsAssocp = VN_CAST(rhsDtpr, AssocArrayDType);
+        if (!lhsAssocp != !rhsAssocp
+            || (lhsAssocp
+                && !mapDTypeFits(lhsAssocp->keyDTypep(), rhsAssocp->keyDTypep(), false, false))) {
+            return 2;
+        }
+        // A queue or dynamic array converts the handles of a derived class
+        return mapDTypeFits(lhsDtp->subDTypep(), rhsDtpr->subDTypep(), true, !lhsAssoc) ? 0 : 3;
+    }
+    // Whether 'nodep' is a map() result, or a conditional choosing one
+    static bool isMapResult(const AstNode* nodep) {
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            return isMapResult(condp->thenp()) || isMapResult(condp->elsep());
+        }
+        const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard);
+        return callp && callp->method() == VCMethod::ARRAY_MAP;
+    }
+    // How a map() result is used, for checkMapUse()
+    enum class MapUse : uint8_t {
+        COPY,  // Copied whole: an assignment, input argument or input port
+        COPY_KIND,  // Copied as a member or element, or by new[] or a queue method, of which
+                    // only the kind of array and the index type are checked, as for other arrays
+        NOT_ASSIGNABLE,  // An output, inout or ref actual 'varp', which needs a variable
+        SPLICE  // An unpacked array concatenation item, of which only the values are used
+    };
+    // The one check of a map() result 'valuep', or a conditional choosing one, used as 'use' at
+    // 'nodep' with the type 'lhsDtp': at most one error for the site. Returns whether 'valuep'
+    // is such a value, other than one copied to a type it is not checked against.
+    bool checkMapUse(AstNode* nodep, MapUse use, const AstNodeDType* lhsDtp, AstNodeExpr* valuep,
+                     const AstVar* varp = nullptr) {
+        if (!isMapResult(valuep)) return false;
+        switch (use) {
+        case MapUse::COPY: return checkMapAssign(nodep, lhsDtp, valuep, true);
+        case MapUse::COPY_KIND: return checkMapAssign(nodep, lhsDtp, valuep, false);
+        case MapUse::NOT_ASSIGNABLE: {
+            const VDirection dir = varp->direction();
+            if (VN_IS(nodep, Pin)) {
+                if (dir == VDirection::REF) {
+                    valuep->v3error("Ref port " << varp->prettyNameQ()
+                                                << " is connected to an expression, but must be"
+                                                   " connected to a variable (IEEE 1800-2023"
+                                                   " 23.3.3.2)");
+                } else {
+                    valuep->v3error(ucfirst(dir.prettyName())
+                                    << " port " << varp->prettyNameQ()
+                                    << " is connected to an expression that cannot be"
+                                       " assigned (IEEE 1800-2023 23.3.3)");
+                }
+            } else if (varp->isRef() || varp->isConstRef()) {
+                valuep->v3error("Ref argument " << varp->prettyNameQ()
+                                                << " requires a variable, but connection is"
+                                                   " from a function call result (IEEE"
+                                                   " 1800-2023 13.5.2)");
+            } else {
+                valuep->v3error("Function/task " << dir.prettyName() << " argument "
+                                                 << varp->prettyNameQ()
+                                                 << " connected to an expression that cannot"
+                                                    " be assigned (IEEE 1800-2023 13.5)");
+            }
+            return true;
+        }
+        case MapUse::SPLICE: spliceMapValues(valuep); break;
+        }
+        return true;
+    }
+    // A map() result, or a conditional choosing one, assigned to 'lhsDtp'. Other than into a
+    // fixed-size array, which converts each element, it is copied whole, so it needs the
+    // target's kind of array and index type (IEEE 1800-2023 7.6, 7.9.9, 7.12.5), and elements
+    // of the same type, apart from the signedness of packed ones, as in the examples of 7.12.5,
+    // and from handles of a derived class into a queue or dynamic array.
+    // Returns whether 'rhsp' is such a value, after reporting its first error, though not one of
+    // its elements unless 'elements'.
+    bool checkMapAssign(const AstNode* nodep, const AstNodeDType* lhsDtp, AstNodeExpr* rhsp,
+                        bool elements) {
+        const AstNodeDType* rhsDtp = nullptr;
+        bool isMap = false;
+        const int error = mapAssignError(lhsDtp, rhsp, rhsDtp /*ref*/, isMap /*ref*/);
+        const auto indexType = [](const AstNodeDType* dtp) -> string {
+            const AstAssocArrayDType* const assocp = VN_CAST(dtp, AssocArrayDType);
+            if (!assocp) return "'*'";
+            const AstNodeDType* const keyp = assocp->keyDTypep()->skipRefp();
+            if (!keyp->isIntegralOrPacked()) return keyp->prettyDTypeNameQ();
+            return string{keyp->isSigned() ? "signed " : "unsigned "} + keyp->prettyDTypeNameQ();
+        };
+        if (error == 1) {
+            nodep->v3error("Illegal assignment: Associative arrays are assignment compatible "
+                           "only with associative arrays (IEEE 1800-2023 7.6)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp));
+        } else if (error == 2) {
+            nodep->v3error("Illegal assignment: Associative array index types are not equivalent "
+                           "(IEEE 1800-2023 7.9.9)\n"
+                           << nodep->warnMore()
+                           << "... Left-hand index type: " << indexType(lhsDtp) << "\n"
+                           << nodep->warnMore() << "... Right-hand index type: "
+                           << indexType(rhsDtp) << warnDTypes(nodep, lhsDtp, rhsDtp));
+        } else if (error == 3 && elements) {
+            nodep->v3error("Illegal assignment: Array element types are not equivalent (IEEE "
+                           "1800-2023 6.22.2)"
+                           << warnDTypes(nodep, lhsDtp, rhsDtp));
+        } else {
+            return isMap;
+        }
+        // No follow-on error for the value
+        FileLine* const flp = new FileLine{rhsp->fileline()};
+        flp->erroringOn(true);
+        rhsp->fileline(flp);
+        return isMap;
+    }
     AstNodeExpr* checkClassAssign(const AstNode* nodep, const char* side, AstNodeExpr* rhsp,
                                   AstNodeDType* const lhsDTypep, bool isOutputArg = false) {
         UASSERT_OBJ(rhsp->dtypep(), rhsp, "Node has no type");
@@ -11222,7 +11628,9 @@ class WidthVisitor final : public VNVisitor {
             }
             // Connections of interface arrays have their own check, with a better message
             if (determ == ASSIGN && !isIfaceArrayDType(expDtp)
-                && !unpackedArraySizesMatch(expDtp, underDtp)) {
+                && !unpackedArraySizesMatch(expDtp, underDtp)
+                // A map() result whose elements were reported is not also reported here
+                && !(isMapResult(underp) && underp->fileline()->erroringOn())) {
                 parentp->v3error("Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)"
                                  << warnDTypes(parentp, expDtp, underDtp));
                 warnOn = false;  // Suppress cascading warnings for the incompatible assignment
@@ -12517,6 +12925,8 @@ public:
         return dtypep->isStreamableFixedAggregate() && dtypep->containsUnpackedStruct();
     }
     void streamAssignLower(AstNodeAssign* nodep) {
+        // An associative map() result unpacked by a stream is taken as its values
+        if (VN_IS(nodep->lhsp(), NodeStream)) mapAsValues(nodep->rhsp());
         AstNodeDType* lhsDTypep = nodep->lhsp()->dtypep();
         // Check width of stream and wrap if needed
         if (AstNodeStream* const streamp = VN_CAST(nodep->rhsp(), NodeStream)) {
