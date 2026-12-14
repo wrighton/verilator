@@ -367,7 +367,14 @@ class LinkLValueVisitor final : public VNVisitor {
     void visit(AstNodeFTaskRef* nodep) override {
         const AstNodeFTask* const taskp = nodep->taskp();
         // We'll deal with mismatching pins later
-        if (!taskp) return;
+        if (!taskp) {
+            // A built-in method, e.g. of an array: only what its receiver, arguments and 'with'
+            // clause write themselves
+            VL_RESTORER(m_setRefLvalue);
+            m_setRefLvalue = VAccess::NOCHANGE;
+            iterateChildren(nodep);
+            return;
+        }
         const V3TaskConnects tconnects
             = V3Task::taskConnects(nodep, taskp->declsp(), nullptr, false);
         for (const auto& tconnect : tconnects) {
