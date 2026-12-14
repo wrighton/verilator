@@ -1,0 +1,32 @@
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:16:14: Unsupported: --savable with a variable holding a class handle, virtual interface or event: '$unit::Held::h'
+   16 |   static Obj h;
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:33:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.h'
+   33 |   Obj h;
+      |       ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:34:15: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.vi'
+   34 |   virtual ifc vi;
+      |               ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:35:9: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.e'
+   35 |   event e;
+      |         ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:36:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.hq'
+   36 |   Obj hq[$];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:37:17: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.s'
+   37 |   with_handle_t s;
+      |                 ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:38:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pq'
+   38 |   plain_t pq[$];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:39:17: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.hs'
+   39 |   with_handle_t hs[$];
+      |                 ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:40:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.ka'
+   40 |   int ka[Obj];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:41:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pa'
+   41 |   plain_t pa[2];
+      |           ^~
+%Error: Exiting due to
