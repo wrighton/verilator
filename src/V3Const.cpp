@@ -3388,6 +3388,25 @@ class ConstVisitor final : public VNVisitor {
             replaceNodeAssign(nodep);
         }
     }
+    // Whether a variable of the type holds elements of a queue, dynamic or associative array,
+    // which a reference can be bound to
+    static bool holdsBindableElements(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+            || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
+            return true;
+        }
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            return holdsBindableElements(arrayp->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (holdsBindableElements(memberp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
     bool replaceNodeAssign(AstNodeAssign* nodep) {
         if (VN_IS(nodep->lhsp(), VarRef) && VN_IS(nodep->rhsp(), VarRef)
             && VN_AS(nodep->lhsp(), VarRef)->sameNoLvalue(VN_AS(nodep->rhsp(), VarRef))
@@ -3406,6 +3425,9 @@ class ConstVisitor final : public VNVisitor {
                     nodep->v3error(
                         "Wire inputs its own output, creating circular logic (wire x=x)");
                 return false;  // Don't delete the assign, or V3Gate will freak out
+            } else if (holdsBindableElements(nodep->lhsp()->dtypep())) {
+                // It outdates references to the elements (IEEE 1800-2023 7.10.3, 13.5.2)
+                return false;
             } else {
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return true;
