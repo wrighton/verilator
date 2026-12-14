@@ -14,7 +14,8 @@ test.scenarios('vlt')
 test.compile(verilator_flags2=['--binary', '--stats'])
 
 # Only the ports forced to randomized values remain separate
-test.file_grep(test.stats, r'Tristate, Forced input ports kept separate for their force values\s+(\d+)', 7)
+test.file_grep(test.stats,
+               r'Tristate, Forced input ports kept separate for their force values\s+(\d+)', 7)
 
 if test.have_solver:
     test.execute()
