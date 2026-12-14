@@ -120,6 +120,9 @@ protected:
     bool m_isOpen = false;  // True indicates open file/stream
     std::string m_filename;  // Filename, for error messages
     VerilatedAssertOneThread m_assertOne;  // Assert only called from single thread
+    // Bound and size of the first bounded queue of the variable restoring that exceeded its bound
+    size_t m_boundMaxSize = 0;
+    size_t m_boundAttemptedSize = 0;
 
     static constexpr size_t bufferSize() {
         return 256 * 1024L;
@@ -172,6 +175,18 @@ public:
     VerilatedDeserialize& readAssert(const void* __restrict datap, size_t size) VL_MT_UNSAFE_ONE;
     VerilatedDeserialize& readAssert(uint64_t data) VL_MT_UNSAFE_ONE {
         return readAssert(&data, sizeof(data));
+    }
+    // Note a bounded queue restored with more elements than its bound
+    void queueBoundExceeded(size_t maxSize, size_t attemptedSize) VL_MT_UNSAFE_ONE {
+        if (m_boundMaxSize) return;
+        m_boundMaxSize = maxSize;
+        m_boundAttemptedSize = attemptedSize;
+    }
+    // Warn of the first noted, as the bound requires, once per variable restored
+    void reportQueueBound() VL_MT_UNSAFE_ONE {
+        if (!m_boundMaxSize) return;
+        Verilated::queueBoundError(m_boundMaxSize, m_boundAttemptedSize);
+        m_boundMaxSize = 0;
     }
 
 private:
@@ -366,17 +381,44 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 
+template <std::size_t N_Words>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlWide<N_Words>& rhs) {
+    return os.write(rhs.data(), N_Words * sizeof(EData));
+}
+template <std::size_t N_Words>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlWide<N_Words>& rhs) {
+    return os.read(rhs.data(), N_Words * sizeof(EData));
+}
+
+template <typename T_Value, size_t N_MaxSize>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.save(os);
+    return os;
+}
+template <typename T_Value, size_t N_MaxSize>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.restore(os);
+    return os;
+}
+
+template <typename T_Value, std::size_t N_Depth>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlUnpacked<T_Value, N_Depth>& rhs) {
+    for (std::size_t i = 0; i < N_Depth; ++i) os << rhs[i];
+    return os;
+}
+template <typename T_Value, std::size_t N_Depth>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlUnpacked<T_Value, N_Depth>& rhs) {
+    for (std::size_t i = 0; i < N_Depth; ++i) os >> rhs[i];
+    return os;
+}
+
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 VerilatedSerialize& operator<<(VerilatedSerialize& os,
-                               VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
+                               const VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
     rhs.saveDefaults(os);
     const uint32_t len = rhs.size();
     os << len;
-    for (const auto& i : rhs) {
-        const T_Key index = i.first;  // Copy to get around const_iterator
-        const T_Value value = i.second;
-        os << index << value;
-    }
+    for (const auto& i : rhs) os << i.first << i.second;
     return os;
 }
 template <typename T_Key, typename T_Value, typename T_KeyLess>

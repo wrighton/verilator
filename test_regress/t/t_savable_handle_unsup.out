@@ -1,0 +1,47 @@
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:19:8: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 'hp::h'
+   19 |   PObj h;
+      |        ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:23:14: Unsupported: --savable with a variable holding a class handle, virtual interface or event: '$unit::Held::h'
+   23 |   static Obj h;
+      |              ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:41:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.h'
+   41 |   Obj h;
+      |       ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:42:15: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.vi'
+   42 |   virtual ifc vi;
+      |               ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:43:9: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.e'
+   43 |   event e;
+      |         ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:44:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.hq'
+   44 |   Obj hq[$];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:45:17: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.s'
+   45 |   with_handle_t s;
+      |                 ^
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:46:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pq'
+   46 |   plain_t pq[$];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:47:17: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.hs'
+   47 |   with_handle_t hs[$];
+      |                 ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:48:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.ka'
+   48 |   int ka[Obj];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:49:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pa'
+   49 |   plain_t pa[2];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:50:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pd'
+   50 |   plain_t pd[];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:51:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pas'
+   51 |   plain_t pas[int];
+      |           ^~~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:52:11: Unsupported: --savable with a variable holding an unpacked structure or union in a queue or array: 't.pw'
+   52 |   plain_t pw[*];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_handle_unsup.v:53:7: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.ha[0]'
+   53 |   Obj ha[2];
+      |       ^~
+%Error: Exiting due to

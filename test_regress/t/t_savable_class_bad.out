@@ -1,3 +1,6 @@
 %Error-UNSUPPORTED: Unsupported: --savable with dynamic new
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_savable_class_bad.v:13:9: Unsupported: --savable with a variable holding a class handle, virtual interface or event: 't.unnamedblk1.c'
+   13 |     Cls c;
+      |         ^
 %Error: Exiting due to

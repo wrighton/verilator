@@ -2109,6 +2109,29 @@ public:
     }
 
     // METHODS
+    // Save or restore the default and elements, for --savable. Elements beyond the bound, which
+    // may be smaller than that of the model saved, are discarded, and the stream told.
+    template <typename T_Os>
+    void save(T_Os& os) const {
+        os << m_defaultValue << m_defaultSet;
+        const uint32_t len = m_deque.size();
+        os << len;
+        for (const T_Value& value : m_deque) os << value;
+    }
+    template <typename T_Is>
+    void restore(T_Is& is) {
+        is >> m_defaultValue >> m_defaultSet;
+        uint32_t len = 0;
+        is >> len;
+        const uint32_t kept = (N_MaxSize && N_MaxSize < len) ? N_MaxSize : len;
+        renew(kept);
+        for (T_Value& value : m_deque) is >> value;
+        if (VL_UNLIKELY(kept < len)) {
+            is.queueBoundExceeded(N_MaxSize, len);
+            T_Value discarded;
+            for (uint32_t i = kept; i < len; ++i) is >> discarded;
+        }
+    }
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
     // The default of a variable, the value of its element type read past the end (IEEE
@@ -2927,7 +2950,7 @@ public:
     }
     // Save or restore the defaults, for --savable
     template <typename T_Os>
-    void saveDefaults(T_Os& os) {
+    void saveDefaults(T_Os& os) const {
         os << m_defaultValue << m_hasExplicitDefault << m_typeDefault << m_typeDefaultSet;
     }
     template <typename T_Is>
