@@ -190,6 +190,34 @@ module t;
       `checkh(longKeyMap.num(), 2);
     end
     begin
+      // Pattern keys of their own signedness, as wide as the index type
+      localparam int SI = -9;
+      localparam bit signed [3:0] S4 = -8;
+      localparam logic signed [30:0] B31 = -1;
+      localparam logic signed [62:0] B63 = -1;
+      int keyQueue[$];
+      int keyDyn[];
+      int uintKeyMap[int unsigned];
+      int intKeyMap[int];
+      uintKeyMap = '{SI >>> 1: 1, SI / 2: 2, SI % 2: 3};
+      `checkh(uintKeyMap.exists(32'hffff_fffb), 1);
+      `checkh(uintKeyMap.exists(32'hffff_fffc), 1);
+      `checkh(uintKeyMap.exists(32'hffff_ffff), 1);
+      `checkh(uintKeyMap.num(), 3);
+      uintKeyMap = '{S4 >>> 1: 1};
+      `checkh(uintKeyMap.exists(32'hffff_fffc), 1);
+      // An unsigned key whose signed operand is not sign extended, for each kind of keyed array
+      intKeyMap = '{((B31 + 32'd1) >> 31): 1};
+      `checkh(intKeyMap.exists(1), 1);
+      `checkh(intKeyMap.num(), 1);
+      keyQueue = '{((B63 + 64'd1) >> 63): 12, default: 7};
+      `checkh(keyQueue.size(), 2);
+      `checkh(keyQueue[1], 12);
+      keyDyn = new[2] ('{((B63 + 64'd1) >> 63): 12, default: 7});
+      `checkh(keyDyn[0], 7);
+      `checkh(keyDyn[1], 12);
+    end
+    begin
       // A signed index as wide as an unsigned index type, the same in each access
       int unsigned uintMap[int unsigned];
       int n;
