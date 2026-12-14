@@ -18,10 +18,12 @@ module t;
     int wcv[$];
     wc[1] = -9;
     wc[2] = 9;
+    // verilator lint_off NONSTD
     wcv = wc.min;
     `checkq1(wcv, -9);
     wcv = wc.max;
     `checkq1(wcv, 9);
+    // verilator lint_on NONSTD
     $write("*-* All Finished *-*\n");
     $finish;
   end
