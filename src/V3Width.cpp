@@ -263,6 +263,28 @@ public:
 };
 
 //######################################################################
+// Whether the expression of a 'with' statement may change an array: whether it calls a task or
+// function, or writes a variable, apart from inner 'with' statements, whose side effects are
+// found as they are visited, so nesting costs linear time
+
+class WidthWithSideEffectVisitor final : public VNVisitorConst {
+    bool m_sideEffect = false;  // Result
+    void visit(AstWith*) override {}
+    void visit(AstNodeFTaskRef*) override { m_sideEffect = true; }
+    // A write of a variable, e.g. by a built-in method changing its array
+    void visit(AstNodeVarRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) m_sideEffect = true;
+    }
+    void visit(AstNode* nodep) override {
+        if (!m_sideEffect) iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit WidthWithSideEffectVisitor(AstNode* nodep) { iterateAndNextConstNull(nodep); }
+    bool sideEffect() const { return m_sideEffect; }
+};
+
+//######################################################################
 
 #define accept in_WidthVisitor_use_AstNode_iterate_instead_of_AstNode_accept
 
@@ -399,6 +421,9 @@ class WidthVisitor final : public VNVisitor {
     const AstWith* m_withp = nullptr;  // Current 'with' statement
     // Value arguments of the current 'with' statements, by name
     std::map<std::string, const AstLambdaArgRef*> m_withArgps;
+    // For each current 'with' statement, whether an inner one has a side effect
+    std::vector<bool> m_withSideEffects;
+    bool m_withSideEffect = false;  // Whether the 'with' statement last visited has a side effect
     // A 'with' clause's item.index in scope
     struct WithIndex final {
         const AstLambdaArgRef* argp = nullptr;  // The clause's index argument
@@ -5522,10 +5547,11 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     // Return the 'with' clause of 'nodep', widthed, and set '*readsIndexp' if it reads its own
-    // item.index
+    // item.index, and '*sideEffectp' if it has a side effect
     AstWith* methodWithClause(AstNodeFTaskRef* nodep, bool required, bool arbReturn,
                               AstNodeDType* returnDtp, AstNodeDType* indexDtp,
-                              AstNodeDType* valueDtp, bool* readsIndexp = nullptr) {
+                              AstNodeDType* valueDtp, bool* readsIndexp = nullptr,
+                              bool* sideEffectp = nullptr) {
         UASSERT_OBJ(arbReturn || returnDtp, nodep, "Null return type");
         if (AstWith* const withp = nodep->withp()) {
             withp->indexArgRefp()->dtypep(indexDtp);
@@ -5539,6 +5565,7 @@ class WidthVisitor final : public VNVisitor {
                 = WithIndex{withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0, false};
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
             if (readsIndexp) *readsIndexp = m_withIndexes[name].read;
+            if (sideEffectp) *sideEffectp = m_withSideEffect;
             if (shadowed.argp) {
                 m_withIndexes[name] = shadowed;
             } else {
@@ -5559,7 +5586,8 @@ class WidthVisitor final : public VNVisitor {
     // value (IEEE 1800-2023 7.12.1, 7.12.2). The runtime orders signed elements of up to 64
     // bits without a clause by value instead, see orderSigned().
     AstWith* methodOrderWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
-                                   AstNodeDType* valueDtp, bool* readsIndexp = nullptr) {
+                                   AstNodeDType* valueDtp, bool* readsIndexp = nullptr,
+                                   bool* sideEffectp = nullptr) {
         const bool userWith = nodep->withp();
         const AstNodeDType* const elemDtp = valueDtp->skipRefp();
         if (!nodep->withp() && elemDtp->isIntegralOrPacked() && elemDtp->isSigned()
@@ -5569,8 +5597,8 @@ class WidthVisitor final : public VNVisitor {
                                      new AstLambdaArgRef{flp, "__Vorder", false},
                                      new AstLambdaArgRef{flp, "__Vorder", false}});
         }
-        AstWith* const withp
-            = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp, readsIndexp);
+        AstWith* const withp = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp,
+                                                readsIndexp, sideEffectp);
         // The elements, or the 'with' key, need relational operators
         const AstNodeDType* const keyDtp = withp ? withp->dtypep() : valueDtp;
         if (!hasRelationalOps(keyDtp)) {
@@ -6052,13 +6080,12 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypeSetVoid();
         } else if (nodep->name() == "min" || nodep->name() == "max" || nodep->name() == "unique"
                    || nodep->name() == "unique_index") {
-            // A 'with' clause the user wrote, not one ordering signed wide elements
-            const AstWith* const userWithp = nodep->withp();
             bool readsIndex = false;
+            bool sideEffect = false;
             AstWith* const withp
                 = nodep->name() == "min" || nodep->name() == "max"
                       ? methodOrderWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep(),
-                                              &readsIndex)
+                                              &readsIndex, &sideEffect)
                       : methodWithClause(nodep, false, true, nullptr, nodep->findIntDType(),
                                          adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
@@ -6068,8 +6095,9 @@ class WidthVisitor final : public VNVisitor {
             newp->withp(withp);
             orderSigned(newp, adtypep->subDTypep());
             // The runtime indexes the elements for a 'with' clause reading its own item.index,
-            // or for the user's clause of a queue or dynamic array, which may grow it
-            if (readsIndex || (withp && withp == userWithp && !VN_IS(adtypep, UnpackArrayDType))) {
+            // or calling a task or function or writing a variable, which may grow or shrink a
+            // queue or dynamic array
+            if (readsIndex || (sideEffect && !VN_IS(adtypep, UnpackArrayDType))) {
                 if (newp->method() == VCMethod::ARRAY_MAX) {
                     newp->method(VCMethod::ARRAY_MAX_INDEXED);
                 } else if (newp->method() == VCMethod::ARRAY_MIN) {
@@ -9659,6 +9687,7 @@ class WidthVisitor final : public VNVisitor {
         const AstLambdaArgRef* const argp = nodep->valueArgRefp();
         const AstLambdaArgRef* const prevp = m_withArgps[argp->name()];
         m_withArgps[argp->name()] = argp;
+        m_withSideEffects.push_back(false);
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
         if (!nodep->exprp()) {
@@ -9687,6 +9716,10 @@ class WidthVisitor final : public VNVisitor {
         } else {
             m_withArgps.erase(argp->name());
         }
+        m_withSideEffect
+            = m_withSideEffects.back() || WidthWithSideEffectVisitor{nodep->exprp()}.sideEffect();
+        m_withSideEffects.pop_back();
+        if (m_withSideEffect && !m_withSideEffects.empty()) m_withSideEffects.back() = true;
     }
     void visit(AstLambdaArgRef* nodep) override {
         UASSERT_OBJ(m_withp, nodep, "LambdaArgRef not underneath 'with' lambda");
