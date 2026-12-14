@@ -4317,7 +4317,8 @@ class WidthVisitor final : public VNVisitor {
                             }
                         }
                         if (width < 8) width = 8;
-                    } else if (nodep->valuep()->dtypep()->widthSized()) {
+                    } else if (nodep->valuep()->dtypep()->widthSized()
+                               || isSignBitWidened(nodep->valuep()->dtypep())) {
                         width = nodep->valuep()->width();
                     } else {
                         if (nodep->valuep()->width() > 32) {
@@ -12265,6 +12266,12 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING2(pushDeletep(nodep), nodep, constp);
             return;
         }
+    }
+    static bool isSignBitWidened(const AstNodeDType* const dtypep) {
+        // Unsized signed value over 32 bits whose width only adds its sign bit to the value
+        // (IEEE 1800-2023 5.7.1), so the width is exact
+        return dtypep->isSigned() && dtypep->width() > 32
+               && dtypep->widthMin() + 1 == dtypep->width();
     }
     AstNode* nodeForUnsizedWarning(AstNode* nodep) {
         // Return a nodep to use for unsized warnings, reporting on child if can

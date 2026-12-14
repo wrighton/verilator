@@ -10,9 +10,16 @@
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0h exp=%0h\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
+module sub #(
+    parameter P = 0
+);
+endmodule
+
 module t;
   int s;
   logic [255:0] n;
+
+  sub #('sd4294967296) u_sub ();
 
   initial begin
     s = $bits('d123);
@@ -51,6 +58,19 @@ module t;
         );
     `checkh(n, 256'haaaaaaaaaaaaaaaaaaaaaaa);
     `checkd(s, 92);
+
+    // Unsized signed decimal values keep a zero sign bit (IEEE 1800-2023 5.7.1)
+    `checkd(u_sub.P > 0, 1);
+    `checkh(u_sub.P, 64'sd4294967296);
+    `checkd($bits(u_sub.P), 34);
+    `checkd($bits('sd4294967296), 34);
+    `checkd($bits(4294967296), 34);
+    `checkd(4294967296 > 0, 1);
+    `checkd(-'sd4294967296 < 0, 1);
+    `checkd(9223372036854775807 > 0, 1);
+    `checkd($bits('sdx), 32);
+    `checkd($bits('sh80000000), 32);
+    `checkd('sh80000000 < 0, 1);
 
     $write("*-* All Finished *-*\n");
     $finish;
