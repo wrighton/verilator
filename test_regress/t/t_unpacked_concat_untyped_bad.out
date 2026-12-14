@@ -386,12 +386,6 @@
                                                : ... note: In instance 't'
    21 |     iq = {sel ? iq_t'{1, 2} : '{3, 4}};
       |                               ^~
-%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_bad.v:21:33: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '1'h1' generates 1 bits.
-   21 |     iq = {sel ? iq_t'{1, 2} : '{3, 4}};
-      |                                 ^
-%Warning-WIDTHEXPAND: t/t_unpacked_concat_untyped_bad.v:21:36: Operator CONSQUEUEITEM expects 32 bits on the value, but value's CONST '1'h0' generates 1 bits.
-   21 |     iq = {sel ? iq_t'{1, 2} : '{3, 4}};
-      |                                    ^
 %Error: t/t_unpacked_concat_untyped_bad.v:28:10: Assignment pattern missed initializing elements: 31
                                                : ... note: In instance 't'
    28 |     r = {'{int: 5}};
