@@ -860,6 +860,9 @@ class V3ControlResolver final {
         m_profileData;  // Access to profile_data records
     uint8_t m_mode = NONE;  // Kind of profile_data records is currently active
     std::unordered_map<string, V3ControlResolverHierWorkerEntry> m_hierWorkers;
+    // Exact-name eval effect summary for verilator_lib modules; 0xFF marks explicit unknown
+    static constexpr uint8_t LIB_EFFECT_UNKNOWN_SENTINEL = 0xFF;
+    std::unordered_map<string, uint8_t> m_verilatorLibEffects;
     FileLine* m_profileFileLine = nullptr;  // Location profile_data was read from
 
     V3ControlResolver() = default;
@@ -906,6 +909,21 @@ public:
     FileLine* getHierWorkersFileLine(const string& model) const {
         const auto mit = m_hierWorkers.find(model);
         return mit != m_hierWorkers.cend() ? mit->second.flp() : v3Global.rootp()->fileline();
+    }
+    void markVerilatorLibEffectsUnknown(const string& module) {
+        m_verilatorLibEffects[module] = LIB_EFFECT_UNKNOWN_SENTINEL;
+    }
+    void addVerilatorLibEffects(const string& module, uint8_t effects) {
+        uint8_t& slot = m_verilatorLibEffects[module];
+        if (slot == LIB_EFFECT_UNKNOWN_SENTINEL) return;
+        slot |= effects;
+    }
+    uint8_t getVerilatorLibEffects(const string& module) const {
+        const auto it = m_verilatorLibEffects.find(module);
+        if (it == m_verilatorLibEffects.cend() || it->second == LIB_EFFECT_UNKNOWN_SENTINEL) {
+            return 0;
+        }
+        return it->second;
     }
     uint64_t getProfileData(const string& model, const string& key) const {
         const auto mit = m_profileData.find(model);
@@ -1002,6 +1020,26 @@ void V3Control::addInline(FileLine* fl, const string& module, const string& ftas
 
 void V3Control::addModulePragma(const string& module, VPragmaType pragma) {
     V3ControlResolver::s().modules().at(module).addModulePragma(pragma);
+}
+
+void V3Control::addVerilatorLibEffects(FileLine* fl, const string& module, const V3Number& num) {
+    const uint32_t raw
+        = (num.isFourState() || num.isNegative() || num.mostSetBitP1() > 32) ? ~0U : num.toUInt();
+    if (raw > LIB_EFFECT_ALL || !(raw & LIB_EFFECT_KNOWN)) {
+        fl->v3warn(BADVLTPRAGMA, "Invalid verilator_lib -effects mask for module "
+                                     << AstNode::prettyNameQ(module));
+        V3ControlResolver::s().markVerilatorLibEffectsUnknown(module);
+        return;
+    }
+    V3ControlResolver::s().addVerilatorLibEffects(module, static_cast<uint8_t>(raw));
+}
+
+void V3Control::markVerilatorLibEffectsUnknown(const string& module) {
+    V3ControlResolver::s().markVerilatorLibEffectsUnknown(module);
+}
+
+uint8_t V3Control::getVerilatorLibEffects(const AstNodeModule* modp) {
+    return V3ControlResolver::s().getVerilatorLibEffects(modp->prettyDehashOrigOrName());
 }
 
 void V3Control::addThreadsGroupWorkers(FileLine* fl, const string& module, uint32_t instances,
