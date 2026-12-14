@@ -6466,9 +6466,22 @@ void AstWith::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
 }
 bool AstWith::isPure() {
-    // Check every node, as statements in the body (AstCReturn after V3Task) ignore their children
-    for (AstNode* const itemp : exprpList()) {
-        if (itemp->exists([](AstNode* nodep) { return !nodep->isPure(); })) return false;
+    // Check every node, as statements in the body (AstCReturn after V3Task) ignore their children.
+    // A nested 'with' is checked by its array method's purity, which is cached, so is not walked
+    // again, keeping this linear in the size of the body
+    // (or, of 'randomize() with', by its call being impure)
+    std::vector<AstNode*> stack;
+    for (AstNode* const itemp : exprpList()) stack.push_back(itemp);
+    while (!stack.empty()) {
+        AstNode* const nodep = stack.back();
+        stack.pop_back();
+        if (VN_IS(nodep, With)) continue;
+        if (!nodep->isPure()) return false;
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            // A child is the first of its list, e.g. of the arguments of $sformatf
+            for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) stack.push_back(itemp);
+        }
     }
     return true;
 }
