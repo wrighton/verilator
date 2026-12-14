@@ -732,6 +732,7 @@ private:
     // dist-ast-dump-suppress  // V3LinkDot temporary use only
     bool m_validated = false;  // identifier_list typo / unused checks already run
     std::set<std::string> m_restrictedNames;  // Names reference is restricted to
+    bool m_mayChange = false;  // Of an array method; may change the array, as it calls or writes
 
 public:
     AstWith(FileLine* fl, AstLambdaArgRef* indexArgRefp, AstLambdaArgRef* valueArgRefp,
@@ -756,6 +757,8 @@ public:
     bool restricted() const { return m_restricted; }
     bool validated() const { return m_validated; }
     void validated(bool flag) { m_validated = flag; }
+    bool mayChange() const { return m_mayChange; }
+    void mayChange(bool flag) { m_mayChange = flag; }
     void addRestrictedName(const std::string& name) { m_restrictedNames.insert(name); }
     const std::set<std::string>& restrictedNames() const { return m_restrictedNames; }
     // True if 'name' binds into the randomize() target class.

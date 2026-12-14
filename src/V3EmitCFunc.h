@@ -1258,7 +1258,8 @@ public:
     }
     void visit(AstLambdaArgRef* nodep) override { putbs(nodep->nameProtect()); }
     void visit(AstWith* nodep) override {
-        // With uses a C++11 lambda
+        // With uses a C++11 lambda, marked if it may change its array
+        if (nodep->mayChange()) puts("vlWithMayChange(");
         putnbs(nodep, "[&](");
         if (auto* const argrefp = nodep->indexArgRefp()) {
             putnbs(argrefp, argrefp->dtypep()->cType(argrefp->nameProtect(), false, false));
@@ -1273,6 +1274,7 @@ public:
         VL_RESTORER(m_createdScopeHash);
         iterateAndNextConstNull(nodep->exprp());
         puts("}\n");
+        if (nodep->mayChange()) puts(")");
     }
     void visit(AstCase* nodep) override {  // LCOV_EXCL_LINE
         // In V3Case...
