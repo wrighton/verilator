@@ -1,0 +1,5 @@
+%Error: t/t_var_ref_port_loop_bad.v:14:13: Ref ports connected only to each other name no variable: 'r'
+   14 |   leaf a (b.r);
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

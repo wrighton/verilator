@@ -165,6 +165,11 @@ public:
     ~InstPortDefaultVisitor() override = default;
 };
 
+// Whether two data types are one type of the model
+static bool sameModelType(const AstNodeDType* ap, const AstNodeDType* bp) {
+    return ap->cType("", false, false) == bp->cType("", false, false);
+}
+
 //######################################################################
 // Inst state, as a visitor of each AstNode
 
@@ -186,6 +191,9 @@ class InstVisitor final : public VNVisitor {
     // Initializer of each input port of m_portDefaultsModp, see addPrimaryDefault
     std::unordered_map<const AstVar*, AstAssign*> m_portDefaults;
     const AstNodeModule* m_portDefaultsModp = nullptr;  // Module m_portDefaults indexes
+    // Expression of each modport item that names an item of its interface, by the item's
+    // variable and the name the modport gives it
+    std::map<std::pair<const AstVar*, std::string>, const AstNodeExpr*> m_modportExprs;
 
     // METHODS
     // If appropriate, add an AstAlias to connect the given Cell pin to the given expression.
@@ -214,7 +222,7 @@ class InstVisitor final : public VNVisitor {
             if (m_cellp->modp()->user2() > 1) return false;
         }
         // Only a whole variable can be aliased, anything else needs the assignment
-        AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef);
         if (!refp) return false;
         AstVar* const exprVarp = refp->varp();
         // A virtual interface port connected to a real interface can't be an alias
@@ -252,6 +260,17 @@ class InstVisitor final : public VNVisitor {
         exprVarp->propagateAttrFrom(modVarp);
         modVarp->propagateAttrFrom(exprVarp);
         refp->access(VAccess::READWRITE);
+        // Scoped V3LinkDot looks the variable up by its own name and path in the interface,
+        // which a modport may rename
+        if (AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+            const auto it = m_modportExprs.find({exprVarp, xrefp->name()});
+            if (it != m_modportExprs.end()) {
+                if (const AstVarXRef* const itemXRefp = VN_CAST(it->second, VarXRef)) {
+                    xrefp->dotted(xrefp->dotted() + "." + itemXRefp->dotted());
+                }
+            }
+        }
+        refp->name(exprVarp->name());
         FileLine* const flp = exprp->fileline();
         AstNodeExpr* const itemsp
             = new AstVarXRef{flp, modVarp, m_cellp->name(), VAccess::READWRITE};
@@ -434,6 +453,12 @@ public:
     // CONSTRUCTORS
     explicit InstVisitor(AstNetlist* nodep) {
         InstPortAccessVisitor::apply(nodep);
+        nodep->foreach([this](const AstModportVarRef* itemp) {
+            if (itemp->varp() && itemp->exprp()) {
+                m_modportExprs.emplace(std::make_pair(itemp->varp(), itemp->name()),
+                                       itemp->exprp());
+            }
+        });
         iterate(nodep);
     }
     ~InstVisitor() override = default;
@@ -537,9 +562,17 @@ public:
         const AstBasicDType* const connBasicp = VN_CAST(connDTypep, BasicDType);
         AstAssignW* assignp = nullptr;
         //
-        if (!alwaysCvt && connectRefp && connDTypep->sameTree(pinDTypep)
+        if (!alwaysCvt && connectRefp
+            && (connDTypep->sameTree(pinDTypep)
+                // A ref port is bound to the variable, whose type V3Width checked is equivalent
+                // (IEEE 1800-2023 23.3.3.2), so is never a copy of it, when one type of the model
+                || (pinVarp->direction().isRef() && sameModelType(connDTypep, pinDTypep)))
             && !connectRefp->varp()->isSc()) {  // Need the signal as a 'shell' to convert types
-            // Done. Same data type
+            // Done. Same data type, or a ref port
+        } else if (!alwaysCvt && connectXRefp && connectXRefp->varp()
+                   && pinVarp->direction().isRef()
+                   && sameModelType(connectXRefp->varp()->dtypep(), pinDTypep)) {
+            // Done. A ref port is bound to the variable a hierarchical reference names
         } else if (!alwaysCvt && connectRefp && connectRefp->varp()->isIfaceRef()) {
             // Done. Interface
         } else if (!alwaysCvt && connectXRefp && connectXRefp->varp()
