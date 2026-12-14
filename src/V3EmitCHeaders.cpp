@@ -275,7 +275,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             puts("const char* hierp, const char* pagep, const char* commentp);\n");
         }
 
-        if (v3Global.opt.savable()) {
+        if (v3Global.opt.savable() && !VN_IS(modp, Class)) {
             decorateFirst(first, section);
             puts("void " + protect("__Vserialize") + "(VerilatedSerialize& os);\n");
             puts("void " + protect("__Vdeserialize") + "(VerilatedDeserialize& os);\n");
