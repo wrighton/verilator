@@ -483,10 +483,32 @@ class LinkLValueVisitor final : public VNVisitor {
         }
         return nullptr;
     }
+    // Visit the calls in a list of expressions
+    void iterateCalls(AstNode* nodep) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (VN_IS(nodep, NodeFTaskRef)) {
+                iterate(nodep);
+            } else {
+                for (AstNode* const childp :
+                     {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+                    iterateCalls(childp);
+                }
+            }
+        }
+    }
     void visit(AstNodeFTaskRef* nodep) override {
         const AstNodeFTask* const taskp = nodep->taskp();
         // We'll deal with mismatching pins later
-        if (!taskp) return;
+        if (!taskp) {
+            // A call resolved later, e.g. of a built-in or class method, whose arguments are
+            // marked then: only what its 'with' clause, and those of calls in its receiver and
+            // arguments, write themselves
+            VL_RESTORER(m_setRefLvalue);
+            m_setRefLvalue = VAccess::NOCHANGE;
+            for (AstNode* const childp : {nodep->op1p(), nodep->op2p()}) iterateCalls(childp);
+            if (nodep->withp()) iterate(nodep->withp());
+            return;
+        }
         const V3TaskConnects tconnects
             = V3Task::taskConnects(nodep, taskp->declsp(), nullptr, false);
         for (const auto& tconnect : tconnects) {

@@ -1,0 +1,5 @@
+%Error: t/t_array_method_with_write_bad.v:18:26: Function 'fo' with output, inout or ref argument 'b' is called in a continuous assignment (IEEE 1800-2023 13.4)
+   18 |   assign s = q.sum with (fo(item, o));
+      |                          ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
