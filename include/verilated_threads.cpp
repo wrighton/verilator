@@ -25,6 +25,7 @@
 
 #include "verilated_threads.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -41,6 +42,51 @@
 // Internal note: Globals may multi-construct, see verilated.cpp top.
 
 std::atomic<uint64_t> VlThreadProgress::s_yields;
+
+namespace {
+thread_local bool t_inPoolWorker = false;
+
+// Leaf tasks VlThreadPool::runParallel queued to pool workers. Each leaf runs on whichever of
+// its worker and the dispatching thread claims it first, so the dispatcher never waits for a
+// leaf queued behind other work, which may itself be waiting on the dispatcher. Whichever
+// thread drops the last reference frees the wave.
+struct VlParLeafWave final {
+    static constexpr int MAX_LEAVES = 32;
+    static constexpr uint32_t QUEUED = 0;
+    static constexpr uint32_t CLAIMED = 1;
+    static constexpr uint32_t DONE = 2;
+    struct Leaf final {
+        VlParLeafWave* m_wavep = nullptr;  // Wave holding this leaf
+        VlExecFnp m_fnp = nullptr;  // Task to run
+        std::atomic<uint32_t> m_state{QUEUED};  // QUEUED, CLAIMED or DONE
+    };
+    void* const m_selfp;  // Argument to every task
+    std::atomic<int> m_refs;  // Dispatcher, plus one per queued leaf
+    Leaf m_leaves[MAX_LEAVES];  // Leaf i is for worker i, if queued to it
+
+    VlParLeafWave(void* selfp, int nQueued)
+        : m_selfp{selfp}
+        , m_refs{nQueued + 1} {}
+
+    // Return true if this thread claimed the not yet started leaf, so must run it
+    static bool claim(Leaf& leaf) VL_MT_SAFE {
+        uint32_t expected = QUEUED;
+        return leaf.m_state.compare_exchange_strong(expected, CLAIMED, std::memory_order_acquire);
+    }
+    void release() VL_MT_SAFE {
+        if (m_refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
+    }
+    static void workerExec(VlSelfP argp) VL_MT_SAFE {
+        Leaf* const leafp = static_cast<Leaf*>(argp);
+        VlParLeafWave* const wavep = leafp->m_wavep;
+        if (claim(*leafp)) {
+            leafp->m_fnp(wavep->m_selfp);
+            leafp->m_state.store(DONE, std::memory_order_release);
+        }
+        wavep->release();
+    }
+};
+}  // namespace
 
 //=============================================================================
 // VlWorkerThread
@@ -101,6 +147,7 @@ void VlWorkerThread::wait() {
 }
 
 void VlWorkerThread::main() {
+    t_inPoolWorker = true;
     // One work item
     ExecRec work;
     // Wait for the first task without spinning, in case the thread is never actually used.
@@ -352,4 +399,47 @@ void vl_invokeExecGraph(VlExecGraph& graph, VlSelfP selfp, const QData* triggers
         }
     }
     Verilated::mtaskId(0);
+}
+
+void VlThreadPool::runParallel(int nTasks, const VlExecFnp* fnsp, void* selfp) VL_MT_SAFE {
+    const int nQueued = std::min({nTasks - 1, numThreads(), VlParLeafWave::MAX_LEAVES});
+    // A worker with tasks still queued is busy, so leave its leaf to this thread. This bounds
+    // the leaves left queued behind a busy worker, after this thread ran them, to one per worker
+    // for each dispatching thread. A call from inside a pool worker runs every task inline.
+    bool queue[VlParLeafWave::MAX_LEAVES] = {};
+    int nQueue = 0;
+    for (int i = 0; i < nQueued && !t_inPoolWorker; ++i) {
+        queue[i] = workerp(i)->m_ready_size.load(std::memory_order_relaxed) == 0;
+        nQueue += queue[i];
+    }
+    if (nQueue == 0) {
+        for (int i = 0; i < nTasks; ++i) fnsp[i](selfp);
+        return;
+    }
+    VlParLeafWave* const wavep = new VlParLeafWave{selfp, nQueue};
+    for (int i = 0; i < nQueued; ++i) {
+        VlParLeafWave::Leaf& leaf = wavep->m_leaves[i];
+        leaf.m_wavep = wavep;
+        leaf.m_fnp = fnsp[i + 1];
+        if (queue[i]) workerp(i)->addTask(&VlParLeafWave::workerExec, &leaf);
+    }
+    fnsp[0](selfp);
+    for (int i = nQueued + 1; i < nTasks; ++i) fnsp[i](selfp);
+    // Run the leaves no worker has started, and wait for the ones a worker is running
+    for (int i = 0; i < nQueued; ++i) {
+        VlParLeafWave::Leaf& leaf = wavep->m_leaves[i];
+        if (VlParLeafWave::claim(leaf)) {
+            leaf.m_fnp(selfp);
+            continue;
+        }
+        unsigned spins = 0;
+        while (leaf.m_state.load(std::memory_order_acquire) != VlParLeafWave::DONE) {
+            VL_CPU_RELAX();
+            if (VL_UNLIKELY(++spins > VL_LOCK_SPINS)) {
+                spins = 0;
+                std::this_thread::yield();
+            }
+        }
+    }
+    wavep->release();
 }
