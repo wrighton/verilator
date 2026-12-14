@@ -136,6 +136,10 @@ int AstQueueDType::boundConst() const VL_MT_STABLE {
     const AstConst* const constp = VN_CAST(boundp(), Const);
     return (constp ? constp->toSInt() : 0);
 }
+uint64_t AstQueueDType::maxSize() const VL_MT_STABLE {
+    const AstConst* const constp = VN_CAST(boundp(), Const);
+    return constp ? constp->toUQuad() + 1 : 0;
+}
 
 AstTaskRef::AstTaskRef(FileLine* fl, AstTask* taskp, AstArg* argsp)
     : ASTGEN_SUPER_TaskRef(fl, taskp->name(), argsp) {

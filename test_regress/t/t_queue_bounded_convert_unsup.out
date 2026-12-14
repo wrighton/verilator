@@ -1,0 +1,26 @@
+%Error-UNSUPPORTED: t/t_queue_bounded_convert_unsup.v:10:14: Unsupported: Assignment converting queues of other bounds within a fixed-size array within a dynamic array, queue or associative array
+                                                           : ... note: In instance 't'
+                                                           : ... Left-hand data type: 'int$[$:1]$[0:1]$[$]'
+                                                           : ... Right-hand data type: 'int$[$]$[0:1]$[$]'
+   10 |   assign dst = src;
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_queue_bounded_convert_unsup.v:14:10: Unsupported: Assignment converting queues of other bounds within a fixed-size array within a dynamic array, queue or associative array
+                                                           : ... note: In instance 't'
+                                                           : ... Left-hand data type: 'int$[$:1]$[0:2]$[]'
+                                                           : ... Right-hand data type: 'int$[$:3]$[0:2]$[]'
+   14 |     pdst = psrc;
+      |          ^
+%Error-UNSUPPORTED: t/t_queue_bounded_convert_unsup.v:23:13: Unsupported: Argument converting queues of other bounds within a fixed-size array within a dynamic array, queue or associative array
+                                                           : ... note: In instance 't'
+                                                           : ... Port data type: 'int$[$:1]$[0:1]$[$]'
+                                                           : ... Argument data type: 'int$[$]$[0:1]$[$]'
+   23 |     n = fin(src);
+      |             ^~~
+%Error-UNSUPPORTED: t/t_queue_bounded_convert_unsup.v:32:10: Unsupported: Assignment converting queues of other bounds within a fixed-size array within a dynamic array, queue or associative array
+                                                           : ... note: In instance 't'
+                                                           : ... Left-hand data type: 'int$[$:1]$[0:1]$[$]'
+                                                           : ... Right-hand data type: 'int$[$:2]$[0:1]$[$]'
+   32 |     xdst = xsrc;
+      |          ^
+%Error: Exiting due to
