@@ -218,6 +218,96 @@ class DfgRegularize final {
         }
     }
 
+    // Insert temporaries so no expression built from the graph is deeper than
+    // 'MAX_DEPTH' operation vertices. Later passes recurse along expression
+    // trees, so a long chain of single use operations, e.g. from
+    // 'x[i] = (x[i - 1] & y[i]) | C' for tens of thousands of 'i', inlined into
+    // one expression would overflow the stack.
+    void limitDepth() {
+        static constexpr uint32_t MAX_DEPTH = 1000;
+
+        enum class Visit : uint8_t { NONE, STARTED, DONE };
+        struct State final {
+            uint32_t m_depth = 0;  // Depth of the expression computing it, in operation vertices
+            bool m_afterPrev = false;  // Computed from a previous value of a variable
+            Visit m_visit = Visit::NONE;  // Visiting state
+        };
+        DfgUserMap<State> states = m_dfg.makeUserMap<State>();
+
+        // Scope cache for below
+        DfgVertex::ScopeCache scopeCache;
+
+        // Visit sources before sinks with an explicit stack, as the graph can be
+        // deep. A vertex can be pushed more than once, only the first visit counts.
+        // Variables are visited too, to follow previous values through them.
+        std::vector<DfgVertex*> stack;
+        for (DfgVertex& root : m_dfg.opVertices()) {
+            stack.push_back(&root);
+            while (!stack.empty()) {
+                DfgVertex& vtx = *stack.back();
+                State& state = states[vtx];
+                if (state.m_visit == Visit::DONE) {
+                    stack.pop_back();
+                    continue;
+                }
+                if (state.m_visit == Visit::NONE) {
+                    // Visit sources first
+                    state.m_visit = Visit::STARTED;
+                    bool pushed = false;
+                    vtx.foreachSource([&](DfgVertex& src) {
+                        if (src.is<DfgConst>()) return false;
+                        if (states[src].m_visit != Visit::NONE) return false;
+                        stack.push_back(&src);
+                        pushed = true;
+                        return false;
+                    });
+                    if (pushed) continue;
+                }
+                // All sources visited
+                stack.pop_back();
+                state.m_visit = Visit::DONE;
+                uint32_t srcDepth = 0;
+                state.m_afterPrev = vtx.is<DfgPrev>();
+                vtx.foreachSource([&](const DfgVertex& src) {
+                    if (src.is<DfgConst>()) return false;
+                    const State& srcState = states[src];
+                    if (srcState.m_visit != Visit::DONE) return false;
+                    if (srcState.m_afterPrev) state.m_afterPrev = true;
+                    // A variable starts a new expression
+                    if (!src.is<DfgVertexVar>()) srcDepth = std::max(srcDepth, srcState.m_depth);
+                    return false;
+                });
+                // Only operations add depth. LValue vertices feed into variables and
+                // need no temporaries.
+                if (vtx.is<DfgVertexVar>()) continue;
+                if (vtx.is<DfgVertexSplice>() || vtx.is<DfgUnitArray>()) continue;
+                state.m_depth = srcDepth + 1;
+                if (state.m_depth < MAX_DEPTH) continue;
+                // A temporary is computed unconditionally, so leave selects, which could
+                // read out of range unless a condition guards them, and concatenations,
+                // which could extend one, to their sinks
+                if (vtx.is<DfgSel>() || vtx.is<DfgConcat>()) continue;
+                if (vtx.is<DfgMux>() || vtx.is<DfgArraySel>()) continue;
+                // A temporary computed from a previous value could be in a combinational
+                // cycle, and then reported as circular, so leave it to its sink, as
+                // circular variables are kept
+                if (state.m_afterPrev) continue;
+                // Only sinks that are not variables inline this vertex
+                const bool inlined = vtx.foreachSink(
+                    [](const DfgVertex& sink) { return !sink.is<DfgVertexVar>(); });
+                if (!inlined) continue;
+                // Write the vertex to a temporary, so its sinks start a new expression
+                ++m_ctx.m_temporariesForDepth;
+                FileLine* const flp = vtx.fileline();
+                AstScope* const scopep = vtx.scopep(scopeCache);
+                DfgVertexVar* const newp
+                    = m_dfg.makeNewVar(flp, "Regularize", vtx.dtype(), scopep);
+                vtx.replaceWith(newp);
+                newp->srcp(&vtx);
+            }
+        }
+    }
+
     // Insert intermediate variables for vertices with multiple sinks (or use an existing one)
     DfgRegularize(DfgGraph& dfg, V3DfgRegularizeContext& ctx)
         : m_dfg{dfg}
@@ -231,6 +321,9 @@ class DfgRegularize final {
 
         insertTemporaries();
         if (dumpDfgLevel() >= 9) dfg.dumpDotFilePrefixed("regularize-inserttmp");
+
+        limitDepth();
+        if (dumpDfgLevel() >= 9) dfg.dumpDotFilePrefixed("regularize-limitdepth");
     }
 
 public:
