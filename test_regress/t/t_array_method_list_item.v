@@ -12,6 +12,17 @@
 
 // Array method results used as a later item of an argument or item list
 module t;
+  // The keys and values of a map result, in index order
+  function automatic string assoc_items(int unused, bit [31:0] m[int]);
+    string s;
+    foreach (m[k]) s = {s, $sformatf("%0d:%0d ", k, m[k])};
+    return s;
+  endfunction
+  // Whether a wildcard map result has the expected keys and values
+  function automatic bit wildcard_items(int unused, bit [31:0] m[*]);
+    return m.num() == 2 && m[1] == 101 && m[2] == 101;
+  endfunction
+
   initial begin
     begin
       bit [6:0] q[$];
@@ -47,7 +58,7 @@ module t;
       `checks($sformatf("%0d %p", 0, a.unique_index()), "0 '{'h1}");
       `checks($sformatf("%0d %p", 0, a.find(x) with (x > 1)), "0 '{'h64, 'h64}");
       `checks($sformatf("%0d %p", 0, a.find_index(x) with (x > 1)), "0 '{'h1, 'h2}");
-      `checks($sformatf("%0d %p", 0, a.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checks(assoc_items(0, a.map(x) with (x + 1)), "1:101 2:101 ");
       `checks($sformatf("%0d %p", 0, a.unique()), {"0 ", $sformatf("%p", a.unique())});
     end
     begin
@@ -56,7 +67,7 @@ module t;
       `checks($sformatf("%0d %0d", 0, w.sum()), "0 72");
       `checks($sformatf("%0d %p", 0, w.min()), "0 '{'h64}");
       `checks($sformatf("%0d %p", 0, w.find(x) with (x > 1)), "0 '{'h64, 'h64}");
-      `checks($sformatf("%0d %p", 0, w.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      `checkh(wildcard_items(0, w.map(x) with (x + 1)), 1'b1);
     end
     // Negated membership matches the equivalent comparisons
     begin
