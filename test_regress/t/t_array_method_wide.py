@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile()
+test.compile(v_flags2=["t/t_array_method_wide_c.cpp"])
 
 test.execute()
 
