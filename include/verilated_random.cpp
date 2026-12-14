@@ -994,8 +994,9 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
         }
     }
 
-    // Reseeded from outside, so everything cached came from the old seed.
-    if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
+    // Reseeded from outside, or another generator, as of another process, so everything cached
+    // came from another seed.
+    if (m_ug2.rngReseeds != rngr.reseeds() || m_ug2.rngp != &rngr) m_ug2 = Unigen2State{};
 
     // Pinned vars make phase ordering moot; skip phased path in check-only.
     bool result;
@@ -1005,6 +1006,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
         result = nextFlat(rngr, sess, uniqueExprs);
     }
     m_ug2.rngReseeds = rngr.reseeds();
+    m_ug2.rngp = &rngr;
     m_checkOnly = false;
     return result;
 }
