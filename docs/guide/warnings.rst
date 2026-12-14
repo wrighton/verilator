@@ -1774,16 +1774,26 @@ List Of Warnings
    (IEEE 1800-2023 10.10.3). Braces holding an array are replaced by their
    items as items of the outer concatenation, such as ``{q, 2}`` for
    ``{{q}, 2}``, as are braces holding arrays of the elements beside other
-   items. Braces forming an element that is an unpacked array, as the only
-   item, or beside others when they hold an array or the element is a
-   queue, are replaced by a variable of the element type assigned the
-   braces. As the only item for a fixed-size array element, though, braces
-   holding an array are taken as its assignment pattern, an error unless
-   the array is one of its elements. Likewise it warns when braces are an
-   operand of a conditional item, also of a nested conditional, beside an
-   operand that is an array of the target's elements, or one of its
-   elements when the conditional is the only item, and replaces them by a
-   call of a function returning the braces as that operand's type.
+   items; for a fixed-size array target, though, braces are one element, an
+   error if they hold an array unless they form an element that is an
+   array, and braces forming an element that is an array warn also beside
+   other items, such as ``{1, 2}`` in ``dst = {{1, 2}, R'{3, 4}}`` for
+   ``R dst[2]`` with ``typedef int R[1:0]``, or in
+   ``int m[2][3] = {{1, 2, 3}, {4, 5, 6}}``, whose standard form is
+   ``'{{1, 2, 3}, {4, 5, 6}}``. Braces forming an element that is an
+   unpacked array, as the only item, or beside others when they hold an
+   array or the element is a queue, are replaced by a variable of the
+   element type assigned the braces. As the only item for a fixed-size
+   array element, though, braces holding an array are taken as its
+   assignment pattern, an error unless the array is one of its elements.
+   Likewise it warns when braces are an operand of a conditional item,
+   also of a nested conditional, beside an operand that is an array of
+   the target's elements of the target's kind, a queue or a dynamic
+   array, or one of its elements when the conditional is the only item;
+   for a fixed-size array target, beside one of its elements, or beside
+   other braces when its elements are arrays. It replaces them by a call
+   of a function returning the braces as that operand's type, or as the
+   element type for braces beside braces.
 
    Also warns when an assignment pattern without a type, which has no
    self-determined type (IEEE 1800-2023 10.10), is accepted as an item of
