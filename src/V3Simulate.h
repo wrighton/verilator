@@ -1781,6 +1781,7 @@ private:
                 }
                 // Evaluate pin value
                 iterateConst(pinp);
+                if (!optimizable()) return;
                 // Clone in case are recursing
                 portValues.emplace_back(std::make_pair(portp, newTrackedClone(fetchValue(pinp))));
             }
@@ -1948,6 +1949,12 @@ private:
         // instead we should change those methods to new Ast types so we can
         // properly dispatch them
         knownBadNodeType(nodep);
+    }
+    void visit(AstNodeCons* nodep) override {
+        // Constructors of dynamic, queue and associative arrays are not evaluated
+        if (jumpingOver()) return;
+        checkNodeInfo(nodep);
+        clearOptimizable(nodep, "Unsupported: dynamic array, queue or associative array value");
     }
     void visit(AstDeferredAssertFlush* nodep) override { knownBadNodeType(nodep); }
     void visit(AstGetInitialRandomSeed* nodep) override { knownBadNodeType(nodep); }
