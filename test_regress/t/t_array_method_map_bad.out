@@ -1,0 +1,166 @@
+%Error: t/t_array_method_map_bad.v:65:15: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                        : ... note: In instance 't'
+                                        : ... Left-hand data type: 'int$[$]'
+                                        : ... Right-hand data type: 'int$[int]'
+   65 |   sub u_sub (.q(a.map with (item)));
+      |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_map_bad.v:66:17: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                        : ... note: In instance 't'
+                                        : ... Left-hand data type: 'int$[0:1]'
+                                        : ... Right-hand data type: 'int$[int]'
+   66 |   sub2 u_sub2 (.q(a.map with (item)));
+      |                 ^
+%Error: t/t_array_method_map_bad.v:67:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                        : ... note: In instance 't'
+                                        : ... Left-hand data type: 'bit[6:0]$[$]'
+                                        : ... Right-hand data type: 'bit[7:0]$[$]'
+   67 |   sub7 u_sub7 (.q(q8.map with (item)));
+      |                 ^
+%Error: t/t_array_method_map_bad.v:72:8: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[$]'
+                                       : ... Right-hand data type: 'int$[int]'
+   72 |     qi = a.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:73:8: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[$]'
+                                       : ... Right-hand data type: 'int$[*]'
+   73 |     qi = w.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:74:7: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[]'
+                                       : ... Right-hand data type: 'int$[int]'
+   74 |     d = a.map with (item);
+      |       ^
+%Error: t/t_array_method_map_bad.v:75:7: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[0:1]'
+                                       : ... Right-hand data type: 'int$[int]'
+   75 |     f = a.map with (item);
+      |       ^
+%Error: t/t_array_method_map_bad.v:76:7: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[]'
+                                       : ... Right-hand data type: 'bit[31:0]$[int]'
+   76 |     d = sel ? (a.map with (item + 10)) : (a.map with (item));
+      |       ^
+%Error: t/t_array_method_map_bad.v:77:7: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand index type: 'string'
+                                       : ... Right-hand index type: signed 'int'
+                                       : ... Left-hand data type: 'int$[string]'
+                                       : ... Right-hand data type: 'int$[int]'
+   77 |     s = a.map with (item);
+      |       ^
+%Error: t/t_array_method_map_bad.v:78:7: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand index type: 'string'
+                                       : ... Right-hand index type: '*'
+                                       : ... Left-hand data type: 'int$[string]'
+                                       : ... Right-hand data type: 'int$[*]'
+   78 |     s = w.map with (item);
+      |       ^
+%Error: t/t_array_method_map_bad.v:79:7: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand index type: unsigned 'int'
+                                       : ... Right-hand index type: signed 'int'
+                                       : ... Left-hand data type: 'int$[int]'
+                                       : ... Right-hand data type: 'int$[int]'
+   79 |     u = a.map with (item);
+      |       ^
+%Error: t/t_array_method_map_bad.v:80:8: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand index type: 'class B'
+                                       : ... Right-hand index type: 'class A'
+                                       : ... Left-hand data type: 'int$[class B]'
+                                       : ... Right-hand data type: 'int$[class A]'
+   80 |     cb = ca.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:81:7: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand index type: 'string'
+                                       : ... Right-hand index type: signed 'int'
+                                       : ... Left-hand data type: 'int$[string]'
+                                       : ... Right-hand data type: 'int$[int]'
+   81 |     s = sel ? (a.map with (item)) : (a.map with (item));
+      |       ^
+%Error: t/t_array_method_map_bad.v:82:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'bit[6:0]$[$]'
+                                       : ... Right-hand data type: 'bit[31:0]$[$]'
+   82 |     q7 = q7.map with (item + 1);
+      |        ^
+%Error: t/t_array_method_map_bad.v:83:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'bit[6:0]$[$]'
+                                       : ... Right-hand data type: 'bit[7:0]$[$]'
+   83 |     q7 = q8.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:84:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'bit[6:0]$[$]'
+                                       : ... Right-hand data type: 'bit[7:0]$[$]'
+   84 |     q7 = sel ? (q8.map with (item)) : (q8.map with (item));
+      |        ^
+%Error: t/t_array_method_map_bad.v:85:14: Neither 'bit[6:0]$[$]' or 'bit[7:0]$[$]' is castable to the other one
+                                        : ... note: In instance 't'
+   85 |     q7 = sel ? (q7.map with (item)) : (q8.map with (item));
+      |              ^
+%Error: t/t_array_method_map_bad.v:85:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'bit[6:0]$[$]'
+                                       : ... Right-hand data type: 'bit[7:0]$[$]'
+   85 |     q7 = sel ? (q7.map with (item)) : (q8.map with (item));
+      |        ^
+%Error: t/t_array_method_map_bad.v:86:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'enum t.e_t$[int]'
+                                       : ... Right-hand data type: 'bit[6:0]$[int]'
+   86 |     e7 = a7.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:87:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'enum t.e_t$[$]$[int]'
+                                       : ... Right-hand data type: 'bit[6:0]$[$]$[int]'
+   87 |     eq = bq.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:88:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'int$[]$[int]'
+                                       : ... Right-hand data type: 'int$[$]$[int]'
+   88 |     id = iq.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:89:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'chandle$[int]'
+                                       : ... Right-hand data type: 'real$[int]'
+   89 |     ch = r.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:90:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'bit[7:0]$[int]'
+                                       : ... Right-hand data type: 'logic[7:0]$[int]'
+   90 |     b8 = l8.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:91:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                       : ... note: In instance 't'
+                                       : ... Left-hand data type: 'class A$[int]'
+                                       : ... Right-hand data type: 'class B$[int]'
+   91 |     aa = ba.map with (item);
+      |        ^
+%Error: t/t_array_method_map_bad.v:92:13: Illegal assignment: Associative arrays are assignment compatible only with associative arrays (IEEE 1800-2023 7.6)
+                                        : ... note: In instance 't'
+                                        : ... Left-hand data type: 'int$[$]'
+                                        : ... Right-hand data type: 'int$[int]'
+   92 |     f_int(a.map with (item));
+      |             ^~~
+%Error: t/t_array_method_map_bad.v:93:15: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                        : ... note: In instance 't'
+                                        : ... Left-hand data type: 'bit[6:0]$[$]'
+                                        : ... Right-hand data type: 'bit[7:0]$[$]'
+   93 |     f_bit7(q8.map with (item));
+      |               ^~~
+%Error: Exiting due to
