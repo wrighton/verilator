@@ -54,9 +54,11 @@ module t;
       bit [6:0] w[*];
       w = '{1: 100, 2: 100};
       `checks($sformatf("%0d %0d", 0, w.sum()), "0 72");
+      // verilator lint_off NONSTD
       `checks($sformatf("%0d %p", 0, w.min()), "0 '{'h64}");
       `checks($sformatf("%0d %p", 0, w.find(x) with (x > 1)), "0 '{'h64, 'h64}");
       `checks($sformatf("%0d %p", 0, w.map(x) with (x + 1)), "0 '{'h65, 'h65}");
+      // verilator lint_on NONSTD
     end
     // Negated membership matches the equivalent comparisons
     begin
