@@ -135,6 +135,13 @@ class VlWorkerThread final {
     std::vector<ExecRec> m_ready VL_GUARDED_BY(m_mutex);
     // Store the size atomically, so we can spin wait
     std::atomic<size_t> m_ready_size;
+    // Lock-free single-slot fast path for barriered worker waves (ExecGraph).
+    // m_fastClaimed serializes producers; only the claiming producer writes m_fastSelf, then
+    // m_fastFn publishes the task.
+    std::atomic<bool> m_fastClaimed{false};
+    std::atomic<VlExecFnp> m_fastFn{nullptr};
+    VlSelfP m_fastSelf = nullptr;
+    std::atomic<bool> m_sleeping{false};
     // Thread context
     VerilatedContext* const m_contextp;
     // Underlying thread record
@@ -156,26 +163,65 @@ public:
     ~VlWorkerThread();
 
     // METHODS
+    // Called only by this worker's own thread: the fast slot has a single consumer
     template <bool N_SpinWait>
-    void dequeWork(ExecRec* workp) VL_MT_SAFE_EXCLUDES(m_mutex) {
+    void dequeWork(ExecRec* workp) VL_MT_UNSAFE_ONE VL_EXCLUDES(m_mutex) {
         // Spin for a while, waiting for new data
         if VL_CONSTEXPR_CXX17 (N_SpinWait) {
             for (unsigned i = 0; i < VL_LOCK_SPINS; ++i) {
+                if (VlExecFnp const fn = m_fastFn.load(std::memory_order_acquire)) {
+                    *workp = ExecRec{fn, m_fastSelf};
+                    m_fastFn.store(nullptr, std::memory_order_relaxed);
+                    m_fastClaimed.store(false, std::memory_order_release);
+                    return;
+                }
                 if (VL_LIKELY(m_ready_size.load(std::memory_order_relaxed))) break;
                 VL_CPU_RELAX();
             }
         }
         const VerilatedLockGuard lock{m_mutex};
-        while (m_ready.empty()) {
+        m_sleeping.store(true, std::memory_order_seq_cst);
+        while (true) {
+            if (VlExecFnp const fn = m_fastFn.load(std::memory_order_seq_cst)) {
+                m_waiting = false;
+                m_sleeping.store(false, std::memory_order_relaxed);
+                *workp = ExecRec{fn, m_fastSelf};
+                m_fastFn.store(nullptr, std::memory_order_relaxed);
+                m_fastClaimed.store(false, std::memory_order_release);
+                return;
+            }
+            if (!m_ready.empty()) break;
+            // Nothing runnable, including a claimed but unpublished fast slot: park on m_cv;
+            // the producer's seq_cst store and m_sleeping check will notify us
             m_waiting = true;
             m_cv.wait(m_mutex);
         }
         m_waiting = false;
+        m_sleeping.store(false, std::memory_order_relaxed);
         // As noted above this is inefficient if our ready list is ever
         // long (but it shouldn't be)
         *workp = m_ready.front();
         m_ready.erase(m_ready.begin());
         m_ready_size.fetch_sub(1, std::memory_order_relaxed);
+    }
+    // Dispatch without the worker mutex unless the worker is parked; falls back to addTask()
+    // when tasks are queued or the fast slot is still occupied, so each producer's tasks still
+    // run in submission order.
+    void addTaskFast(VlExecFnp fnp, VlSelfP selfp) VL_MT_SAFE_EXCLUDES(m_mutex) {
+        bool expected = false;
+        if (VL_UNLIKELY(m_ready_size.load(std::memory_order_relaxed) != 0
+                        || !m_fastClaimed.compare_exchange_strong(expected, true,
+                                                                  std::memory_order_acquire,
+                                                                  std::memory_order_relaxed))) {
+            addTask(fnp, selfp);
+            return;
+        }
+        m_fastSelf = selfp;
+        m_fastFn.store(fnp, std::memory_order_seq_cst);
+        if (VL_UNLIKELY(m_sleeping.load(std::memory_order_seq_cst))) {
+            const VerilatedLockGuard lock{m_mutex};
+            if (m_waiting) m_cv.notify_one();
+        }
     }
     void addTask(VlExecFnp fnp, VlSelfP selfp) VL_MT_SAFE_EXCLUDES(m_mutex) {
         bool notify;

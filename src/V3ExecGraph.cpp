@@ -1090,7 +1090,7 @@ void addThreadStartToExecGraph(AstExecGraph* const execGraphp,
             } else {
                 cstmtp->add(std::to_string(i));
             }
-            cstmtp->add(")->addTask(");
+            cstmtp->add(")->addTaskFast(");
             cstmtp->add(new AstAddrOfCFunc{fl, funcp});
             cstmtp->add(", vlSelf);");
         } else {
