@@ -115,7 +115,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
                 anonBegin = std::stable_partition(trivs.begin(), trivs.end(), isNameableTrivial);
                 UASSERT_OBJ(static_cast<size_t>(anonBegin - trivs.begin())
                                 == EmitCParentModule::data(modp).trivialCount,
-                            modp, "Inconsistent member count");
+                            modp, "Inconsistent member count.");
             }
             emitGroupedVarDecls({trivs.begin(), anonBegin}, true);
             emitGroupedVarDecls({anonBegin, trivs.end()}, false);
@@ -143,8 +143,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
     // Emit variables nested in structs, named '__Vg<index>' if 'named'
     void emitGroupedVarDecls(const std::vector<const AstVar*>& vars, const bool named) {
         // GCC does not allow non-trivially constructible members in anonymous structs, so
-        // these need named structs, and EmitCBaseVisitorConst::varName gives the path to members
-        // of named structs
+        // these need named structs, and EmitCBaseVisitorConst::varName gives their path
         const size_t n = vars.size();
         const EmitCMemberGroups groups{n};
         if (groups.l1s() != 1) {
@@ -276,7 +275,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             puts("const char* hierp, const char* pagep, const char* commentp);\n");
         }
 
-        if (v3Global.opt.savable()) {
+        if (v3Global.opt.savable() && !VN_IS(modp, Class)) {
             decorateFirst(first, section);
             puts("void " + protect("__Vserialize") + "(VerilatedSerialize& os);\n");
             puts("void " + protect("__Vdeserialize") + "(VerilatedDeserialize& os);\n");
