@@ -1,0 +1,26 @@
+%Error: t/t_interface_modport_expr_dir_bad.v:32:13: Attempt to drive input-only modport: 'w'
+                                                  : ... note: In instance 't.u'
+   32 |   initial p.w = 7'h2a;
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_modport_expr_dir_bad.v:33:12: Attempt to drive input-only modport: 'we'
+                                                  : ... note: In instance 't.u'
+   33 |   assign p.we = 7'h33;
+      |            ^~
+%Error: t/t_interface_modport_expr_dir_bad.v:34:17: Attempt to drive input-only modport: 'wf'
+                                                  : ... note: In instance 't.u'
+   34 |   initial set(p.wf);
+      |                 ^~
+%Error: t/t_interface_modport_expr_dir_bad.v:35:13: Attempt to drive input-only modport: 'wh'
+                                                  : ... note: In instance 't.u'
+   35 |   initial p.wh[1] = null;
+      |             ^~
+%Error: t/t_interface_modport_expr_dir_bad.v:36:13: Attempt to drive input-only modport: 'wp'
+                                                  : ... note: In instance 't.u'
+   36 |   initial p.wp[1].f = 4'h5;
+      |             ^~
+%Error: t/t_interface_modport_expr_dir_bad.v:37:13: Attempt to drive input-only modport: 'ws'
+                                                  : ... note: In instance 't.u'
+   37 |   initial p.ws[1].f = 5;
+      |             ^~
+%Error: Exiting due to

@@ -1,0 +1,6 @@
+%Error: t/t_modport_export_in_bad.v:19:10: Attempt to drive input-only modport: 'in_data'
+                                         : ... note: In instance 't.drv'
+   19 |     port.in_data = val;
+      |          ^~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
