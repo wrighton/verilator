@@ -1575,6 +1575,19 @@ template <typename T_Value>
 inline void vlAdoptDefault(T_Value&, const T_Value&) {}
 
 //===================================================================
+// Array method helpers
+
+// Multiply out by a value, as the product() array method does. A 16-bit value is promoted to
+// a signed int, whose product can overflow, so multiply these as unsigned
+template <typename T>
+inline void vl_array_mul(T& out, const T& value) {
+    out *= value;
+}
+inline void vl_array_mul(SData& out, SData value) {
+    out = static_cast<SData>(static_cast<IData>(out) * value);
+}
+
+//===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
@@ -2579,7 +2592,7 @@ public:
     T_Value r_product() const {
         if (m_deque.empty()) return T_Value{};  // The big three do it this way
         T_Value out = T_Value{1};
-        for (const auto& i : m_deque) out *= i;
+        for (const auto& i : m_deque) vl_array_mul(out, i);
         return out;
     }
     template <typename T_Func>
@@ -2587,7 +2600,7 @@ public:
         if (m_deque.empty()) return WithFuncReturnType<T_Func>{};  // The big three do it this way
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>{1};
         IData index = 0;
-        for (const auto& i : m_deque) out *= with_func(index++, i);
+        for (const auto& i : m_deque) vl_array_mul(out, with_func(index++, i));
         return out;
     }
     T_Value r_and() const {
@@ -3356,14 +3369,14 @@ public:
         // The big three return 0 when assoc array is empty
         if (m_map.empty()) return T_Value{};
         T_Value out = T_Value{1};
-        for (const auto& i : m_map) out *= i.second;
+        for (const auto& i : m_map) vl_array_mul(out, i.second);
         return out;
     }
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_product(T_Func with_func) const {
         if (m_map.empty()) return WithFuncReturnType<T_Func>{};  // The big three do it this way
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>{1};
-        for (const auto& i : m_map) out *= with_func(i.first, i.second);
+        for (const auto& i : m_map) vl_array_mul(out, with_func(i.first, i.second));
         return out;
     }
     T_Value r_and() const {
@@ -3834,7 +3847,7 @@ public:
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_product(T_Func with_func) const {
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>{1};
-        for (IData i = 0; i < N_Depth; ++i) out *= with_func(i, m_storage[i]);
+        for (IData i = 0; i < N_Depth; ++i) vl_array_mul(out, with_func(i, m_storage[i]));
         return out;
     }
     T_Value r_and() const {
