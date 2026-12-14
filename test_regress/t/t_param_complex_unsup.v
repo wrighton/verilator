@@ -25,4 +25,35 @@ module t;
     values[0].a = 1;
     return 0;
   endfunction
+
+  typedef int queue_t[$];
+  typedef int dyn_t[];
+  typedef int assoc_t[int];
+  typedef int wild_t[*];
+  localparam queue_t QUEUE = '{1, 2};
+  localparam int QUEUE_ARG_RESULT = evaluate_queue_arg('{1, 2});
+  localparam int DYN_ARG_RESULT = evaluate_dyn_arg('{1, 2});
+  localparam int ASSOC_ARG_RESULT = evaluate_assoc_arg('{1: 2});
+  localparam int WILD_ARG_RESULT = evaluate_wild_arg('{1: 2});
+  localparam int SIZE_ARG_RESULT = evaluate_int_arg(QUEUE.size());
+
+  function automatic int evaluate_queue_arg(queue_t values);
+    return 0;
+  endfunction
+
+  function automatic int evaluate_dyn_arg(dyn_t values);
+    return 0;
+  endfunction
+
+  function automatic int evaluate_assoc_arg(assoc_t values);
+    return 0;
+  endfunction
+
+  function automatic int evaluate_wild_arg(wild_t values);
+    return 0;
+  endfunction
+
+  function automatic int evaluate_int_arg(int value);
+    return value;
+  endfunction
 endmodule
