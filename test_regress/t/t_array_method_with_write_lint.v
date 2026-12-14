@@ -1,0 +1,38 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+// Variables written only in a 'with' clause of a built-in method are driven
+// verilator lint_off DECLFILENAME
+module t;
+  // verilator lint_on DECLFILENAME
+  int q[$];
+  int k;
+  int x;
+  int seed;
+  int fd;
+  int v;
+  int pv;
+  int o;
+  string line;
+
+  function automatic int fo(input int a, output int b);
+    b = a;
+    return a;
+  endfunction
+
+  initial begin
+    q = '{1, 2, 3};
+    fd = $fopen("/dev/null", "r");
+    k = q.sum with ($sscanf("7", "%d", x) + item);
+    k += q.sum with (item ^ $random(seed));
+    k += q.sum with ($fgets(line, fd));
+    k += q.sum with ($fscanf(fd, "%d", v) + item);
+    k += q.sum with ($value$plusargs("pv=%d", pv));
+    k += q.sum with (fo(item, o));
+    if (k + x + seed + v + pv + o == 0 && line == "") $stop;
+    $finish;
+  end
+endmodule
