@@ -10454,7 +10454,7 @@ class WidthVisitor final : public VNVisitor {
         // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); arrays of
         // arrays are not converted
         AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
-        if (!subDtp || subDtp->similarDType(elemDtp) || elemDtp->isNonPackedArray()) {
+        if (!subDtp || subDtp->similarDType(elemDtp) || elemDtp->skipRefp()->isNonPackedArray()) {
             return valuep;
         }
         FileLine* const fl = valuep->fileline();
