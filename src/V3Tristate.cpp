@@ -669,15 +669,25 @@ static bool forceIsNet(const AstVar* varp) {
 }
 
 // Whether the check of the force values of portp, which relied on the variables of queriedps,
-// relied on one of affectedps
+// relied on one of affectedps; each set shared by checks is looked at once, see setDepends
 static bool
-dependsOn(const std::unordered_map<const AstVar*, std::unordered_set<const AstVar*>>& queriedps,
-          const AstVar* portp, const std::unordered_set<const AstVar*>& affectedps) {
+dependsOn(const std::unordered_map<const AstVar*, V3TristateForcePorts::VarSets>& queriedps,
+          const AstVar* portp, const std::unordered_set<const AstVar*>& affectedps,
+          std::unordered_map<const void*, bool>& setDepends) {
     if (affectedps.empty()) return false;
     const auto it = queriedps.find(portp);
     if (it == queriedps.end()) return true;
-    for (const AstVar* const varp : it->second) {
-        if (affectedps.count(varp)) return true;
+    for (const auto& setp : it->second) {
+        const auto pair = setDepends.emplace(setp.get(), false);
+        if (pair.second) {
+            for (const AstVar* const varp : *setp) {
+                if (affectedps.count(varp)) {
+                    pair.first->second = true;
+                    break;
+                }
+            }
+        }
+        if (pair.first->second) return true;
     }
     return false;
 }
@@ -1372,10 +1382,23 @@ class TristateForceWritersVisitor final : public VNVisitorConst {
         std::unordered_map<std::string, const AstNode*> blockps;  // Generate blocks, by name
     };
     std::unordered_map<const AstNode*, Items> m_itemps;  // Of each list of items, once found
+    // The statements of each module, once found
+    std::unordered_map<const AstNodeModule*, std::unordered_set<const AstNode*>> m_stmtps;
     // The code reading each variable, and the variables each code writes
     std::unordered_map<const AstVar*, std::vector<const void*>> m_readersps;
     std::unordered_map<const void*, std::vector<const AstVar*>> m_writtenps;
-    std::unordered_set<const AstVar*>* m_queriedp = nullptr;  // Where checks record, if anywhere
+    // Where checks record their sets of variables, if anywhere, and the set being recorded in
+    V3TristateForcePorts::VarSets* m_queriedp = nullptr;
+    std::shared_ptr<VarSet> m_notedp;
+    // The checks of force values not depending on the port forced, by variable, path and module:
+    // the variables each relied on, its result and why it failed
+    struct ValueCheck final {
+        std::shared_ptr<const VarSet> notedp;
+        bool ok = false;
+        std::string why;
+    };
+    std::map<std::tuple<const AstVar*, std::string, const AstNodeModule*>, ValueCheck>
+        m_valueChecks;
     bool m_userCode = false;  // $c code may write any variable
     bool m_inStd = false;  // In the standard package, whose $c code writes no design variable
     std::string m_why;  // Why the last check failed
@@ -1928,12 +1951,16 @@ class TristateForceWritersVisitor final : public VNVisitorConst {
     }
     // Record a variable a check of force values relies on not depending on the domain
     void note(const AstVar* varp) {
-        if (m_queriedp) m_queriedp->emplace(varp);
+        if (m_notedp) m_notedp->emplace(varp);
     }
     // Whether a variable does not depend on the domain within a time step
     bool independent(const AstVar* varp) {
         note(varp);
+        // cppcheck-suppress knownConditionTrueFalse  // fail records why, then gives false
         if (!m_badps.count(varp)) return known(varp) || fail(whyNot(varp));
+        // Described for debug output only: describing the chain for each check reaching it
+        // would cost the length of the chain each time
+        if (debug() < 4) return fail("depends on the domain");
         std::string chain;
         for (; m_badps.at(varp).nextp; varp = m_badps.at(varp).nextp) {
             chain += varp->prettyNameQ() + " <- ";
@@ -2123,10 +2150,14 @@ public:
             if (!foundp) return false;
             if (dot == std::string::npos) {
                 const AstNodeModule* const cellModp = VN_AS(foundp, Cell)->modp();
-                for (const AstNode* nodep = cellModp->stmtsp(); nodep; nodep = nodep->nextp()) {
-                    if (nodep == varp) return true;
+                const auto pair = m_stmtps.emplace(cellModp, std::unordered_set<const AstNode*>{});
+                if (pair.second) {
+                    for (const AstNode* nodep = cellModp->stmtsp(); nodep;
+                         nodep = nodep->nextp()) {
+                        pair.first->second.emplace(nodep);
+                    }
                 }
-                return false;
+                return pair.first->second.count(varp);
             }
             itemsp = VN_AS(foundp, GenBlock)->itemsp();
             pos = dot + 1;
@@ -2139,6 +2170,29 @@ public:
     // if it has the force, through a reference to a variable of the same instance alone
     bool forceValueOk(const AstVar* varp, const AstVar* portp, const std::string& dotted,
                       const std::string& inlined, const AstNodeModule* modp) {
+        const auto key = std::make_tuple(varp, dotted + "|" + inlined, modp);
+        const auto it = m_valueChecks.find(key);
+        if (it != m_valueChecks.end()) {
+            if (m_queriedp) m_queriedp->push_back(it->second.notedp);
+            m_why = it->second.why;
+            return it->second.ok;
+        }
+        const std::shared_ptr<VarSet> notedp = std::make_shared<VarSet>();
+        bool portRead = false;
+        bool ok;
+        {
+            VL_RESTORER_COPY(m_notedp);
+            m_notedp = notedp;
+            ok = checkForceValue(varp, portp, dotted, inlined, modp, portRead);
+        }
+        if (m_queriedp) m_queriedp->push_back(notedp);
+        if (!portRead) m_valueChecks.emplace(key, ValueCheck{notedp, ok, m_why});
+        return ok;
+    }
+    // Whether a force value is written only as forceValueOk requires; portRead when a write
+    // reads an input port it may exempt, so the result depends on portp
+    bool checkForceValue(const AstVar* varp, const AstVar* portp, const std::string& dotted,
+                         const std::string& inlined, const AstNodeModule* modp, bool& portRead) {
         note(varp);
         if (!known(varp)) return fail("value " + whyNot(varp));
         for (const Write& write : writesOf(varp)) {
@@ -2159,6 +2213,7 @@ public:
                               && (xrefp ? xrefp->dotted() : "") == dotted
                               && (xrefp ? xrefp->inlinedDots() : "") == inlined;
             for (const Read& read : m_codes.at(write.nodep).reads) {
+                if (read.local && same && read.varp->isInput()) portRead = true;
                 if (read.varp != portp || !read.local || !same) readps.push_back(read.varp);
             }
             for (const AstVar* const readp : readps) {
@@ -2240,11 +2295,11 @@ public:
         const auto it = m_upCountps.find(varp);
         if (it == m_upCountps.end()) return true;
         for (const auto& pair : it->second) {
-            const int instances = std::min(2, count * pair.second);
+            const int joinedCount = std::min(2, count * pair.second);
             int& countr = countps[netOf(pair.first)];
-            countr = std::min(2, countr + instances);
+            countr = std::min(2, countr + joinedCount);
             if (countr > 1) return false;
-            if (!sharedNet(pair.first, instances, countps)) return false;
+            if (!sharedNet(pair.first, joinedCount, countps)) return false;
         }
         return true;
     }
@@ -2298,7 +2353,11 @@ public:
     }
     const std::string& why() const { return m_why; }
     // Record in queriedp the variables the checks that follow rely on, until nullptr
-    void queried(std::unordered_set<const AstVar*>* queriedp) { m_queriedp = queriedp; }
+    void queried(V3TristateForcePorts::VarSets* queriedp) {
+        m_queriedp = queriedp;
+        m_notedp = queriedp ? std::make_shared<VarSet>() : nullptr;
+        if (queriedp) queriedp->push_back(m_notedp);
+    }
     // Of each variable, the code depending on it, by number, and of each code, what it writes
     void dependents(std::unordered_map<const AstVar*, std::vector<size_t>>& readersps,
                     std::vector<std::vector<const AstVar*>>& writtenps) const {
@@ -2334,6 +2393,55 @@ static AstVar* forceInputRhsVarp(const AstNodeExpr* exprp) {
     return refp && isForceRhsReadInput(refp->varp()) ? refp->varp() : nullptr;
 }
 
+// Visit the variables whose value nodep passes on, through selects, concatenations,
+// replications, extensions, streams and conditions, which pass a z on, but not through
+// other operators, which give x for z (IEEE 1800-2023 11.4); whether nodep has a z of its
+// own, a constant with a z bit or a call of a function that has one
+static bool passesZ(const AstNode* nodep, const std::function<void(const AstVar*)>& readp) {
+    if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
+    if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+        readp(refp->varp());
+        return false;
+    }
+    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return passesZ(selp->fromp(), readp);
+    if (const AstArraySel* const aselp = VN_CAST(nodep, ArraySel)) {
+        return passesZ(aselp->fromp(), readp);
+    }
+    if (const AstStructSel* const sselp = VN_CAST(nodep, StructSel)) {
+        return passesZ(sselp->fromp(), readp);
+    }
+    // A call may return the value of an argument or of a variable its function reads
+    if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+        callp->foreach([&](const AstNodeVarRef* refp) { readp(refp->varp()); });
+        if (!callp->taskp()) return false;
+        callp->taskp()->foreach([&](const AstNodeVarRef* refp) {
+            if (!refp->varp()->isFuncLocal()) readp(refp->varp());
+        });
+        return callp->taskp()->exists([](const AstConst* constp) { return constp->num().hasZ(); });
+    }
+    if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+        const bool thenZ = passesZ(condp->thenp(), readp);
+        return passesZ(condp->elsep(), readp) || thenZ;
+    }
+    if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+        const bool lhsZ = passesZ(concatp->lhsp(), readp);
+        return passesZ(concatp->rhsp(), readp) || lhsZ;
+    }
+    if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+        return passesZ(repp->srcp(), readp);
+    }
+    if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+        return passesZ(streamp->lhsp(), readp);
+    }
+    if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+        return passesZ(extendp->lhsp(), readp);
+    }
+    if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
+        return passesZ(extendp->lhsp(), readp);
+    }
+    return false;
+}
+
 class TristateForcedInputVisitor final : public VNVisitorConst {
     const AstNodeModule* m_modp = nullptr;  // Current module
     // Forced input net port, and whether each connection of it is a plain wire.
@@ -2358,6 +2466,25 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     // Variables a continuous assignment drives with a z constant, by declaration: a variable
     // qualifies for every instance of its module when any assignment of it does
     std::unordered_set<const AstVar*> m_zDrivenps;
+    // Value flow, by declaration: each step joins the variables a continuous assignment, the
+    // initial value of a net, an alias or a port connection reads to those it writes, through
+    // its index, so a wide step costs its operands, not their product. A procedural write
+    // resolves the z of its value, so passes on no enable.
+    struct FlowStep final {
+        // cppcheck-suppress unusedStructMember  // Read through member pointers, see flowClosure
+        std::vector<const AstVar*> srcps;  // Variables read
+        // cppcheck-suppress unusedStructMember  // Read through member pointers, see flowClosure
+        std::vector<const AstVar*> dstps;  // Variables written
+    };
+    std::vector<FlowStep> m_flowSteps;
+    std::unordered_map<const AstVar*, std::vector<size_t>> m_flowOutps;  // Steps reading each
+    std::unordered_map<const AstVar*, std::vector<size_t>> m_flowInps;  // Steps writing each
+    // Variables V3Tristate resolves from the enables of their drivers: written with a z of the
+    // value's own (see passesZ), by a gate or with a strength, and inout ports; and those whose
+    // enable a case equality with z bits or a count of z bits reads
+    std::unordered_set<const AstVar*> m_triSourceps;
+    std::unordered_set<const AstVar*> m_enReadps;
+    bool m_gateWrite = false;  // The assignment being visited is a gate's
     // Pulls on a formal propagate to the nets connected to its instances.
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
     // Written other than by a force or release, or forced with a value of an enable not known
@@ -2611,6 +2738,45 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         const AstCond* const condp = VN_CAST(exprp, Cond);
         return condp && (drivesZ(condp->thenp()) || drivesZ(condp->elsep()));
     }
+    // The value of srcp reaches the variables of dstps, which V3Tristate resolves from the
+    // enables of their drivers when 'resolved' or the value has a z of its own
+    void addFlow(const AstNode* srcp, const std::vector<const AstVar*>& dstps, bool resolved) {
+        if (resolved || passesZ(srcp, [](const AstVar*) {})) {
+            m_triSourceps.insert(dstps.begin(), dstps.end());
+        }
+        addStep(readVars(srcp), std::vector<const AstVar*>{dstps});
+    }
+    void addStep(std::vector<const AstVar*>&& srcps, std::vector<const AstVar*>&& dstps) {
+        const size_t step = m_flowSteps.size();
+        for (const AstVar* const varp : srcps) m_flowOutps[varp].push_back(step);
+        for (const AstVar* const varp : dstps) m_flowInps[varp].push_back(step);
+        m_flowSteps.push_back({std::move(srcps), std::move(dstps)});
+    }
+    void visit(AstBufIf1* nodep) override {
+        m_gateWrite = true;
+        iterateChildrenConst(nodep);
+    }
+    // A case equality with a z bit compares the enable of the other side
+    void visitCaseEq(AstNodeBiop* nodep) {
+        const AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const);
+        const AstConst* const rhsConstp = VN_CAST(nodep->rhsp(), Const);
+        if (lhsConstp && lhsConstp->num().hasZ()) addEnReads(nodep->rhsp());
+        if (rhsConstp && rhsConstp->num().hasZ()) addEnReads(nodep->lhsp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstEqCase* nodep) override { visitCaseEq(nodep); }
+    void visit(AstNeqCase* nodep) override { visitCaseEq(nodep); }
+    // A count of z bits counts the enable
+    void visit(AstCountBits* nodep) override {
+        for (const AstNode* const ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+            const AstConst* const constp = VN_CAST(ctrlp, Const);
+            if (constp && constp->num().hasZ()) addEnReads(nodep->lhsp());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void addEnReads(const AstNode* nodep) {
+        for (const AstVar* const varp : readVars(nodep)) m_enReadps.emplace(varp);
+    }
     void visit(AstAssignW* nodep) override {
         const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
         if (lhsRefp && drivesZ(nodep->rhsp())) m_zDrivenps.emplace(lhsRefp->varp());
@@ -2623,7 +2789,10 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
             });
             addWriter(nodep, readVars(nodep->rhsp()), writtenps);
         }
+        VL_RESTORER(m_gateWrite);
+        m_gateWrite = false;
         iterateChildrenConst(nodep);
+        addFlow(nodep->rhsp(), readVars(nodep->lhsp()), nodep->strengthSpecp() || m_gateWrite);
     }
     void visit(AstCell* nodep) override {
         ++m_cellCounts[nodep->modp()];
@@ -2631,6 +2800,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     }
     void visit(AstAlias* nodep) override {
         nodep->foreach([&](const AstNodeVarRef* refp) { m_aliasedps.emplace(refp->varp()); });
+        addStep(readVars(nodep), readVars(nodep));
         iterateChildrenConst(nodep);
     }
     void visit(AstPull* nodep) override {
@@ -2644,6 +2814,8 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visitVar(const AstVar* nodep) {
         if (nodep->isPullup() || nodep->isPulldown()) m_pulledps.emplace(nodep);
         if (nodep->isIO()) m_portModps.emplace(nodep, m_modp);
+        if (nodep->isInout()) m_triSourceps.emplace(nodep);
+        if (nodep->isNet() && nodep->valuep()) addFlow(nodep->valuep(), {nodep}, false);
     }
     // A class has no net, port, instance or continuous assignment. So unless it has a force or
     // release, only its ports, of its functions and tasks, and its writes of inout variables or
@@ -2736,7 +2908,9 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visit(AstPin* nodep) override {
         const AstVar* const portp = nodep->modVarp();
         if (portp && nodep->exprp()) {
+            if (portp->isNonOutput()) addFlow(nodep->exprp(), {portp}, false);
             if (portp->declDirection().isWritable()) {
+                addStep({portp}, readVars(nodep->exprp()));
                 nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
                     if (refp->access().isWriteOrRW()) m_cellOutputps.emplace(refp->varp());
                 });
@@ -2798,6 +2972,38 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         if (write.varp->isInout()) m_inoutParentps[write.pinp->modVarp()].push_back(write.varp);
     }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    // Add to reachedps the variables the flow steps 'stepsp' of a reached variable lead to, on
+    // their side 'sidep'
+    void flowClosure(std::unordered_set<const AstVar*>& reachedps,
+                     const std::unordered_map<const AstVar*, std::vector<size_t>>& stepsp,
+                     std::vector<const AstVar*> FlowStep::* sidep) const {
+        std::vector<const AstVar*> pendingps{reachedps.begin(), reachedps.end()};
+        std::vector<bool> doneSteps(m_flowSteps.size(), false);
+        while (!pendingps.empty()) {
+            const auto it = stepsp.find(pendingps.back());
+            pendingps.pop_back();
+            if (it == stepsp.end()) continue;
+            for (const size_t step : it->second) {
+                if (doneSteps[step]) continue;
+                doneSteps[step] = true;
+                for (const AstVar* const varp : m_flowSteps[step].*sidep) {
+                    if (reachedps.emplace(varp).second) pendingps.push_back(varp);
+                }
+            }
+        }
+    }
+    // The variables whose value reaches one V3Tristate reads the enable of: one it resolves from
+    // the enables of its drivers, as are those a value of one reaches, or one a comparison reads
+    // the enable of
+    std::unordered_set<const AstVar*> enableUsers() const {
+        std::unordered_set<const AstVar*> userps{m_triSourceps.begin(), m_triSourceps.end()};
+        userps.insert(m_pulledps.begin(), m_pulledps.end());
+        flowClosure(userps, m_flowOutps, &FlowStep::dstps);
+        userps.insert(m_enReadps.begin(), m_enReadps.end());
+        flowClosure(userps, m_flowInps, &FlowStep::srcps);
+        return userps;
+    }
 
     // Ports fed from inout ports, whose drive state is resolved outside their module, so a force
     // domain would read only the local one; the search stops, finding none, past m_work's limit
@@ -3309,6 +3515,7 @@ public:
         }
         std::optional<TristateForceWritersVisitor> writers;  // Built when a force value needs it
         size_t valueSeparate = 0;  // Ports only their force values keep separate
+        std::unordered_map<const void*, bool> setDepends;  // See dependsOn
         for (const auto& pair : visitor.m_plainps) {
             bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
                       && !visitor.m_pulledps.count(pair.first)
@@ -3332,7 +3539,8 @@ public:
             }
             bool valueOk = true;
             // After constant folding, whether the check relied on a net joined only after it
-            const bool relied = knownp && dependsOn(knownp->queried, pair.first, affectedps);
+            const bool relied
+                = knownp && dependsOn(knownp->queried, pair.first, affectedps, setDepends);
             // After constant folding, the number of forces of the port at each place, to each
             // value; before it, the values checked
             std::map<std::tuple<const AstVar*, const AstVar*, std::string>, size_t> siteCounts;
@@ -3437,14 +3645,25 @@ public:
                 belowps[netp].push_back(portp);
             }
         }
+        // A port taking its enable from its force value hands a port of an instance below it
+        // only its value, so where V3Tristate reads that port's enable, the port and the
+        // eligible ports below it stay separate
+        std::vector<const AstVar*> seedps;
+        if (!enabledps.empty()) {
+            const std::unordered_set<const AstVar*> enUserps = visitor.enableUsers();
+            for (const AstVar* const portp : enabledps) {
+                for (const AstVar* const readerp : visitor.m_readerps[portp]) {
+                    if (!enabledps.count(readerp) && enUserps.count(readerp)) {
+                        seedps.push_back(portp);
+                        break;
+                    }
+                }
+            }
+        }
         size_t wrapperSeparate = 0;
-        for (const auto& seed : visitor.m_blockedps) {
-            if (!belowps.count(seed.first)) continue;
-            UINFO(4, "Input '" << visitor.m_portModps[seed.first]->prettyName() << "."
-                               << seed.first->prettyName() << "' separate from its connection: "
-                               << seed.second << ", over forced input ports");
-            ++wrapperSeparate;
-            std::vector<const AstVar*> separateps{seed.first};
+        // Separate the eligible ports below seedp, which is separate as whyp says
+        const auto separateBelow = [&](const AstVar* seedp, const char* whyp) {
+            std::vector<const AstVar*> separateps{seedp};
             while (!separateps.empty()) {
                 const auto it = belowps.find(separateps.back());
                 separateps.pop_back();
@@ -3454,12 +3673,35 @@ public:
                     ++wrapperSeparate;
                     UINFO(4, "Forced input '" << visitor.m_portModps[portp]->prettyName() << "."
                                               << portp->prettyName() << "' kept separate: under '"
-                                              << visitor.m_portModps[seed.first]->prettyName()
-                                              << "." << seed.first->prettyName() << "', "
-                                              << seed.second);
+                                              << visitor.m_portModps[seedp]->prettyName() << "."
+                                              << seedp->prettyName() << "', " << whyp);
                     separateps.push_back(portp);
                 }
             }
+        };
+        for (const auto& seed : visitor.m_blockedps) {
+            if (!belowps.count(seed.first)) continue;
+            UINFO(4, "Input '" << visitor.m_portModps[seed.first]->prettyName() << "."
+                               << seed.first->prettyName() << "' separate from its connection: "
+                               << seed.second << ", over forced input ports");
+            ++wrapperSeparate;
+            separateBelow(seed.first, seed.second);
+        }
+        // Every reader seed first, so the counts do not depend on the order of the seeds
+        size_t readerSeparate = 0;
+        const char* const readerWhyp = "read by a port of an instance below reading its enable";
+        for (const AstVar* const seedp : seedps) {
+            if (!result.inputps.erase(seedp)) continue;
+            UINFO(4, "Forced input '" << visitor.m_portModps[seedp]->prettyName() << "."
+                                      << seedp->prettyName() << "' kept separate: " << readerWhyp);
+            ++readerSeparate;
+        }
+        // A seed separated already had the ports below it separated with it
+        for (const AstVar* const seedp : seedps) separateBelow(seedp, readerWhyp);
+        if (readerSeparate) {
+            V3Stats::addStatSum(
+                "Tristate, Forced input ports kept separate for ports reading them",
+                readerSeparate);
         }
         // Counted in both passes, as folding may make a connection plain and seed another
         if (wrapperSeparate) {
@@ -6595,55 +6837,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         const AuxAstVar& aux = m_varAux(varp);
         return isIfaceStrengthNet(varp) || aux.resolvedEnVarp || aux.forcedPortEnVarp
                || ((isForceOverrideNet(varp) || forcesCarriedEn(varp)) && varp->user1p());
-    }
-    // Visit the variables whose value nodep passes on, through selects, concatenations,
-    // replications, extensions, streams and conditions, which pass a z on, but not through
-    // other operators, which give x for z (IEEE 1800-2023 11.4); whether nodep has a z of its
-    // own, a constant with a z bit or a call of a function that has one
-    static bool passesZ(const AstNode* nodep, const std::function<void(const AstVar*)>& readp) {
-        if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
-        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-            readp(refp->varp());
-            return false;
-        }
-        if (const AstSel* const selp = VN_CAST(nodep, Sel)) return passesZ(selp->fromp(), readp);
-        if (const AstArraySel* const aselp = VN_CAST(nodep, ArraySel)) {
-            return passesZ(aselp->fromp(), readp);
-        }
-        if (const AstStructSel* const sselp = VN_CAST(nodep, StructSel)) {
-            return passesZ(sselp->fromp(), readp);
-        }
-        // A call may return the value of an argument or of a variable its function reads
-        if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
-            callp->foreach([&](const AstNodeVarRef* refp) { readp(refp->varp()); });
-            if (!callp->taskp()) return false;
-            callp->taskp()->foreach([&](const AstNodeVarRef* refp) {
-                if (!refp->varp()->isFuncLocal()) readp(refp->varp());
-            });
-            return callp->taskp()->exists(
-                [](const AstConst* constp) { return constp->num().hasZ(); });
-        }
-        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-            const bool thenZ = passesZ(condp->thenp(), readp);
-            return passesZ(condp->elsep(), readp) || thenZ;
-        }
-        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-            const bool lhsZ = passesZ(concatp->lhsp(), readp);
-            return passesZ(concatp->rhsp(), readp) || lhsZ;
-        }
-        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-            return passesZ(repp->srcp(), readp);
-        }
-        if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
-            return passesZ(streamp->lhsp(), readp);
-        }
-        if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
-            return passesZ(extendp->lhsp(), readp);
-        }
-        if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
-            return passesZ(extendp->lhsp(), readp);
-        }
-        return false;
     }
     // Whether each bit of a net comes from a constant that is not z, through nets each assigned
     // once, as a whole and continuously, with values that select, concatenate, replicate or

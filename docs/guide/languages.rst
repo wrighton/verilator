@@ -510,11 +510,11 @@ An input port declared without a port kind is a net of the default net type
 (IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
 wire or tri. An input port of a design top, driven from outside the design,
 does not collapse with the ports it connects to. While the force is active,
-every reader of the shared net sees the forced value, with its drive state,
-a clocking block input when it samples. When the force is released, the
-shared net immediately takes the value of its drivers again, or high
-impedance if it has none (IEEE 1800-2023 10.6.2). Otherwise, the input
-remains a separate port.
+every reader of the shared net sees the forced value, including a clocking
+block input when it samples, and its drive state, except as described
+below. When the force is released, the shared net immediately takes the
+value of its drivers again, or high impedance if it has none (IEEE
+1800-2023 10.6.2). Otherwise, the input remains a separate port.
 
 When the force value is a net, or a variable read through a hierarchical
 reference, the input also requires that the value cannot depend within a
@@ -577,21 +577,31 @@ Verilator assumes, for this rule:
   standard package, which may write any variable.
 
 A collapsed port and the ports it is one net with carry the forced value,
-but not always a drive state, which only ``===``, ``case`` and the
-resolution of a net with more than one driver or a driver of ``z`` read;
-``==`` and ordinary reads take the value. Two shapes read such a port as
-all ``z`` bits:
+but not always a drive state, which only ``===``, ``case``, ``$countbits``
+and the resolution of a net with more than one driver or a driver of ``z``
+read; ``==`` and ordinary reads take the value. Two shapes read the drive
+state of such a port wrongly: ``===`` and ``case`` match neither its value
+nor ``z``, and a net it drives with another driver resolves as if it did
+not drive:
 
 * a port kept separate whose connection is not a net, such as a variable,
-  an expression or a constant, while a port below it collapsed with it,
-  outside the force; and every instance of its module, when another
-  instance has such a connection;
+  an expression or a constant, while a port below it, including an input
+  port of an interface or a bound interface, collapsed with it, outside the
+  force, where its value and ``==`` still read the value of its connection;
+  and every instance of its module, when another instance has such a
+  connection;
 
-* an instance below a collapsed port, reading it into a net of more than
-  one driver, at every time, inside the force as well as outside it.
+* an instance below a port forced to a constant, reading it into a net of
+  more than one driver, at every time, inside the force as well as outside
+  it.
 
-Both also happen without the collapse of this section, of a port forced to
-a constant.
+The first also happens without the collapse of this section, of a port
+forced to a constant. A port forced to a net or through a hierarchical
+reference stays separate when a port of an instance below it passes its
+value, through continuous assignments and port connections, to a net that
+a ``z`` reaches or that has a gate, a strength or a pull, to an inout port,
+or to a read of its drive state: ``===`` or ``!==`` with a ``z`` bit, or
+``$countbits`` of ``z``.
 
 Limitations: these cases keep the input a separate port even where the
 force could not loop:
