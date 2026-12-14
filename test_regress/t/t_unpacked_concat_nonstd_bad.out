@@ -1,0 +1,343 @@
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:78:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                   : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+   78 |     r = {{q}, 2};
+      |          ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:86:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                   : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+   86 |     r = {2, {q}, 3};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:95:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                   : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+   95 |     d = {{q}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:102:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  102 |     d = {2, {q}, 3};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:110:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  110 |     iqq = {{4, 5, 6}, {7}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:110:23: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  110 |     iqq = {{4, 5, 6}, {7}};
+      |                       ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:123:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  123 |     idq = {{4, 5, 6}, {7}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:123:23: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  123 |     idq = {{4, 5, 6}, {7}};
+      |                       ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:134:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  134 |     iqq = {{q}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:142:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  142 |     idq = {{q}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:150:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  150 |     iqq = {{a2, 13}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:159:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  159 |     r = {{q, 7}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:168:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  168 |     d = {{q, 7}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:176:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  176 |     iqq = {{qq[0]}, qq[1]};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:198:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  198 |     r = {{q, {q, {q, q}}}, 1};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:198:18: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  198 |     r = {{q, {q, {q, q}}}, 1};
+      |                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:198:14: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  198 |     r = {{q, {q, {q, q}}}, 1};
+      |              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:203:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  203 |     r = {{q, {q, {q, {q, q}}}}, 1};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:203:22: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  203 |     r = {{q, {q, {q, {q, q}}}}, 1};
+      |                      ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:203:18: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  203 |     r = {{q, {q, {q, {q, q}}}}, 1};
+      |                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:203:14: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  203 |     r = {{q, {q, {q, {q, q}}}}, 1};
+      |              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:208:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  208 |     d = {{q, {q, {q, q}}}, 1};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:208:18: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  208 |     d = {{q, {q, {q, q}}}, 1};
+      |                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:208:14: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  208 |     d = {{q, {q, {q, q}}}, 1};
+      |              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:212:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  212 |     r = {{{q}}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:212:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  212 |     r = {{{q}}, 2};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:216:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  216 |     d = {{{q}}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:216:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  216 |     d = {{{q}}, 2};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:221:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  221 |     r = {{1{q}}, 2};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:225:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  225 |     d = {{1{q}}, 2};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:234:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  234 |     r = {{fd}, 9};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:241:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  241 |     r = {{fa}, 9};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:247:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  247 |     r = {{aa}, 9};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:254:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  254 |     fe = {{4, 5}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:258:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  258 |     de = {{4, 5}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:268:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  268 |     pq = {{m}, p2'{5, 6}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:278:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  278 |     pd = {{m}, p2'{5, 6}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:282:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  282 |     pq = {{m}, {m}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:282:16: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  282 |     pq = {{m}, {m}};
+      |                ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:286:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  286 |     pq = {{m, m}, x};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:292:11: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  292 |     dq = {{dm}, da_t'{5}};
+      |           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:301:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  301 |     iqq = {{qq}, iq_t'{6}};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:308:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  308 |     iqq = {{qq, qq}, xq};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:317:10: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  317 |     r = {{q, ~c8}, 2};
+      |          ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:324:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  324 |     iqq = {{a2, 13}, xq};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:333:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  333 |     iqq = {{~c8, 13}, xq};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:342:30: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  342 |       r = {sel ? qt'{8, 9} : {32'd1, 32'd2}, 5};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:348:30: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  348 |       r = {sel ? qt'{8, 9} : {~c8, 8'd2}, 5};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:356:18: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: a function returning the pattern as the array type, called as the operand
+  356 |       r = {sel ? '{8, 9} : {~c8, 8'd2}, 5};
+      |                  ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:356:28: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  356 |       r = {sel ? '{8, 9} : {~c8, 8'd2}, 5};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:359:18: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: a function returning the pattern as the array type, called as the operand
+  359 |       r = {sel ? '{8, 9} : {32'd1, 32'd2}, 5};
+      |                  ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:359:28: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  359 |       r = {sel ? '{8, 9} : {32'd1, 32'd2}, 5};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:361:18: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  361 |       r = {sel ? {32'd1, 32'd2} : qt'{8, 9}, 5};
+      |                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:366:25: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  366 |       iqq = {sel ? a2 : {32'd21, 32'd22}};
+      |                         ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:380:28: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  380 |       r = {s2 ? (sel ? q : {32'd1, 32'd2}) : q, 5};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:386:28: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  386 |       r = {s2 ? q : (sel ? {32'd1, 32'd2} : {32'd3, 32'd4}), 5};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:386:45: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  386 |       r = {s2 ? q : (sel ? {32'd1, 32'd2} : {32'd3, 32'd4}), 5};
+      |                                             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:391:24: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  391 |       r = {s2 ? (sel ? {32'd1, 32'd2} : q) : (sel ? q : {32'd3, 32'd4}), 5};
+      |                        ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:391:57: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  391 |       r = {s2 ? (sel ? {32'd1, 32'd2} : q) : (sel ? q : {32'd3, 32'd4}), 5};
+      |                                                         ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:396:36: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  396 |       r = {s2 ? (sel ? qt'{8, 9} : {32'd1, 32'd2}) : qt'{3, 4}, 5};
+      |                                    ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:401:24: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: a function returning the pattern as the array type, called as the operand
+  401 |       r = {s2 ? (sel ? '{8, 9} : {32'd1, 32'd2}) : qt'{3, 4}, 5};
+      |                        ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:401:34: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  401 |       r = {s2 ? (sel ? '{8, 9} : {32'd1, 32'd2}) : qt'{3, 4}, 5};
+      |                                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:418:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  418 |       r = {sel ? q : {32'd1, 32'd2}};
+      |                      ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:426:24: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'string$[$]', called as the operand
+  426 |       sr = {sel ? sq : {"a", "b"}};
+      |                        ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:434:24: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'byte$[$]', called as the operand
+  434 |       br = {sel ? bq : {8'd1, 8'd2}, 8'd5};
+      |                        ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:453:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  453 |       qe = {{m01}, p2'{5, 6}};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:460:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  460 |       qe = {{m01}, {m01}};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:460:20: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  460 |       qe = {{m01}, {m01}};
+      |                    ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:471:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  471 |       qe = {{fa}, p2'{5, 6}};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:485:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  485 |       rq = {{qq, {qq}}, xq};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:485:18: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  485 |       rq = {{qq, {qq}}, xq};
+      |                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:496:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  496 |       r = {{q, {16'd1, 16'd2}}, 3};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:507:22: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  507 |       r = {sel ? q : {32'd1, 32'd2}, 5};
+      |                      ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:511:18: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: a function returning the pattern as the array type, called as the operand
+  511 |       r = {sel ? '{8, 9} : {32'd1, 32'd2}, 5};
+      |                  ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:511:28: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  511 |       r = {sel ? '{8, 9} : {32'd1, 32'd2}, 5};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:529:16: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  529 |       tiles = {{row}};
+      |                ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:550:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  550 |       br = {{dhq}, e};
+      |             ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:564:33: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  564 |       r = {s3 ? (s2 ? (s1 ? q : {32'd1, 32'd2}) : {32'd3, 32'd4}) : {32'd5, 32'd6}, 9};
+      |                                 ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:564:51: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  564 |       r = {s3 ? (s2 ? (s1 ? q : {32'd1, 32'd2}) : {32'd3, 32'd4}) : {32'd5, 32'd6}, 9};
+      |                                                   ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:564:69: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'int$[$]', called as the operand
+  564 |       r = {s3 ? (s2 ? (s1 ? q : {32'd1, 32'd2}) : {32'd3, 32'd4}) : {32'd5, 32'd6}, 9};
+      |                                                                     ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:590:12: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  590 |       r = {{dd}, 2};
+      |            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:596:15: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  596 |       dqq2 = {{dqq}, dq_t'{dh, dh}};
+      |               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:605:27: Non-standard unpacked array concatenation as a conditional operand, whose other operand is an element of the target or an array of its elements (IEEE 1800-2023 10.10.2).
+                                                    : ... Standard equivalent: a function returning the braces as type 'class ClsB$[$]', called as the operand
+  605 |         bq = {sel ? bq2 : {b, b}, b};
+      |                           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:623:14: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: its items as items of the outer one, e.g. {q, 2} for {{q}, 2}
+  623 |       bqr = {{bm}, btail};
+      |              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:639:13: Non-standard unpacked array concatenation as an item of another unpacked array concatenation (IEEE 1800-2023 10.10.3).
+                                                    : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
+  639 |       eq = {{fb}};
+      |             ^
+%Error: Exiting due to
