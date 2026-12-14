@@ -88,6 +88,29 @@ class Baz2;
   function bit test_randomize_noparen;
     return this.randomize with { v == 6; } == 1 && v == 6;
   endfunction
+  function bit test_unprefixed_randomize_noparen;
+    int randomize_result;
+    randomize_result = randomize with { v == 7; };
+    if (randomize_result != 1 || v != 7) return 0;
+    if (randomize with (v) { v == 8; } != 1 || v != 8) return 0;
+    // verilator lint_off IGNOREDRETURN
+    randomize with { v == 9; };
+    // verilator lint_on IGNOREDRETURN
+    if (v != 9) return 0;
+    void'(randomize with { v == 10; });
+    return v == 10;
+  endfunction
+  // A select of the result, 1 if randomized
+  function bit test_randomize_noparen_select;
+    bit [2:0] result;
+    if (randomize with { v == 11; }[0] != 1'b1 || v != 11) return 0;
+    if (randomize with { v == 12; }[1:0] != 2'd1 || v != 12) return 0;
+    if (randomize with (v) { v == 13; }[1] != 1'b0 || v != 13) return 0;
+    result = {2'b10, randomize with { v == 14; }[0]};
+    if (result != 3'd5 || v != 14) return 0;
+    if (this.randomize with { v == 15; }[1:0] != 2'd1 || v != 15) return 0;
+    return this.randomize with (v) { v == 16; }[0] == 1'b1 && v == 16;
+  endfunction
 endclass
 
 module submodule();
@@ -218,6 +241,19 @@ module mwith ();
       `checkd(np.b, 11);
       test_result = baz2.test_randomize_noparen();
       `checkd(test_result, 1'b1);
+      test_result = baz2.test_unprefixed_randomize_noparen();
+      `checkd(test_result, 1'b1);
+      test_result = baz2.test_randomize_noparen_select();
+      `checkd(test_result, 1'b1);
+      test_result = np.randomize with {b == 12;}[0];
+      `checkd(test_result, 1'b1);
+      `checkd(np.b, 12);
+      test_result = np.randomize with (b) {b == a + 6;}[1:0] == 2'd1;
+      `checkd(test_result, 1'b1);
+      `checkd(np.b, 13);
+      test_result = np.randomize with {b == 14;}[1];
+      `checkd(test_result, 1'b0);
+      `checkd(np.b, 14);
     end
 
     begin

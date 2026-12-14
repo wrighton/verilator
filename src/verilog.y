@@ -3683,6 +3683,11 @@ statement_item<nodeStmtp>:          // IEEE: statement_item
                           newfl->warnOff(V3ErrorCode::IGNOREDRETURN, true);
                           callp->fileline(newfl);
                           $$ = exprp->makeStmt(); }
+        |       yVOID yP_TICK '(' randomize_callNoParen ')' ';'
+                        { FileLine* const newfl = new FileLine{$4->fileline()};
+                          newfl->warnOff(V3ErrorCode::IGNOREDRETURN, true);
+                          $4->fileline(newfl);
+                          $$ = $4->makeStmt(); }
         |       yVOID yP_TICK '(' expr '.' task_method_call_body ')' ';'
                         { AstNodeExpr* const exprp = new AstDot{$5, false, $4, $6};
                           FileLine* const newfl = new FileLine{$6->fileline()};
@@ -4199,6 +4204,8 @@ task_subroutine_callNoSemi<nodeStmtp>:  // similar to IEEE task_subroutine_call 
         //                      // Expr included here to resolve our not knowing what is a method call
         //                      // Expr here must result in a subroutine_call
                 task_subroutine_callNoMethod            { $$ = $1->makeStmt(); }
+        //                      // IEEE: randomize_call, of the current object
+        |       randomize_callNoParen                   { $$ = $1->makeStmt(); }
         |       fexpr '.' task_method_call_body         { $$ = (new AstDot{$<fl>2, false, $1, $3})->makeStmt(); }
         |       system_t_stmt_call                      { $$ = $1; }
         //                      // Any system function as a task
@@ -4253,9 +4260,10 @@ function_subroutine_callNoMethodNoWith<nodeExprp>:  // IEEE: part of function_su
         ;
 
 randomize_callNoParen<nodeExprp>:  // IEEE: part of randomize_call
-        //                      // Method call with a 'with' clause but no argument parentheses.
+        //                      // Call with a 'with' clause but no argument parentheses, of the
+        //                      // current object if not after a '.' (IEEE 1800-2023 A.8.2).
         //                      // Scope randomize requires the parentheses (IEEE 1800-2023 18.12
-        //                      // Syntax 18-11) and the parser cannot tell a bare call from one.
+        //                      // Syntax 18-11), but the parser cannot tell a bare call from one.
                 idRandomize randomize_callWith
                         { $$ = GRAMMARP->scrubWithParse(new AstFuncRef{$<fl>1, *$1}, $2); }
         ;
@@ -5240,6 +5248,10 @@ expr<nodeExprp>:                // IEEE: part of expression/constant_expression/
                         { $$ = $1; }
         |       function_subroutine_callNoMethod~cover~ part_select_rangeList
                         { $$ = GRAMMARP->scrubSel($1, $2); }
+        //                      // IEEE: randomize_call, of the current object
+        |       randomize_callNoParen                   { $$ = $1; }
+        |       randomize_callNoParen part_select_rangeList
+                        { $$ = GRAMMARP->scrubSel($1, $2); }
         //                      // method_call
         |       ~l~expr '.' function_subroutine_callNoMethod
                         { $$ = new AstDot{$2, false, $1, $3}; }
@@ -5248,6 +5260,8 @@ expr<nodeExprp>:                // IEEE: part of expression/constant_expression/
         //                      // method_call: randomize_call
         |       ~l~expr '.' randomize_callNoParen
                         { $$ = new AstDot{$2, false, $1, $3}; }
+        |       ~l~expr '.' randomize_callNoParen part_select_rangeList
+                        { $$ = GRAMMARP->scrubSel(new AstDot{$2, false, $1, $3}, $4); }
         //                      // method_call:array_method requires a '.'
         |       ~l~expr '.' array_methodWith
                         { $$ = new AstDot{$2, false, $1, $3}; }
