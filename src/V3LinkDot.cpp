@@ -1786,6 +1786,8 @@ public:
             if (!visited.insert(clsp).second) continue;
             for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
                  extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                // Types are not inherited through 'implements' (IEEE 1800-2023 8.26.3)
+                if (extendsp->isImplements()) continue;
                 const AstNodeDType* const dtypep
                     = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
                 const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
