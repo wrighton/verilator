@@ -38,6 +38,7 @@ module t;
     //q.shuffle;  // Not legal on assoc - see t_assoc_meth_bad
 
     `checkp(qe, "'{}");
+    // verilator lint_off NONSTD
     qv = q.unique;
     `checkp(qv, "'{'h1, 'h2, 'h4, 'h3}");
     qv = qe.unique;
@@ -73,6 +74,7 @@ module t;
     `checkp(qv, "'{}");
     qv = qe.max;
     `checkp(qv, "'{}");
+    // verilator lint_on NONSTD
 
     // Reduction methods
 
@@ -152,7 +154,9 @@ module t;
 
     // Map method (IEEE 1800-2023 7.12.5)
     q = '{"a": 100, "b": 200, "c": 300};
+    // verilator lint_off NONSTD
     qv = q.map(el) with (el / 100);
+    // verilator lint_on NONSTD
     `checkp(qv, "'{'h1, 'h2, 'h3}");
 
     $write("*-* All Finished *-*\n");
