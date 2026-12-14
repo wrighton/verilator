@@ -4829,8 +4829,12 @@ class LinkDotIfaceVisitor final : public VNVisitor {
         } else if (AstNodeFTask* const ftaskp = VN_CAST(symp->nodep(), NodeFTask)) {
             // Make symbol under modport that points at the _interface_'s var, not the modport.
             nodep->ftaskp(ftaskp);
+            // The task keeps its own symbol, so its body names items of the interface, not
+            // ports of the modport
+            VSymEnt* const ftaskSymp = LinkDotState::getNodeSym(ftaskp);
             VSymEnt* const subSymp
                 = m_statep->insertSym(m_curSymp, nodep->name(), ftaskp, nullptr /*package*/);
+            ftaskp->user1p(ftaskSymp);
             m_statep->insertScopeAlias(LinkDotState::SAMN_MODPORT, subSymp, symp);
         } else {
             nodep->v3error("Modport item is not a function/task: " << nodep->prettyNameQ());
@@ -4904,15 +4908,18 @@ class LinkDotIfaceVisitor final : public VNVisitor {
     // Resolve a modport expression to find the referenced symbol
     VSymEnt* resolveModportExpression(FileLine* fl, AstNodeExpr* exprp) {
         UINFO(5, "     resolveModportExpression: " << exprp);
+        // An expression names items of the interface, not ports of the modport, which may have
+        // the same names, nor items outside the interface (IEEE 1800-2023 25.5.4)
+        VSymEnt* const ifSymp = m_curSymp->fallbackp();
         VSymEnt* symp = nullptr;
         if (AstParseRef* const refp = VN_CAST(exprp, ParseRef)) {
             // Simple variable reference: modport mp(input .a(sig_a))
-            symp = m_curSymp->findIdFallback(refp->name());
+            symp = ifSymp->findIdFallback(refp->name());
         } else if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
             // Already resolved VarRef (can happen if iterateChildren resolved it).
             // Look up by name, as during scope creation its varScopep() may be
             // that of another instance of the interface.
-            symp = m_curSymp->findIdFallback(refp->varp()->name());
+            symp = ifSymp->findIdFallback(refp->varp()->name());
         } else if (AstVarXRef* const refp = VN_CAST(exprp, VarXRef)) {
             // Resolved VarXRef (dotted reference resolved by earlier pass)
             if (refp->varp()) {
@@ -4930,7 +4937,7 @@ class LinkDotIfaceVisitor final : public VNVisitor {
                 const string fullPath = refp->dotted() + "." + refp->name();
                 string baddot;
                 VSymEnt* okSymp = nullptr;
-                symp = m_statep->findDotted(fl, m_curSymp, fullPath, baddot, okSymp, true);
+                symp = m_statep->findDotted(fl, ifSymp, fullPath, baddot, okSymp, true);
                 // Handle nested interface path when findDotted had partial match
                 if (!symp) symp = resolveNestedInterfacePath(fl, okSymp, baddot);
             }
@@ -4945,7 +4952,7 @@ class LinkDotIfaceVisitor final : public VNVisitor {
             } else {
                 string baddot;
                 VSymEnt* okSymp = nullptr;
-                symp = m_statep->findDotted(fl, m_curSymp, dottedPath, baddot, okSymp, true);
+                symp = m_statep->findDotted(fl, ifSymp, dottedPath, baddot, okSymp, false);
 
                 // Handle nested interface path when findDotted had partial match
                 if (okSymp && !baddot.empty()) {

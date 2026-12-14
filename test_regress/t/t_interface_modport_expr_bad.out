@@ -24,6 +24,18 @@
 %Error: t/t_interface_modport_expr_bad.v:26:22: Modport item not found: 'in'
    26 |   modport mp4(input .in(vec.foo));
       |                      ^~
+%Error: t/t_interface_modport_expr_bad.v:32:38: Can't find modport expression target: 'peer.v'
+   32 |   modport mp5(input .peer(z), input .q(peer.v));
+      |                                      ^
+%Error: t/t_interface_modport_expr_bad.v:32:38: Modport item not found: 'q'
+   32 |   modport mp5(input .peer(z), input .q(peer.v));
+      |                                      ^
+%Error: t/t_interface_modport_expr_bad.v:33:22: Modport item not found: 'q2'
+   33 |   modport mp6(input .q2(sib));
+      |                      ^~
+%Error: t/t_interface_modport_expr_bad.v:33:25: Can't find definition of variable: 'sib'
+   33 |   modport mp6(input .q2(sib));
+      |                         ^~~
 %Error: t/t_interface_modport_expr_bad.v:23:28: Can't find definition of 'nonexist' in dotted variable/method: 'ip.nonexist'
    23 |   modport mp3(input .in(ip.nonexist));
       |                            ^~~~~~~~
