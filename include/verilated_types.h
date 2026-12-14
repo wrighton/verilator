@@ -3090,6 +3090,37 @@ public:
         if (it == m_map.end()) return {atDefault()};
         return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
     }
+    // Warn that a missing element is passed as a copy, once for each source line 'site' of a
+    // model, whose warnings given 'warnedp' holds, one bit each
+    static void copyWarning(std::atomic<uint32_t>* warnedp, uint32_t site, const char* filenamep,
+                            int linenum) VL_MT_SAFE {
+        std::atomic<uint32_t>& word = warnedp[site / 32];
+        const uint32_t bit = 1U << (site % 32);
+        if (VL_LIKELY(word.load(std::memory_order_relaxed) & bit)) return;
+        if (word.fetch_or(bit, std::memory_order_relaxed) & bit) return;
+        Verilated::constRefCopyWarning(filenamep, linenum);
+    }
+    // Likewise, warning of a missing element
+    VlRefReadPin<T_Value> atRef(const T_Key& index, std::atomic<uint32_t>* warnedp, uint32_t site,
+                                const char* filenamep, int linenum) const {
+        const auto it = m_map.find(index);
+        if (VL_UNLIKELY(it == m_map.end())) {
+            copyWarning(warnedp, site, filenamep, linenum);
+            return {atDefault()};
+        }
+        return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
+    }
+    // Element an element passed to a const ref argument is selected from; likewise a missing
+    // element is read as the default value, and warned of
+    const T_Value& atRefFrom(const T_Key& index, std::atomic<uint32_t>* warnedp, uint32_t site,
+                             const char* filenamep, int linenum) const {
+        const auto it = m_map.find(index);
+        if (VL_UNLIKELY(it == m_map.end())) {
+            copyWarning(warnedp, site, filenamep, linenum);
+            return atDefault();
+        }
+        return it->second;
+    }
 
     // For save/restore
     const_iterator begin() const { return m_map.begin(); }

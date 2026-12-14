@@ -1537,6 +1537,8 @@ public:
     static const char* catName(const char* n1, const char* n2,
                                const char* delimiter = ".") VL_MT_SAFE;
 
+    // Internal: Warn of a missing associative array element passed to a const ref argument
+    static void constRefCopyWarning(const char* filename, int linenum) VL_MT_SAFE;
     // Internal: Throw signal assertion
     [[noreturn]] static void nullPointerError(const char* filename, int linenum) VL_MT_SAFE;
     [[noreturn]] static void overWidthError(const char* signame) VL_MT_SAFE;
