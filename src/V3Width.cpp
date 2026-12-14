@@ -8649,7 +8649,7 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
             AstArg* const argp = VN_AS(nodep->argsp()->nextp(), Arg);
-            iterateCheckTyped(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            iterateCheckIndex(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
             if (index_exprp->isZero()) {  // insert(0, ...) is a push_front
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::DYN_PUSH_FRONT, argp->exprp()->unlinkFrBack()};
@@ -8669,10 +8669,9 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypeFrom(adtypep->subDTypep());
         } else if (nodep->name() == "push_back" || nodep->name() == "push_front") {
             methodOkArguments(nodep, 1, 1);
-            iterateCheckTyped(nodep, "argument", methodArg(nodep, 0), adtypep->subDTypep(), BOTH);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstArg* const argp = nodep->argsp();
-            iterateCheckTyped(nodep, "push value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            iterateCheckIndex(nodep, "argument", argp->exprp(), adtypep->subDTypep(), BOTH);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name()),
                                       argp->exprp()->unlinkFrBack()};
@@ -15646,11 +15645,12 @@ class WidthVisitor final : public VNVisitor {
         }
         (void)underp;  // cppcheck
     }
-    // Convert an integral associative array index narrower than its index type 'keyDTypep' to it
-    // as by assigning it to a variable of that type (IEEE 1800-2023 7.8.4, 6.24.1), without width
-    // warnings, as the extension loses nothing. Other indexes, which a conversion would truncate
-    // or not change, and streaming concatenations, which are not implicitly cast (11.4.14), are
-    // checked as operands determined as 'determ'.
+    // Convert an integral value narrower than an integral 'keyDTypep' to it as by assigning it
+    // to a variable of that type (IEEE 1800-2023 6.24.1, 10.7, 10.8), as an associative array
+    // index (7.8.4) or a value put into a queue (7.10.2), without width warnings, as the extension
+    // loses nothing. Other values, which a conversion would truncate or not change, and streaming
+    // concatenations, which are not implicitly cast (11.4.14), are checked as operands determined
+    // as 'determ'.
     void iterateCheckIndex(AstNode* parentp, const char* side, AstNode* indexp,
                            AstNodeDType* keyDTypep, Stage stage, Determ determ = SELF) {
         if (stage & PRELIM) {
@@ -15661,13 +15661,13 @@ class WidthVisitor final : public VNVisitor {
                                 && indexp->dtypep()->skipRefp()->isIntegralOrPacked()
                                 && !VN_IS(indexp, NodeStream)
                                 && indexp->width() < keyDTypep->width();
-            // A real index is not implicitly converted to an enum index type (6.19.3). A select's
-            // index is checked when the select is visited again, converted to an integer.
+            // A real value is not implicitly converted to an enum type (6.19.3). A select's index
+            // is checked when the select is visited again, converted to an integer.
             if (indexp->isDouble() && VN_IS(parentp, MethodCall)
                 && !parentp->fileline()->warnIsOff(V3ErrorCode::ENUMVALUE)) {
                 checkEnum(indexp, parentp, keyDTypep, indexp->dtypep(), VN_AS(indexp, NodeExpr));
             }
-            // A narrower index is converted like a cast (7.8.4), without width warnings
+            // A narrower value is converted like a cast, without width warnings
             VL_RESTORER(m_underCast);
             if (extend) m_underCast = true;
             indexp = iterateCheck(parentp, side, indexp, extend ? ASSIGN : determ, FINAL,
