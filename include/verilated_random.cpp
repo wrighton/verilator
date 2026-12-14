@@ -2390,6 +2390,24 @@ bool VlRandomizerState::next(VlRNGReseeds& rngr) {
     return ok;
 }
 
+void VlRandomizerState::selectUnigen2State(uint64_t id) {
+    // Another process drew last, or this generator was reseeded, which makes its old state stale
+    ParkedSamples resumed;
+    for (auto it = m_ug2Parked.begin(); it != m_ug2Parked.end(); ++it) {
+        if (it->ug2.rngSeedingId == id) {
+            resumed = std::move(*it);
+            m_ug2Parked.erase(it);
+            break;
+        }
+    }
+    if (m_ug2.rngSeedingId) {
+        m_ug2Parked.push_back({std::move(m_ug2), std::move(m_phaseSampleStats)});
+        if (m_ug2Parked.size() > UG2_PARKED_MAX) m_ug2Parked.erase(m_ug2Parked.begin());
+    }
+    m_ug2 = std::move(resumed.ug2);
+    m_phaseSampleStats = std::move(resumed.phaseSampleStats);
+}
+
 bool VlRandomizerState::next_size(VlRNGReseeds& rngr) {
     const bool ok = nextRandomize(rngr, false, true);
     InlineCall* const callp = inlineCallp();
@@ -3343,11 +3361,9 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         addUniqueSizeBounds(uniqueExprs);
     }
 
-    // Reseeded from outside, so everything cached came from the old seed.
-    if (m_ug2.rngReseeds != rngr.reseeds()) {
-        m_ug2 = Unigen2State{};
-        m_phaseSampleStats.clear();
-    }
+    // Everything cached was drawn with one seeding of one generator
+    const uint64_t seedingId = rngr.seedingId();
+    if (m_ug2.rngSeedingId != seedingId) selectUnigen2State(seedingId);
 
     // Fix the function arguments solved in earlier rounds (IEEE 1800-2023 18.5.11); a solve
     // of the sizes fixes the sizes of arrays only, as it has no elements
@@ -3529,7 +3545,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         m_spreadPause.length = 0;
     }
     sess.endCall(result);
-    m_ug2.rngReseeds = rngr.reseeds();
+    m_ug2.rngSeedingId = seedingId;
     m_checkOnly = false;
     m_sizeSolve = false;
     m_sizeSolved = sizeSolve && result;
@@ -4259,7 +4275,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     // samples are drawn, swapped in for the draw, so another call draws the next (see
     // shareSamples)
     Unigen2State* const sharedp = m_ug2Sharedp && m_ug2Sharedp->paramHash == currentHash
-                                          && m_ug2Sharedp->rngReseeds == m_ug2.rngReseeds
+                                          && m_ug2Sharedp->rngSeedingId == m_ug2.rngSeedingId
                                       ? m_ug2Sharedp
                                       : nullptr;
     struct SharedSwap final {
