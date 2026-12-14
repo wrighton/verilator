@@ -4424,6 +4424,7 @@ void AstTypeTable::clearCache() {
     // Just clear out the maps; the search functions will be used to rebuild the map
     for (auto& itr : m_basicps) itr = nullptr;
     m_detailedMap.clear();
+    m_queueIndexp = nullptr;  // V3Dead may delete it
     // Clear generic()'s so dead detection will work
     for (AstNode* const nodep : typespList()) {
         if (AstBasicDType* const bdtypep = VN_CAST(nodep, BasicDType)) bdtypep->generic(false);
