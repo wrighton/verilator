@@ -292,6 +292,34 @@ module t;
       ut = '{10, 20, 30};
       qi = ut.find_index with (item == 30);
       `checkp(qi, "'{'h3}");
+      // item.index widens in a wider context as an int does
+      qi = u.find_index with (item.index * 64'h1_0000_0000 == 64'h2_0000_0000);
+      `checkp(qi, "'{'h2}");
+      qi = u.find_index with (longint'(item.index) == 64'd3);
+      `checkp(qi, "'{'h3}");
+      begin
+        // item.index is extended as an int, as for a zero-based array
+        int m[-2:1];
+        int md[1:-2];
+        m = '{5, 7, 6, 8};
+        md = '{8, 6, 7, 5};
+        // verilator lint_off WIDTHEXPAND
+        qi = m.find_index with (item.index + 64'd0 == 64'd0);
+        `checkp(qi, "'{'h0}");
+        qi = m.find_index with (item.index + 64'd0 == 64'd1);
+        `checkp(qi, "'{'h1}");
+        qv = m.min with (item.index + 64'h0);
+        `checkh(qv[0], 6);
+        qi = m.find_index with (item.index + 33'd0 == 33'd1);
+        `checkp(qi, "'{'h1}");
+        qi = m.find_index with (item.index + 33'd0 == 33'h0_ffff_ffff);
+        `checkp(qi, "'{'hffffffff}");
+        qi = md.find_index with (item.index + 64'd0 == 64'd1);
+        `checkp(qi, "'{'h1}");
+        qv = md.min with (item.index + 64'h0);
+        `checkh(qv[0], 6);
+        // verilator lint_on WIDTHEXPAND
+      end
 
     end
 
@@ -414,6 +442,85 @@ module t;
       `checkh(sw[2], 65'sd7);
     end
 
+    begin
+      // The first element of a descending array is that of its left bound
+      typedef int d_t[5:3];
+      int da[2:0];
+      int db[3:1];
+      d_t dt;
+      int dqi[$];
+      int dqv[$];
+      da = '{6, 9, 7};
+      dqi = da.find_first_index with (item != 9);
+      `checkp(dqi, "'{'h2}");
+      dqi = da.find_last_index with (item != 9);
+      `checkp(dqi, "'{'h0}");
+      dqv = da.find_first with (item != 9);
+      `checkp(dqv, "'{'h6}");
+      dqv = da.find_last with (item != 9);
+      `checkp(dqv, "'{'h7}");
+      db = '{11, 4, 13};
+      dqi = db.find_first_index with (item != 4);
+      `checkp(dqi, "'{'h3}");
+      dqi = db.find_last_index with (item != 4);
+      `checkp(dqi, "'{'h1}");
+      dqi = db.find_first_index with (item.index < 3);
+      `checkp(dqi, "'{'h2}");
+      dt = '{8, 2, 5};
+      dqi = dt.find_first_index with (item < 6);
+      `checkp(dqi, "'{'h4}");
+      dqv = dt.find_last with (item < 6);
+      `checkp(dqv, "'{'h5}");
+    end
+
+    begin
+      // A NaN is equal to no value, so is unique
+      real nan;
+      real rf[3];
+      real rfv[$];
+      int nfi[$];
+      int f[3];
+      int fv[$];
+      real rd[3:1];
+      real ra[1:3];
+      nan = $bitstoreal(64'hfff8_0000_0000_0000);
+      rf = '{nan, nan, 6.25};
+      rfv = rf.unique;
+      `checkh(rfv.size(), 3);
+      `checkh(rfv.find with (item == 6.25).size(), 1);
+      nfi = rf.unique_index;
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h0);
+      `checkh(nfi[1], 'h1);
+      `checkh(nfi[2], 'h2);
+      f = '{4, 7, 9};
+      fv = f.unique with (item < 8 ? nan : 2.5);
+      fv.sort;
+      `checkh(fv.size(), 3);
+      `checkh(fv[0], 'h4);
+      `checkh(fv[1], 'h7);
+      `checkh(fv[2], 'h9);
+      nfi = f.unique_index with (item < 8 ? nan : 2.5);
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h0);
+      `checkh(nfi[1], 'h1);
+      `checkh(nfi[2], 'h2);
+      ra = '{nan, 1.0, nan};
+      rfv = ra.unique;
+      `checkh(rfv.size(), 3);
+      nfi = ra.unique_index;
+      nfi.sort;
+      `checkh(nfi.size(), 3);
+      `checkh(nfi[0], 'h1);
+      `checkh(nfi[1], 'h2);
+      `checkh(nfi[2], 'h3);
+      rd = '{nan, 2.0, 2.0};
+      rfv = rd.unique;
+      `checkh(rfv.size(), 2);
+      `checkh(rfv.find with (item != item).size(), 1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

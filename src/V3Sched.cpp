@@ -3147,6 +3147,14 @@ void schedule(AstNetlist* netlistp) {
     TriggerGatingWrites gatingWrites{netlistp};
 
     // Step 3: Gather and classify all logic in the design
+    // We pass around a single SenExprBuilder instance, as we only need one set of 'prev' variables
+    // for edge/change detection in sensitivity expressions, which this keeps track of.
+    AstTopScope* const topScopep = netlistp->topScopep();
+    AstScope* const scopeTopp = topScopep->scopep();
+    SenExprBuilder senExprBuilder{scopeTopp, "__Vtrigprevexpr", &keptPortDrivers.drivers()};
+    // Before gathering unlinks the processes, which the latches go in
+    if (v3Global.hasEvents()) latchEventIffs(netlistp, senExprBuilder);
+
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
     std::unordered_set<const AstVar*> libRegOutTaints;
     if (!v3Global.opt.libCreate().empty()) {
@@ -3180,12 +3188,6 @@ void schedule(AstNetlist* netlistp) {
         addSizeStat("size of class: hybrid", logicClasses.m_hybrid);
         V3Stats::statsStage("sched-break-cycles");
     }
-
-    // We pass around a single SenExprBuilder instance, as we only need one set of 'prev' variables
-    // for edge/change detection in sensitivity expressions, which this keeps track of.
-    AstTopScope* const topScopep = netlistp->topScopep();
-    AstScope* const scopeTopp = topScopep->scopep();
-    SenExprBuilder senExprBuilder{scopeTopp, "__Vtrigprevexpr", &keptPortDrivers.drivers()};
 
     // Step 6: Create 'settle' region that restores the combinational invariant
     createSettle(netlistp, staticp, senExprBuilder, logicClasses, cgRefBindings,

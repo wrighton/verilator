@@ -136,6 +136,21 @@ time step (IEEE 1800-2023 9.3.2), except when the forking procedure is
 combinational (``always @*``, ``always_comb``). These start after the
 nonblocking assignment updates.
 
+Each occurrence of a named event wakes every process waiting on it when it
+occurs (IEEE 1800-2023 15.5.1). The ``iff`` condition of a statically
+scheduled event control in a module, naming directly an event variable that
+only ``->`` statements of the variable itself trigger, and that is not
+otherwise used, as when assigned, passed to a subroutine or named in
+another event expression such as ``@(sel ? e : f)``, qualifies an
+occurrence by its value when the event is triggered (IEEE 1800-2023
+9.4.2.3). Otherwise, as for an event control in a class method, a compound
+event expression such as ``@(sel ? e : f)``, an array element or an
+interface event, or an event also triggered with ``->>`` or passed by
+``ref``, the condition is evaluated together with the event control, and a
+later wait that clears the shared fired state of the event can hide an
+occurrence from such a statically scheduled event control that has not yet
+observed it.
+
 Compiling a Verilated design that uses these features requires a compiler
 with C++20 coroutine support, e.g. Clang 5, GCC 10, or newer.
 
@@ -722,8 +737,16 @@ $dump/$dumpports and related
    $dumpportson/$dumpportsoff/$dumpportsall/$dumpportslimit filename
    argument is ignored; only a single trace file may be active at once.
 
-   $dumpall/$dumpportsall, $dumpon/$dumpportson, $dumpoff/$dumpportsoff,
-   and $dumplimit/$dumpportlimit are currently ignored.
+   $dumpoff/$dumpportsoff dumps all values as x, except real and event
+   values which have no unknown value and are left unchanged, then stops
+   dumping until $dumpon/$dumpportson, which dumps all values. Both take
+   effect at the end of the time they are executed, and only control the
+   file created by $dumpvars or $dumpports, not one opened by the C++ trace
+   API. In SAIF files the time between them is counted as the values held
+   at $dumpoff.
+
+   $dumpall/$dumpportsall and $dumplimit/$dumpportslimit are currently
+   ignored.
 
 $error, $fatal, $info, $warning.
    Generally supported.

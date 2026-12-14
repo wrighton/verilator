@@ -95,11 +95,11 @@ module t;
                     enum logic [2:0] {
                         ZERO = 3'h0,
                         ONE = 3'h1
-                    } __Venum_h2c2fce43__0;
-                    __Venum_h2c2fce43__0 = capture_enum(
+                    } __Venum_h9255aa58__0;
+                    __Venum_h9255aa58__0 = capture_enum(
                                                         in);
                 end
-                , __Venum_h2c2fce43__0);
+                , __Venum_h9255aa58__0);
         );
         ;
     end
@@ -132,10 +132,10 @@ module t;
                         enum logic [2:0] {
                             ZERO = 3'h0,
                             ONE = 3'h1
-                        } __Venum_ha0f45658__0;
-                        __Venum_ha0f45658__0 = in;
+                        } __Venum_ha0f458d3__0;
+                        __Venum_ha0f458d3__0 = in;
                     end
-                    , __Venum_ha0f45658__0);
+                    , __Venum_ha0f458d3__0);
             );
             if ((| $value$plusargs("TEST=%d", i1))) begin
                 $display("value was %d", i1);
@@ -336,6 +336,7 @@ module t;
     int fo;
     int sum;
     real r;
+    real rm;
     string str;
     int mod_val;
     int mod_res;
@@ -343,6 +344,7 @@ module t;
         begin
             cyc <= (cyc + 32'sh1);
             r <= (r + 0.01);
+            rm <= (r * 1.5);
             fo = cyc;
             sub.inc(fosum);
             sum = sub.f(sum);
@@ -485,7 +487,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1d7, SUB_B, 2'h1);
+                               32'sh1d9, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -500,6 +502,7 @@ module t;
                 $write("");
             end
             refports(qassocdyn32'sh5);
+            sum = read_cref_of(assoc);
             sum = ((dpi_pure(32'sh1) + dpi_ctx(32'sh2)) 
                    + dpi_renamed(32'sh3));
             sum = (dpi_two(32'sh132'sh2) + dpi_def(
@@ -654,6 +657,9 @@ module t;
                 $write("");
             end
             if ($past(cyc[1], 32'sh5)) begin
+                $write("");
+            end
+            if ($past(cyc[1], 32'sh1, , @( clk))) begin
                 $write("");
             end
             if (($unsigned(4'(signed_val())) != 4'hf)) begin
@@ -1832,6 +1838,7 @@ module t;
     wire logic dump_forced_net;
     wire logic [1:0]  dump_force_bus;
     assign dump_force_bus = {32'h1{{clk, in}}};
+    assign emitv_shared_d.ha.i.vld = 2'h1;
     initial begin
         force dump_forced.p = 1'h0;
     end
@@ -1869,6 +1876,20 @@ module t;
     struct {
         logic [3:0]  a;
     } uarr[0:1];
+    function int read_cref(const ref int e);
+        begin : label7
+            read_cref = /*CRESET*/;
+            read_cref = e;
+            disable label7;
+        end
+    endfunction
+    function int read_cref_of(const ref int ca[string]);
+        begin : label8
+            read_cref_of = /*CRESET*/;
+            read_cref_of = read_cref((ca["k"]));
+            disable label8;
+        end
+    endfunction
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_288__0;
@@ -2039,10 +2060,10 @@ class Cls;
         delay_method();
     endtask
     function int extf();
-        begin : label7
+        begin : label9
             extf = /*CRESET*/;
             extf = 32'sh7;
-            disable label7;
+            disable label9;
         end
     endfunction
     virtual function bit signed [31:0]  randomize();
@@ -2057,10 +2078,10 @@ virtual class VBase;
 endclass
 class VDer extends VBase;
     virtual function int vfunc();
-        begin : label8
+        begin : label10
             vfunc = /*CRESET*/;
             vfunc = 32'sh1;
-            disable label8;
+            disable label10;
         end
     endfunction
     constraint pure_c {
@@ -2081,10 +2102,10 @@ endclass
 class ImplRng implements IfcRng;
     rand int iv;
     virtual function int ifunc();
-        begin : label9
+        begin : label11
             ifunc = /*CRESET*/;
             ifunc = iv;
-            disable label9;
+            disable label11;
         end
     endfunction
     function new();
@@ -2096,10 +2117,10 @@ class ClsExt extends Cls;
         ???? // CONSTRAINTEXPR
         (rmember1 < 32'sh64)}
     function int inherited();
-        begin : label10
+        begin : label12
             inherited = /*CRESET*/;
             inherited = (rmember1 + member);
-            disable label10;
+            disable label12;
         end
     endfunction
     function new();
@@ -2122,11 +2143,11 @@ class ClsParam2__Tzc7cce3e0_P1_PB2;
     endfunction
 endclass
 function int rand_restricted(input Cls obj, input int member);
-    begin : label11
+    begin : label13
         rand_restricted = obj.randomize() with (
             ???? // CONSTRAINTEXPR
             (__Vrandwith_obj.rmember1 < member)) ;
-        disable label11;
+        disable label13;
     end
 endfunction
 typedef enum int{
@@ -2147,7 +2168,7 @@ class \Cls.c__Tzc7cce3e0_P2 ;
     endfunction
 endclass
 function int rand_reduce(input Cls obj);
-    begin : label12
+    begin : label14
         rand_reduce = obj.randomize() with (
             ???? // CONSTRAINTEXPR
             (__Vrandwith_obj.rarray.r_sum() with ((
@@ -2155,7 +2176,7 @@ function int rand_reduce(input Cls obj);
                                                    + 
                                                    __Vrandwith_obj.rmember1))  
              > 32'sh0)) ;
-        disable label12;
+        disable label14;
     end
 endfunction
 class ClsSize;
@@ -2170,9 +2191,9 @@ class ClsSize;
     endfunction
 endclass
 function int rand_size(input ClsSize obj);
-    begin : label13
+    begin : label15
         rand_size = obj.randomize();
-        disable label13;
+        disable label15;
     end
 endfunction
 class ClsForkLocal;
@@ -2378,19 +2399,19 @@ endmodule
 package p;
     logic pkgvar;
     function int ident(input int value);
-        begin : label14
+        begin : label16
             ident = /*CRESET*/;
             ident = value;
-            disable label14;
+            disable label16;
         end
     endfunction
     function int uses_const_func();
         logic [1:0]  v;
-        begin : label15
+        begin : label17
             uses_const_func = /*CRESET*/;
             v = /*CRESET*/;
             uses_const_func = 32'h2;
-            disable label15;
+            disable label17;
         end
     endfunction
 endpackage
@@ -2401,6 +2422,11 @@ endmodule
 module dump_forced_inout;
     inout logic p;
     assign p = 1'h1;
+endmodule
+module emitv_shared_dut;
+    input logic [1:0]  req;
+    emitv_shared_ha ha ();
+    emitv_shared_hb hb ();
 endmodule
 module sub__Zz461fae86;
     input logic clk;
@@ -2416,13 +2442,13 @@ module sub__Zz461fae86;
         o = ({32'h1{{1'h0, i[31:1]}}} + 32'h1);
     endtask
     function int f(input int v);
-        begin : label16
+        begin : label18
             if ((v == 32'sh0)) begin
                 f = 32'sh21;
-                disable label16;
+                disable label18;
             end
             f = ({32'h1{{31'h0, v[2]}}} + 32'h1);
-            disable label16;
+            disable label18;
         end
     endfunction
     real r;
@@ -2467,31 +2493,27 @@ package std;
             KILLED = 32'h4
         } state;
         protected chandle m_process;
+        function new();
+            $c(m_process = vlProcess;);
+        endfunction
         static function process self();
             process p;
-            begin : label17
+            begin : label19
                 self = /*CRESET*/;
                 p = /*CRESET*/;
-                $c(vlProcess->initFromSelf(p););
-                if ((p == null)) begin
-                    begin
-                        p = new();
-                        $c(p.m_process = vlProcess;);
-                        $c(vlProcess->setSelf(&*p););
-                    end
-                end
+                $c(VlProcess::self(p, vlProcess, vlSymsp););
                 self = p;
-                disable label17;
+                disable label19;
             end
         endfunction
         protected task set_status(input int s);
             $c(m_process->state(s););
         endtask
         function int status();
-            begin : label18
+            begin : label20
                 status = /*CRESET*/;
                 status = $c(m_process->state());
-                disable label18;
+                disable label20;
             end
         endfunction
         protected task disable_process();
@@ -2534,19 +2556,17 @@ package std;
         endtask
         function string get_randstate();
             string s;
-            begin : label19
+            begin : label21
                 get_randstate = /*CRESET*/;
                 s = string'($c(0));
                 $c(s = m_process->randstate(););
                 get_randstate = s;
-                disable label19;
+                disable label21;
             end
         endfunction
         task set_randstate(input string s);
             $c(m_process->randstate(s););
         endtask
-        function new();
-        endfunction
         process::FINISHEDprocess::KILLEDprocess::RUNNINGprocess::SUSPENDEDprocess::WAITINGendclass
     class semaphore;
         typedef struct {
@@ -2580,7 +2600,7 @@ package std;
             end
         endtask
         task get(input int keyCount);
-            begin : label20
+            begin : label22
                 dropKilled();
                 if (((m_keyCount >= keyCount) && ((
                                                    m_queue.size() 
@@ -2597,7 +2617,7 @@ package std;
                         if (m_waitQueue.listed()) begin
                             m_waitQueue.take(m_keyCount);
                         end
-                        disable label20;
+                        disable label22;
                     end
                 end
                 m_queue.push_back(
@@ -2648,18 +2668,18 @@ package std;
             end
         endtask
         function int try_get(input int keyCount);
-            begin : label21
+            begin : label23
                 try_get = /*CRESET*/;
                 if ((m_keyCount < keyCount)) begin
                     try_get = 32'sh0;
-                    disable label21;
+                    disable label23;
                 end
                 m_keyCount = (m_keyCount - keyCount);
                 if (m_waitQueue.listed()) begin
                     m_waitQueue.take(m_keyCount);
                 end
                 try_get = 32'sh1;
-                disable label21;
+                disable label23;
             end
         endfunction
     endclass
@@ -2760,6 +2780,14 @@ module dump_value_driver;
     input logic value;
     assign p = value;
 endmodule
+interface emitv_shared_ha;
+    assign emitv_shared_dut.req = i.vld;
+    emitv_shared_ifc i ();
+endinterface
+interface emitv_shared_hb;
+    assign emitv_shared_dut.req = i.vld;
+    emitv_shared_ifc i ();
+endinterface
 module defparam_leaf__P4;
     parameter bit signed [31:0]  P = 32'sh4;
 endmodule
@@ -2774,4 +2802,7 @@ interface \esc.ifc ;
     modport \mp.m  (
         input logic \sig.i 
     );
+endinterface
+interface emitv_shared_ifc;
+    input logic [1:0]  vld;
 endinterface

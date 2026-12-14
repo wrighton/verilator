@@ -3482,8 +3482,11 @@ class CaptureVisitor final : public VNVisitor {
             methodCallp->user1(nodep->user1());
             nodep->replaceWith(methodCallp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            // Arguments are captured when the replacement is iterated
             m_ignore.emplace(methodCallp);
+            return;
         }
+        iterateChildren(nodep);
     }
     void visit(AstMemberRef* nodep) override {
         if (!isReferenceToInnerMember(nodep)) {

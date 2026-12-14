@@ -390,12 +390,14 @@ module t (/*AUTOARG*/
   int fo;
   int sum /*verilator forceable*/;
   real r;
+  real rm;
   string str;
   int mod_val;
   int mod_res;
   always_ff @ (posedge clk) begin
     cyc <= cyc + 1;
     r <= r + 0.01;
+    rm <= r * 1.5;
     fo = cyc;
     sub.inc(fo, sum);
     sum = sub.f(sum);
@@ -477,6 +479,7 @@ module t (/*AUTOARG*/
     r2i = int'(r);  // Real to integral: rounds
     if (r2i != 0) $write("");
     refports(q, assoc, dyn);
+    sum = read_cref_of(assoc);  // Element by const ref, its source line numbered
     sum = dpi_pure(1) + dpi_ctx(2) + dpi_renamed(3);
     sum = dpi_two(1, 2) + dpi_def();
     dpi_task_i(4);
@@ -549,11 +552,12 @@ module t (/*AUTOARG*/
     if ($changed(cyc)) $write("");
     if ($past(cyc[1])) $write("");
 
-    if ($rose(cyc, clk)) $write("");
-    if ($fell(cyc, clk)) $write("");
-    if ($stable(cyc, clk)) $write("");
-    if ($changed(cyc, clk)) $write("");
+    if ($rose(cyc, @clk)) $write("");
+    if ($fell(cyc, @clk)) $write("");
+    if ($stable(cyc, @clk)) $write("");
+    if ($changed(cyc, @clk)) $write("");
     if ($past(cyc[1], 5)) $write("");
+    if ($past(cyc[1], 1, , @clk)) $write("");
     if (signed_val()[3:0] != 4'hf) $stop;
     force sum = 10;
     repeat (2) if (sum != 10) $stop;
@@ -862,6 +866,9 @@ module t (/*AUTOARG*/
   wire dump_forced_net;
   wire [1:0] dump_force_bus = {clk, in};
   dump_forced_inout dump_forced (.p(dump_forced_net));
+  // Input ports written by their module sharing a net, the net driven by each
+  emitv_shared_dut emitv_shared_d (.req());
+  assign emitv_shared_d.ha.i.vld = 2'b01;
   dump_forced_inout dump_selected (.p(dump_force_bus[1]));
   dump_forced_inout dump_open (.p());
   initial force dump_forced.p = 1'b0;
@@ -884,6 +891,13 @@ module t (/*AUTOARG*/
     logic [3:0] a;
   } uarr_t[2];
   uarr_t uarr;
+
+  function automatic int read_cref(const ref int e);
+    return e;
+  endfunction
+  function automatic int read_cref_of(const ref int ca[string]);
+    return read_cref(ca["k"]);
+  endfunction
 endmodule
 
 module param_mod #(
@@ -1104,6 +1118,28 @@ endfunction
 module dump_forced_inout(inout wire p);
   assign p = 1'b1;
 endmodule
+
+// The shared net's connections warn though its own warnings are off
+/* verilator lint_off MULTIDRIVEN */
+/* verilator lint_off UNOPTFLAT */
+interface emitv_shared_ifc (
+    input logic [1:0] vld
+);
+endinterface
+/* verilator lint_on UNOPTFLAT */
+/* verilator lint_on MULTIDRIVEN */
+module emitv_shared_dut (
+    input logic [1:0] req
+);
+endmodule
+interface emitv_shared_ha;
+  emitv_shared_ifc i (.vld(emitv_shared_dut.req));
+endinterface
+interface emitv_shared_hb;
+  emitv_shared_ifc i (.vld(emitv_shared_dut.req));
+endinterface
+bind emitv_shared_dut emitv_shared_ha ha ();
+bind emitv_shared_dut emitv_shared_hb hb ();
 
 class ClsForkLocal;
   task automatic fork_local;

@@ -2428,6 +2428,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     //
     AstNodeModule* m_modp = nullptr;  // Current module
     std::unordered_set<const AstVar*> m_modVarps;  // Variables of the current module
+    // Temporaries the current module made for pin connections, see reconnectPin. Not in
+    // m_modVarps, which also selects the nets that the drive state checks treat as its own.
+    std::unordered_set<const AstVar*> m_modPinTempps;
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
@@ -2546,6 +2549,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
     VDouble0 m_statFormedPorts;  // Stat: forced ports given their connections' enables
     VDouble0 m_statForwardedEns;  // Stat: enables of outputs forwarding a drive state
+    VDouble0 m_statModuleSearches;  // Stat: module lookups by walking the module
     VDouble0 m_statValueNetReads;  // Stat: nets read by those, found tristate one by one
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
     VDouble0 m_statIfaceOwnContribs;  // Stat: own drivers of interface nets made contributions
@@ -2653,9 +2657,19 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Return the module declaring a variable. findParentModule walks back through the module's
     // statements, so for each of many variables it is quadratic; first try the current module.
-    AstNodeModule* varModulep(AstVar* varp) const {
-        if (m_modVarps.count(varp)) return m_modp;
+    AstNodeModule* varModulep(AstVar* varp) {
+        if (m_modVarps.count(varp) || m_modPinTempps.count(varp)) return m_modp;
+        ++m_statModuleSearches;
         return findParentModule(varp);
+    }
+    // Connect the pin of the current cell through a temporary of this module, if not simple,
+    // see V3Inst::pinReconnectSimple. Remember that the temporary is of this module, for
+    // varModulep to find without a walk, as the enable of the temporary is made later.
+    AstAssignW* reconnectPin(AstPin* pinp, bool forTristate, bool alwaysCvt = false) {
+        AstAssignW* const assignp
+            = V3Inst::pinReconnectSimple(pinp, m_cellp, forTristate, alwaysCvt);
+        if (assignp) m_modPinTempps.emplace(VN_AS(pinp->exprp(), VarRef)->varp());
+        return assignp;
     }
     // Add the enable 'envarp' of a variable of module 'modp' to the modports that reference the
     // variable, so VarXRefs through modport paths can resolve it
@@ -6155,6 +6169,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto& varpAssigns : m_assigns) {
             Assigns& assigns = varpAssigns.second;
             if (assigns.size() <= 1) continue;
+            if (varpAssigns.first->isWiredNet()) continue;
             const AstAssignW* const strongest0p = getStrongestAssignmentOfValue(assigns, 0);
             const AstAssignW* const strongest1p = getStrongestAssignmentOfValue(assigns, 1);
             const AstAssignW* strongestp = nullptr;
@@ -6419,6 +6434,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto& varpAssigns : m_assigns) {
             Assigns& assigns = varpAssigns.second;
             if (assigns.size() <= 1) continue;
+            if (varpAssigns.first->isWiredNet()) continue;
             auto maxIt = std::max_element(
                 assigns.begin(), assigns.end(), [&](const AstAssignW* ap, const AstAssignW* bp) {
                     if (m_tgraph.isTristate(ap)) return !m_tgraph.isTristate(bp);
@@ -7879,8 +7895,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 const bool toWiredNet
                     = nodep->modVarp()->isWritable() && wiredElemp(nodep->exprp(), lsb, width);
                 const VStrength outStrength = m_varAux(nodep->modVarp()).outStrength;
-                addPortStrength(V3Inst::pinReconnectSimple(nodep, m_cellp, false, toWiredNet),
-                                outStrength);
+                addPortStrength(reconnectPin(nodep, false, toWiredNet), outStrength);
                 addRenPin(nodep, origExprp, nullptr);
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
@@ -7933,8 +7948,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             } else if (bufferInput) {  // Not an input that was a converted tristate
                 // Input only may have driver in underneath module which would stomp
                 // the input value.  So make a temporary connection.
-                const AstAssignW* const reAssignp
-                    = V3Inst::pinReconnectSimple(nodep, m_cellp, true, true);
+                const AstAssignW* const reAssignp = reconnectPin(nodep, true, true);
                 UINFO(5, "Input pin buffering: " << reAssignp);
                 m_tgraph.setTristate(reAssignp->lhsp());
                 inVarp = VN_AS(reAssignp->lhsp(), VarRef)->varp();
@@ -8569,6 +8583,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         VL_RESTORER_CLEAR(m_modVarps);
+        VL_RESTORER_CLEAR(m_modPinTempps);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
         UASSERT_OBJ(m_tgraph.empty(), nodep, "Unsupported: NodeModule under NodeModule");
 
@@ -9705,6 +9720,7 @@ public:
         V3Stats::addStat("Tristate, Read enables through net drivers", m_statDrivenNetEns);
         V3Stats::addStat("Tristate, Forced ports with connection enables", m_statFormedPorts);
         V3Stats::addStat("Tristate, Forwarded output enables", m_statForwardedEns);
+        V3Stats::addStat("Tristate, Variable module searches", m_statModuleSearches);
         V3Stats::addStat("Tristate, Nets read by assignments resolved", m_statValueNetReads);
         V3Stats::addStat("Tristate, External interface rank pairs", m_statIfacePairs);
         V3Stats::addStat("Tristate, Interface own drivers as contributions",

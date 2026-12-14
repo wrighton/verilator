@@ -1,0 +1,22 @@
+%Error: t/t_unpacked_concat_value_sign_bad.v:18:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'struct t.s_t'
+   18 |     q = {q, s};
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_value_sign_bad.v:19:10: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'union t.u_t'
+   19 |     d = {u, u};
+      |          ^
+%Error: t/t_unpacked_concat_value_sign_bad.v:19:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'union t.u_t'
+   19 |     d = {u, u};
+      |             ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_value_sign_bad.v:21:15: Operator CONSQUEUEITEM expects 8 bits on the value, but value's VARREF 'i' generates 32 bits.
+   21 |     q8 = {q8, i};
+      |               ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: Exiting due to

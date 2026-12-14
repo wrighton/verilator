@@ -2692,6 +2692,11 @@ std::string VL_PUTC_N(const std::string& lhs, IData rhs, CData ths) VL_PURE {
     return lstring;
 }
 
+void VL_PUTC_INPLACE_N(std::string& lhs, IData rhs, CData ths) VL_MT_SAFE {
+    const int32_t rhs_s = rhs;  // To signed value
+    if (0 <= rhs_s && rhs < lhs.length() && ths != 0) lhs[rhs] = ths;
+}
+
 CData VL_GETC_N(const std::string& lhs, IData rhs) VL_PURE {
     CData v = 0;
     const int32_t rhs_s = rhs;  // To signed value
@@ -5157,7 +5162,7 @@ void Verilated::queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE
 // Elements of dynamically sized containers passed to ref arguments (see verilated_types.h)
 
 void VlRefPinBase::release() VL_MT_UNSAFE {
-    if (--m_keptp->m_pins == 0) delete m_keptp;
+    if (m_keptp && --m_keptp->m_pins == 0) delete m_keptp;
 }
 
 // Pins of each element of a container with many pins, and its slots by address
@@ -5392,6 +5397,13 @@ static std::string vl_slice_size_msg(size_t sliceSize, size_t srcSize, bool stre
            + (stream ? " is smaller than assigned stream size "
                      : " does not match assigned array size ")
            + std::to_string(srcSize);
+}
+
+void Verilated::constRefCopyWarning(const char* filename, int linenum) VL_MT_SAFE {
+    // Slowpath - Called once for each source line of a model, see VlAssocArray::copyWarning
+    VL_WARN_MT(filename, linenum, "",
+               "REFCOPY: Missing associative array element passed to a const ref argument as the"
+               " default value; later writes of the element are not seen (IEEE 1800-2023 7.8.7).");
 }
 
 void Verilated::sliceAssignIgnoredWarning(int64_t lsb, int64_t msb, size_t size, size_t sliceSize,

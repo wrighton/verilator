@@ -110,6 +110,9 @@ class V3Global final {
     bool m_hasTable = false;  // Desgin has the UDP Table.
     bool m_hasVirtIfaces = false;  // Design uses virtual interfaces
     bool m_usesProbDist = false;  // Uses $dist_*
+    // Number of each source line, by file and line number, warning at run time of a missing
+    // associative array element passed to a const ref argument as a copy
+    std::unordered_map<uint64_t, uint32_t> m_refCopySites;
     bool m_usesReactiveTiming = false;  // Design has suspendable processes in the Reactive region
     bool m_usesStdPackage = false;  // Design uses the std package
     bool m_usesSuspendableExports = false;  // Design uses timing constructs in suspendable exports
@@ -120,6 +123,7 @@ class V3Global final {
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
     bool m_waitsDynamicEvents = false;  // Design has dynamic waits on events, see SenExprBuilder
+    bool m_triggersEventSeqs = false;  // Static event triggers read the wait sequence, see V3Sched
     // A static #0 delay, if one decided to support #0 delays without an option saying to
     FileLine* m_zeroDelayFlp = nullptr;
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
@@ -212,6 +216,12 @@ public:
     void setHasEvents() { m_hasEvents = true; }
     bool hasClasses() const { return m_hasClasses; }
     void setHasClasses() { m_hasClasses = true; }
+    // Number, from 1, of the source line of 'flp', see m_refCopySites
+    uint32_t refCopySite(const FileLine* flp) {
+        const uint64_t key = (static_cast<uint64_t>(flp->filenameno()) << 32) | flp->lineno();
+        return m_refCopySites.emplace(key, m_refCopySites.size() + 1).first->second;
+    }
+    size_t refCopySites() const { return m_refCopySites.size(); }
     bool hasSampled() const { return m_hasSampled; }
     void setHasSampled() { m_hasSampled = true; }
     bool hasAssertCtlReads() const { return m_hasAssertCtlReads; }
@@ -236,6 +246,8 @@ public:
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
     bool waitsDynamicEvents() const { return m_waitsDynamicEvents; }
     void setWaitsDynamicEvents() { m_waitsDynamicEvents = true; }
+    bool triggersEventSeqs() const { return m_triggersEventSeqs; }
+    void setTriggersEventSeqs() { m_triggersEventSeqs = true; }
     FileLine* zeroDelayFlp() const { return m_zeroDelayFlp; }
     void zeroDelayFlp(FileLine* flp) { m_zeroDelayFlp = flp; }
     bool hasForceableSignals() const { return m_hasForceableSignals; }

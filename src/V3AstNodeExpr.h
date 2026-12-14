@@ -192,13 +192,16 @@ class AstNodeSel VL_NOT_FINAL : public AstNodeBiop {
     bool m_writer = false;  // Writable accessor although only read, e.g. creating an element
     bool m_writerPure = false;  // m_writer cannot insert, or only V3Task makes it impure
     bool m_refPin = false;  // Element passed to a ref argument, accessed through a pin
+    // Nonzero, the number of the source line, as V3Global::refCopySite, warning at run time of a
+    // missing element this select pins, or one it is selected from, read as a copy
+    uint32_t m_refCopySite = 0;
 
 protected:
     AstNodeSel(VNType t, FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : AstNodeBiop{t, fl, fromp, bitp} {}
     bool sameAccessor(const AstNodeSel* samep) const {
         return m_writer == samep->m_writer && m_writerPure == samep->m_writerPure
-               && m_refPin == samep->m_refPin;
+               && m_refPin == samep->m_refPin && m_refCopySite == samep->m_refCopySite;
     }
     // Whether the accessor may insert or pin an element, so is impure
     bool impureAccessor() const { return m_refPin || (m_writer && !m_writerPure); }
@@ -216,6 +219,8 @@ public:
     }
     bool refPin() const { return m_refPin; }
     void refPin(bool flag) { m_refPin = flag; }
+    uint32_t refCopySite() const { return m_refCopySite; }
+    void refCopySite(uint32_t site) { m_refCopySite = site; }
     // Whether the writable accessor is used
     bool writesAccessor() const { return m_writer || isLValue(); }
 };
@@ -1046,6 +1051,8 @@ class AstCast final : public AstNodeExpr {
     // Cast to appropriate data type
     // @astgen op1 := fromp : AstNodeExpr
     // @astgen op2 := childDTypep : Optional[AstNodeDType]
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCast(FileLine* fl, AstNodeExpr* fromp, VFlagChildDType, AstNodeDType* dtp)
         : ASTGEN_SUPER_Cast(fl) {
@@ -1064,6 +1071,14 @@ public:
     string emitVerilog() override { return "((%d)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != fromp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(fromp()->isPure());
+        return m_purity.get();
+    }
     AstNodeDType* getChildDTypep() const override { return childDTypep(); }
     AstNodeDType* subDTypep() const VL_MT_STABLE { return dtypep() ? dtypep() : childDTypep(); }
 };
@@ -1071,6 +1086,8 @@ class AstCastParse final : public AstNodeExpr {
     // Cast to appropriate type, where we haven't determined yet what the data type is
     // @astgen op1 := lhsp : AstNodeExpr
     // @astgen op2 := dtp : AstNode
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCastParse(FileLine* fl, AstNodeExpr* lhsp, AstNode* dtp)
         : ASTGEN_SUPER_CastParse(fl) {
@@ -1081,11 +1098,21 @@ public:
     string emitVerilog() override { return "((%d)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
 };
 class AstCastSize final : public AstNodeExpr {
     // Cast to specific size; signed/twostate inherited from lower element per IEEE
     // @astgen op1 := lhsp : AstNodeExpr
     // @astgen op2 := rhsp : AstConst
+    VIsCached m_purity;  // Pure state
+
 public:
     AstCastSize(FileLine* fl, AstNodeExpr* lhsp, AstConst* rhsp)
         : ASTGEN_SUPER_CastSize(fl) {
@@ -1096,6 +1123,14 @@ public:
     string emitVerilog() override { return "((%r)'(%l))"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
 };
 class AstCellArrayRef final : public AstNodeExpr {
     // As-of-yet unlinkable reference into an array of cells
@@ -1365,6 +1400,8 @@ class AstConstCast final : public AstNodeExpr {
     // (IEEE 1800-2023 16.5.1), or the value of a procedural assertion's when queued
     // (IEEE 1800-2023 16.14.6.1); otherwise only the expression
     // @astgen op1 := lhsp : AstNodeExpr
+    VIsCached m_purity;  // Pure state
+
 public:
     AstConstCast(FileLine* fl, AstNodeExpr* lhsp)
         : ASTGEN_SUPER_ConstCast(fl) {
@@ -1375,6 +1412,14 @@ public:
     // Never emitted as C++: V3Assert replaces every const cast with its expression
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
 };
 class AstConstraintRef final : public AstNodeExpr {
     // A reference to a constraint identifier
@@ -4956,6 +5001,27 @@ public:
 };
 
 // === AstNodeBiCom ===
+class AstAddD final : public AstNodeBiCom {
+public:
+    AstAddD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
+        : ASTGEN_SUPER_AddD(fl, lhsp, rhsp) {
+        dtypeSetDouble();
+    }
+    ASTGEN_MEMBERS_AstAddD;
+    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
+        out.opAddD(lhs, rhs);
+    }
+    string emitVerilog() override { return "%k(%l %f+ %r)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { return "+"; }
+    bool cleanOut() const override { return true; }
+    bool cleanLhs() const override { return false; }
+    bool cleanRhs() const override { return false; }
+    bool sizeMattersLhs() const override { return false; }
+    bool sizeMattersRhs() const override { return false; }
+    int instrCount() const override { return INSTR_COUNT_DBL; }
+    bool doubleFlavor() const override { return true; }  // LCOV_EXCL_LINE
+};
 class AstEq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
 public:
@@ -5082,6 +5148,27 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     int instrCount() const override { return widthInstrs() + INSTR_COUNT_BRANCH; }
+};
+class AstMulD final : public AstNodeBiCom {
+public:
+    AstMulD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
+        : ASTGEN_SUPER_MulD(fl, lhsp, rhsp) {
+        dtypeSetDouble();
+    }
+    ASTGEN_MEMBERS_AstMulD;
+    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
+        out.opMulD(lhs, rhs);
+    }
+    string emitVerilog() override { return "%k(%l %f* %r)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    string emitSimpleOperator() override { return "*"; }
+    bool cleanOut() const override { return true; }
+    bool cleanLhs() const override { return false; }
+    bool cleanRhs() const override { return false; }
+    bool sizeMattersLhs() const override { return true; }
+    bool sizeMattersRhs() const override { return true; }
+    int instrCount() const override { return INSTR_COUNT_DBL; }
+    bool doubleFlavor() const override { return true; }  // LCOV_EXCL_LINE
 };
 class AstNeq final : public AstNodeBiCom {
     // @astgen makeDfgVertex
@@ -5210,27 +5297,6 @@ public:
     bool sizeMattersLhs() const override { return true; }
     bool sizeMattersRhs() const override { return true; }
 };
-class AstAddD final : public AstNodeBiComAsv {
-public:
-    AstAddD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_AddD(fl, lhsp, rhsp) {
-        dtypeSetDouble();
-    }
-    ASTGEN_MEMBERS_AstAddD;
-    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
-        out.opAddD(lhs, rhs);
-    }
-    string emitVerilog() override { return "%k(%l %f+ %r)"; }
-    string emitC() override { V3ERROR_NA_RETURN(""); }
-    string emitSimpleOperator() override { return "+"; }
-    bool cleanOut() const override { return true; }
-    bool cleanLhs() const override { return false; }
-    bool cleanRhs() const override { return false; }
-    bool sizeMattersLhs() const override { return false; }
-    bool sizeMattersRhs() const override { return false; }
-    int instrCount() const override { return INSTR_COUNT_DBL; }
-    bool doubleFlavor() const override { return true; }
-};
 class AstAnd final : public AstNodeBiComAsv {
     // @astgen makeDfgVertex
 public:
@@ -5274,27 +5340,6 @@ public:
     bool sizeMattersLhs() const override { return true; }
     bool sizeMattersRhs() const override { return true; }
     int instrCount() const override { return widthInstrs() * INSTR_COUNT_INT_MUL; }
-};
-class AstMulD final : public AstNodeBiComAsv {
-public:
-    AstMulD(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_MulD(fl, lhsp, rhsp) {
-        dtypeSetDouble();
-    }
-    ASTGEN_MEMBERS_AstMulD;
-    void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
-        out.opMulD(lhs, rhs);
-    }
-    string emitVerilog() override { return "%k(%l %f* %r)"; }
-    string emitC() override { V3ERROR_NA_RETURN(""); }
-    string emitSimpleOperator() override { return "*"; }
-    bool cleanOut() const override { return true; }
-    bool cleanLhs() const override { return false; }
-    bool cleanRhs() const override { return false; }
-    bool sizeMattersLhs() const override { return true; }
-    bool sizeMattersRhs() const override { return true; }
-    int instrCount() const override { return INSTR_COUNT_DBL; }
-    bool doubleFlavor() const override { return true; }
 };
 class AstMulS final : public AstNodeBiComAsv {
     // @astgen makeDfgVertex

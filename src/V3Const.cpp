@@ -497,11 +497,15 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
         CONST_BITOP_RETURN_IF(!m_leafp, nodep);
         const AstConst* const constp = VN_CAST(nodep->rhsp(), Const);
         CONST_BITOP_RETURN_IF(!constp, nodep->rhsp());
+        const bool polarity = m_polarity;
         m_lsb += constp->toUInt();
         incrOps(nodep, __LINE__);
         iterateConst(nodep->lhsp());
         m_leafp->updateBitRange(nodep);
         m_lsb -= constp->toUInt();
+        // In an Xor tree a Not below flips the parity of the whole tree, which is wrong where the
+        // shift moves the bits it inverts out, so such a term is not optimized
+        CONST_BITOP_RETURN_IF(m_polarity != polarity, nodep);
     }
     void visit(AstNot* nodep) override {
         CONST_BITOP_RETURN_IF(nodep->widthMin() != 1, nodep);
@@ -537,6 +541,7 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
     void visit(AstRedXor* nodep) override {
         Restorer restorer{*this};
         CONST_BITOP_RETURN_IF(!VN_IS(m_rootp, Xor), nodep);
+        CONST_BITOP_RETURN_IF(m_lsb, nodep);  // The result of RedXor is 1 bit width
         AstNode* lhsp = nodep->lhsp();
         const AstCCast* const castp = VN_CAST(lhsp, CCast);
         if (castp) lhsp = castp->lhsp();
@@ -3388,6 +3393,14 @@ class ConstVisitor final : public VNVisitor {
             && VN_AS(nodep->lhsp(), VarRef)->sameNoLvalue(VN_AS(nodep->rhsp(), VarRef))
             && !VN_IS(nodep, AssignDly)) {
             // X = X.  Quite pointless, though X <= X may override another earlier assignment
+            // The drive of a net by a port sharing it gives the net its own value where the port
+            // has no other writer, so is no loop
+            if (const AstAssignW* const assignwp = VN_CAST(nodep, AssignW)) {
+                if (assignwp->sharedPortDrive()) {
+                    VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                    return true;
+                }
+            }
             if (VN_IS(nodep, AssignW)) {
                 if (!v3Global.opt.pedantic())
                     nodep->v3error(
@@ -5686,6 +5699,15 @@ class ConstVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (stmtDisplayDisplay(nodep)) return;
     }
+    // Whether every node of the trees of 'nodep' and its nexts is pure. A node formatting values,
+    // like AstSFormatArg or AstSFormatF, is itself pure, so its operands are checked: its isPure()
+    // is left true, as an impure one gives a V3Broken internal error in passes that unwrap it.
+    static bool allPure(AstNode* nodep) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (nodep->exists([](AstNode* np) { return !np->isPure(); })) return false;
+        }
+        return true;
+    }
     bool stmtDisplayDisplay(AstDisplay* nodep) {
         // DISPLAY(SFORMAT(text1)),DISPLAY(SFORMAT(text2)) -> DISPLAY(SFORMAT(text1+text2))
         if (!m_modp) return false;  // Don't optimize under single statement
@@ -5700,6 +5722,8 @@ class ConstVisitor final : public VNVisitor {
         if ((prevp->filep() && !nodep->filep()) || (!prevp->filep() && nodep->filep())
             || (prevp->filep() && nodep->filep() && !prevp->filep()->sameTree(nodep->filep())))
             return false;
+        // Each display evaluates its own file descriptor, so one with side effects is not shared
+        if (!allPure(prevp->filep()) || !allPure(nodep->filep())) return false;
         if (!prevp->fmtp() || prevp->fmtp()->nextp() || !nodep->fmtp() || nodep->fmtp()->nextp())
             return false;
         AstSFormatF* const pformatp = prevp->fmtp();
@@ -5712,8 +5736,8 @@ class ConstVisitor final : public VNVisitor {
         // right line numbers, nor scopeNames as might be different scopes (late in process)
         if (!m_doCpp && pformatp->exprsp()) return false;
         if (!m_doCpp && nformatp->exprsp()) return false;
-        if (pformatp->exprsp() && !pformatp->exprsp()->isPureAndNext()) return false;
-        if (nformatp->exprsp() && !nformatp->exprsp()->isPureAndNext()) return false;
+        // Each argument is evaluated with every other merged one, so none may change another
+        if (!allPure(pformatp->exprsp()) || !allPure(nformatp->exprsp())) return false;
         // Avoid huge merges
         static constexpr int DISPLAY_MAX_MERGE_LENGTH = 500;
         if (pformatp->text().length() + nformatp->text().length() > DISPLAY_MAX_MERGE_LENGTH)
@@ -6236,7 +6260,7 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstCond{!$condp.width1, operandBoolShift(nodep->condp())}", "replaceBoolShift(nodep->condp())");
     // Prefer constants on left, since that often needs a shift, it lets
     // constant red remove the shift
-    TREEOP ("AstNodeBiCom{!$lhsp.castConst, $rhsp.castConst}",  "swapSides(nodep)");
+    TREEOP ("AstNodeBiCom{!$lhsp.castConst, $rhsp.castConst, !nodep->isDouble()}",  "swapSides(nodep)");  // Reals: the constant-left form only fed the associative rewrites
     TREEOP ("AstNodeBiComAsv{operandAsvConst(nodep)}",  "replaceAsv(nodep)");
     TREEOP ("AstNodeBiComAsv{operandAsvSame(nodep)}",   "replaceAsv(nodep)");
     TREEOP ("AstNodeBiComAsv{operandAsvLUp(nodep)}",    "replaceAsvLUp(nodep)");

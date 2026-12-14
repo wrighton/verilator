@@ -817,6 +817,9 @@ void V3AssertCommon::checkSvaRepetition(AstSConsRep* nodep, AstNode* errp, bool 
         if (maxConstp->toSInt() < 1 && !emptyOk) {
             errp->v3warn(E_UNSUPPORTED, "Unsupported: [*N:0] consecutive repetition"
                                         " with zero max count");
+        } else if (minConstp && maxConstp->toSInt() == minConstp->toSInt()) {
+            // [*N:N] is [*N]
+            VL_DO_DANGLING(nodep->maxCountp()->unlinkFrBack()->deleteTree(), maxConstp);
         }
         return;
     }
@@ -886,6 +889,9 @@ static void checkSvaGotoOrNonConsRep(T_Rep* nodep, const char* kind, AstNode* er
         // V3AssertNfa reports a nonconsecutive one where it does not lower it
         errp->v3warn(E_UNSUPPORTED, "Unsupported: zero min count in "s + kind
                                         + " repetition range (IEEE 1800-2023 16.9.2)");
+    } else if (!minConstp->isZero() && maxConstp->toSInt() == minConstp->toSInt()) {
+        // [->N:N] is [->N], and [=N:N] is [=N]
+        VL_DO_DANGLING(nodep->maxCountp()->unlinkFrBack()->deleteTree(), maxConstp);
     }
 }
 void V3AssertCommon::checkSvaRepetition(AstSGotoRep* nodep, AstNode* errp) {
@@ -969,13 +975,23 @@ static bool actionLeavesItself(const AstNode* actionsp) {
     });
 }
 
-// An action of a concurrent assertion that may suspend runs in a process of its own, so what
-// runs it continues with other attempts and actions (IEEE 1800-2023 16.14.1). The conditions
-// on the outcomes of attempts that gate actions, as newPassOnIf makes, are decided where they
-// are, at once, and each action they gate runs in a process of its own.
+// Whether an action may refer to its own process: by disable fork, or by a subroutine call,
+// which may call process::self() also where its body is not known here (a virtual override, a
+// DPI import)
+static bool actionMayReferToProcess(const AstNode* actionsp) {
+    return actionsp->existsAndNext(
+        [](const AstNode* np) { return VN_IS(np, DisableFork) || VN_IS(np, NodeFTaskRef); });
+}
+
+// An action of a concurrent assertion that may suspend, or may refer to its own process, runs
+// in a process of its own, so what runs it continues with other attempts and actions, and each
+// execution of the action has its own process (IEEE 1800-2023 16.14.1). The conditions on the
+// outcomes of attempts that gate actions, as newPassOnIf makes, are decided where they are, at
+// once, and each action they gate runs in a process of its own.
 AstNodeStmt* V3AssertCommon::newSpawnedAction(AstNodeStmt* actionsp) {
     // An action leaving itself stays in the process it leaves to
-    if (!v3Global.opt.timing().isSetTrue() || !V3AssertCommon::procSuspends(actionsp)
+    if (!v3Global.opt.timing().isSetTrue()
+        || (!V3AssertCommon::procSuspends(actionsp) && !actionMayReferToProcess(actionsp))
         || actionLeavesItself(actionsp)) {
         return actionsp;
     }
@@ -1837,6 +1853,24 @@ AstNodeStmt* V3AssertCommon::cloneAction(AstNodeStmt* const actionp, V3UniqueNam
     return clonep;
 }
 
+// Key equality for the delayed value maps. AstNode::sameTree is not enough, as
+// AstVar::sameNode compares only names, and before V3Begin distinct variables in
+// different scopes (e.g. generate blocks) can have the same name.
+struct SameTreeAndVars final {
+    static std::vector<const AstVar*> varps(const AstNode& node) {
+        std::vector<const AstVar*> varps;
+        node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
+        return varps;
+    }
+    template <typename T_Node>
+    bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
+        return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
+    }
+};
+template <typename T_Node, typename T_Value>
+using SameTreeAndVarsMap
+    = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
+
 //######################################################################
 // AssertDeFutureVisitor
 // If any AstFuture, then move all non-future varrefs to be one cycle behind,
@@ -1847,8 +1881,10 @@ class AssertDeFutureVisitor final : public VNVisitor {
     AstNodeModule* const m_modp;  // Module future is underneath
     const AstFuture* m_futurep;  // First AstFuture found
     const unsigned m_pastNum;  // Prefix unique number for this module
-    std::map<AstVar*, AstVar*> m_delayedVars;  // Old to delayed variable mapping
-    std::map<AstVar*, AstVar*> m_delayedDisableVars;  // Same, in the disable condition
+    // Reference to delayed variable mapping. Instances of one module reference the same AstVar
+    SameTreeAndVarsMap<AstNodeVarRef, AstVar*> m_delayedVars;
+    // Same, in the disable condition
+    SameTreeAndVarsMap<AstNodeVarRef, AstVar*> m_delayedDisableVars;
     // STATE - for current visit position (use VL_RESTORER)
     bool m_inFuture = false;  // Inside a future
     bool m_inDisable = false;  // Inside a disable condition
@@ -1914,8 +1950,9 @@ class AssertDeFutureVisitor final : public VNVisitor {
         // In the disable condition, other than in a sampled value function, the current value
         // (IEEE 1800-2023 16.12)
         const bool current = m_inDisable && !m_inSampled;
-        std::map<AstVar*, AstVar*>& delayedVars = current ? m_delayedDisableVars : m_delayedVars;
-        auto it = delayedVars.find(nodep->varp());
+        SameTreeAndVarsMap<AstNodeVarRef, AstVar*>& delayedVars
+            = current ? m_delayedDisableVars : m_delayedVars;
+        auto it = delayedVars.find(*nodep);
         AstVar* outvarp;
         if (it == delayedVars.end()) {
             AstNodeVarRef* const refp = nodep->cloneTree(false);
@@ -1926,9 +1963,10 @@ class AssertDeFutureVisitor final : public VNVisitor {
                 valuep = new AstSampled{nodep->fileline(), refp, nodep->dtypep(), true};
             }
             outvarp = newDelayedVar((current ? "__VnotfutureDisable" : "__Vnotfuture")
-                                        + cvtToStr(m_pastNum) + "_" + nodep->name(),
+                                        + cvtToStr(m_pastNum) + "_"
+                                        + std::to_string(delayedVars.size()) + "_" + nodep->name(),
                                     valuep);
-            delayedVars.emplace(nodep->varp(), outvarp);
+            delayedVars.emplace(*nodep, outvarp);
         } else {
             outvarp = it->second;
         }
@@ -2673,23 +2711,6 @@ class AssertVisitor final : public VNVisitor {
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
     V3UniqueNames m_actionNames{"__VassertAction"};  // Queued and cloned action temporaries
-    // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
-    // AstVar::sameNode compares only names, and before V3Begin distinct variables in
-    // different scopes (e.g. generate blocks) can have the same name.
-    struct SameTreeAndVars final {
-        static std::vector<const AstVar*> varps(const AstNode& node) {
-            std::vector<const AstVar*> varps;
-            node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
-            return varps;
-        }
-        template <typename T_Node>
-        bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
-            return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
-        }
-    };
-    template <typename T_Node, typename T_Value>
-    using SameTreeAndVarsMap
-        = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
     // Maps from (expression, senTree) to the AstAlways that computes its delayed values.
     SameTreeAndVarsMap<AstNodeExpr, SameTreeAndVarsMap<AstSenTree, AstAlways*>>
         m_modExpr2Sen2DelayedAlwaysp;

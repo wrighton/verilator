@@ -146,6 +146,26 @@ clk
   wire [6:0] a_wor1_exp = {3'b0, tri_x_dat};
   wire [3:0] a_wand12_exp = x & y;
   wire [3:0] a_wand01_exp = {2'b11, tri_x_dat[1:0]} & tri_y_dat & x;
+  wor logic [3:0] b_wor;
+  assign b_wor[0] = x[0];
+  assign b_wor[0] = y[0];
+  assign b_wor[1] = 1'b0;
+  wand logic [3:0] b_wand;
+  assign b_wand[0] = x[0];
+  assign b_wand[0] = y[0];
+  assign b_wand[1] = 1'b0;
+  trior logic [3:0] b_trior;
+  assign b_trior[0] = x[0];
+  assign b_trior[0] = y[0];
+  assign b_trior[1] = 1'b0;
+  triand logic [3:0] b_triand;
+  assign b_triand[0] = x[0];
+  assign b_triand[0] = y[0];
+  assign b_triand[1] = 1'b0;
+  wire b_wor_exp = x[0] | y[0];
+  wire b_wand_exp = x[0] & y[0];
+  wire b_trior_exp = x[0] | y[0];
+  wire b_triand_exp = x[0] & y[0];
   always @ (posedge clk) begin
     cyc <= cyc + 1;
     x = {$random}[3:0];
@@ -175,6 +195,14 @@ clk
     `checkb(a_wor[1], a_wor1_exp);
     `checkb(a_wand[1][2], a_wand12_exp);
     `checkb(a_wand[0][1], a_wand01_exp);
+    `checkb(b_wor[0], b_wor_exp);
+    `checkb(b_wor[1], 1'b0);
+    `checkb(b_wand[0], b_wand_exp);
+    `checkb(b_wand[1], 1'b0);
+    `checkb(b_trior[0], b_trior_exp);
+    `checkb(b_trior[1], 1'b0);
+    `checkb(b_triand[0], b_triand_exp);
+    `checkb(b_triand[1], 1'b0);
     if (cyc == 20) begin
       $write("*-* All Finished *-*\n");
       $finish;

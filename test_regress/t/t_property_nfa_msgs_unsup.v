@@ -62,4 +62,14 @@ module t (
   // A ranged end of the non-boolean operand of a property 'or'
   assert property (@(posedge clk) a or (b [* 1:$] ##[1:2] c));
 
+  // A ranged repetition in a procedural assertion that takes the block's clock
+  always @(posedge clk) assert property (a |-> b[*1:2]);
+  always @(posedge clk) assert property (b[+]);
+  always @(posedge clk) assert property (a |-> b[->1:2]);
+  always @(posedge clk) assert property (b[->1:2] |-> c);
+  // Likewise a ranged repetition in a clocked assertion
+  assert property (@(posedge clk) a |-> (b[*1:2] iff c));
+  // A goto repetition with no clocking event
+  assert property (a |-> b[->2]);
+
 endmodule

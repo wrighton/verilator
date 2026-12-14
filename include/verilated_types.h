@@ -389,7 +389,6 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     VlForkSyncOnKillRef m_forkSyncOnKillp;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
     VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
-    VlClass* m_selfp = nullptr;  // std::process object of this process, not owned
     VlEventWaitLink* m_waitListp = nullptr;  // Event wait list it waits on, if any
     VlProcess* m_nextKilledp = nullptr;  // Next process on the killed chain of that list
     // Slot of its handle on that list, or where its waiter of a watched value is (see
@@ -404,6 +403,9 @@ class VlProcess final : public std::enable_shared_from_this<VlProcess> {
     static thread_local VlProcessRef* t_releasingp;
 
 public:
+    // std::process object of this process, not owned. Cleared by its destructor.
+    VlClass* m_selfp = nullptr;
+
     // TYPES
     enum : int {  // Type int for compatibility with $c
         FINISHED = 0,
@@ -472,16 +474,22 @@ public:
     }
     /// Event a 'wait fork' of this process waits on, which a child fires as it completes
     inline VlEvent& forkDoneEvent();
-    template <typename T_Class>
-    void initFromSelf(VlClassRef<T_Class>& selfRef) const {
+    // Implements std::process::self(): set 'selfRef' to the std::process object of 'processp',
+    // creating it if needed.
+    template <typename T_Class, typename T_Syms>
+    static void self(VlClassRef<T_Class>& selfRef, const VlProcessRef& processp, T_Syms* symsp) {
         // std::process with 0 references may be waiting in VlDeleter, so don't assign it to avoid
         // use-after-free. This can happen if self() gets called after the current std::process
         // loses all references to it and gets queued for deletion.
-        T_Class* const selfp = dynamic_cast<T_Class*>(m_selfp);
-        if (!selfp || selfp->refCount() == 0) return;
-        selfRef = VlClassRef<T_Class>{selfp};
+        T_Class* const selfp = dynamic_cast<T_Class*>(processp->m_selfp);
+        if (selfp && selfp->refCount() != 0) {
+            selfRef = VlClassRef<T_Class>{selfp};
+            return;
+        }
+        // As VL_NEW, but process::new() takes the process first
+        selfRef = VlClassRef<T_Class>{symsp->__Vm_deleter, processp, symsp};
+        processp->m_selfp = &*selfRef;
     }
-    void setSelf(VlClass* selfp) { m_selfp = selfp; }
     /// Set the event wait list this process waits on, or nullptr once it no longer waits there
     void waitListp(VlEventWaitLink* listp) { m_waitListp = listp; }
     /// Whether it waits on the event wait list to evaluate its trigger, not to resume
@@ -492,13 +500,6 @@ public:
     /// Next process on the killed chain of the event wait list it waits on
     VlProcess* nextKilledp() const { return m_nextKilledp; }
     void nextKilledp(VlProcess* const processp) { m_nextKilledp = processp; }
-
-    // Called from the std::process destructor.
-    // The destroyed object may have waited in VlDeleter while self() returned null and a newer
-    // object was created, so only clear m_selfp if it points to the destroyed object.
-    void clearSelf(const VlClass* selfp) {
-        if (m_selfp == selfp) m_selfp = nullptr;
-    }
     bool isKilled() const { return state() == KILLED; }
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
@@ -793,13 +794,15 @@ public:
     // evaluation before the last, as if it evaluated its trigger at each. The event is not
     // changed: waits started before a fire all see it, and none started after it
     // (IEEE 1800-2023 15.5.2).
-    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
-        m_waitSeq.store(waitSeq, std::memory_order_relaxed);
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData seq) {
+        m_waitSeq.store(seq, std::memory_order_relaxed);
     }
     VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
-        const QData waitSeq = m_waitSeq.load(std::memory_order_relaxed);
-        return waitSeq > consumedSeq && waitSeq > evaluatedSeq;
+        const QData seq = m_waitSeq.load(std::memory_order_relaxed);
+        return seq > consumedSeq && seq > evaluatedSeq;
     }
+    // The sequence of the last fire
+    VL_ATTR_ALWINLINE QData waitSeq() const { return m_waitSeq.load(std::memory_order_relaxed); }
     // Not assignable, so never null, and equal only to itself (IEEE 1800-2023 15.5.5.3)
     bool isNull() const { return false; }
     bool isSame(const VlEvent& other) const { return this == &other; }
@@ -835,12 +838,13 @@ public:
     VL_ATTR_ALWINLINE void clearFired() override {
         if (VL_LIKELY(get())) (*this)->m_state &= ~static_cast<QData>(1);
     }
-    VL_ATTR_ALWINLINE void stampWaitSeq(QData waitSeq) {
-        if (VL_LIKELY(get())) (*this)->stampWaitSeq(waitSeq);
+    VL_ATTR_ALWINLINE void stampWaitSeq(QData seq) {
+        if (VL_LIKELY(get())) (*this)->stampWaitSeq(seq);
     }
     VL_ATTR_ALWINLINE bool firedSince(QData consumedSeq, QData evaluatedSeq) const {
         return get() && (*this)->firedSince(consumedSeq, evaluatedSeq);
     }
+    VL_ATTR_ALWINLINE QData waitSeq() const { return get() ? (*this)->waitSeq() : 0; }
     bool isNull() const { return !get(); }
     bool isSame(const VlAssignableEvent& other) const { return get() == other.get(); }
     // The event waited on: a null one waits on an event nothing fires (IEEE 1800-2023 15.5.5.2
@@ -1042,6 +1046,20 @@ public:
 template <typename T_Class>
 class VlClassRef;
 
+// Whether 'value' is a NaN, which unique() and unique_index() take as equal to no value, so as
+// always new
+template <typename T_Value>
+inline bool vl_unique_nan(const T_Value&) {
+    return false;
+}
+template <>
+inline bool vl_unique_nan(const double& value) {
+    // By its bits, as a floating-point comparison of a signaling NaN raises an exception
+    uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL;
+}
+
 // Return index of the first element with the smallest (or largest) 'with' value
 template <typename T_Array, typename T_Func>
 IData vl_with_extreme_index(const T_Array& array, IData size, T_Func with_func, bool largest) {
@@ -1110,14 +1128,11 @@ class VlRefPinBase VL_NOT_FINAL {
 
 protected:
     VL_ATTR_ALWINLINE VlRefPinBase(VlRefList& list, void* elemp, const void* opsp);
-    // Already outdated, kept alive by keptp
-    VlRefPinBase(VlRefKept* keptp, void* elemp)
+    // Not of a container's element, but of a value the pin holds
+    explicit VlRefPinBase(void* elemp)
         : m_elemp{elemp}
         , m_opsp{nullptr}
-        , m_listp{nullptr}
-        , m_keptp{keptp} {
-        ++keptp->m_pins;
-    }
+        , m_listp{nullptr} {}
     VL_ATTR_ALWINLINE ~VlRefPinBase();
     void* elemp() const { return m_elemp; }
 
@@ -1126,26 +1141,53 @@ public:
     VlRefPinBase& operator=(const VlRefPinBase&) = delete;
 };
 
-// Copy of a value passed to a const ref argument, as a missing associative array element
-template <typename T_Value>
-class VlRefValue final : public VlRefKept {
-public:
-    T_Value m_value;  // The value
-    explicit VlRefValue(const T_Value& value)
-        : m_value{value} {}
-};
-
 // Element passed to a ref argument
 template <typename T_Value>
 class VlRefPin final : public VlRefPinBase {
 public:
     VL_ATTR_ALWINLINE VlRefPin(VlRefList& list, T_Value& elem, const void* opsp)
         : VlRefPinBase{list, &elem, opsp} {}
-    // cppcheck-suppress noExplicitConstructor
-    VlRefPin(VlRefValue<T_Value>* keptp)
-        : VlRefPinBase{keptp, &keptp->m_value} {}
     VL_ATTR_ALWINLINE ~VlRefPin() {}
     operator T_Value&() const { return *static_cast<T_Value*>(elemp()); }
+    // The element, for a select within it, e.g. of a member of a struct element
+    T_Value& elem() const { return *static_cast<T_Value*>(elemp()); }
+};
+
+// Element only read, passed to a const ref argument; or a copy of a value passed instead, as
+// the default value for a missing associative array element or an index out of range, which
+// the pin holds itself if small, so a pin takes little stack, else allocates
+template <typename T_Value>
+class VlRefReadPin final : public VlRefPinBase {
+    static constexpr size_t MAX_HELD_SIZE = 64;  // Size of the largest copy held by the pin
+    static constexpr bool HELD = sizeof(T_Value) <= MAX_HELD_SIZE;  // A copy is held
+    static_assert(alignof(T_Value) <= alignof(std::max_align_t), "Copies are from operator new");
+    alignas(T_Value) unsigned char m_copy[HELD ? sizeof(T_Value) : 1];  // Storage of a copy held
+    const bool m_isCopy;  // Whether the copy is passed
+    // Storage of the copy
+    static void* copyStoragep(unsigned char* heldp) {
+        return HELD ? heldp : ::operator new(sizeof(T_Value));
+    }
+
+public:
+    // The storage of a copy is constructed only when a copy is passed
+    // cppcheck-suppress uninitMemberVar
+    VL_ATTR_ALWINLINE VlRefReadPin(VlRefList& list, T_Value& elem, const void* opsp)
+        : VlRefPinBase{list, &elem, opsp}
+        , m_isCopy{false} {}
+    // cppcheck-suppress noExplicitConstructor
+    // cppcheck-suppress uninitMemberVar
+    VlRefReadPin(const T_Value& value)
+        : VlRefPinBase{copyStoragep(m_copy)}
+        , m_isCopy{true} {
+        new (elemp()) T_Value(value);
+    }
+    VL_ATTR_ALWINLINE ~VlRefReadPin() {
+        if (VL_UNLIKELY(m_isCopy)) {
+            elem().~T_Value();
+            if (!HELD) ::operator delete(elemp());
+        }
+    }
+    operator T_Value&() const { return elem(); }
     // The element, for a select within it, e.g. of a member of a struct element
     T_Value& elem() const { return *static_cast<T_Value*>(elemp()); }
 };
@@ -1625,7 +1667,7 @@ public:
 // Default values of containers of containers: an element without a variable's default, as of
 // a literal, takes that of the element type of the container holding it (IEEE 1800-2023 7.4.6)
 
-// Whether T_Value is a container with a default, VlQueue or VlAssocArray
+// Whether T_Value is a container with a default, VlQueue or VlAssocArray, or a VlUnpacked of one
 template <typename T_Value>
 struct VlHasDefault : std::false_type {};
 template <typename T_Value>
@@ -1663,7 +1705,9 @@ public:
 
 private:
     // MEMBERS
-    VlRefList m_refs;  // Elements passed by reference; before m_deque, whose nodes may hold slots
+    // Elements passed by reference; before m_deque, whose nodes may hold slots. Mutable as a
+    // const ref pins an element of a const queue; like the queue, not thread safe.
+    mutable VlRefList m_refs;
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
     T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
@@ -2201,9 +2245,17 @@ public:
     VlRefPin<T_Value> atWriteAppendBackRef(int32_t index) {
         return {m_refs, atWriteAppendBack(index), &s_refOps};
     }
-    // Element only read, counted from the end, passed to a const ref argument, not appended
-    VlRefPin<T_Value> atWriteBackRef(int32_t index) {
-        return atWriteRef(m_deque.size() - 1 - index);
+    // Element only read, passed to a const ref argument; an element out of range is passed as a
+    // copy of the default value
+    VlRefReadPin<T_Value> atRef(int32_t index) const {
+        if (VL_UNLIKELY(index < 0 || index >= m_deque.size())) return {atDefault()};
+        return {m_refs, const_cast<T_Value&>(m_deque[index]), &s_refOps};
+    }
+    // Likewise counted from the end
+    VlRefReadPin<T_Value> atBackRef(int32_t index) const {
+        const int32_t fromFront = m_deque.size() - 1 - index;
+        if (VL_UNLIKELY(fromFront < 0 || fromFront >= m_deque.size())) return {atDefault()};
+        return {m_refs, const_cast<T_Value&>(m_deque[fromFront]), &s_refOps};
     }
     const T_Value& atBack(int32_t index) const { return at(m_deque.size() - 1 - index); }
 
@@ -2420,10 +2472,14 @@ public:
         VlQueue out;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -2435,10 +2491,14 @@ public:
         std::set<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(index++, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -2448,10 +2508,14 @@ public:
         IData index = 0;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -2464,10 +2528,14 @@ public:
         std::set<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -3034,16 +3102,54 @@ public:
         if (it == m_map.end()) return atDefault();
         return it->second;
     }
+    // Changing the state, not the value, of an element, e.g. an event's fired state: a missing
+    // element is not created, its state is that of the default value read for it
+    VL_ATTR_ALWINLINE T_Value& atState(const T_Key& index) {
+        const auto it = m_map.find(index);
+        if (it == m_map.end()) return atDefault();
+        return it->second;
+    }
     // Element passed to a ref argument
     VlRefPin<T_Value> atWriteRef(const T_Key& index) {
         return {m_refs, atWrite(index), &s_refOps};
     }
     // Element passed to a const ref argument; a missing element is not created, but passed
     // as a copy of the default value
-    VlRefPin<T_Value> atRef(const T_Key& index) const {
+    VlRefReadPin<T_Value> atRef(const T_Key& index) const {
         const auto it = m_map.find(index);
-        if (it == m_map.end()) return {new VlRefValue<T_Value>{m_defaultValue}};
+        if (it == m_map.end()) return {atDefault()};
         return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
+    }
+    // Warn that a missing element is passed as a copy, once for each source line 'site' of a
+    // model, whose warnings given 'warnedp' holds, one bit each
+    static void copyWarning(std::atomic<uint32_t>* warnedp, uint32_t site, const char* filenamep,
+                            int linenum) VL_MT_SAFE {
+        std::atomic<uint32_t>& word = warnedp[site / 32];
+        const uint32_t bit = 1U << (site % 32);
+        if (VL_LIKELY(word.load(std::memory_order_relaxed) & bit)) return;
+        if (word.fetch_or(bit, std::memory_order_relaxed) & bit) return;
+        Verilated::constRefCopyWarning(filenamep, linenum);
+    }
+    // Likewise, warning of a missing element
+    VlRefReadPin<T_Value> atRef(const T_Key& index, std::atomic<uint32_t>* warnedp, uint32_t site,
+                                const char* filenamep, int linenum) const {
+        const auto it = m_map.find(index);
+        if (VL_UNLIKELY(it == m_map.end())) {
+            copyWarning(warnedp, site, filenamep, linenum);
+            return {atDefault()};
+        }
+        return {m_refs, const_cast<T_Value&>(it->second), &s_refOps};
+    }
+    // Element an element passed to a const ref argument is selected from; likewise a missing
+    // element is read as the default value, and warned of
+    const T_Value& atRefFrom(const T_Key& index, std::atomic<uint32_t>* warnedp, uint32_t site,
+                             const char* filenamep, int linenum) const {
+        const auto it = m_map.find(index);
+        if (VL_UNLIKELY(it == m_map.end())) {
+            copyWarning(warnedp, site, filenamep, linenum);
+            return atDefault();
+        }
+        return it->second;
     }
 
     // For save/restore
@@ -3055,10 +3161,14 @@ public:
         VlQueue<T_Value> out;
         std::set<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
+            if (vl_unique_nan(i.second)) {
                 out.push_back(i.second);
+            } else {
+                const auto it = saw.find(i.second);
+                if (it == saw.end()) {
+                    saw.insert(it, i.second);
+                    out.push_back(i.second);
+                }
             }
         }
         return out;
@@ -3070,10 +3180,14 @@ public:
         std::set<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(i.first, i.second);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i.second);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i.second);
+                }
             }
         }
         return out;
@@ -3082,10 +3196,14 @@ public:
         VlQueue<T_Key> out;
         std::set<T_Value> saw;
         for (const auto& i : m_map) {
-            auto it = saw.find(i.second);
-            if (it == saw.end()) {
-                saw.insert(it, i.second);
+            if (vl_unique_nan(i.second)) {
                 out.push_back(i.first);
+            } else {
+                const auto it = saw.find(i.second);
+                if (it == saw.end()) {
+                    saw.insert(it, i.second);
+                    out.push_back(i.first);
+                }
             }
         }
         return out;
@@ -3097,10 +3215,14 @@ public:
         std::set<WithType> saw;
         for (const auto& i : m_map) {
             const auto i_mapped = with_func(i.first, i.second);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i.first);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i.first);
+                }
             }
         }
         return out;
@@ -3524,10 +3646,14 @@ public:
         VlQueue<T_Value> out;
         std::set<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -3539,10 +3665,14 @@ public:
         std::set<decltype(with_func(0, m_storage[0]))> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index++, i);
-            const auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(i);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(i);
+                }
             }
         }
         return out;
@@ -3552,10 +3682,14 @@ public:
         IData index = 0;
         std::set<T_Value> saw;
         for (const auto& i : m_storage) {
-            const auto it = saw.find(i);
-            if (it == saw.end()) {
-                saw.insert(it, i);
+            if (vl_unique_nan(i)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i);
+                if (it == saw.end()) {
+                    saw.insert(it, i);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -3568,10 +3702,14 @@ public:
         std::set<decltype(with_func(0, m_storage[0]))> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index, i);
-            auto it = saw.find(i_mapped);
-            if (it == saw.end()) {
-                saw.insert(it, i_mapped);
+            if (vl_unique_nan(i_mapped)) {
                 out.push_back(index);
+            } else {
+                const auto it = saw.find(i_mapped);
+                if (it == saw.end()) {
+                    saw.insert(it, i_mapped);
+                    out.push_back(index);
+                }
             }
             ++index;
         }
@@ -3786,6 +3924,16 @@ std::string VL_TO_STRING(const VlUnpacked<T_Value, N_Depth>& obj) {
 
 template <typename T_Value, std::size_t N_Depth>
 struct VlContainsCustomStruct<VlUnpacked<T_Value, N_Depth>> : VlContainsCustomStruct<T_Value> {};
+
+// An unpacked array of containers gives each its default
+template <typename T_Value, std::size_t N_Depth>
+struct VlHasDefault<VlUnpacked<T_Value, N_Depth>> : VlHasDefault<T_Value> {};
+template <typename T_Value, std::size_t N_Depth>
+inline void vlAdoptDefault(VlUnpacked<T_Value, N_Depth>& elem,
+                           const VlUnpacked<T_Value, N_Depth>& dflt) {
+    if (!VlHasDefault<T_Value>::value) return;
+    for (std::size_t i = 0; i < N_Depth; ++i) vlAdoptDefault(elem[i], dflt[i]);
+}
 
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 const typename VlAssocArray<T_Key, T_Value, T_KeyLess>::RefOps

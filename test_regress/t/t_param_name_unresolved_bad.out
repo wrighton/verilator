@@ -18,7 +18,4 @@
 %Error: t/t_param_name_unresolved_bad.v:31:9: Variable's initial value is circular: 'B'
    31 |     int B = A,
       |         ^
-%Error: t/t_param_name_unresolved_bad.v:40:9: Variable's initial value is circular: 'B'
-   40 |     int B = A,
-      |         ^
 %Error: Exiting due to
