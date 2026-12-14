@@ -1884,6 +1884,7 @@ private:
                 }
                 // Evaluate pin value
                 iterateConst(pinp);
+                if (!optimizable()) return;
                 AstNodeExpr* const valuep = fetchValue(pinp);
                 // Share, rather than copy, the aggregate value of a variable of a matching type
                 // (IEEE 1800-2023 6.22.1), so already two-state clean for the port, if nothing can
@@ -2092,6 +2093,12 @@ private:
         // instead we should change those methods to new Ast types so we can
         // properly dispatch them
         knownBadNodeType(nodep);
+    }
+    void visit(AstNodeCons* nodep) override {
+        // Constructors of dynamic, queue and associative arrays are not evaluated
+        if (jumpingOver()) return;
+        checkNodeInfo(nodep);
+        clearOptimizable(nodep, "Unsupported: dynamic array, queue or associative array value");
     }
     void visit(AstDeferredAssertFlush* nodep) override { knownBadNodeType(nodep); }
     void visit(AstGetInitialRandomSeed* nodep) override { knownBadNodeType(nodep); }
