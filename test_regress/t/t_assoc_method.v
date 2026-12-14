@@ -12,6 +12,10 @@
 
 module t;
   typedef struct {int x, y;} point;
+  typedef enum bit [6:0] {
+    E0 = 0,
+    E1 = 1
+  } e_t;
 
   function automatic int vec_len_squared(point p);
     return p.x * p.x + p.y * p.y;
@@ -22,6 +26,12 @@ module t;
     int qe[int];  // Empty
     int qv[$];  // Value returns
     int qi[$];  // Index returns
+    int qm[int];  // Map returns
+    byte qmb[int];  // Map returns of another type
+    e_t qme[int];  // Map returns of an enum type
+    string qms[int];  // Map returns of a string type
+    logic [7:0] ql[int];  // 4-state values
+    logic [7:0] qlm[int];  // Map returns of a 4-state type
     bit[229:0] qw[int]; // Wide values
     bit[229:0] qwe[int]; // Wide values - empty
     bit[229:0] qwv[$];  // Wide values - Value returns
@@ -29,6 +39,7 @@ module t;
     point points_q[int];
     point points_qe[int]; // Empty points
     point points_qv[$];
+    point points_qm[int];  // Map returns of an unpacked struct type
     int i;
     bit b;
     bit[229:0] w;
@@ -294,12 +305,81 @@ module t;
     b = points_q.sum with (vec_len_squared(item) inside {5, 17, 20});
     `checkh(b, 1'b1);
 
-    // Map method (IEEE 1800-2023 7.12.5)
+    // Map method (IEEE 1800-2023 7.12.5), keeping the keys
     q = '{1: 100, 2: 200, 3: 300};
-    qv = q.map(el) with (el / 100);
-    `checkp(qv, "'{'h1, 'h2, 'h3}");
-    qv = q.map(el) with (el.index * 10);
-    `checkp(qv, "'{'ha, 'h14, 'h1e}");
+    qm = q.map(el) with (el / 100);
+    `checkh(qm.num(), 3);
+    `checkh(qm[1], 1);
+    `checkh(qm[2], 2);
+    `checkh(qm[3], 3);
+    qm = q.map(el) with (el.index * 10);
+    `checkh(qm.num(), 3);
+    `checkh(qm[1], 10);
+    `checkh(qm[3], 30);
+    qmb = q.map(el) with (byte'(el / 100));
+    `checkh(qmb.num(), 3);
+    `checkh(qmb[2], 8'd2);
+    qme = q.map(el) with (e_t'(el / 100 - 1));
+    `checkh(qme[2], E1);
+    qms = q.map(el) with ($sformatf("%0d", el));
+    `checkh(qms.num(), 3);
+    if (qms[3] != "300") $stop;
+    ql[1] = 8'h5a;
+    qlm = ql.map(el) with (el);
+    `checkh(qlm[1], 8'h5a);
+    points_q.delete();
+    points_q[4] = point'{3, 5};
+    points_qm = points_q.map(el) with (el);
+    `checkh(points_qm.num(), 1);
+    `checkh(points_qm[4].x, 3);
+    `checkh(points_qm[4].y, 5);
+    // Sparse and negative keys, in index order
+    q = '{-5: 1, 7: 2, 1000: 3};
+    qm = q.map(el) with (el * 2);
+    `checkh(qm.num(), 3);
+    `checkh(qm.exists(-5), 1);
+    `checkh(qm.exists(1), 0);
+    `checkh(qm[-5], 2);
+    `checkh(qm[1000], 6);
+    i = 7;
+    `checkh(qm.next(i), 1);
+    `checkh(i, 1000);
+    // An empty result replaces every entry
+    q.delete();
+    qm = q.map(el) with (el);
+    `checkh(qm.num(), 0);
+    // Values spliced into a concatenation in index order (IEEE 1800-2023 10.10)
+    q = '{2: 20, 1: 10};
+    qv = {1, q.map(el) with (el + 1), 4};
+    `checkh(qv.size(), 4);
+    `checkh(qv[1], 11);
+    `checkh(qv[2], 21);
+    `checkh(qv[3], 4);
+    // Chosen by a conditional
+    b = qv.size() == 4;
+    qm = b ? q.map(el) with (el + 10) : q.map(el) with (el);
+    `checkh(qm[2], 30);
+    begin  // As a member or element of an associative type (IEEE 1800-2023 10.9, 7.10.2)
+      typedef struct {int m[int];} ms_t;
+      ms_t ms;
+      int qq[$][int];
+      q = '{2: 20, 1: 10};
+      ms = '{m: q.map(el) with (el + 1)};
+      `checkh(ms.m.num(), 2);
+      `checkh(ms.m[2], 21);
+      qq = '{2{q.map(el) with (el + 1)}};
+      `checkh(qq.size(), 2);
+      `checkh(qq[1][1], 11);
+      qq = '{q.map(el) with (el + 1)};
+      qq.push_back(q.map(el) with (el + 2));
+      qq.push_front(q.map(el) with (el + 3));
+      qq.insert(1, q.map(el) with (el + 4));
+      `checkh(qq.size(), 4);
+      `checkh(qq[0][1], 13);
+      `checkh(qq[1][2], 24);
+      `checkh(qq[2][1], 11);
+      `checkh(qq[3][2], 22);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
