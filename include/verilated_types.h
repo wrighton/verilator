@@ -967,10 +967,13 @@ public:
     VL_ATTR_NOINLINE VlQueue& operator=(const VlQueue&) = default;
     VL_ATTR_NOINLINE VlQueue& operator=(VlQueue&&) = default;
 
-    // Template constuctors that construct from containers holding sub-classes
-    template <typename T_Subclass>
+    // Template constructors that construct from containers holding sub-classes, if their handles
+    // convert to the elements; a queue of such queues takes such a container as one element
+    template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
+                                       VlClassRef<T_Subclass>, T_Value>::value>::type>
     VL_ATTR_NOINLINE VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>&);
-    template <typename T_Subclass>
+    template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
+                                       VlClassRef<T_Subclass>, T_Value>::value>::type>
     VL_ATTR_NOINLINE VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&&);
 
     // Verilog: '{a, b} or {a, q}
@@ -2826,13 +2829,13 @@ inline T VL_NULL_CHECK(T t, const char* filename, int linenum) {
 //======================================================================
 
 template <typename T_Value>
-template <typename T_Subclass>
+template <typename T_Subclass, typename>
 VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>& that)
     : m_deque{that.begin(), that.end()}
     , m_defaultValue{that.atDefault()} {}
 
 template <typename T_Value>
-template <typename T_Subclass>
+template <typename T_Subclass, typename>
 VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&& that)
     : m_deque{std::make_move_iterator(that.begin()), std::make_move_iterator(that.end())}
     , m_defaultValue{std::move(that.atDefault())} {}
