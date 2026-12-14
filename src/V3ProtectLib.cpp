@@ -178,7 +178,8 @@ class ProtectVisitor final : public VNVisitor {
         if (m_lowPortsp) finishLow();
 
         // cppcheck-suppress unreadVariable
-        const V3Hash hash = V3Hasher::uncachedHash(m_cfilep);
+        V3Hash hash = V3Hasher::uncachedHash(m_cfilep);
+        hash += v3Global.libEvalEffects();
         m_hashValuep->add(cvtToStr(hash.value()) + ";\n");
         m_cHashValuep->add(cvtToStr(hash.value()) + "U;\n");
         m_foundTop = true;
@@ -222,7 +223,11 @@ class ProtectVisitor final : public VNVisitor {
                   + (v3Global.opt.hierChild()
                          ? V3OutFormatter::quoteNameControls(AstNode::prettyName(m_libName))
                          : m_libName)
-                  + "\"\n");
+                  + "\""
+                  + ((v3Global.libEvalEffects() & V3Control::LIB_EFFECT_KNOWN)
+                         ? " -effects 32'd" + std::to_string(v3Global.libEvalEffects())
+                         : "")
+                  + "\n");
 
         txtp->add("profile_data -hier-dpi \"" + m_libName + s_comboUpdateSuffix + "\" -cost 64'd"
                   + std::to_string(v3Global.currentHierBlockCost()) + "\n");

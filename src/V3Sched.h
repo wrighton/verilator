@@ -232,6 +232,10 @@ inline bool accessesRuntimeState(AstNode* nodep) {
     return false;
 }
 
+// Record the zero-delay partitioning effects of calling a DPI import wrapper.
+// Returns true iff funcp is a generated verilator_lib eval wrapper with a known summary.
+bool addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign, bool& contextDpi);
+
 }  // namespace util
 
 //============================================================================

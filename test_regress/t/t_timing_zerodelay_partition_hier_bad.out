@@ -1,0 +1,11 @@
+%Error-BADVLTPRAGMA: t/t_timing_zerodelay_partition_hier_bad.vlt:8:1: Invalid verilator_lib -effects mask for module 't'
+    8 | verilator_lib -module "t" -effects 128'h1_0000_0000_0000_0001
+      | ^~~~~~~~~~~~~
+                     ... For error description see https://verilator.org/warn/BADVLTPRAGMA?v=latest
+%Error-BADVLTPRAGMA: t/t_timing_zerodelay_partition_hier_bad.vlt:9:1: Invalid verilator_lib -effects mask for module 't'
+    9 | verilator_lib -module "t" -effects 32'd0
+      | ^~~~~~~~~~~~~
+%Error-BADVLTPRAGMA: t/t_timing_zerodelay_partition_hier_bad.vlt:10:1: Invalid verilator_lib -effects mask for module 't'
+   10 | verilator_lib -module "t" -effects 32'hx
+      | ^~~~~~~~~~~~~
+%Error: Exiting due to
