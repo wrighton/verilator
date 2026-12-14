@@ -16,4 +16,18 @@
                                                 : ... note: In instance 't'
    24 |     nq.insert(0, sbyte + ubyte);
       |        ^~~~~~
+%Warning-WIDTHEXPAND: t/t_queue_push_width.v:30:8: Operator METHODCALL 'delete' expects 32 bits on the index, but index's CONCAT generates 8 bits.
+                                                 : ... note: In instance 't'
+   30 |     lq.delete(byte '{0: 1'b1, default: 1'b0});
+      |        ^~~~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:35:8: Operator METHODCALL 'insert' expects 32 bits on the index, but index's VARREF 'wideIndex' generates 64 bits.
+                                                : ... note: In instance 't'
+   35 |     lq.insert(wideIndex, 2);
+      |        ^~~~~~
+%Warning-WIDTHTRUNC: t/t_queue_push_width.v:36:8: Operator METHODCALL 'delete' expects 32 bits on the index, but index's VARREF 'wideIndex' generates 64 bits.
+                                                : ... note: In instance 't'
+   36 |     lq.delete(wideIndex);
+      |        ^~~~~~
 %Error: Exiting due to
