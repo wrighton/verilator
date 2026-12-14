@@ -487,10 +487,11 @@ class LinkLValueVisitor final : public VNVisitor {
         const AstNodeFTask* const taskp = nodep->taskp();
         // We'll deal with mismatching pins later
         if (!taskp) {
-            // A built-in method, whose 'with' clause writes only what it assigns, e.g. (n = item)
+            // A call resolved later, e.g. of a built-in or class method, whose arguments are
+            // marked then: only what its receiver, arguments and 'with' clause write themselves
             VL_RESTORER(m_setRefLvalue);
             m_setRefLvalue = VAccess::NOCHANGE;
-            iterateAndNextNull(nodep->withp());
+            iterateChildren(nodep);
             return;
         }
         const V3TaskConnects tconnects
