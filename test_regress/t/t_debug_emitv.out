@@ -1876,6 +1876,7 @@ module t;
     struct {
         logic [3:0]  a;
     } uarr[0:1];
+    int snap_q[$];
     function int read_cref(const ref int e);
         begin : label7
             read_cref = /*CRESET*/;
@@ -2428,6 +2429,20 @@ module emitv_shared_dut;
     emitv_shared_ha ha ();
     emitv_shared_hb hb ();
 endmodule
+module ref_snapshot;
+    input int q[$];
+    function int read_elem(const ref int e);
+        begin : label18
+            read_elem = /*CRESET*/;
+            read_elem = e;
+            disable label18;
+        end
+    endfunction
+    int r;
+    always  begin
+        r = read_elem((q[32'sh0]));
+    end
+endmodule
 module sub__Zz461fae86;
     input logic clk;
     logic [7:0]  xr_vec;
@@ -2442,13 +2457,13 @@ module sub__Zz461fae86;
         o = ({32'h1{{1'h0, i[31:1]}}} + 32'h1);
     endtask
     function int f(input int v);
-        begin : label18
+        begin : label19
             if ((v == 32'sh0)) begin
                 f = 32'sh21;
-                disable label18;
+                disable label19;
             end
             f = ({32'h1{{31'h0, v[2]}}} + 32'h1);
-            disable label18;
+            disable label19;
         end
     endfunction
     real r;
@@ -2498,22 +2513,22 @@ package std;
         endfunction
         static function process self();
             process p;
-            begin : label19
+            begin : label20
                 self = /*CRESET*/;
                 p = /*CRESET*/;
                 $c(VlProcess::self(p, vlProcess, vlSymsp););
                 self = p;
-                disable label19;
+                disable label20;
             end
         endfunction
         protected task set_status(input int s);
             $c(m_process->state(s););
         endtask
         function int status();
-            begin : label20
+            begin : label21
                 status = /*CRESET*/;
                 status = $c(m_process->state());
-                disable label20;
+                disable label21;
             end
         endfunction
         protected task disable_process();
@@ -2556,12 +2571,12 @@ package std;
         endtask
         function string get_randstate();
             string s;
-            begin : label21
+            begin : label22
                 get_randstate = /*CRESET*/;
                 s = string'($c(0));
                 $c(s = m_process->randstate(););
                 get_randstate = s;
-                disable label21;
+                disable label22;
             end
         endfunction
         task set_randstate(input string s);
@@ -2600,7 +2615,7 @@ package std;
             end
         endtask
         task get(input int keyCount);
-            begin : label22
+            begin : label23
                 dropKilled();
                 if (((m_keyCount >= keyCount) && ((
                                                    m_queue.size() 
@@ -2617,7 +2632,7 @@ package std;
                         if (m_waitQueue.listed()) begin
                             m_waitQueue.take(m_keyCount);
                         end
-                        disable label22;
+                        disable label23;
                     end
                 end
                 m_queue.push_back(
@@ -2668,18 +2683,18 @@ package std;
             end
         endtask
         function int try_get(input int keyCount);
-            begin : label23
+            begin : label24
                 try_get = /*CRESET*/;
                 if ((m_keyCount < keyCount)) begin
                     try_get = 32'sh0;
-                    disable label23;
+                    disable label24;
                 end
                 m_keyCount = (m_keyCount - keyCount);
                 if (m_waitQueue.listed()) begin
                     m_waitQueue.take(m_keyCount);
                 end
                 try_get = 32'sh1;
-                disable label23;
+                disable label24;
             end
         endfunction
     endclass

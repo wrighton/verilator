@@ -28,6 +28,7 @@
 #include "V3Const.h"
 #include "V3Control.h"
 #include "V3EmitV.h"
+#include "V3Task.h"
 #include "V3Width.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -166,6 +167,80 @@ public:
 };
 
 //######################################################################
+// Mark elements of queues passed to const ref arguments through a copy a port makes: a variable
+// input port, or the variable a variable output port is connected to. Such a copy changes only
+// by assignment of the whole copy, which outdates references to elements of its queues, keeping
+// their values (IEEE 1800-2023 7.10.3). So the argument keeps the element's value at the call,
+// also when the port shares the storage of the variable it copies, see tryAliasPin. A copy
+// otherwise passed to a ref argument keeps storage of its own, which its references follow.
+
+class InstRefSnapshotVisitor final : public VNVisitor {
+    // NODE STATE
+    //  AstVar::user1()  -> bool. A copy a port makes
+    const VNUser1InUse m_inuser1;
+
+    bool m_mark = false;  // Marking the arguments, once the copies are known
+    std::unordered_set<const AstVar*>& m_ownStorage;  // Copies passed to ref arguments
+
+    // The variable an element is selected from, through array and member selects
+    static const AstVar* rootVarp(const AstNodeExpr* exprp) {
+        while (true) {
+            if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef);
+                return refp ? refp->varp() : nullptr;
+            }
+        }
+    }
+
+    // VISITORS
+    void visit(AstVar* nodep) override {
+        if (!m_mark && nodep->direction() == VDirection::INPUT && !nodep->isNet()) {
+            nodep->user1(true);
+        }
+    }
+    void visit(AstPin* nodep) override {
+        const AstVar* const portp = nodep->modVarp();
+        if (!m_mark && portp && portp->direction() == VDirection::OUTPUT && !portp->isNet()) {
+            if (AstNodeVarRef* const refp = VN_CAST(nodep->exprp(), NodeVarRef)) {
+                if (refp->varp()) refp->varp()->user1(true);
+            }
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        iterateChildren(nodep);
+        if (!m_mark || !nodep->taskp()) return;
+        for (const auto& pair :
+             V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
+            if (!(pair.first->isRef() || pair.first->isConstRef()) || !pair.second->exprp())
+                continue;
+            AstNodeExpr* const exprp = pair.second->exprp();
+            const AstVar* const varp = rootVarp(exprp);
+            if (!varp || !varp->user1()) continue;
+            if (pair.first->isConstRef() && VN_IS(exprp, QueueSel)) {
+                VN_AS(exprp, NodeSel)->refSnapshot(true);
+            } else {
+                m_ownStorage.emplace(varp);
+            }
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    InstRefSnapshotVisitor(AstNetlist* nodep, std::unordered_set<const AstVar*>& ownStorage)
+        : m_ownStorage{ownStorage} {
+        iterate(nodep);
+        m_mark = true;
+        iterate(nodep);
+    }
+    ~InstRefSnapshotVisitor() override = default;
+};
+
+//######################################################################
 // Inst state, as a visitor of each AstNode
 
 class InstVisitor final : public VNVisitor {
@@ -183,6 +258,8 @@ class InstVisitor final : public VNVisitor {
 
     // STATE
     AstCell* m_cellp = nullptr;  // Current cell
+    // Copies a port makes that keep storage of their own, see InstRefSnapshotVisitor
+    const std::unordered_set<const AstVar*>& m_ownStorage;
     // Initializer of each input port of m_portDefaultsModp, see addPrimaryDefault
     std::unordered_map<const AstVar*, AstAssign*> m_portDefaults;
     const AstNodeModule* m_portDefaultsModp = nullptr;  // Module m_portDefaults indexes
@@ -236,6 +313,7 @@ class InstVisitor final : public VNVisitor {
             }
             // Forced signals must keep their own storage, the two sides can be forced separately
             if (modVarp->isForced() || exprVarp->isForced()) return false;
+            if (m_ownStorage.count(modVarp) || m_ownStorage.count(exprVarp)) return false;
             // Same for public
             if (modVarp->isSigUserRWPublic() || exprVarp->isSigUserRWPublic()) return false;
             // V3Tristate resolved the connected net already, and drives it from the
@@ -432,7 +510,8 @@ class InstVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit InstVisitor(AstNetlist* nodep) {
+    InstVisitor(AstNetlist* nodep, const std::unordered_set<const AstVar*>& ownStorage)
+        : m_ownStorage{ownStorage} {
         InstPortAccessVisitor::apply(nodep);
         iterate(nodep);
     }
@@ -649,6 +728,8 @@ void V3Inst::portDefaultsAll(AstNetlist* nodep) {
 
 void V3Inst::instAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
-    { InstVisitor{nodep}; }  // Destruct before checking
+    std::unordered_set<const AstVar*> ownStorage;
+    { InstRefSnapshotVisitor{nodep, ownStorage}; }
+    { InstVisitor{nodep, ownStorage}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("inst", 0, dumpTreeEitherLevel() >= 3);
 }

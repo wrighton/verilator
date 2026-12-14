@@ -119,4 +119,10 @@ test.file_grep_any(
     test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
     r'"type":"ASSOCSEL"[^}]*"refCopySite":1')
 
+# The element of a port's copy passed by const ref as a copy of its value
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_inst.tree"),
+                   r'QUEUESEL .* \[REFSNAPSHOT\]')
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_inst.tree.json"),
+                   r'"type":"QUEUESEL"[^}]*"refSnapshot":true')
+
 test.passes()

@@ -892,6 +892,10 @@ module t (/*AUTOARG*/
   } uarr_t[2];
   uarr_t uarr;
 
+  // An element of a port's copy passed by const ref, passed as a copy of its value
+  int snap_q[$];
+  ref_snapshot u_snap (.q(snap_q));
+
   function automatic int read_cref(const ref int e);
     return e;
   endfunction
@@ -1149,6 +1153,16 @@ class ClsForkLocal;
     join_none
   endtask
 endclass
+
+module ref_snapshot (
+    input var int q[$]
+);
+  function automatic int read_elem(const ref int e);
+    return e;
+  endfunction
+  int r;
+  always_comb r = read_elem(q[0]);
+endmodule
 
 `verilator_config
 threads_group -module "sub"

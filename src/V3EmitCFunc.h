@@ -975,6 +975,14 @@ public:
         }
     }
     void visit(AstAssocSel* nodep) override { emitAssocSel(nodep); }
+    // A copy of an element passed to a const ref argument, see V3Inst
+    void emitRefSnapshot(AstNodeSel* nodep, const std::string& atFunc) {
+        putns(nodep, "VlRefReadPin<" + nodep->dtypep()->cType("", false, false) + ">{");
+        iterateRefFrom(nodep->fromp(), nullptr);
+        puts(atFunc);
+        iterateAndNextConstNull(nodep->bitp());
+        puts(")}");
+    }
     void visit(AstDynArraySel* nodep) override {
         // An element only read by a const ref is pinned without making it writable
         const bool constPin = nodep->refPin() && !nodep->writesAccessor();
@@ -996,6 +1004,10 @@ public:
     void visit(AstQueueSel* nodep) override {
         // Only read by a const ref, so pinned without being made writable, not appended
         const bool constPin = nodep->refPin() && !nodep->isLValue();
+        if (constPin && nodep->refSnapshot()) {
+            emitRefSnapshot(nodep, nodep->fromBack() ? ".atBack(" : ".at(");
+            return;
+        }
         // A missing associative array element it is selected from is warned of
         iterateRefFrom(nodep->fromp(), constPin                  ? nodep
                                        : nodep->writesAccessor() ? nullptr
