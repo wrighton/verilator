@@ -4399,7 +4399,9 @@ class WidthVisitor final : public VNVisitor {
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
+                new AstExprStmt{fl,
+                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
+                                              new AstCast{fl, fromp, enumDtp}},
                                 newCastResultp(fl, true)},
                 newCastResultp(fl, false)};
             if (capturep) {
@@ -17079,8 +17081,10 @@ class WidthVisitor final : public VNVisitor {
             fl_nowidth->warnOff(V3ErrorCode::WIDTH, true);
             testp = new AstCond{
                 fl_novalue,
+                // The maximum has the enum's width, so the value has the width it is assigned
                 new AstGt{fl_nowidth, valp->cloneTreePure(false),
-                          new AstConst{fl_nowidth, AstConst::Unsized64{}, maxval}},
+                          new AstConst{fl_nowidth, AstConst::WidthedValue{}, enumDtp->width(),
+                                       static_cast<uint32_t>(maxval)}},
                 new AstConst{fl_novalue, AstConst::BitFalse{}},
                 new AstArraySel{fl_novalue, tabRefp,
                                 new AstSel{fl_novalue, valp->cloneTreePure(false), 0, selwidth}}};

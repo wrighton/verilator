@@ -193,6 +193,48 @@ module t (  /*AUTOARG*/
     `checkd(castdyn_pkg::pkg_dst, castdyn_pkg::PA);
   end
 
+  // Test: the source is an expression rather than a variable
+  int i_expr;
+  int i_neg;
+  int i_wrap;
+  enum_t en_expr;
+  enum_t en_neg;
+  enum_t en_wrap;
+  always @(posedge clk) begin
+    en_expr = ELEVEN;
+    i_expr = $cast(en_expr, cyc * 2 - 6);
+    en_neg = ELEVEN;
+    i_neg = $cast(en_neg, -cyc + 26);
+    en_wrap = ELEVEN;
+    i_wrap = $cast(en_wrap, cyc + 32'hffff_fffa);
+    if (cyc == 8) begin
+      if (i_expr != 1) $stop;
+      if (en_expr != TEN) $stop;
+      if (i_neg != 0) $stop;
+      if (en_neg != ELEVEN) $stop;
+    end
+    else if (cyc == 9) begin
+      if (i_expr != 0) $stop;
+      if (en_expr != ELEVEN) $stop;
+    end
+    else if (cyc == 10) begin
+      if (i_neg != 1) $stop;
+      if (en_neg != SIXTEEN) $stop;
+    end
+    else if (cyc == 11) begin
+      if (i_expr != 1) $stop;
+      if (en_expr != SIXTEEN) $stop;
+      if (i_wrap != 0) $stop;
+      if (en_wrap != ELEVEN) $stop;
+    end
+    else if (cyc == 16) begin
+      if (i_neg != 1) $stop;
+      if (en_neg != TEN) $stop;
+      if (i_wrap != 1) $stop;
+      if (en_wrap != TEN) $stop;
+    end
+  end
+
   // Test loop
   always @(posedge clk) begin
     i = $cast(en, cyc);
