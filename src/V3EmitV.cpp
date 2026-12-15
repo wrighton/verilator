@@ -664,6 +664,45 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
 
+    void visit(AstConsQueue* nodep) override {
+        // A pattern cast to the queue's type, as the other conversions are, which shows its
+        // bound; keyed if it has a size, else of positional items that are each an element, as
+        // when widthed. Otherwise the concatenation splicing its arrays (IEEE 1800-2023 10.10).
+        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
+        bool pattern = nodep->sizep() || nodep->itemsp();
+        if (!nodep->sizep()) {
+            for (const AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+                if (!AstNode::computeCastable(elemDtp, itemp->valuep()->dtypep(), nullptr)
+                         .isAssignable()) {
+                    pattern = false;
+                }
+            }
+        }
+        putfs(nodep, "");
+        if (pattern) {
+            emitDType(nodep->dtypep());
+            puts("'{");
+        } else {
+            puts("{");
+        }
+        for (AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            if (itemp->keyp()) {
+                iterateConst(itemp->keyp());
+                puts(": ");
+            }
+            iterateConst(itemp->valuep());
+        }
+        if (nodep->defaultp()) {
+            putbs(", ");
+            puts("default: ");
+            iterateConst(nodep->defaultp());
+        }
+        puts("}");
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
