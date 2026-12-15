@@ -109,6 +109,51 @@ class WidthSelVisitor final : public VNVisitor {
         return FromData(errp, ddtypep, fromRange);
     }
 
+    // The constant value of parameter 'refp', else nullptr
+    static AstConst* paramValuep(const AstVarRef* refp) {
+        if (!refp->varp()->isParam()) return nullptr;
+        return VN_CAST(refp->varp()->valuep(), Const);
+    }
+    // Return constant index 'indexp' as its value, if a parameter in it has X or Z bits, so that
+    // it selects nothing also when no V3Const pass folds it first (-fno-const-before-dfg) if the
+    // value has X or Z bits. The value is folded on a copy with the values of its parameters,
+    // which keep their Z bits, e.g. for case equality (IEEE 1800-2023 11.4.5); V3WidthCommit
+    // makes the Z bits of the folded index X. An index that also reads a variable, or does not
+    // fold, is kept.
+    static AstNodeExpr* newUnknownParamsFolded(AstNodeExpr* indexp) {
+        bool unknown = false;
+        bool constant = indexp->isPure();
+        indexp->foreach([&](AstNodeVarRef* refp) {
+            AstVarRef* const varRefp = VN_CAST(refp, VarRef);
+            const AstConst* const valuep = varRefp ? paramValuep(varRefp) : nullptr;
+            if (!valuep) {
+                constant = false;
+            } else if (valuep->num().isFourState()) {
+                unknown = true;
+            }
+        });
+        if (!unknown || !constant) return indexp;
+        AstNodeExpr* clonep = indexp->cloneTree(false);
+        std::vector<AstVarRef*> refps;
+        clonep->foreach([&](AstVarRef* refp) { refps.push_back(refp); });
+        for (AstVarRef* const refp : refps) {
+            AstConst* const newp = paramValuep(refp)->cloneTree(false);
+            if (refp == clonep) {
+                clonep = newp;
+            } else {
+                refp->replaceWith(newp);
+            }
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        clonep = V3Const::constifyEdit(clonep);
+        AstConst* const constp = VN_CAST(clonep, Const);
+        if (!constp) {
+            VL_DO_DANGLING(clonep->deleteTree(), clonep);
+            return indexp;
+        }
+        // The caller deletes 'indexp', as it does any index left unused
+        return constp;
+    }
     // Return 'exprp' extended to 'width' bits as its signedness extends it, for the bounds check
     static AstNodeExpr* newWidened(AstNodeExpr* exprp, int width) {
         // Marked so the width check reports the index as written
@@ -254,7 +299,8 @@ class WidthSelVisitor final : public VNVisitor {
         UINFO(6, "  ddtypep " << ddtypep);
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
-            AstNodeExpr* subp = rhsp;
+            AstNodeExpr* const indexp = newUnknownParamsFolded(rhsp);
+            AstNodeExpr* subp = indexp;
             if (m_wholeIndex && !subp->isDouble() && (subp->isSigned() || fromRange.lo() != 0)) {
                 // The bounds check compares the index unsigned, so widen it past the bits
                 // addressing an element and the offset of the low bound: then no value wraps to
@@ -268,6 +314,8 @@ class WidthSelVisitor final : public VNVisitor {
                 subp = newSubNeg(subp, fromRange.lo(), m_wholeIndex && subp->isSigned());
             }
             AstArraySel* const newp = new AstArraySel{nodep->fileline(), fromp, subp};
+            // A folded index replaced by its offset value, as 'rhsp' is below
+            if (indexp != rhsp && !indexp->backp()) VL_DO_DANGLING(pushDeletep(indexp), indexp);
             UINFOTREE(9, newp, "", "SELBTn");
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
