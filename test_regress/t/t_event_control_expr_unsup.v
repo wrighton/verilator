@@ -14,4 +14,13 @@ module t;
 
   always @(posedge foo());
 
+  typedef struct {int v;} s_t;
+  s_t sa[3];
+  int idx;
+  function automatic int read_s(const ref s_t s);
+    return s.v;
+  endfunction
+
+  always @(read_s(sa[idx]));
+
 endmodule

@@ -43,6 +43,7 @@
 
 #include "V3Const.h"
 #include "V3Stats.h"
+#include "V3Task.h"
 #include "V3UniqueNames.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -55,14 +56,17 @@ class UnknownVisitor final : public VNVisitor {
     //  AstSel::user()          -> bool.  Set true if already processed
     //  AstArraySel::user()     -> bool.  Set true if already processed
     //  AstNode::user2p()       -> AstIf* Inserted if assignment for conditional
+    //  AstArraySel::user3()    -> bool.  Set true if passed by reference
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
+    const VNUser3InUse m_inuser3;
     static const std::string s_xrandPrefix;
 
     // STATE - across all visitors
     VDouble0 m_statUnkVars;  // Statistic of xrand variable created
     VDouble0 m_statElses;  // Statistic of else branches created for array selects
     V3UniqueNames m_lvboundNames;  // For generating unique temporary variable names
+    V3UniqueNames m_defaultNames;  // For generating unique default variable names
     std::unique_ptr<V3UniqueNames> m_xrandNames;  // For generating unique temporary variable names
 
     // STATE - for current visit position (use VL_RESTORER)
@@ -70,6 +74,10 @@ class UnknownVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
+    bool m_inSenItem = false;  // Under a sensitivity item, which has no statement
+    // Never-written static variable of each data type of the current module, holding the type's
+    // default value
+    std::unordered_map<const AstNodeDType*, AstVar*> m_defaultVarps;
 
     // METHODS
 
@@ -151,6 +159,17 @@ class UnknownVisitor final : public VNVisitor {
         }
     }
 
+    AstVar* defaultVarp(const AstNodeExpr* const nodep) {
+        AstVar*& varpr = m_defaultVarps[nodep->dtypep()];
+        if (!varpr) {
+            varpr = new AstVar{nodep->fileline(), VVarType::XTEMP, m_defaultNames.get(nodep),
+                               nodep->dtypep()};
+            varpr->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->prependStmtsp(varpr);
+        }
+        return varpr;
+    }
+
     AstVar* createAddTemp(const AstNodeExpr* const nodep) {
         AstVar* const varp = new AstVar{nodep->fileline(), VVarType::XTEMP,
                                         m_xrandNames->get(nodep), nodep->dtypep()};
@@ -199,6 +218,7 @@ class UnknownVisitor final : public VNVisitor {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_constXCvt);
         VL_RESTORER(m_allowXUnique);
+        VL_RESTORER_CLEAR(m_defaultVarps);
         auto xrandNames = std::make_unique<V3UniqueNames>(s_xrandPrefix);
         {
             m_modp = nodep;
@@ -206,6 +226,7 @@ class UnknownVisitor final : public VNVisitor {
             // Class X randomization causes Vxrand in strange places, so disable
             if (VN_IS(nodep, Class)) m_allowXUnique = false;
             m_lvboundNames.reset();
+            m_defaultNames.reset();
             xrandNames.swap(m_xrandNames);
             iterateChildren(nodep);
             xrandNames.swap(m_xrandNames);
@@ -473,15 +494,37 @@ class UnknownVisitor final : public VNVisitor {
     // visit(AstSliceSel) not needed as its bounds are constant and checked
     // in V3Width.
 
+    void visit(AstSenItem* nodep) override {
+        VL_RESTORER(m_inSenItem);
+        m_inSenItem = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        // An element passed by reference is an lvalue, even to a 'const ref' argument, which
+        // only reads it (IEEE 1800-2023 13.5.2). Not in a sensitivity item, which has no
+        // statement to guard it in, and where such a call is unsupported.
+        if (m_inSenItem) {
+            iterateChildren(nodep);
+            return;
+        }
+        for (const auto& tconnect :
+             V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
+            if (!tconnect.first->isRef() && !tconnect.first->isConstRef()) continue;
+            if (AstArraySel* const selp = VN_CAST(tconnect.second->exprp(), ArraySel)) {
+                selp->user3(true);
+            }
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstArraySel* nodep) override {
         iterateChildren(nodep);
         if (!nodep->user1SetOnce()) {
             UINFOTREE(9, nodep, "", "in");
             // Guard against reading/writing past end of arrays
             AstNode* const basefromp = nodep->fromp()->baseFromp(true);
-            bool lvalue = false;
+            bool lvalue = nodep->user3();
             if (const AstNodeVarRef* const varrefp = VN_CAST(basefromp, NodeVarRef)) {
-                lvalue = varrefp->access().isWriteOrRW();
+                lvalue = lvalue || varrefp->access().isWriteOrRW();
             } else if (VN_IS(basefromp, Const)) {
                 // If it's a PARAMETER[bit], then basefromp may be a constant instead of a varrefp
             } else {
@@ -527,25 +570,32 @@ class UnknownVisitor final : public VNVisitor {
             const AstNodeDType* const nodeDtp = nodep->dtypep()->skipRefp();
             if (!lvalue
                 // Making a scalar would break if we're making an array
-                && VN_IS(nodeDtp, BasicDType)) {
-                // ARRAYSEL(...) -> COND(LT(bit<maxbit), ARRAYSEL(...), {width{1'bx}})
+                && !VN_IS(nodeDtp, UnpackArrayDType)) {
+                // ARRAYSEL(...) -> COND(LT(bit<maxbit), ARRAYSEL(...), default), reading the
+                // default value of the element type (IEEE 1800-2023 7.4.6)
                 VNRelinker replaceHandle;
                 nodep->unlinkFrBack(&replaceHandle);
-                // TODO make a tieoff function that takes AstNode and returns typed value
-                V3Number xnum{nodep, nodep->width()};
-                if (nodeDtp->isDouble()) {
-                    xnum = V3Number{nodep, V3Number::Double{}, 0.0};
-                } else if (nodeDtp->isString()) {
-                    xnum = V3Number{nodep, V3Number::String{}, ""};
-                } else {
-                    if (nodeDtp->isFourstate()) {
-                        xnum.setAllBitsX();
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* defaultp;
+                if (VN_IS(nodeDtp, BasicDType) || nodeDtp->isIntegralOrPacked()) {
+                    // TODO make a tieoff function that takes AstNode and returns typed value
+                    V3Number xnum{nodep, nodep->width()};
+                    if (nodeDtp->isDouble()) {
+                        xnum = V3Number{nodep, V3Number::Double{}, 0.0};
+                    } else if (nodeDtp->isString()) {
+                        xnum = V3Number{nodep, V3Number::String{}, ""};
                     } else {
-                        xnum.setAllBits0();
+                        if (nodeDtp->isFourstate()) {
+                            xnum.setAllBitsX();
+                        } else {
+                            xnum.setAllBits0();
+                        }
                     }
+                    defaultp = new AstConst{fl, xnum};
+                } else {
+                    defaultp = new AstVarRef{fl, defaultVarp(nodep), VAccess::READ};
                 }
-                AstNode* const newp = new AstCond{nodep->fileline(), condp, nodep,
-                                                  new AstConst{nodep->fileline(), xnum}};
+                AstNode* const newp = new AstCond{fl, condp, nodep, defaultp};
                 UINFOTREE(9, newp, "", "_new");
                 // Link in conditional, can blow away temp xor
                 replaceHandle.relink(newp);
@@ -575,6 +625,7 @@ public:
     // CONSTRUCTORS
     explicit UnknownVisitor(AstNetlist* nodep)
         : m_lvboundNames{"__Vlvbound"}
+        , m_defaultNames{"__Vdefault"}
         , m_xrandNames{std::make_unique<V3UniqueNames>(s_xrandPrefix)} {
         iterate(nodep);
     }
