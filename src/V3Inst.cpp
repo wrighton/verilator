@@ -368,7 +368,9 @@ class InstVisitor final : public VNVisitor {
         if (!nodep->user1SetOnce()) {
             // Make an ASSIGNW (expr, pin)
             AstNodeExpr* const exprp = VN_AS(nodep->exprp(), NodeExpr)->cloneTree(false);
-            UASSERT_OBJ(exprp->width() == nodep->modVarp()->width(), nodep,
+            // A null is assigned to a class handle as it is, as in any assignment
+            const bool isNull = VN_IS(exprp, Const) && VN_AS(exprp, Const)->num().isNull();
+            UASSERT_OBJ(isNull || exprp->width() == nodep->modVarp()->width(), nodep,
                         "Width mismatch, should have been handled in pinReconnectSimple");
             if (nodep->modVarp()->isInout()) {
                 nodep->v3fatalSrc("Unsupported: Verilator is a 2-state simulator");
