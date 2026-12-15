@@ -1471,14 +1471,20 @@ class TristateVisitor final : public TristateBaseVisitor {
                || (strength1 <= strength && assignmentOfValueOnAllBits(assignp, 1));
     }
 
-    AstNodeExpr* newMergeExpr(AstNodeExpr* const lhsp, AstNodeExpr* const rhsp, FileLine* const fl,
-                              bool isWor) {
-        AstNodeExpr* exprp = nullptr;
-        if (isWor)
-            exprp = new AstOr{fl, lhsp, rhsp};
-        else
-            exprp = new AstAnd{fl, lhsp, rhsp};
-        return exprp;
+    // The merge of the drivers' terms, by '|' for a wor, else '&', as a balanced tree, so that
+    // walking it recurses only to the log2 of the drivers' number
+    static AstNodeExpr* newMergeExpr(std::vector<AstNodeExpr*> termps, FileLine* fl, bool isWor) {
+        while (termps.size() > 1) {
+            std::vector<AstNodeExpr*> mergeps;
+            for (size_t i = 0; i + 1 < termps.size(); i += 2) {
+                mergeps.push_back(
+                    isWor ? static_cast<AstNodeExpr*>(new AstOr{fl, termps[i], termps[i + 1]})
+                          : new AstAnd{fl, termps[i], termps[i + 1]});
+            }
+            if (termps.size() % 2) mergeps.push_back(termps.back());
+            termps.swap(mergeps);
+        }
+        return termps.front();
     }
 
     void mergeWiredNetsAssignments() {
@@ -1490,20 +1496,23 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (assigns.size() <= 1) continue;
             AstVar* const varp = varpAssigns.first;
             if (!varp->isWiredNet()) continue;
-            // First assignment seen for each distinct LHS, which receives the merged RHS
+            // First assignment seen for each distinct LHS, which receives the merged RHS, and the
+            // values of the assignments with each such LHS
             std::unordered_map<VNRef<AstNodeExpr>, AstAssignW*> firstByLhs;
+            std::unordered_map<const AstAssignW*, std::vector<AstNodeExpr*>> termsOf;
             Assigns firstps;
             for (AstAssignW* assignp : assigns) {
                 const auto pair = firstByLhs.emplace(*assignp->lhsp(), assignp);
                 if (pair.second) {
                     firstps.push_back(assignp);
+                    termsOf[assignp].push_back(assignp->rhsp()->unlinkFrBack());
                     continue;
                 }
-                AstAssignW* const firstp = pair.first->second;
-                firstp->rhsp(newMergeExpr(firstp->rhsp()->unlinkFrBack(),
-                                          assignp->rhsp()->unlinkFrBack(), firstp->fileline(),
-                                          varp->isWor()));
+                termsOf[pair.first->second].push_back(assignp->rhsp()->unlinkFrBack());
                 VL_DO_DANGLING(pushDeletep(assignp->unlinkFrBack()), assignp);
+            }
+            for (AstAssignW* const firstp : firstps) {
+                firstp->rhsp(newMergeExpr(termsOf[firstp], firstp->fileline(), varp->isWor()));
             }
             assigns = std::move(firstps);
         }
