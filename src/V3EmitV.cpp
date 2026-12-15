@@ -632,6 +632,38 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     }
     void visit(AstCoverTransItem* nodep) override { iterateChildrenConst(nodep); }
 
+    // A conversion, as a cast to its type, which describes it, if not as it was written
+    void emitConversion(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        iterateConst(fromp);
+        puts(")");
+    }
+    // A bit-stream conversion of an array, as a pseudo-function of its source and how it orders
+    // and slices the source's bits, which are not the operator of a streaming concatenation
+    // written: an array of a descending range is reordered too
+    void emitCvtArray(AstNodeExpr* nodep, AstNodeExpr* fromp, bool reverse, int blockSize) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'($_CVTARRAY(");
+        iterateConst(fromp);
+        if (reverse) puts(", reverse");
+        if (blockSize > 1) puts(", block " + std::to_string(blockSize));
+        puts("))");
+    }
+    void visit(AstCvtArrayToArray* nodep) override {
+        emitCvtArray(nodep, nodep->fromp(), nodep->reverse(), nodep->blockSize());
+    }
+    void visit(AstCvtArrayToPacked* nodep) override {
+        // Of a conversion, or of the source's bits in order
+        if (VN_IS(nodep->fromp(), CvtArrayToArray)) {
+            emitConversion(nodep, nodep->fromp());
+        } else {
+            emitCvtArray(nodep, nodep->fromp(), false, 1);
+        }
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
