@@ -448,11 +448,22 @@ An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
 no other driver, as the port and the net collapse into one net
-(IEEE 1800-2023 23.3.3.7). A port so collapsed with the nets of a
-concatenation, or of a supported pattern that connects a net port of the
-instantiating module, drives them but does not observe a force of any of
-them, so such a pattern stays an input value where a force in any instance
-writes one of its nets, or a net connected to one through input ports. A
+(IEEE 1800-2023 23.3.3.7). Such a port connected by a concatenation, or by
+a supported pattern that connects a net port of the instantiating module,
+drives its nets from the port but is not one net with them, so does not
+observe a force of them (IEEE 1800-2023 10.6.2). Such a pattern therefore
+stays an input value, which observes a force, where any of its nets is
+connected, through nets and ports in any instance, to a net or port a force
+writes, or is a net of a typed pattern of such a port. An input port
+connected through a conversion, as a cast or a narrower port makes, or
+through another expression, does not so connect, nor does a variable port.
+This is decided from the force statements in the design, not per instance,
+so a force statement, even one that never executes, keeps such a pattern an
+input value in every instance of the module that contains the pattern. A
+pattern of local nets returns the drive of its port to those nets, as it
+does for scalar and one-dimensional packed nets, also for elements of a
+multi-dimensional packed array net, while a force of the port stays on the
+port. A
 port written only by continuous assignments of a constant z is not so
 written, and a variable never written, other than by a declaration
 initializer of all z bits, is that constant z as a whole continuous
