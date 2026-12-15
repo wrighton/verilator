@@ -902,6 +902,18 @@ module t (/*AUTOARG*/
   function automatic int read_cref_of(const ref int ca[string]);
     return read_cref(ca["k"]);
   endfunction
+
+  // Bit-stream conversions: unpacking into a left stream of a dynamic array, and packing an
+  // unpacked array
+  bit [3:0] ev_ud[];
+  int ev_pa[2];
+  logic [63:0] ev_pw;
+  typedef logic [63:0] ev_w_t;
+  initial begin
+    {<<3{ev_ud}} = q;
+    ev_pw = ev_w_t'(ev_pa);
+    ev_pw = ev_w_t'(q);
+  end
 endmodule
 
 module param_mod #(
