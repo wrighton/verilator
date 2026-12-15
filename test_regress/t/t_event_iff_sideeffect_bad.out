@@ -1,0 +1,85 @@
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:44:56: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   44 |   default clocking cb @(posedge clk iff (q.pop_front() == 2));
+      |                                                        ^~
+                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
+                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:44:44: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   44 |   default clocking cb @(posedge clk iff (q.pop_front() == 2));
+      |                                            ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:54:49: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   54 |   clocking cbd @(posedge clk iff (q.pop_front() == 3));
+      |                                                 ^~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:54:37: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   54 |   clocking cbd @(posedge clk iff (q.pop_front() == 3));
+      |                                     ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:15:48: Expression side effect may be mishandled
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest use a temporary variable in place of this expression
+   15 |   clocking cb @(posedge clk iff (q.pop_front() == 4));
+      |                                                ^~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:15:36: Expression side effect may be mishandled
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest use a temporary variable in place of this expression
+   15 |   clocking cb @(posedge clk iff (q.pop_front() == 4));
+      |                                    ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:69:30: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   69 |   clocking cbc @(posedge clks[q.pop_front()]);
+      |                              ^
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:69:33: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   69 |   clocking cbc @(posedge clks[q.pop_front()]);
+      |                                 ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:32:44: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   32 |   always @(posedge clk iff ((q.pop_front() == 1) && h.v)) n = n + 1;
+      |                                            ^~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:32:32: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   32 |   always @(posedge clk iff ((q.pop_front() == 1) && h.v)) n = n + 1;
+      |                                ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:33:44: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   33 |   always @(posedge clk iff ((q.pop_front() == 1) ? h.v : wide[0])) n = n + 1;
+      |                                            ^~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:33:32: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   33 |   always @(posedge clk iff ((q.pop_front() == 1) ? h.v : wide[0])) n = n + 1;
+      |                                ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:38:30: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   38 |   always @(posedge clk iff hm[q.pop_front()].v) n = n + 1;
+      |                              ^
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:38:33: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   38 |   always @(posedge clk iff hm[q.pop_front()].v) n = n + 1;
+      |                                 ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:39:30: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   39 |   always @(posedge clk iff hq[q.pop_front()].v) n = n + 1;
+      |                              ^
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:39:33: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   39 |   always @(posedge clk iff hq[q.pop_front()].v) n = n + 1;
+      |                                 ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:40:30: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   40 |   always @(posedge clk iff vq[q.pop_front()].driven) n = n + 1;
+      |                              ^
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:40:33: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   40 |   always @(posedge clk iff vq[q.pop_front()].driven) n = n + 1;
+      |                                 ^~~~~~~~~
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:42:34: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   42 |   always @(posedge clk iff (wide + 65'(q.pop_front()) != 0)) n = n + 1;
+      |                                  ^
+%Warning-SIDEEFFECT: t/t_event_iff_sideeffect_bad.v:42:42: Expression side effect may be mishandled
+                                                         : ... Suggest use a temporary variable in place of this expression
+   42 |   always @(posedge clk iff (wide + 65'(q.pop_front()) != 0)) n = n + 1;
+      |                                          ^~~~~~~~~
+%Error: Exiting due to

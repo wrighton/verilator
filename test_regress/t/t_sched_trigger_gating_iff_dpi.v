@@ -45,9 +45,7 @@ module t (
 
   always @(posedge warm) x = 3;
   always @(x + 1) n_x += 1;
-  // verilator lint_off SIDEEFFECT
   always @(posedge clk iff (h != null && h.check(clk))) n_clk += 1;
-  // verilator lint_on SIDEEFFECT
 
   final begin
     `checkd(x, 17);

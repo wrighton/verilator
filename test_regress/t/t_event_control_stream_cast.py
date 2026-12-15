@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 
 # The iff guards' conversions check their sizes at run time, so are not pure
-test.compile(verilator_flags2=['--binary', '-Wno-SIDEEFFECT'])
+test.compile(verilator_flags2=['--binary'])
 
 test.execute()
 

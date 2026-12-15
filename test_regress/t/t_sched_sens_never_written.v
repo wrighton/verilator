@@ -92,9 +92,7 @@ module t;
   logic x_draw;
   int n_draw = 0;
   int qualifier = 0;
-  // verilator lint_off SIDEEFFECT
   always @(posedge x_draw iff $value$plusargs("X_QUALIFIER=%d", qualifier)) n_draw++;
-  // verilator lint_on SIDEEFFECT
 
   // Never written, with a qualifier drawing random values
   logic x_rand;

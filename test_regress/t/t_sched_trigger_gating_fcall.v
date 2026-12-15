@@ -38,10 +38,8 @@ module t #(
     Spec #(i) sense = new;
     Base based;
     initial based = sense;
-    // verilator lint_off SIDEEFFECT
     always @(posedge clk iff sense.odd(0))++hits[i];
     always @(posedge clk iff based != null && based.odd(1))++based_hits[i];
-    // verilator lint_on SIDEEFFECT
   end
 
   always @(posedge clk) begin

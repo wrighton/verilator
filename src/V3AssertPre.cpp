@@ -272,7 +272,8 @@ private:
     // nullptr if unsupported, which is reported on the drive's cycle delay
     AstSenTree* newDriveSentreep(AstDelay* delayp, const SynchDrive& drive) {
         AstSenTree* const origp = clockingOf(drive.itemp)->sentreep();
-        if (VN_IS(drive.refp, VarRef)) return origp->cloneTree(false);
+        // The block may also evaluate its clocking event, as its uses and optimization decide
+        if (VN_IS(drive.refp, VarRef)) return origp->cloneTreePure(false);
         if (origp->exists([](const AstVarXRef*) { return true; })) {
             // The reference is relative to the clocking block
             delayp->v3warn(E_UNSUPPORTED, "Unsupported: cycle delay in synchronous drive to"
@@ -301,7 +302,8 @@ private:
             = memberRefp ? VN_AS(memberRefp->fromp()->dtypep()->skipRefp(), IfaceRefDType)
                                ->ifaceViaCellp()
                          : nullptr;
-        AstSenTree* const sentreep = origp->cloneTree(false);
+        // The block may also evaluate its clocking event, as its uses and optimization decide
+        AstSenTree* const sentreep = origp->cloneTreePure(false);
         std::vector<AstVarRef*> refps;
         sentreep->foreach([&](AstVarRef* refp) {
             if (!refp->classOrPackagep()) refps.push_back(refp);
@@ -775,7 +777,8 @@ private:
             }
             sentreep = new AstSenTree{flp, m_senip->cloneTree(true)};
         } else {
-            sentreep = m_defaultClockingp->sentreep()->cloneTree(false);
+            // The block may also evaluate its clocking event, as its uses and optimization decide
+            sentreep = m_defaultClockingp->sentreep()->cloneTreePure(false);
         }
         AstEventControl* const controlp
             = new AstEventControl{nodep->fileline(), sentreep, nullptr};

@@ -31,9 +31,7 @@ module t;
   always @(posedge clk or negedge x_mixed) n_mixed++;
   logic x_draw;
   int n_draw = 0;
-  // verilator lint_off SIDEEFFECT
   always @(negedge x_draw iff ($urandom_range(1) == 1)) n_draw++;
-  // verilator lint_on SIDEEFFECT
   // Never written, with qualifiers with side effects on the edge --x-initial-edge does not make
   logic x_pop;
   int q_pop[$] = '{1, 0};
@@ -50,14 +48,12 @@ module t;
   logic x_cb;
   int q_cb[$] = '{1, 0};
   int n_cb = 0;
-  // verilator lint_off SIDEEFFECT
   always @(posedge x_pop iff (q_pop.pop_front() == 1)) n_pop++;
   always @(posedge x_inject iff $value$plusargs("X_INJECT=%d", injected)) n_inject++;
   always @(posedge x_fmt iff ($sformatf("%0d", q_fmt.pop_front()) == "1")) n_fmt++;
   always_ff @(posedge x_ff iff (q_ff.pop_front() == 1)) n_ff <= n_ff + 1;
   clocking cb_x @(posedge x_cb iff (q_cb.pop_front() == 1));
   endclocking
-  // verilator lint_on SIDEEFFECT
   initial
     forever begin
       @(cb_x);

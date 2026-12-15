@@ -93,9 +93,11 @@ private:
     // Guard a statement evaluating 'exprp' with a null check: if (guard) stmt
     static AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
                                               AstNodeExpr* exprp) VL_MT_DISABLED;
-    // Guard a trigger expression evaluating 'exprp' with a null check: guard ? trigger : 0
+    // Guard a trigger expression evaluating 'exprp' with a null check: guard ? trigger : 0. For
+    // an iff condition, a part of 'exprp' that the guard copies warns of its side effects.
     static AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
-                                              AstNodeExpr* exprp) VL_MT_DISABLED;
+                                              AstNodeExpr* exprp,
+                                              bool iffCond = false) VL_MT_DISABLED;
 
     // Statements assigning 'exprp', which has statements, to 'valuep', setting 'nullHitp' if it
     // reads through a null reference, see NullSafeVisitor. Consumes 'exprp'.

@@ -102,6 +102,10 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
     // A statement may write more than m_stmtWrittenps (see SenStmtWritesVisitor::m_opaque), and
     // every read through a reference is checked where it executes
     bool m_stmtsOpaque = false;
+    // Whether the copies the checks make of parts of the expression, evaluated a second time,
+    // warn of their side effects, as in an iff condition, which is otherwise evaluated once for
+    // each event
+    bool m_warnCopies = false;
     bool readsStmtWritten(const AstNodeExpr* nodep) const {
         if (m_stmtsOpaque) return true;
         return !m_stmtWrittenps.empty() && nodep->exists([&](const AstVarRef* refp) {
@@ -161,9 +165,9 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         }
         m_guardp = outerp;
         FileLine* const flp = nodep->fileline();
-        // Whether the operand ends the evaluation of the chain
+        // Whether the operand ends the evaluation of the chain, evaluating it a second time
         const auto newEndsp = [&](AstNodeExpr* const operandp) -> AstNodeExpr* {
-            AstNodeExpr* const clonep = operandp->cloneTree(false);
+            AstNodeExpr* const clonep = operandp->cloneTree(false, m_warnCopies);
             return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, clonep}) : clonep;
         };
         // From the last operand back, the checks of the operands after one, if they are
@@ -190,8 +194,9 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         AstNodeExpr* const elseGuardp = newSubGuard(elsesp);
         if (!thenGuardp && !elseGuardp) return;
         FileLine* const flp = condp->fileline();
+        // The selector is evaluated a second time
         AstNodeExpr* const selectp
-            = new AstCond{flp, condp->cloneTree(false),
+            = new AstCond{flp, condp->cloneTree(false, m_warnCopies),
                           thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
                           elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
         selectp->dtypeSetBit();
@@ -209,7 +214,9 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         AstNodeExpr* const fromp = nodep->fromp();
         if (!isNullableRef(fromp) || readsStmtWritten(fromp)) return;
         FileLine* const flp = fromp->fileline();
-        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+        // The reference is evaluated a second time
+        addCheck(new AstNeq{flp, fromp->cloneTree(false, m_warnCopies),
+                            new AstConst{flp, AstConst::Null{}}});
     }
     void visit(AstCMethodCall* nodep) override {
         // A method call also reads through its receiver (as upstream #9318)
@@ -225,8 +232,10 @@ public:
     // Returns the checks of 'exprp', or nullptr if there are none. If 'inPlaceChecked', the
     // expression is evaluated with a check at each read through a reference
     // (NullSafeVisitor), so no check is needed where its statements may change the reference.
-    static AstNodeExpr* newGuard(AstNodeExpr* const exprp, bool inPlaceChecked = false) {
+    static AstNodeExpr* newGuard(AstNodeExpr* const exprp, bool inPlaceChecked = false,
+                                 bool warnCopies = false) {
         NullGuardVisitor visitor;
+        visitor.m_warnCopies = warnCopies;
         bool stmtsOpaque;
         std::tie(visitor.m_stmtWrittenps, stmtsOpaque) = SenStmtWritesVisitor::apply(exprp);
         visitor.m_stmtsOpaque = inPlaceChecked && stmtsOpaque;
@@ -494,8 +503,8 @@ AstNodeStmt* SenExprBuilder::wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* s
 }
 
 AstNodeExpr* SenExprBuilder::wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
-                                                   AstNodeExpr* exprp) {
-    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp);
+                                                   AstNodeExpr* exprp, bool iffCond) {
+    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp, false, iffCond);
     if (!checkp) return triggerp;
     AstNodeExpr* const falsep = new AstConst{flp, AstConst::BitFalse{}};
     AstNodeExpr* const condp = new AstCond{flp, checkp, triggerp, falsep};
@@ -993,9 +1002,12 @@ bool SenExprBuilder::isRepeatableCond(AstNodeExpr* condp) {
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {
     AstNodeExpr* const condp = senItemp->condp();
-    // Evaluated instead of the condition, so its random draws are not drawn twice
-    return wrapExprWithNullCheck(senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
-                                 condp);
+    // The copy is evaluated in place of the condition, not in addition to it, but an operation on
+    // values wider than 64 bits in it is evaluated before the trigger is (V3Premit)
+    condp->foreach([](AstNodeExpr* nodep) {
+        if (nodep->isWide()) nodep->purityCheck();
+    });
+    return wrapExprWithNullCheck(senItemp->fileline(), condp->cloneTree(false), condp, true);
 }
 
 AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
@@ -1015,10 +1027,7 @@ AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
     default: return nullptr;
     }
     termp = wrapExprWithNullCheck(flp, termp, senp);
-    if (AstNodeExpr* const condp = senItemp->condp()) {
-        termp = newIffAndp(senItemp, termp,
-                           wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp));
-    }
+    if (senItemp->condp()) termp = newIffAndp(senItemp, termp, newIffCondp(senItemp));
     return termp;
 }
 

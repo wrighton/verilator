@@ -117,9 +117,7 @@ module t;
   always @(posedge scanned[0]) n_scanned++;
   always @(rnd) n_rnd++;
   always @(negedge nba[0]) n_negedge++;
-  // verilator lint_off SIDEEFFECT
   always @(posedge clk iff ($sscanf($sformatf("%0d", data), "%d", scanned) == 1)) n_iff++;
-  // verilator lint_on SIDEEFFECT
   // Public, so it may be written outside the model
   always @(pub) n_pub++;
   // Forced and released
@@ -131,9 +129,7 @@ module t;
   function automatic bit odd(logic [7:0] v);
     return v[0];
   endfunction
-  // verilator lint_off SIDEEFFECT
   always @(posedge clk iff odd(data)) n_odd++;
-  // verilator lint_on SIDEEFFECT
   // An event, and a combinational loop the scheduler cuts with hybrid triggers
   always @(ev) n_ev++;
   // verilator lint_off ALWCOMBORDER
