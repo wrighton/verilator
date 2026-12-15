@@ -465,6 +465,31 @@ public:
 };
 
 //######################################################################
+// Find a node left in place of an expression that reported an error
+
+class WidthErroringFindVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found an erroring node
+
+    // VISITORS
+    void visit(AstWith*) override {}  // A nested 'with' expression is checked on its own
+    void visit(AstNode* nodep) override {
+        if (nodep->fileline()->erroringOn()) m_found = true;
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    WidthErroringFindVisitor() = default;
+
+public:
+    static bool apply(AstNode* nodesp) {
+        WidthErroringFindVisitor visitor;
+        visitor.iterateAndNextConstNull(nodesp);
+        return visitor.m_found;
+    }
+};
+
+//######################################################################
 
 class WidthVisitor final : public VNVisitor {
     // TYPES
@@ -577,6 +602,8 @@ class WidthVisitor final : public VNVisitor {
     // array's storage index 0
     std::map<std::string, std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
     std::unordered_set<const AstNodeFTask*> m_varStepFTasks;  // Functions with variable enum step
+    const AstWith* m_findWithp = nullptr;  // 'with' of the find method being widthed
+    bool m_inFindWith = false;  // Widthing the expression of m_findWithp, outside nested 'with's
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
@@ -1158,6 +1185,7 @@ class WidthVisitor final : public VNVisitor {
                         nodep->v3error("Neither " << thenDTypep->prettyDTypeNameQ() << " or "
                                                   << elseDTypep->prettyDTypeNameQ()
                                                   << " is castable to the other one");
+                        markErroring(nodep);
                     }
                 }
             } else if (isEventRef(nodep->thenp()) && isEventRef(nodep->elsep())
@@ -8030,6 +8058,7 @@ class WidthVisitor final : public VNVisitor {
                                              << nodep->fromp()->prettyTypeNameQ() << " which is a "
                                              << nodep->fromp()->dtypep()->prettyTypeNameQ());
             nodep->dtypeSetVoid();
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
     }
     AstWith* methodWithClause(AstNodeFTaskRef* nodep, bool required, bool arbReturn,
@@ -8165,21 +8194,35 @@ class WidthVisitor final : public VNVisitor {
         }
         return withp;
     }
-    // Return the 'with' clause of a find method, a Boolean value, of which an event is true
-    // unless null (IEEE 1800-2023 7.12.1, 15.5.5.3)
+    // Return the 'with' clause of a find method, which shall be a Boolean value: a string, an
+    // unpacked value or a virtual interface is not, and an event is true unless null
+    // (IEEE 1800-2023 7.12.1, 15.5.5.3)
     AstWith* methodFindWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
                                   AstNodeDType* valueDtp) {
+        VL_RESTORER(m_findWithp);
+        m_findWithp = nodep->withp();
         AstWith* const withp
             = methodWithClause(nodep, true, false, nodep->findBitDType(), indexDtp, valueDtp);
-        if (!withp || !withp->dtypep()->skipRefp()->isEvent()) return withp;
-        FileLine* const flp = withp->fileline();
-        AstCMethodHard* const nullp = new AstCMethodHard{
-            flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
-        nullp->dtypeSetBit();
-        AstLogNot* const notp = new AstLogNot{flp, nullp};
-        notp->dtypeSetBit();
-        withp->addExprp(notp);
-        withp->dtypeFrom(notp);
+        // An expression that reported an error is not checked again
+        if (!withp || WidthErroringFindVisitor::apply(withp->exprp())) return withp;
+        const AstNodeDType* const dtypep = withp->dtypep()->skipRefp();
+        if (dtypep->isEvent()) {
+            FileLine* const flp = withp->fileline();
+            AstCMethodHard* const nullp = new AstCMethodHard{
+                flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
+            nullp->dtypeSetBit();
+            AstLogNot* const notp = new AstLogNot{flp, nullp};
+            notp->dtypeSetBit();
+            withp->addExprp(notp);
+            withp->dtypeFrom(notp);
+        } else if (dtypep->isString() || dtypep->isAggregateType()
+                   || (!dtypep->basicp() && !VN_IS(dtypep, ClassRefDType))) {
+            nodep->v3error("Array method " << nodep->prettyNameQ()
+                                           << " requires a Boolean 'with' expression, but has"
+                                              " data type "
+                                           << withp->dtypep()->prettyDTypeNameQ()
+                                           << " (IEEE 1800-2023 7.12.1).");
+        }
         return withp;
     }
     void methodOkArguments(AstNodeFTaskRef* nodep, int minArg, int maxArg) {
@@ -8408,6 +8451,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8559,6 +8603,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8756,6 +8801,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported/unknown built-in dynamic array method "
                                              << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8843,6 +8889,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported/unknown built-in queue method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -9088,6 +9135,7 @@ class WidthVisitor final : public VNVisitor {
                             nodep->v3error(
                                 "Cannot call a task/void-function as a member function: "
                                 << nodep->prettyNameQ());
+                            markErroring(nodep);
                         }
                         nodep->dtypeSetVoid();
                     }
@@ -9304,6 +9352,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
     }
     void methodCallEvent(AstMethodCall* nodep, AstBasicDType*) {
@@ -14744,6 +14793,8 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // The lambda is checked independently of a cast of the result.
+        VL_RESTORER(m_inFindWith);
+        m_inFindWith = nodep == m_findWithp;
         // Should otherwise be underneath a method call
         AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
         const WithBinding<decltype(m_withArgps)> indexBinding{
@@ -15688,7 +15739,9 @@ class WidthVisitor final : public VNVisitor {
                             ? (nodep->warnMore()
                                + "... Suggest to concatenate strings use '{LHS, RHS, ...}'")
                             : ""));
-                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::String{}, ""});
+                AstConst* const newp = new AstConst{nodep->fileline(), AstConst::String{}, ""};
+                nodep->replaceWith(newp);
+                markErroring(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             } else {
@@ -17473,6 +17526,17 @@ class WidthVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
     }
+    void markErroring(AstNode* nodep) const {
+        // Mark a node left in place of an expression that reported an error, as
+        // AstConst::BitFalseErroring is, so the Boolean check of a find method's 'with'
+        // expression skips it.  Only nodes in that expression, outside nested 'with's, are
+        // marked, so other checks keep their diagnostics.  An UNSUPPORTED error that is turned
+        // off reports nothing, so leaves its node unmarked.
+        if (!m_inFindWith) return;
+        FileLine* const flp = new FileLine{nodep->fileline()};
+        flp->erroringOn(true);
+        nodep->fileline(flp);
+    }
 
     //----------------------------------------------------------------------
     // METHODS - strings
@@ -17514,8 +17578,13 @@ class WidthVisitor final : public VNVisitor {
         const bool child2 = (parentp->getChild2DTypep() == dtnodep);
         if (child1 || child2) {
             UINFO(9, "iterateEditMoveDTypep child iterating " << dtnodep);
-            // Iterate, this might edit the dtypes which means dtnodep now lost
-            VL_DO_DANGLING(userIterate(dtnodep, nullptr), dtnodep);
+            // Iterate, this might edit the dtypes which means dtnodep now lost.  Unlike
+            // userIterate, keep m_inFindWith, as the child is written in the expression.
+            {
+                VL_RESTORER(m_vup);
+                m_vup = nullptr;
+                VL_DO_DANGLING(iterate(dtnodep), dtnodep);
+            }
             // Figure out the new dtnodep, remained a child of parent so find it there
             dtnodep = child1 ? parentp->getChildDTypep() : parentp->getChild2DTypep();
             UASSERT_OBJ(dtnodep, parentp, "iterateEditMoveDTypep lost pointer to child");
@@ -18542,6 +18611,10 @@ class WidthVisitor final : public VNVisitor {
         if (!nodep) return;
         VL_RESTORER(m_vup);
         m_vup = vup;
+        // Without an expected width this is a declaration or statement, so it is outside any
+        // 'with' expression being widthed, e.g. the declaration of a variable it references
+        VL_RESTORER(m_inFindWith);
+        m_inFindWith = m_inFindWith && vup;
         iterate(nodep);
     }
     void userIterateAndNext(AstNode* nodep, WidthVP* vup) {
