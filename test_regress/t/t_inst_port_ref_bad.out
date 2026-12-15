@@ -1,26 +1,42 @@
-%Error: t/t_inst_port_ref_bad.v:17:17: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+%Error: t/t_inst_port_ref_bad.v:39:17: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
                                      : ... note: In instance 't'
-   17 |   sub u_net (.r(w));   
+   39 |   sub u_net (.r(w));   
       |                 ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_inst_port_ref_bad.v:18:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+%Error: t/t_inst_port_ref_bad.v:40:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
                                      : ... note: In instance 't'
-   18 |   sub u_expr (.r(a & b));   
+   40 |   sub u_expr (.r(a & b));   
       |                    ^
-%Error: t/t_inst_port_ref_bad.v:19:19: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+%Error: t/t_inst_port_ref_bad.v:41:19: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
                                      : ... note: In instance 't'
-   19 |   sub u_const (.r(2'b01));   
+   41 |   sub u_const (.r(2'b01));   
       |                   ^~~~~
-%Error: t/t_inst_port_ref_bad.v:19:17: Ref connection 'r' requires matching types; ref requires 'logic[1:0]' data type but connection is 'bit[1:0]' data type.
+%Error: t/t_inst_port_ref_bad.v:41:17: Ref connection 'r' requires matching types; ref requires 'logic[1:0]' data type but connection is 'bit[1:0]' data type.
                                      : ... note: In instance 't'
-   19 |   sub u_const (.r(2'b01));   
+   41 |   sub u_const (.r(2'b01));   
       |                 ^
-%Error: t/t_inst_port_ref_bad.v:20:21: Streaming concatenation cannot be connected to 'ref' port (IEEE 1800-2023 11.4.14)
+%Error: t/t_inst_port_ref_bad.v:42:21: Streaming concatenation cannot be connected to 'ref' port (IEEE 1800-2023 11.4.14)
                                      : ... note: In instance 't'
-   20 |   sub u_stream (.r({<<{a}}));   
+   42 |   sub u_stream (.r({<<{a}}));   
       |                     ^~
-%Error: t/t_inst_port_ref_bad.v:21:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+%Error: t/t_inst_port_ref_bad.v:43:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
                                      : ... note: In instance 't'
-   21 |   sub u_concat (.r({a[0], b[1]}));   
+   43 |   sub u_concat (.r({a[0], b[1]}));   
       |                    ^
+%Error: t/t_inst_port_ref_bad.v:48:29: Ref port 'x' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   48 |   sref u_pat_signed (.x(s8_t'{7: hi, default: 1'b0}));   
+      |                             ^~
+%Error: t/t_inst_port_ref_bad.v:49:31: Ref port 'x' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   49 |   uref u_pat_unsigned (.x(u8_t'{7: hi, default: 1'b0}));   
+      |                               ^~
+%Error: t/t_inst_port_ref_bad.v:50:30: Ref port 'x' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   50 |   lref u_pat_struct (.x(ss7_t'{h, l}));   
+      |                              ^~
+%Error: t/t_inst_port_ref_bad.v:51:26: Ref port 'x' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   51 |   lref u_pat_untyped (.x('{h[2], h[1], h[0], l[3], l[2], l[1], l[0]}));   
+      |                          ^~
 %Error: Exiting due to
