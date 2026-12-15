@@ -675,6 +675,9 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     void visit(AstCvtArrayToArray* nodep) override {
         emitCvtArray(nodep, nodep->fromp(), nodep->reverse(), nodep->blockSize(), nodep->unpack());
     }
+    void visit(AstCvtPackedToArray* nodep) override {
+        emitCvtArray(nodep, nodep->fromp(), false, 1, false);
+    }
     void visit(AstCvtArrayToPacked* nodep) override {
         // Of a conversion, or of the source's bits in order
         if (VN_IS(nodep->fromp(), CvtArrayToArray)) {
