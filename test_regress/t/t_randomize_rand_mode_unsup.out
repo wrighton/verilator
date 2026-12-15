@@ -15,4 +15,20 @@
                                                          : ... note: In instance 't'
    20 |     p.m_struct.y.rand_mode(0);
       |                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:30:18: Unsupported: 'rand_mode()' on associative array element
+                                                         : ... note: In instance 't'
+   30 |     p.m_assoc[1].rand_mode(0);
+      |                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:31:17: Unsupported: 'rand_mode()' on associative array element
+                                                         : ... note: In instance 't'
+   31 |     p.m_wild[1].rand_mode(0);
+      |                 ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:42:19: Unsupported: 'rand_mode()' on an object handle that is not a variable
+                                                         : ... note: In instance 't'
+   42 |     get_packet(p).rand_mode(0);
+      |                   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:43:19: Unsupported: 'rand_mode()' on an object handle that is not a variable
+                                                         : ... note: In instance 't'
+   43 |     q.pop_front().rand_mode(1);
+      |                   ^~~~~~~~~
 %Error: Exiting due to

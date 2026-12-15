@@ -19,4 +19,27 @@ module t;
     p.m_unp_arr[0].rand_mode(0);
     p.m_struct.y.rand_mode(0);
   end
+
+  class AssocPacket;
+    rand int m_assoc[int];
+    rand int m_wild[*];
+  endclass
+
+  initial begin
+    automatic AssocPacket p = new;
+    p.m_assoc[1].rand_mode(0);
+    p.m_wild[1].rand_mode(0);
+  end
+
+  function automatic Packet get_packet(Packet p);
+    return p;
+  endfunction
+
+  // rand_mode() of an object handle returned by a function or method call
+  initial begin
+    automatic Packet p = new;
+    automatic Packet q[$] = {p};
+    get_packet(p).rand_mode(0);
+    q.pop_front().rand_mode(1);
+  end
 endmodule

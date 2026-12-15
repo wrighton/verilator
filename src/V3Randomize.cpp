@@ -106,7 +106,12 @@ struct RandModeTarget final {
                 classp = VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)->classp();
             }
         }
-        UASSERT_OBJ(receiverp, fromp, "Unknown rand_mode() receiver");
+        if (!receiverp) {  // An expression that yields an object handle
+            const AstClassRefDType* const classRefp
+                = VN_CAST(fromp->dtypep()->skipRefp(), ClassRefDType);
+            UASSERT_OBJ(classRefp, fromp, "Unknown rand_mode() receiver");
+            return {nullptr, fromp, classRefp->classp()};
+        }
         if (!receiverp->isRand()) {
             AstClassRefDType* const classRefDtp
                 = VN_CAST(receiverp->dtypep()->skipRefp(), ClassRefDType);
@@ -615,8 +620,15 @@ class RandomizeMarkVisitor final : public VNVisitor {
             } else if (VN_IS(fromp, QueueSel)) {
                 nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'rand_mode()' on queue element");
                 valid = false;
-            } else if (VN_IS(fromp, CMethodHard)) {
-                fromp->v3fatalSrc("Unknown rand_mode() receiver");
+            } else if (VN_IS(fromp, AssocSel) || VN_IS(fromp, WildcardSel)) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: 'rand_mode()' on associative array element");
+                valid = false;
+            } else if (fromp && !VN_IS(fromp, VarRef) && !VN_IS(fromp, MemberRef)
+                       && !VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) {
+                nodep->v3error("Cannot call 'rand_mode()' on an expression that is neither a "
+                               "random variable nor an object handle (IEEE 1800-2023 18.8)");
+                valid = false;
             }
             if (!nodep->argsp() && VN_IS(nodep->backp(), StmtExpr)
                 && !nodep->backp()->fileline()->warnIsOff(V3ErrorCode::IGNOREDRETURN)) {
@@ -637,6 +649,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     valid = false;
                 } else if (nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
                     nodep->v3error("'rand_mode()' with arguments cannot be called as a function");
+                    valid = false;
+                } else if (!randModeTarget.receiverp && randModeTarget.fromp) {
+                    nodep->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: 'rand_mode()' on an object handle that is not a "
+                                  "variable");
                     valid = false;
                 } else if (randModeTarget.receiverp && randModeTarget.receiverp->isRand()) {
                     // Called on a rand member variable
