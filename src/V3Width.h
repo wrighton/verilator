@@ -38,8 +38,8 @@ public:
     // For use only in WidthVisitor
     // Replace AstSelBit, etc with AstSel/AstArraySel
     // Returns replacement node if nodep was deleted, or null if none.
-    // 'signedOffset' offsets a signed unpacked array index as a signed value
-    static AstNode* widthSelNoIterEdit(AstNode* nodep, bool signedOffset = false) VL_MT_DISABLED;
+    // 'wholeIndex' if an unpacked array index keeps its whole value for the bounds check
+    static AstNode* widthSelNoIterEdit(AstNode* nodep, bool wholeIndex = false) VL_MT_DISABLED;
 };
 
 #endif  // Guard

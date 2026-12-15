@@ -1620,13 +1620,14 @@ class WidthVisitor final : public VNVisitor {
             AstNodeDType* const selwidthDTypep = nodep->findBitOrLogicDType(
                 selwidth, selwidth, nodep->bitp()->dtypep()->numeric(),
                 nodep->bitp()->isFourstateOrNoDtype());
-            if (widthBad(nodep->bitp(), selwidthDTypep) && nodep->bitp()->width() != 32) {
-                nodep->v3widthWarn(selwidth, nodep->bitp()->width(),
+            AstNodeExpr* const indexp = writtenIndexp(nodep->bitp());
+            if (widthBad(indexp, selwidthDTypep) && indexp->width() != 32) {
+                nodep->v3widthWarn(selwidth, indexp->width(),
                                    "Bit extraction of array["
                                        << frommsb << ":" << fromlsb << "] requires " << selwidth
-                                       << " bit index, not " << nodep->bitp()->width()
-                                       << (nodep->bitp()->width() != nodep->bitp()->widthMin()
-                                               ? " or " + cvtToStr(nodep->bitp()->widthMin())
+                                       << " bit index, not " << indexp->width()
+                                       << (indexp->width() != indexp->widthMin()
+                                               ? " or " + cvtToStr(indexp->widthMin())
                                                : "")
                                        << " bits.");
                 if (!nodep->fileline()->warnIsOff(V3ErrorCode::WIDTH)) {
@@ -1662,6 +1663,26 @@ class WidthVisitor final : public VNVisitor {
                 }
             }
         }
+    }
+
+    // The index as written of an array select, without the extension V3WidthSel adds, marked
+    // with WIDTHTRUNC off, to keep its whole value for the bounds check
+    static AstNodeExpr* writtenIndexp(AstNodeExpr* bitp) {
+        AstNodeExpr* indexp = bitp;
+        if (const AstNodeBiop* const biopp = VN_CAST(bitp, NodeBiop)) {
+            if ((VN_IS(biopp, Add) || VN_IS(biopp, Sub)) && VN_IS(biopp->rhsp(), Const)) {
+                indexp = biopp->lhsp();
+            }
+        }
+        // Through any extension of it to the width of the subtraction of the low bound, which
+        // takes the marked line
+        AstNodeExpr* writtenp = bitp;
+        while (VN_IS(indexp, Extend) || VN_IS(indexp, ExtendS)) {
+            AstNodeExpr* const lhsp = VN_AS(indexp, NodeUniop)->lhsp();
+            if (indexp->fileline()->warnIsOff(V3ErrorCode::WIDTHTRUNC)) writtenp = lhsp;
+            indexp = lhsp;
+        }
+        return writtenp;
     }
 
     // Whether a select of 'adtypep' at 'bitp' keeps the index's whole value, so V3Unknown's

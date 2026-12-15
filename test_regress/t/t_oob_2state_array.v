@@ -68,6 +68,9 @@ module t;
     automatic logic [99:0] widx = 100'(idx) << 64;
     automatic logic signed [2:0] sidx = 3'(idx - 4);
     automatic int wr8[8];
+    automatic int wrs[8];
+    automatic bit signed [1:0] s2 = 2'(idx - 2);
+    automatic int unsigned uwrap = 32'hffff_fffe + idx;
     `checkh(arr8[idx+9], 0);
     `checkh(arr8[8'(idx+8)], 0);
     `checkh(arr8[64'(idx)+64'h1_0000_0000], 0);
@@ -75,6 +78,12 @@ module t;
     `checkh(arr10[idx+16], 0);
     `checkh(an[sidx], sidx >= -2 ? 100 + 32'(sidx) : 0);
     `checkh(arr8[64'(idx)], 10 + idx);
+    // A negative index, and an index past the end once offset by the low bound, select no element
+    `checkh(arr8[s2], s2 >= 0 ? 10 + 32'(s2) : 0);
+    `checkh(an[uwrap], uwrap <= 5 ? 100 + uwrap : 0);
+    wrs[s2] = 3;
+    `checkh(wrs[2], 0);
+    `checkh(wrs[3], 0);
     // Indices that are not constant, though no variable is read
     `checkh(arr8[$urandom_range(9, 9)], 0);
     `checkh(arr8[$stime+9], 0);

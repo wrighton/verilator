@@ -45,8 +45,8 @@ class WidthSelVisitor final : public VNVisitor {
 #define iterateChildren DO_NOT_iterateChildern_IN_V3WidthSel
 
     // STATE
-    // Offset a signed unpacked array index as a signed value, as V3Width keeps its full value
-    const bool m_signedOffset;
+    // V3Width keeps the whole value of the unpacked array index, for V3Unknown's bounds check
+    const bool m_wholeIndex;
 
     // METHODS
 
@@ -107,6 +107,24 @@ class WidthSelVisitor final : public VNVisitor {
                            << "data type is " << errp->prettyDTypeNameQ());
         }
         return FromData(errp, ddtypep, fromRange);
+    }
+
+    // Return 'exprp' extended to 'width' bits as its signedness extends it, for the bounds check
+    static AstNodeExpr* newWidened(AstNodeExpr* exprp, int width) {
+        // Marked so the width check reports the index as written
+        FileLine* const flp = new FileLine{exprp->fileline()};
+        flp->warnOff(V3ErrorCode::WIDTHTRUNC, true);
+        const VSigning signing = exprp->isSigned() ? VSigning::SIGNED : VSigning::UNSIGNED;
+        const bool fourstate = exprp->dtypep()->isFourstate();
+        AstNodeExpr* const newp = exprp->isSigned()
+                                      ? static_cast<AstNodeExpr*>(new AstExtendS{flp, exprp})
+                                      : new AstExtend{flp, exprp};
+        if (fourstate) {
+            newp->dtypeSetLogicSized(width, signing);
+        } else {
+            newp->dtypeSetBitSized(width, signing);
+        }
+        return newp;
     }
 
     AstNodeExpr* newSubNeg(AstNodeExpr* lhsp, int32_t rhs, bool signedRhs = false) {
@@ -237,8 +255,17 @@ class WidthSelVisitor final : public VNVisitor {
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
             AstNodeExpr* subp = rhsp;
+            if (m_wholeIndex && !subp->isDouble() && (subp->isSigned() || fromRange.lo() != 0)) {
+                // The bounds check compares the index unsigned, so widen it past the bits
+                // addressing an element and the offset of the low bound: then no value wraps to
+                // an element's, and a negative one compares above every element
+                const int elementBits = V3Number::log2b(fromRange.elements() - 1) + 1;
+                const int offsetBits
+                    = V3Number::log2bQuad(std::abs(static_cast<int64_t>(fromRange.lo()))) + 1;
+                subp = newWidened(subp, std::max({subp->width(), elementBits, offsetBits}) + 1);
+            }
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
-                subp = newSubNeg(subp, fromRange.lo(), m_signedOffset && subp->isSigned());
+                subp = newSubNeg(subp, fromRange.lo(), m_wholeIndex && subp->isSigned());
             }
             AstArraySel* const newp = new AstArraySel{nodep->fileline(), fromp, subp};
             UINFOTREE(9, newp, "", "SELBTn");
@@ -615,8 +642,8 @@ class WidthSelVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit WidthSelVisitor(bool signedOffset)
-        : m_signedOffset{signedOffset} {}
+    explicit WidthSelVisitor(bool wholeIndex)
+        : m_wholeIndex{wholeIndex} {}
     ~WidthSelVisitor() override = default;
     AstNode* mainAcceptEdit(AstNode* nodep) { return iterateSubtreeReturnEdits(nodep); }
 };
@@ -624,9 +651,9 @@ public:
 //######################################################################
 // Width class functions
 
-AstNode* V3Width::widthSelNoIterEdit(AstNode* nodep, bool signedOffset) {
+AstNode* V3Width::widthSelNoIterEdit(AstNode* nodep, bool wholeIndex) {
     UINFO(4, __FUNCTION__ << ": " << nodep);
-    WidthSelVisitor visitor{signedOffset};
+    WidthSelVisitor visitor{wholeIndex};
     nodep = visitor.mainAcceptEdit(nodep);
     return nodep;
 }
