@@ -1550,8 +1550,1033 @@ module overlap_cases(output bit done);
   end
 endmodule
 
+// A force of a net of the pattern, of an input port of another instance connected to one, also
+// through further instances, or of one connected to the net an input port of the pattern is
+// connected to, keeps the pattern an input value: the port sees the force, and after the release
+// the value of the drivers of the net, only a z until the sink drives the port
+module force_net_wrap (
+    input wire parent_p,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  assign n = 1'bz;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+module force_tap (
+    input wire p
+);
+endmodule
+module force_tap_wrap (
+    input wire parent_p,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  assign n = 1'bz;
+  force_tap tap (.p(n));
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+module force_tap_leaf (
+    input wire p
+);
+endmodule
+module force_tap_mid (
+    input wire p
+);
+  force_tap_leaf leaf (.p(p));
+endmodule
+module force_nested_wrap (
+    input wire parent_p,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  assign n = 1'bz;
+  force_tap_mid tap (.p(n));
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+module force_outer_tap (
+    input wire p
+);
+endmodule
+module force_outer_tap_wrap (
+    input wire parent_in,
+    input wire en,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, parent_in}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// A written input port connected to a bit of a net port of the parent drives that bit, also
+// where a pattern of another bit of the port stays an input value, here for a force of an
+// instance of a module that another instance connects to that other bit
+interface bit_driver (
+    output wire p
+);
+  assign p = 1'b1;
+endinterface
+module bit_sink (
+    input wire p
+);
+endmodule
+bind bit_sink bit_driver driver (.p(p));
+module force_shared_tap (
+    input wire p
+);
+endmodule
+module shared_port_wrap (
+    input wire [1:0] q,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  bit_sink written (.p(q[1]));
+  force_pattern_sink sink (
+      .p(ab_t'{q[0], n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// A pattern of a net an input port of another instance is connected to, never forced, drives
+// both nets, as does one where a force of a port of another instance cannot write a net of the
+// pattern: of a port connected to an expression of the net, or of a variable port
+module unforced_tap (
+    input wire p
+);
+endmodule
+module unforced_tap_wrap (
+    input wire [1:0] value,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  unforced_tap tap (.p(n));
+  overlap_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .value(value),
+      .en(1'b1),
+      .seen(seen)
+  );
+endmodule
+// A force of the port of a pattern sharing a net with the pattern of a sink keeps both input
+// values, also where the port does not drive its pattern
+module force_value_tap (
+    input wire [1:0] p,
+    output wire [1:0] seen
+);
+  assign seen = p;
+endmodule
+module shared_value_wrap (
+    input wire [1:0] value,
+    output wire parent_p,
+    output wire [1:0] tap_seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n, other;
+  assign other = 1'bz;
+  force_value_tap tap (
+      .p(ab_t'{other, n}),
+      .seen(tap_seen)
+  );
+  overlap_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .value(value),
+      .en(1'b1),
+      .seen()
+  );
+endmodule
+module force_index_tap (
+    input wire p
+);
+endmodule
+module force_expr_tap (
+    input wire p
+);
+endmodule
+module force_var_tap (
+    input var logic p
+);
+endmodule
+module unwritten_tap_wrap (
+    input wire [1:0] value,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  logic [1:0] bus = 2'b10;
+  force_index_tap index_tap (.p(bus[n]));
+  force_expr_tap expr_tap (.p(~n));
+  force_var_tap var_tap (.p(n));
+  overlap_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .value(value),
+      .en(1'b1),
+      .seen(seen)
+  );
+endmodule
+
+// Likewise where that input port is connected by a hierarchical reference
+module force_hier_tap (
+    input wire p
+);
+endmodule
+module force_hier_wrap (
+    input wire parent_in,
+    input wire en,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, parent_in}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+module hier_holder (
+    input wire en,
+    output wire [1:0] seen
+);
+  wire parent_p;
+  force_hier_wrap wrap (
+      .parent_in(tap_cases.hier_in),
+      .en(en),
+      .parent_p(parent_p),
+      .seen(seen)
+  );
+endmodule
+
+// Likewise where the force is of the net the hierarchical reference names
+module force_hier_direct_wrap (
+    input wire parent_in,
+    input wire en,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, parent_in}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+module hier_direct_holder (
+    input wire en,
+    output wire [1:0] seen
+);
+  wire parent_p;
+  force_hier_direct_wrap wrap (
+      .parent_in(tap_cases.hier_direct_in),
+      .en(en),
+      .parent_p(parent_p),
+      .seen(seen)
+  );
+endmodule
+
+// Likewise where the force is of an element of an unpacked array of nets an input port of the
+// pattern is connected to
+module force_element_wrap (
+    input wire parent_in,
+    input wire en,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, parent_in}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// Likewise where the force is of the input port of the pattern itself, so the nets of the pattern
+// keep their own value
+interface monitored_driver (
+    output wire [1:0] p,
+    input wire en
+);
+  assign p = en ? 2'b10 : 2'bzz;
+endinterface
+module port_force_monitor (
+    input wire [1:0] q,
+    input bit go
+);
+  always @(go)
+    if (go) force q = 2'b01;
+    else release q;
+endmodule
+module monitored_sink (
+    input wire [1:0] p,
+    input wire en,
+    input bit go,
+    output wire [1:0] seen
+);
+  assign seen = p;
+endmodule
+bind monitored_sink monitored_driver driver (
+    .p(p),
+    .en(en)
+);
+bind monitored_sink port_force_monitor monitor (
+    .q(p),
+    .go(go)
+);
+module monitored_wrap (
+    input wire en,
+    input bit go,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  assign n = 1'bz;
+  monitored_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .go(go),
+      .seen(seen)
+  );
+  // The constant-connected instance has no external nets to drive
+  monitored_sink value_only (
+      .p(2'b00),
+      .en(1'b0),
+      .go(1'b0),
+      .seen()
+  );
+endmodule
+
+// A force of a port connected through a conversion of a net of the pattern cannot write the net
+module force_cast_tap (
+    input wire p
+);
+endmodule
+module force_narrow_tap (
+    input wire p
+);
+endmodule
+module converted_tap_wrap (
+    input wire [1:0] value,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire [1:0] q;
+  force_cast_tap cast_tap (.p(1'(q)));
+  force_narrow_tap narrow_tap (.p(q));
+  overlap_pattern_sink sink (
+      .p(ab_t'{parent_p, q[0]}),
+      .value(value),
+      .en(1'b1),
+      .seen(seen)
+  );
+endmodule
+
+// A force of the port of a pattern keeps the pattern of another sink sharing one of its nets an
+// input value too, so neither drives the nets, also where they are net ports of the parent, or
+// the forced port has no driver
+interface merge_driver (
+    input bit en,
+    input bit [1:0] value,
+    output wire [1:0] p
+);
+  assign p = en ? value : 2'bzz;
+endinterface
+module merge_sink (
+    input bit en,
+    input bit [1:0] value,
+    input wire [1:0] p
+);
+endmodule
+bind merge_sink merge_driver driver (
+    .en(en),
+    .value(value),
+    .p(p)
+);
+module merge_monitor (
+    input bit go,
+    input wire [1:0] q
+);
+  always @(go)
+    if (go) force q = 2'b01;
+    else release q;
+endmodule
+module merge_deep_monitor (
+    input wire [1:0] p,
+    input bit go
+);
+  merge_monitor monitor (
+      .q(p),
+      .go(go)
+  );
+endmodule
+module merge_return_tap (
+    input bit go,
+    input bit en,
+    input wire [1:0] p
+);
+  merge_deep_monitor nested (
+      .p(p),
+      .go(go)
+  );
+endmodule
+bind merge_return_tap merge_driver driver (
+    .en(en),
+    .value(2'b00),
+    .p(p)
+);
+module merge_value_tap (
+    input bit go,
+    input wire [1:0] p
+);
+  merge_deep_monitor nested (
+      .p(p),
+      .go(go)
+  );
+endmodule
+module merge_return_wrap (
+    input bit go,
+    input bit tap_en,
+    input bit [1:0] value,
+    output wire a
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire b, c;
+  assign a = 1'bz;
+  assign b = 1'bz;
+  assign c = 1'bz;
+  merge_return_tap tap (
+      .p(ab_t'{c, b}),
+      .go(go),
+      .en(tap_en)
+  );
+  merge_sink sink (
+      .p(ab_t'{a, b}),
+      .en(1'b1),
+      .value(value)
+  );
+endmodule
+module merge_port_wrap (
+    input bit go,
+    input bit tap_en,
+    input bit [1:0] value,
+    output wire a,
+    output wire b
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire c;
+  assign a = 1'bz;
+  assign b = 1'bz;
+  assign c = 1'bz;
+  merge_return_tap tap (
+      .p(ab_t'{c, b}),
+      .go(go),
+      .en(tap_en)
+  );
+  merge_sink sink (
+      .p(ab_t'{a, b}),
+      .en(1'b1),
+      .value(value)
+  );
+endmodule
+// The port of such a pattern drives only what its own drivers write, not where they only drive
+// a z, or other bits, so a sink sharing the other nets still drives them
+interface z_only_driver (
+    output wire [1:0] p
+);
+  assign p = 2'bzz;
+endinterface
+module z_only_tap (
+    input bit go,
+    input wire [1:0] p
+);
+  merge_deep_monitor nested (
+      .p(p),
+      .go(go)
+  );
+endmodule
+bind z_only_tap z_only_driver driver (.p(p));
+interface upper_driver (
+    input bit en,
+    output wire p
+);
+  assign p = en ? 1'b1 : 1'bz;
+endinterface
+module upper_tap (
+    input bit go,
+    input bit en,
+    input wire [1:0] p
+);
+  merge_deep_monitor nested (
+      .p(p),
+      .go(go)
+  );
+endmodule
+bind upper_tap upper_driver driver (
+    .en(en),
+    .p(p[1])
+);
+module own_driver_wrap (
+    input bit go,
+    input bit en,
+    input bit [1:0] value,
+    output wire [1:0] z_nets,
+    output wire [1:0] upper_nets
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire z_other, upper_other;
+  assign {z_nets, z_other, upper_nets, upper_other} = 6'bzzzzzz;
+  z_only_tap z_tap (
+      .p(ab_t'{z_other, z_nets[0]}),
+      .go(go)
+  );
+  merge_sink z_sink (
+      .p(z_nets),
+      .en(1'b1),
+      .value(value)
+  );
+  upper_tap up_tap (
+      .p(ab_t'{upper_other, upper_nets[0]}),
+      .go(go),
+      .en(en)
+  );
+  merge_sink upper_sink (
+      .p(upper_nets),
+      .en(1'b1),
+      .value(value)
+  );
+endmodule
+module merge_value_wrap (
+    input bit go,
+    input bit [1:0] value,
+    output wire a
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire b, c;
+  assign a = 1'bz;
+  assign b = 1'bz;
+  assign c = 1'bz;
+  merge_value_tap tap (
+      .p(ab_t'{c, b}),
+      .go(go)
+  );
+  merge_sink sink (
+      .p(ab_t'{a, b}),
+      .en(1'b1),
+      .value(value)
+  );
+endmodule
+
+// Likewise where a forced port of an instance array element is connected to a slice of a
+// concatenation of the nets, but not where a force writes a variable output port connected to
+// a net of the pattern, as the port is not one net with it
+module array_force_tap (
+    input bit go,
+    input wire [1:0] p
+);
+  always @(go)
+    if (go) force p = 2'b00;
+    else release p;
+endmodule
+module var_output_force (
+    input bit go,
+    output var logic q
+);
+  always @(go)
+    if (go) force q = 1'b0;
+    else release q;
+endmodule
+// Likewise where a forced output port of an instance array element is connected to a
+// concatenation of a net of the pattern, or where the forced input ports of an instance array
+// are connected to a concatenation of two patterned ports
+module array_output_force (
+    input bit go,
+    output wire o
+);
+  always @(go)
+    if (go) force o = 1'b1;
+    else release o;
+endmodule
+module array_pair_monitor (
+    input bit go,
+    input wire [1:0] q
+);
+  always @(go)
+    if (go) force q = 2'b01;
+    else release q;
+endmodule
+module array_pair_tap (
+    input bit go,
+    input wire [1:0] x,
+    input wire [1:0] y
+);
+  array_pair_monitor monitor[1:0] (
+      .go(go),
+      .q({x, y})
+  );
+endmodule
+interface array_pair_driver (
+    output wire [1:0] p
+);
+  assign p = 2'b01;
+endinterface
+bind array_pair_tap array_pair_driver x_driver (.p(x));
+bind array_pair_tap array_pair_driver y_driver (.p(y));
+module array_tap_wrap (
+    input bit go,
+    input bit [1:0] value,
+    output wire a,
+    output wire var_a,
+    output wire out_b,
+    output wire out_c,
+    output wire out_d,
+    output wire pair_b,
+    output wire pair_c,
+    output wire pair_d,
+    output wire pair_e
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire b, c, d, e, var_b;
+  assign {a, b, c, d, e} = 5'bzzzzz;
+  assign {out_b, out_c, out_d, pair_b, pair_c, pair_d, pair_e} = 7'bzzzzzzz;
+  array_output_force out_force[1:0] (
+      .go(go),
+      .o({out_b, out_d})
+  );
+  overlap_pattern_sink out_sink (
+      .p(ab_t'{out_c, out_b}),
+      .value(2'b11),
+      .en(1'b1),
+      .seen()
+  );
+  array_pair_tap pair_tap (
+      .go(go),
+      .x(ab_t'{pair_c, pair_b}),
+      .y(ab_t'{pair_e, pair_d})
+  );
+  array_force_tap tap[1:0] (
+      .go(go),
+      .p({c, d, e, b})
+  );
+  overlap_pattern_sink sink (
+      .p(ab_t'{a, b}),
+      .value(value),
+      .en(1'b1),
+      .seen()
+  );
+  var_output_force var_tap (
+      .go(go),
+      .q(var_b)
+  );
+  overlap_pattern_sink var_sink (
+      .p(ab_t'{var_a, var_b}),
+      .value(value),
+      .en(1'b1),
+      .seen()
+  );
+endmodule
+
+module tap_cases(output bit done);
+  logic en = 1;
+  wire net_parent, tap_parent, nested_parent;
+  wire [1:0] net_seen, tap_seen, nested_seen;
+  force_net_wrap net (
+      .parent_p(net_parent),
+      .en(en),
+      .seen(net_seen)
+  );
+  force_tap_wrap tapped (
+      .parent_p(tap_parent),
+      .en(en),
+      .seen(tap_seen)
+  );
+  force_nested_wrap nested (
+      .parent_p(nested_parent),
+      .en(en),
+      .seen(nested_seen)
+  );
+  wire outer_in, outer_parent;
+  wire [1:0] outer_seen;
+  assign outer_in = 1'bz;
+  force_outer_tap outer_tap (.p(outer_in));
+  force_outer_tap_wrap outer (
+      .parent_in(outer_in),
+      .en(en),
+      .parent_p(outer_parent),
+      .seen(outer_seen)
+  );
+  wire hier_in;
+  wire [1:0] hier_seen;
+  assign hier_in = 1'bz;
+  wire hier_direct_in;
+  wire [1:0] hier_direct_seen;
+  assign hier_direct_in = 1'bz;
+  hier_direct_holder direct_holder (
+      .en(en),
+      .seen(hier_direct_seen)
+  );
+  force_hier_tap hier_tap (.p(hier_in));
+  hier_holder holder (
+      .en(en),
+      .seen(hier_seen)
+  );
+  wire elements[0:1];
+  wire element_parent;
+  wire [1:0] element_seen;
+  force_element_wrap element (
+      .parent_in(elements[0]),
+      .en(en),
+      .parent_p(element_parent),
+      .seen(element_seen)
+  );
+  bit go = 0;
+  wire monitored_parent;
+  wire [1:0] monitored_seen;
+  monitored_wrap monitored (
+      .en(en),
+      .go(go),
+      .parent_p(monitored_parent),
+      .seen(monitored_seen)
+  );
+  initial begin
+    #1;
+    `checkh(net_seen, 2'b10);
+    `checkh(tap_seen, 2'b10);
+    `checkh(nested_seen, 2'b10);
+    `checkh(outer_seen, 2'b10);
+    `checkh(hier_seen, 2'b10);
+    `checkh(hier_direct_seen, 2'b10);
+    `checkh(element_seen, 2'b10);
+    `checkh(monitored_seen, 2'b10);
+    // The sink does not drive the nets of its pattern; the parent net keeps no drive state, so
+    // its check shows only that it is not driven high
+    `checkh(monitored_parent, 1'bz);
+    `checkh(monitored.n, 1'bz);
+    en = 0;
+    force net.n = 1'b1;
+    force tapped.tap.p = 1'b1;
+    force nested.tap.leaf.p = 1'b1;
+    force outer_tap.p = 1'b1;
+    force hier_tap.p = 1'b1;
+    force hier_direct_in = 1'b1;
+    force elements[0] = 1'b1;
+    go = 1;
+    #1;
+    `checkh(hier_in, 1'b1);
+    `checkh(hier_seen[0], 1'b1);
+    `checkh(hier_direct_seen[0], 1'b1);
+    `checkh(elements[0], 1'b1);
+    `checkh(element_seen[0], 1'b1);
+    `checkh(monitored_seen, 2'b01);
+    `checkh(monitored.n, 1'bz);
+    `checkh(net_seen[0], 1'b1);
+    `checkh(tapped.n, 1'b1);
+    `checkh(tap_seen[0], 1'b1);
+    `checkh(nested.n, 1'b1);
+    `checkh(nested_seen[0], 1'b1);
+    `checkh(outer_in, 1'b1);
+    `checkh(outer_seen[0], 1'b1);
+    release net.n;
+    release tapped.tap.p;
+    release nested.tap.leaf.p;
+    release outer_tap.p;
+    release hier_tap.p;
+    release hier_direct_in;
+    release elements[0];
+    go = 0;
+    #1;
+    `checkh(hier_in, 1'bz);
+    `checkh(hier_direct_in, 1'bz);
+    `checkh(monitored.sink.p, 2'bzz);
+    `checkh(net.n, 1'bz);
+    `checkh(tapped.n, 1'bz);
+    `checkh(nested.n, 1'bz);
+    `checkh(outer_in, 1'bz);
+    en = 1;
+    #1;
+    `checkh(net_seen, 2'b10);
+    `checkh(tap_seen, 2'b10);
+    `checkh(nested_seen, 2'b10);
+    `checkh(outer_seen, 2'b10);
+    `checkh(hier_seen, 2'b10);
+    `checkh(hier_direct_seen, 2'b10);
+    `checkh(monitored_seen, 2'b10);
+    done = 1;
+  end
+  wire [1:0] shared, shared_seen;
+  wire unrelated;
+  shared_port_wrap shared_wrap (
+      .q(shared),
+      .en(1'b1),
+      .seen(shared_seen)
+  );
+  force_shared_tap shared_tap (.p(shared[0]));
+  force_shared_tap unrelated_tap (.p(unrelated));
+  // The constant-connected instance has no external nets to drive
+  bit_sink value_bit (.p(1'b0));
+  initial begin
+    #1;
+    `checkh(shared, 2'b1z);
+    `checkh(shared_seen, 2'b10);
+    force unrelated_tap.p = 1'b1;
+    #1;
+    `checkh(shared, 2'b1z);
+    `checkh(shared_seen, 2'b10);
+    release unrelated_tap.p;
+  end
+  logic [1:0] unforced_value = 2'b11;
+  wire unforced_parent, unwritten_parent;
+  wire [1:0] unforced_seen, unwritten_seen;
+  unforced_tap_wrap unforced (
+      .value(unforced_value),
+      .parent_p(unforced_parent),
+      .seen(unforced_seen)
+  );
+  unwritten_tap_wrap unwritten (
+      .value(unforced_value),
+      .parent_p(unwritten_parent),
+      .seen(unwritten_seen)
+  );
+  force_index_tap unconnected_tap (.p());
+  bit merge_go = 0, merge_tap_en = 0;
+  logic [1:0] merge_value = 2'b11;
+  wire merge_a, through_a, port_a, port_b;
+  wire array_a, array_var_a;
+  wire array_out_b, array_out_c, array_out_d;
+  wire array_pair_b, array_pair_c, array_pair_d, array_pair_e;
+  // Constant-connected instances, with no external nets to drive
+  array_pair_tap pair_only (
+      .go(1'b0),
+      .x(2'b00),
+      .y(2'b00)
+  );
+  array_tap_wrap arrays (
+      .go(merge_go),
+      .value(merge_value),
+      .a(array_a),
+      .var_a(array_var_a),
+      .out_b(array_out_b),
+      .out_c(array_out_c),
+      .out_d(array_out_d),
+      .pair_b(array_pair_b),
+      .pair_c(array_pair_c),
+      .pair_d(array_pair_d),
+      .pair_e(array_pair_e)
+  );
+  wire [1:0] own_z_nets, own_upper_nets;
+  own_driver_wrap own (
+      .go(merge_go),
+      .en(merge_tap_en),
+      .value(merge_value),
+      .z_nets(own_z_nets),
+      .upper_nets(own_upper_nets)
+  );
+  // Constant-connected instances, with no external nets to drive
+  z_only_tap z_only (
+      .p(2'b00),
+      .go(1'b0)
+  );
+  upper_tap upper_only (
+      .p(2'b00),
+      .go(1'b0),
+      .en(1'b0)
+  );
+  merge_port_wrap port_merged (
+      .go(merge_go),
+      .tap_en(merge_tap_en),
+      .value(merge_value),
+      .a(port_a),
+      .b(port_b)
+  );
+  merge_return_wrap merged (
+      .go(merge_go),
+      .tap_en(merge_tap_en),
+      .value(merge_value),
+      .a(merge_a)
+  );
+  merge_value_wrap through (
+      .go(merge_go),
+      .value(merge_value),
+      .a(through_a)
+  );
+  // The constant-connected instances have no external nets to drive
+  merge_return_tap return_only (
+      .p(2'b00),
+      .go(1'b0),
+      .en(1'b0)
+  );
+  merge_sink sink_only (
+      .p(2'b00),
+      .en(1'b0),
+      .value(2'b00)
+  );
+  initial begin
+    #1;
+    `checkh(merge_a, 1'bz);
+    `checkh(merged.b, 1'bz);
+    `checkh(port_a, 1'bz);
+    `checkh(port_b, 1'bz);
+    `checkh(through_a, 1'bz);
+    `checkh(through.b, 1'bz);
+    `checkh(own_z_nets, 2'b11);
+    `checkh(own_upper_nets, 2'b11);
+    `checkh(array_a, 1'bz);
+    `checkh(arrays.b, 1'bz);
+    `checkh(array_var_a, 1'b1);
+    `checkh(array_out_c, 1'bz);
+    `checkh(array_pair_c, 1'bz);
+    `checkh(array_pair_b, 1'bz);
+    `checkh(array_pair_e, 1'bz);
+    `checkh(array_pair_d, 1'bz);
+    merge_go = 1;
+    #1;
+    `checkh(merge_a, 1'bz);
+    `checkh(port_a, 1'bz);
+    `checkh(through_a, 1'bz);
+    `checkh(array_a, 1'bz);
+    merge_value = 2'b10;
+    #1;
+    `checkh(merge_a, 1'bz);
+    `checkh(through_a, 1'bz);
+    `checkh(array_a, 1'bz);
+    `checkh(array_var_a, 1'b1);
+    `checkh(array_out_c, 1'bz);
+    `checkh({array_out_b, array_out_d}, 2'b11);
+    `checkh(array_pair_c, 1'bz);
+    `checkh(array_pair_b, 1'bz);
+    `checkh(array_pair_e, 1'bz);
+    `checkh(array_pair_d, 1'bz);
+    merge_go = 0;
+  end
+  wire shared_value_parent;
+  wire [1:0] shared_value_seen;
+  shared_value_wrap shared_value (
+      .value(unforced_value),
+      .parent_p(shared_value_parent),
+      .tap_seen(shared_value_seen)
+  );
+  wire converted_parent;
+  wire [1:0] converted_seen;
+  converted_tap_wrap converted (
+      .value(unforced_value),
+      .parent_p(converted_parent),
+      .seen(converted_seen)
+  );
+  initial begin
+    #1;
+    `checkh({unforced_parent, unforced.n}, 2'b11);
+    `checkh(unforced_seen, 2'b11);
+    `checkh({unwritten_parent, unwritten.n}, 2'b11);
+    `checkh(unwritten_seen, 2'b11);
+    `checkh({converted_parent, converted.q[0]}, 2'b11);
+    `checkh(shared_value_parent, 1'bz);
+    `checkh(shared_value.n, 1'bz);
+    force unwritten.index_tap.p = 1'b0;
+    force unwritten.expr_tap.p = 1'b0;
+    force unwritten.var_tap.p = 1'b0;
+    force converted.cast_tap.p = 1'b0;
+    force converted.narrow_tap.p = 1'b0;
+    force shared_value.tap.p = 2'b00;
+    unforced_value = 2'b01;
+    #1;
+    `checkh({unforced_parent, unforced.n}, 2'b01);
+    `checkh(unforced_seen, 2'b01);
+    `checkh({unwritten_parent, unwritten.n}, 2'b01);
+    `checkh(unwritten_seen, 2'b01);
+    `checkh({converted_parent, converted.q[0]}, 2'b01);
+    `checkh(converted_seen, 2'b01);
+    `checkh(shared_value_parent, 1'bz);
+    `checkh(shared_value_seen, 2'b00);
+    release unwritten.index_tap.p;
+    release unwritten.expr_tap.p;
+    release unwritten.var_tap.p;
+    release converted.cast_tap.p;
+    release converted.narrow_tap.p;
+    release shared_value.tap.p;
+  end
+endmodule
+
 module t;
-  wire [6:0] done;
+  wire [7:0] done;
   pattern_cases patterns (.done(done[0]));
   bound_cases bounds (.done(done[1]));
   leaf_cases leaves (.done(done[2]));
@@ -1559,6 +2584,7 @@ module t;
   frame_cases frames (.done(done[4]));
   force_cases forces (.done(done[5]));
   overlap_cases overlaps (.done(done[6]));
+  tap_cases taps (.done(done[7]));
   initial begin
     wait (&done);
     $write("*-* All Finished *-*\n");
