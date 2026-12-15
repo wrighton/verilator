@@ -503,6 +503,31 @@ public:
 };
 
 //######################################################################
+// Find a node left in place of an expression that reported an error
+
+class WidthErroringFindVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found an erroring node
+
+    // VISITORS
+    void visit(AstWith*) override {}  // A nested 'with' expression is checked on its own
+    void visit(AstNode* nodep) override {
+        if (nodep->fileline()->erroringOn()) m_found = true;
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    WidthErroringFindVisitor() = default;
+
+public:
+    static bool apply(AstNode* nodesp) {
+        WidthErroringFindVisitor visitor;
+        visitor.iterateAndNextConstNull(nodesp);
+        return visitor.m_found;
+    }
+};
+
+//######################################################################
 
 class WidthVisitor final : public VNVisitor {
     // TYPES
@@ -586,7 +611,7 @@ class WidthVisitor final : public VNVisitor {
     bool m_underDisableIff = false;  // Visiting under a disable iff condition
     bool m_underAbort = false;  // Visiting the property of an accept_on or reject_on
     bool m_underSampledArg = false;  // Visiting under a sampled value function argument
-    std::unordered_set<const AstVar*> m_propLocalVarps;  // Local variables of current property
+    std::unordered_set<const AstVar*> m_propLocalVarps;  // Local variables of property/sequence
     AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
     std::vector<AstVar*> m_splitIfaceArrayVarps;  // Interface arrays split by V3Param
     // Stream checks to add to their assignments, see addStreamCheck
@@ -609,18 +634,19 @@ class WidthVisitor final : public VNVisitor {
     const AstConstraint* m_constraintp = nullptr;  // Current constraint
     bool m_inConstraintExpr = false;  // Under a class or inline ('with') constraint expression
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
-    const AstNode* m_writerp = nullptr;  // Assignment, pin, alias, etc. whose lvalue is iterated
+    const AstNode* m_writerp = nullptr;  // Assign, driving pin, alias, etc. of the iterated lvalue
     bool m_inForce = false;  // Under a force or procedural continuous assignment
     // Arguments of the enclosing 'with' clauses, by name, innermost shadowing outer
     std::map<std::string, const AstLambdaArgRef*> m_withArgps;
     // For each item.index name in scope: its 'with' argument, and the declared index of the
     // array's storage index 0
     std::map<std::string, std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
-    const AstWith* m_randomizeWithp = nullptr;  // Enclosing randomize-with object scope
     // For each current 'with' statement, whether an inner one has a side effect
     std::vector<bool> m_withSideEffects;
     bool m_withSideEffect = false;  // Whether the 'with' statement last visited has a side effect
     std::unordered_set<const AstNodeFTask*> m_varStepFTasks;  // Functions with variable enum step
+    const AstWith* m_findWithp = nullptr;  // 'with' of the find method being widthed
+    bool m_inFindWith = false;  // Widthing the expression of m_findWithp, outside nested 'with's
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
@@ -630,6 +656,7 @@ class WidthVisitor final : public VNVisitor {
     const bool m_doGenerate;  // Do errors later inside generate statement
     bool m_streamConcat = false;  // True if visiting arguments of stream concatenation
     AstQueueDType* m_byteQueueDTypep = nullptr;  // Queue of bytes, as which strings stream
+    bool m_castStreamOperand = false;  // Under a stream that an AstCast casts, see castError
     // Function whose port default or static initial value is visited, evaluated outside it
     const AstNodeFTask* m_valueOutsideFTaskp = nullptr;
     bool m_inParamOverride = false;  // True if visiting the value of a parameter override pin
@@ -1206,6 +1233,7 @@ class WidthVisitor final : public VNVisitor {
                         nodep->v3error("Neither " << thenDTypep->prettyDTypeNameQ() << " or "
                                                   << elseDTypep->prettyDTypeNameQ()
                                                   << " is castable to the other one");
+                        markErroring(nodep);
                     }
                 }
             } else if (isEventRef(nodep->thenp()) && isEventRef(nodep->elsep())
@@ -1336,16 +1364,19 @@ class WidthVisitor final : public VNVisitor {
                 iterateCheckIntegralSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
 
                 if (m_streamConcat) {
-                    warnDynamicStreamOperand(nodep->lhsp());
-                    warnDynamicStreamOperand(nodep->rhsp());
-                    // The stream takes the operands, so a concatenation with a dynamically
-                    // sized one has no packed value
-                    if (isDynamicStreamItem(nodep->lhsp())
-                        || isDynamicStreamItem(nodep->rhsp())
-                        || VN_IS(nodep->lhsp()->dtypep(), StreamDType)
-                        || VN_IS(nodep->rhsp()->dtypep(), StreamDType)) {
-                        nodep->dtypeSetStream();
-                        return;
+                    // castError reports such an operand of a cast stream
+                    if (!m_castStreamOperand) {
+                        warnDynamicStreamOperand(nodep->lhsp());
+                        warnDynamicStreamOperand(nodep->rhsp());
+                        // The stream takes the operands, so a concatenation with a dynamically
+                        // sized one has no packed value
+                        if (isDynamicStreamItem(nodep->lhsp())
+                            || isDynamicStreamItem(nodep->rhsp())
+                            || VN_IS(nodep->lhsp()->dtypep(), StreamDType)
+                            || VN_IS(nodep->rhsp()->dtypep(), StreamDType)) {
+                            nodep->dtypeSetStream();
+                            return;
+                        }
                     }
                     packIfUnpacked(nodep->lhsp());
                     packIfUnpacked(nodep->rhsp());
@@ -1727,6 +1758,8 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstNodeStream* nodep) override {
         const bool nested = m_streamConcat;  // In the concatenation of another stream
         VL_RESTORER(m_streamConcat);
+        VL_RESTORER(m_castStreamOperand);
+        if (!nested) m_castStreamOperand = VN_IS(nodep->backp(), Cast);
         // UINFOTREE(1, nodep, "stream-in vup" << m_vup, "stream-in ");
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
@@ -3122,7 +3155,6 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             VL_RESTORER(m_underSExpr);
-            // The LHS is an expression_or_dist, where a property operator is also not allowed
             m_underSExpr = true;
             iterateCheckBool(nodep, "lhsp", nodep->lhsp(), BOTH);
             iterate(nodep->rhsp());
@@ -3136,9 +3168,6 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterate(nodep->delayp());
-            // A property operand of a leading cycle delay is accepted (lowered like nexttime)
-            VL_RESTORER(m_cycleDelayPropp);
-            if (!nodep->preExprp()) m_cycleDelayPropp = nodep->exprp();
             {
                 // An empty operand is reduced below, the preExprp if both are empty
                 VL_RESTORER(m_emptyRepOkp);
@@ -3149,6 +3178,9 @@ class WidthVisitor final : public VNVisitor {
                 }
                 m_emptyRepOkp
                     = reducible && !isEmptyRep(nodep->preExprp()) ? nodep->exprp() : nullptr;
+                // A property operand of a leading cycle delay is accepted (lowered like nexttime)
+                VL_RESTORER(m_cycleDelayPropp);
+                if (!nodep->preExprp()) m_cycleDelayPropp = nodep->exprp();
                 iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
             }
             nodep->dtypeSetBit();
@@ -5828,7 +5860,6 @@ class WidthVisitor final : public VNVisitor {
         FileLine* const fl = valuep->fileline();
         AstVar* const varp = makeTempVarp(m_bitstreamTempNames.get(valuep), valuep,
                                           valuep->dtypep()->skipRefToEnump());
-        varp->noSubst(true);
         AstAssign* const assignp
             = new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, valuep};
         // Width the assignment under a holder, as iterating requires a node with a parent
@@ -6002,8 +6033,8 @@ class WidthVisitor final : public VNVisitor {
             const AstVar* varp = nullptr;
             if (const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef)) {
                 varp = refp->varp();
-            } else if (const AstMemberRef* const selp = VN_CAST(basep, MemberRef)) {
-                varp = selp->varp();
+            } else if (const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
+                varp = memberRefp->varp();
             }
             if (varp && !varp->isRand()) {
                 itemp->v3error("Non-random variable " << varp->prettyNameQ()
@@ -6289,7 +6320,6 @@ class WidthVisitor final : public VNVisitor {
                            << badDtp->warnContextSecondary());
         }
         if (nodep->valuep() && !didchk) {
-            // UINFOTREE(1, nodep, "", "final");
             // A default of a port is evaluated where called (IEEE 1800-2023 13.5.3), a static
             // value before running
             VL_RESTORER(m_valueOutsideFTaskp);
@@ -6396,10 +6426,10 @@ class WidthVisitor final : public VNVisitor {
                    && !VN_IS(m_writerp, Release)
                    // An alias joins nets, it does not drive them (IEEE 1800-2023 10.11)
                    && !VN_IS(m_writerp, Alias)) {
-            // Skip ASSIGNIN for continuous assignments to net-type input ports
-            // via hierarchical reference, or via a port connection of a bind
-            // instance, which is not code of the target module (IEEE 1800-2023 23.11).
-            // Net ports allow multiple continuous drivers (IEEE 1800-2023 23.3.3.3).
+            // Hierarchical net input ports allow continuous, pin and clocking drivers
+            // (IEEE 1800-2023 23.3.3.3); local drives still issue ASSIGNIN, except a port
+            // connection of a bind instance, which is not code of the target module
+            // (IEEE 1800-2023 23.11).
             const bool hierRef = !m_curModVars.count(nodep->varp());
             const bool netPort = nodep->varp()->isNetOrNetPort();
             const bool contAssign = VN_IS(m_writerp, AssignW);
@@ -6410,7 +6440,7 @@ class WidthVisitor final : public VNVisitor {
                 m_writtenInputps.emplace(nodep->varp());
                 if (!contDriver) m_procWrittenps.emplace(nodep->varp());
             }
-            if (!((hierRef || bindPinConn) && netPort && (contAssign || pinConn))) {
+            if (!((hierRef || bindPinConn) && netPort && contDriver)) {
                 nodep->v3warn(ASSIGNIN,
                               "Assigning to input/const variable: " << nodep->prettyNameQ());
                 if (!nodep->fileline()->warnIsOff(V3ErrorCode::ASSIGNIN)) {
@@ -6419,9 +6449,7 @@ class WidthVisitor final : public VNVisitor {
             }
             // A net input port driven inside its module, also by a bind instance, is coerced
             // to inout, so the driver also reaches the connected net (IEEE 1800-2023 23.3.3.1)
-            if (!hierRef && netPort && contDriver) {
-                m_coercedPortps.emplace(nodep->varp());
-            }
+            if (!hierRef && netPort && contDriver) m_coercedPortps.emplace(nodep->varp());
             if (!hierRef && netPort && contAssign && !VN_IS(nodep->backp(), Sel)
                 && !VN_IS(nodep->backp(), NodeSel) && !VN_IS(nodep->backp(), NodePreSel)) {
                 m_wholeAssignedPortps.emplace(nodep->varp());
@@ -7603,16 +7631,6 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
-    // Append classp and, depth first, each class it extends or implements, once each
-    static void memberClassesRecurse(AstClass* classp, std::vector<AstClass*>& classps) {
-        // An interface class inherits the members of every interface class it extends (IEEE
-        // 1800-2023 8.26), and may reach one through several of them.
-        if (std::find(classps.begin(), classps.end(), classp) != classps.end()) return;
-        classps.push_back(classp);
-        for (const AstClassExtends* const extp : classp->extendspList()) {
-            memberClassesRecurse(extp->classp(), classps);
-        }
-    }
     // Report a non-static class member referenced in a concurrent assertion. One in a property
     // or sequence declaration is reported where the declaration is instanced, as only there is
     // it part of a concurrent assertion.
@@ -7640,6 +7658,16 @@ class WidthVisitor final : public VNVisitor {
             m_declMembers[m_assertDeclp].push_back(memberp);
         } else if (m_reportedMembers.insert(memberp).second) {
             reportConcAssertMember(memberp);
+        }
+    }
+    // Append classp and, depth first, each class it extends or implements, once each
+    static void memberClassesRecurse(AstClass* classp, std::vector<AstClass*>& classps) {
+        // An interface class inherits the members of every interface class it extends (IEEE
+        // 1800-2023 8.26), and may reach one through several of them.
+        if (std::find(classps.begin(), classps.end(), classp) != classps.end()) return;
+        classps.push_back(classp);
+        for (const AstClassExtends* const extp : classp->extendspList()) {
+            memberClassesRecurse(extp->classp(), classps);
         }
     }
     // Reports a use of an internal member of std::mailbox, its waiting queues, anywhere but by
@@ -8112,6 +8140,7 @@ class WidthVisitor final : public VNVisitor {
                                              << nodep->fromp()->prettyTypeNameQ() << " which is a "
                                              << nodep->fromp()->dtypep()->prettyTypeNameQ());
             nodep->dtypeSetVoid();
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
     }
     AstWith* methodWithClause(AstNodeFTaskRef* nodep, bool required, bool arbReturn,
@@ -8121,13 +8150,13 @@ class WidthVisitor final : public VNVisitor {
         if (AstWith* const withp = nodep->withp()) {
             withp->indexArgRefp()->dtypep(indexDtp);
             withp->valueArgRefp()->dtypep(valueDtp);
-            VL_RESTORER(m_solverExpr);
-            m_solverExpr = m_solverExpr || nodep->name() == "randomize";
             const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
             const WithBinding<decltype(m_withIndexes)> indexBinding{
                 m_withIndexes,
                 withp->indexArgRefp()->name(),
                 {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0}};
+            VL_RESTORER(m_solverExpr);
+            m_solverExpr = m_solverExpr || nodep->name() == "randomize";
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
             // The runtime walks a queue, a dynamic array or an associative array that a clause
             // calling a task or function, or writing a variable, may change by index or by a copy
@@ -8256,21 +8285,35 @@ class WidthVisitor final : public VNVisitor {
         }
         return withp;
     }
-    // Return the 'with' clause of a find method, a Boolean value, of which an event is true
-    // unless null (IEEE 1800-2023 7.12.1, 15.5.5.3)
+    // Return the 'with' clause of a find method, which shall be a Boolean value: a string, an
+    // unpacked value or a virtual interface is not, and an event is true unless null
+    // (IEEE 1800-2023 7.12.1, 15.5.5.3)
     AstWith* methodFindWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
                                   AstNodeDType* valueDtp) {
+        VL_RESTORER(m_findWithp);
+        m_findWithp = nodep->withp();
         AstWith* const withp
             = methodWithClause(nodep, true, false, nodep->findBitDType(), indexDtp, valueDtp);
-        if (!withp || !withp->dtypep()->skipRefp()->isEvent()) return withp;
-        FileLine* const flp = withp->fileline();
-        AstCMethodHard* const nullp = new AstCMethodHard{
-            flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
-        nullp->dtypeSetBit();
-        AstLogNot* const notp = new AstLogNot{flp, nullp};
-        notp->dtypeSetBit();
-        withp->addExprp(notp);
-        withp->dtypeFrom(notp);
+        // An expression that reported an error is not checked again
+        if (!withp || WidthErroringFindVisitor::apply(withp->exprp())) return withp;
+        const AstNodeDType* const dtypep = withp->dtypep()->skipRefp();
+        if (dtypep->isEvent()) {
+            FileLine* const flp = withp->fileline();
+            AstCMethodHard* const nullp = new AstCMethodHard{
+                flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
+            nullp->dtypeSetBit();
+            AstLogNot* const notp = new AstLogNot{flp, nullp};
+            notp->dtypeSetBit();
+            withp->addExprp(notp);
+            withp->dtypeFrom(notp);
+        } else if (dtypep->isString() || dtypep->isAggregateType()
+                   || (!dtypep->basicp() && !VN_IS(dtypep, ClassRefDType))) {
+            nodep->v3error("Array method " << nodep->prettyNameQ()
+                                           << " requires a Boolean 'with' expression, but has"
+                                              " data type "
+                                           << withp->dtypep()->prettyDTypeNameQ()
+                                           << " (IEEE 1800-2023 7.12.1).");
+        }
         return withp;
     }
     void methodOkArguments(AstNodeFTaskRef* nodep, int minArg, int maxArg) {
@@ -8500,6 +8543,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8651,6 +8695,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8670,6 +8715,8 @@ class WidthVisitor final : public VNVisitor {
         iterateCheck(nodep, "index", index_exprp, CONTEXT_DET, FINAL, adtypep->keyDTypep(),
                      EXTEND_EXP);
         VL_DANGLING(index_exprp);  // May have been edited
+        checkClassAssign(nodep, "Associative array index (IEEE 1800-2023 7.8)",
+                         nodep->argsp()->exprp(), adtypep->keyDTypep());
         return nodep->argsp()->exprp();
     }
     AstNodeExpr* methodCallWildcardIndexExpr(AstMethodCall* nodep) {
@@ -8846,6 +8893,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported/unknown built-in dynamic array method "
                                              << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -8933,6 +8981,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported/unknown built-in queue method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -9178,6 +9227,7 @@ class WidthVisitor final : public VNVisitor {
                             nodep->v3error(
                                 "Cannot call a task/void-function as a member function: "
                                 << nodep->prettyNameQ());
+                            markErroring(nodep);
                         }
                         nodep->dtypeSetVoid();
                     }
@@ -9397,6 +9447,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
     }
     void methodCallEvent(AstMethodCall* nodep, AstBasicDType*) {
@@ -13051,14 +13102,6 @@ class WidthVisitor final : public VNVisitor {
         iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);  // it's like an if() condition.
     }
 
-    // Skip references of a port or connection data type, keeping enums so the connection is
-    // checked like an assignment (IEEE 1800-2023 6.19.3). Hierarchical block wrappers declare
-    // enum ports by their base type, so skip enums for them.
-    AstNodeDType* pinSkipRefp(AstNodeDType* const dtypep) const {
-        if (v3Global.opt.hierBlocks().count(m_cellp->modp()->name())) return dtypep->skipRefp();
-        return dtypep->skipRefToEnump();
-    }
-
     // True if a pin connection is a net or variable lvalue the instance can drive
     static bool isPinLvalue(const AstNodeExpr* nodep) {
         // Checked before its PRELIM visit (IEEE 1800-2023 10.3.2).
@@ -13089,6 +13132,14 @@ class WidthVisitor final : public VNVisitor {
             return repp->countp()->isOne() && isPinLvalue(repp->srcp());
         }
         return false;
+    }
+
+    // Skip references of a port or connection data type, keeping enums so the connection is
+    // checked like an assignment (IEEE 1800-2023 6.19.3). Hierarchical block wrappers declare
+    // enum ports by their base type, so skip enums for them.
+    AstNodeDType* pinSkipRefp(AstNodeDType* const dtypep) const {
+        if (v3Global.opt.hierBlocks().count(m_cellp->modp()->name())) return dtypep->skipRefp();
+        return dtypep->skipRefToEnump();
     }
 
     // Select the part of a pin connection that belongs to an element of an instance array,
@@ -13662,8 +13713,8 @@ class WidthVisitor final : public VNVisitor {
         nodep->doingWidth(true);
         VL_RESTORER(m_funcp);
         VL_RESTORER(m_ftaskp);
-        VL_RESTORER(m_solverExpr);
         VL_RESTORER(m_underSvaExpr);
+        VL_RESTORER(m_solverExpr);
         m_ftaskp = nodep;
         m_solverExpr = false;  // Its body is executed, also when first reached from a constraint
         // The body is not in the context of the assertion that may be widthing it
@@ -13834,8 +13885,8 @@ class WidthVisitor final : public VNVisitor {
         // counts as assigned, as it may be assigned through a formal argument.
         std::unordered_set<const AstVar*> unassignedps;
         for (const AstNode* const declp : nodep->declspList()) {
+            // A declaration with an initializer assigns it
             const AstVar* const varp = VN_CAST(declp, Var);
-            // A declaration assignment is kept as the variable's value
             if (varp && !varp->isIO() && !varp->valuep()) unassignedps.emplace(varp);
         }
         // Not AstNodeAssign, as foreach does not look for that under the ExprStmt of a match item
@@ -13843,11 +13894,12 @@ class WidthVisitor final : public VNVisitor {
             assignp->lhsp()->foreach(
                 [&](const AstNodeVarRef* refp) { unassignedps.erase(refp->varp()); });
         });
-        const auto eraseArgs = [&](const AstNodeExpr* instp) {
+        nodep->foreach([&](const AstNodeFTaskRef* instp) {
             instp->foreach([&](const AstNodeVarRef* refp) { unassignedps.erase(refp->varp()); });
-        };
-        nodep->foreach([&](const AstNodeFTaskRef* instp) { eraseArgs(instp); });
-        nodep->foreach([&](const AstSchemaRef* instp) { eraseArgs(instp); });
+        });
+        nodep->foreach([&](const AstSchemaRef* instp) {
+            instp->foreach([&](const AstNodeVarRef* refp) { unassignedps.erase(refp->varp()); });
+        });
         nodep->foreach([&](const AstNodeVarRef* refp) {
             if (refp->access().isReadOnly() && unassignedps.erase(refp->varp())) {
                 refp->v3error("Local variable " << refp->prettyNameQ()
@@ -13878,14 +13930,12 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         registerLocalVars(nodep, "sequence");
+        // The body is a sequence expression, also when first widthed through an instance
         VL_RESTORER(m_underSExpr);
-        VL_RESTORER(m_cycleDelayPropp);
         VL_RESTORER(m_underSvaExpr);
         VL_RESTORER(m_underConcAssert);
-        // The body is a sequence expression, whatever the context of the instance widthing it
         VL_RESTORER(m_inConcurrentAssert);
         m_underSExpr = true;
-        m_cycleDelayPropp = nullptr;
         m_underSvaExpr = true;
         m_underConcAssert = true;
         m_inConcurrentAssert = true;  // Keep const casts, for wherever it is used
@@ -14036,14 +14086,14 @@ class WidthVisitor final : public VNVisitor {
                 userIterate(argp->exprp(), WidthVP{SELF, PRELIM}.p());
                 AstNodeExpr* const pinp = argp->exprp();
                 if (pinp->isDouble()) {
-                    // The property body is typed only once, for integral arguments
+                    // The body is typed only once, for integral arguments
                     pinp->v3warn(E_UNSUPPORTED, "Unsupported: real argument for untyped formal "
                                                     << portp->prettyNameQ());
                     pinp->replaceWith(new AstConst{pinp->fileline(), AstConst::BitFalse{}});
                     VL_DO_DANGLING(pushDeletep(pinp), pinp);
-                    continue;
+                } else {
+                    iterateCheckSelf(nodep, "Function Argument", pinp, SELF, FINAL);
                 }
-                iterateCheckSelf(nodep, "Function Argument", pinp, SELF, FINAL);
             } else {
                 userIterate(argp->exprp(), WidthVP{portp->dtypep(), PRELIM}.p());
                 iterateCheckAssign(nodep, "Function Argument", argp->exprp(), FINAL,
@@ -15107,14 +15157,14 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // The lambda is checked independently of a cast of the result.
+        VL_RESTORER(m_inFindWith);
+        m_inFindWith = nodep == m_findWithp;
         // Should otherwise be underneath a method call
         AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
         const WithBinding<decltype(m_withArgps)> indexBinding{
             m_withArgps, nodep->indexArgRefp()->name(), nodep->indexArgRefp()};
         const WithBinding<decltype(m_withArgps)> valueBinding{
             m_withArgps, nodep->valueArgRefp()->name(), nodep->valueArgRefp()};
-        VL_RESTORER(m_randomizeWithp);
-        if (nodep->valueArgRefp()->randomizeTarget()) m_randomizeWithp = nodep;
         m_withSideEffects.push_back(false);
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
@@ -15155,11 +15205,6 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstLambdaArgRef* nodep) override {
         // Visited again by the 'with' expression's final check; add the offset once
         if (nodep->didWidthAndSet()) return;
-        if (nodep->randomizeTarget()) {
-            UASSERT_OBJ(m_randomizeWithp, nodep, "Randomize target outside its 'with'");
-            nodep->dtypeFrom(m_randomizeWithp->valueArgRefp());
-            return;
-        }
         if (nodep->index()) {
             // The name may be of an enclosing 'with'
             const auto it = m_withIndexes.find(nodep->name());
@@ -15719,7 +15764,7 @@ class WidthVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     return;
                 }
-                // Finish the operands, which replaces casts
+                // Finish the operands, which replaces casts, e.g. to a queue, kept until FINAL
                 userIterateAndNext(nodep->lhsp(), WidthVP{nodep->lhsp()->dtypep(), FINAL}.p());
                 userIterateAndNext(nodep->rhsp(), WidthVP{nodep->rhsp()->dtypep(), FINAL}.p());
                 // Elements are compared by their left-to-right order, as when assigned (7.4.6)
@@ -16071,7 +16116,9 @@ class WidthVisitor final : public VNVisitor {
                             ? (nodep->warnMore()
                                + "... Suggest to concatenate strings use '{LHS, RHS, ...}'")
                             : ""));
-                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::String{}, ""});
+                AstConst* const newp = new AstConst{nodep->fileline(), AstConst::String{}, ""};
+                nodep->replaceWith(newp);
+                markErroring(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             } else {
@@ -17415,7 +17462,6 @@ class WidthVisitor final : public VNVisitor {
             linker.relink(newp);
             underp = newp;
         } else {
-            const AstNodeDType* const underDtp = underp->dtypep()->skipRefp();
             if (determ != ASSIGN && expDTypep->skipRefp()->isIntegralOrPacked()
                 && underDtp->isAggregateType()) {
                 parentp->v3error(ucfirst(parentp->prettyOperatorName())
@@ -17904,6 +17950,17 @@ class WidthVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
     }
+    void markErroring(AstNode* nodep) const {
+        // Mark a node left in place of an expression that reported an error, as
+        // AstConst::BitFalseErroring is, so the Boolean check of a find method's 'with'
+        // expression skips it.  Only nodes in that expression, outside nested 'with's, are
+        // marked, so other checks keep their diagnostics.  An UNSUPPORTED error that is turned
+        // off reports nothing, so leaves its node unmarked.
+        if (!m_inFindWith) return;
+        FileLine* const flp = new FileLine{nodep->fileline()};
+        flp->erroringOn(true);
+        nodep->fileline(flp);
+    }
 
     //----------------------------------------------------------------------
     // METHODS - strings
@@ -17951,8 +18008,13 @@ class WidthVisitor final : public VNVisitor {
         const bool child2 = (parentp->getChild2DTypep() == dtnodep);
         if (child1 || child2) {
             UINFO(9, "iterateEditMoveDTypep child iterating " << dtnodep);
-            // Iterate, this might edit the dtypes which means dtnodep now lost
-            VL_DO_DANGLING(userIterate(dtnodep, nullptr), dtnodep);
+            // Iterate, this might edit the dtypes which means dtnodep now lost.  Unlike
+            // userIterate, keep m_inFindWith, as the child is written in the expression.
+            {
+                VL_RESTORER(m_vup);
+                m_vup = nullptr;
+                VL_DO_DANGLING(iterate(dtnodep), dtnodep);
+            }
             // Figure out the new dtnodep, remained a child of parent so find it there
             dtnodep = child1 ? parentp->getChildDTypep() : parentp->getChild2DTypep();
             UASSERT_OBJ(dtnodep, parentp, "iterateEditMoveDTypep lost pointer to child");
@@ -18986,6 +19048,10 @@ class WidthVisitor final : public VNVisitor {
         if (!nodep) return;
         VL_RESTORER(m_vup);
         m_vup = vup;
+        // Without an expected width this is a declaration or statement, so it is outside any
+        // 'with' expression being widthed, e.g. the declaration of a variable it references
+        VL_RESTORER(m_inFindWith);
+        m_inFindWith = m_inFindWith && vup;
         iterate(nodep);
     }
     void userIterateAndNext(AstNode* nodep, WidthVP* vup) {
@@ -19435,6 +19501,7 @@ public:
         // A port is not coerced, and ASSIGNIN is then the warning the LRM requires, if it is
         // a top-level port, has a type V3Tristate does not resolve, or has a connection an
         // inout cannot take (e.g. a variable, a constant, or a net needing extension).
+        // A bind instance driver is exempt from ASSIGNIN (IEEE 1800-2023 23.11).
         // A port connected to an input port of the parent drives that port as well, so it is
         // coerced only if that port is. With errors the run stops after V3Width anyway.
         // Any other written input net port (e.g. written procedurally, or with a connection an
@@ -19644,7 +19711,7 @@ public:
             varp->direction(VDirection::INOUT);
             for (AstPin* const pinp : pinps[varp]) {
                 if (!pinp->exprp()) continue;
-                V3LinkLValue::linkLValueSet(pinp->exprp());
+                linkCollapsedWrite(pinp->exprp());
                 // Now written, as is e.g. a top-level inout connected
                 std::vector<AstVar*> netps;
                 coercibleConn(pinp->exprp(), netps);
@@ -19972,8 +20039,8 @@ public:
             }
             visitedPinps.push_back(cellPin);
             if (pinp->modVarp()->direction() != VDirection::INPUT) continue;  // Coerced
-            bool returnLocally = false;
             // A variable that may be a net is connected as one (see netLikeVar)
+            bool returnLocally = false;
             if (m_valueSyntaxPinps.count(pinp)
                 && !(m_varSyntaxPinps.count(pinp)
                      && netLikeConn(VN_CAST(pinp->exprp(), NodeExpr), ctx.procWrittenps))) {
@@ -20093,7 +20160,7 @@ public:
             if (part && !--partsLeft[conn.pinp]) {
                 VL_DO_DANGLING(pushDeletep(pinExprp->unlinkFrBack()), pinExprp);
             }
-            V3LinkLValue::linkLValueSet(exprp);
+            linkCollapsedWrite(exprp);
             // A variable driven only as a net is, now with a second driver, becomes one, so
             // its drivers resolve (see netLikeVar)
             if (!conn.netp->isNetOrNetPort()) conn.netp->varType(VVarType::WIRE);
@@ -20410,37 +20477,6 @@ public:
         }
         return true;
     }
-    // The leaf element type of a queue or dynamic array of queues or dynamic arrays of integral
-    // elements, or nullptr
-    static AstNodeDType* dynamicOfDynamicLeafp(AstNodeDType* dtypep) {
-        const auto isDynamic = [](const AstNodeDType* dtp) {
-            return VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType);
-        };
-        if (!isDynamic(dtypep->skipRefp())) return nullptr;
-        AstNodeDType* leafp = dtypep->skipRefp()->subDTypep();
-        if (!isDynamic(leafp->skipRefp())) return nullptr;
-        while (isDynamic(leafp->skipRefp())) leafp = leafp->skipRefp()->subDTypep();
-        return leafp->skipRefp()->isIntegralOrPacked() ? leafp : nullptr;
-    }
-    // Stream a queue or dynamic array of queues or dynamic arrays as a queue of its leaf
-    // elements, in element order (IEEE 1800-2023 11.4.14)
-    void flattenDynamicOfDynamic(AstNodeStream* streamp) {
-        AstNodeExpr* const srcp = streamp->lhsp();
-        AstNodeDType* const leafDTypep = dynamicOfDynamicLeafp(srcp->dtypep());
-        if (!leafDTypep) return;
-        FileLine* const flp = srcp->fileline();
-        AstQueueDType*& queueDTypep = m_leafQueueDTypeps[leafDTypep];
-        if (!queueDTypep) {
-            queueDTypep = new AstQueueDType{flp, leafDTypep, nullptr};
-            queueDTypep->dtypep(queueDTypep);  // The queue itself, not its elements
-            v3Global.rootp()->typeTablep()->addTypesp(queueDTypep);
-        }
-        const int leafBits = leafDTypep->width();
-        AstNodeExpr* const newp = new AstCvtArrayToArray{
-            flp, srcp->unlinkFrBack(), queueDTypep, false, 1, leafBits, leafBits};
-        newp->didWidth(true);
-        streamp->lhsp(newp);
-    }
     // The element width of a dynamically sized stream operand, a queue or dynamic array of
     // packed elements, zero if another type
     static int dynamicStreamUnitBits(const AstNodeDType* dtypep) {
@@ -20592,6 +20628,37 @@ public:
         }
         nodep->rhsp(srcp);
         VL_DO_DANGLING(srcStreamp->deleteTree(), srcStreamp);
+    }
+    // The leaf element type of a queue or dynamic array of queues or dynamic arrays of integral
+    // elements, or nullptr
+    static AstNodeDType* dynamicOfDynamicLeafp(AstNodeDType* dtypep) {
+        const auto isDynamic = [](const AstNodeDType* dtp) {
+            return VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType);
+        };
+        if (!isDynamic(dtypep->skipRefp())) return nullptr;
+        AstNodeDType* leafp = dtypep->skipRefp()->subDTypep();
+        if (!isDynamic(leafp->skipRefp())) return nullptr;
+        while (isDynamic(leafp->skipRefp())) leafp = leafp->skipRefp()->subDTypep();
+        return leafp->skipRefp()->isIntegralOrPacked() ? leafp : nullptr;
+    }
+    // Stream a queue or dynamic array of queues or dynamic arrays as a queue of its leaf
+    // elements, in element order (IEEE 1800-2023 11.4.14)
+    void flattenDynamicOfDynamic(AstNodeStream* streamp) {
+        AstNodeExpr* const srcp = streamp->lhsp();
+        AstNodeDType* const leafDTypep = dynamicOfDynamicLeafp(srcp->dtypep());
+        if (!leafDTypep) return;
+        FileLine* const flp = srcp->fileline();
+        AstQueueDType*& queueDTypep = m_leafQueueDTypeps[leafDTypep];
+        if (!queueDTypep) {
+            queueDTypep = new AstQueueDType{flp, leafDTypep, nullptr};
+            queueDTypep->dtypep(queueDTypep);  // The queue itself, not its elements
+            v3Global.rootp()->typeTablep()->addTypesp(queueDTypep);
+        }
+        const int leafBits = leafDTypep->width();
+        AstNodeExpr* const newp = new AstCvtArrayToArray{
+            flp, srcp->unlinkFrBack(), queueDTypep, false, 1, leafBits, leafBits};
+        newp->didWidth(true);
+        streamp->lhsp(newp);
     }
     void streamAssignLower(AstNodeAssign* nodep) {
         if (AstNodeStream* const streamp = VN_CAST(nodep->rhsp(), NodeStream)) {
