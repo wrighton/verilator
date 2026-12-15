@@ -616,6 +616,26 @@ const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
     return nullptr;
 }
+bool AstArraySel::unknownIndexSelectsNothing() {
+    // An index of a two-state type has no X or Z bits; those left in a constant are --x-assign's
+    if (!bitp()->dtypep()->isFourstate()) return false;
+    const AstNodeVarRef* const varrefp = VN_CAST(fromp()->baseFromp(true), NodeVarRef);
+    if (!varrefp || !varrefp->access().isWriteOrRW()) {
+        const AstBasicDType* const basicp = VN_CAST(dtypep()->skipRefp(), BasicDType);
+        return basicp && !basicp->isEvent();
+    }
+    AstNode* topp = this;
+    while (VN_IS(topp->backp(), NodeSel) || VN_IS(topp->backp(), Sel)
+           || VN_IS(topp->backp(), MemberRef) || VN_IS(topp->backp(), StructSel)) {
+        topp = topp->backp();
+    }
+    // Ignoring the write would also drop the other writes of a concatenation, or the side
+    // effects of another index
+    if (!topp->isPure()) return false;
+    const AstNode* const abovep = topp->backp();
+    return !VN_IS(abovep, AssignForce) && !VN_IS(abovep, Release) && !VN_IS(abovep, Concat)
+           && !VN_IS(abovep, NodeStream);
+}
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : AstAssertCtl{fl,
