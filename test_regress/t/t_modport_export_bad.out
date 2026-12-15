@@ -14,4 +14,10 @@
 %Error: t/t_modport_export_bad.v:42:8: No matching export prototype found in interface bus_if_noexport for task 'send' (IEEE 1800-2023 25.7)
    42 |   task port.send(input logic [7:0] val);
       |        ^~~~
+%Error: t/t_modport_export_bad.v:74:10: Can't find definition of variable: 'b'
+   74 |     port.b = val;
+      |          ^
+%Error: t/t_modport_export_bad.v:59:10: Can't find definition of variable: 'alias_data'
+   59 |     port.alias_data = val;
+      |          ^~~~~~~~~~
 %Error: Exiting due to
