@@ -205,10 +205,12 @@ module t;
       Derived d;
       d = new;
       dq = '{d, d, d};
+      // verilator lint_off NONSTD
       bq = dq;
       `checkd(bq.size(), 2);
       bq.delete();
       bq = dq[0:2];  // From a temporary
+      // verilator lint_on NONSTD
       `checkd(bq.size(), 2);
     end
 
