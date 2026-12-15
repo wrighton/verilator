@@ -1595,6 +1595,7 @@ class AstCvtQueueToUnpack final : public AstNodeExpr {
     // The sizes must match at runtime. Elements keep their left-to-right order,
     // so the dimensions to reverse follow from comparing the two types.
     // @astgen op1 := fromp : AstNodeExpr
+    bool m_sizeChecked = false;  // Its size check is kept, also if the target is not read
 public:
     // cppcheck-suppress constParameterPointer
     // cppcheck-suppress constParameterCallback
@@ -1604,9 +1605,18 @@ public:
         dtypeFrom(dtp);
     }
     ASTGEN_MEMBERS_AstCvtQueueToUnpack;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_sizeChecked == VN_DBG_AS(samep, CvtQueueToUnpack)->m_sizeChecked;
+    }
+    // A size mismatch is reported at run time, an effect beyond the copied value
+    bool isPure() override { return !m_sizeChecked; }
+    bool sizeChecked() const { return m_sizeChecked; }
+    void sizeChecked(bool flag) { m_sizeChecked = flag; }
 };
 class AstCvtStringToQueue final : public AstNodeExpr {
     // Cast from string to a dynamic array or queue of bytes

@@ -291,6 +291,10 @@ module t (/*AUTOARG*/
   logic [7:0] assoc4[string];
   logic [7:0] wild4[*];
   int dyn[];
+  int qfixed[2];
+  initial qfixed = {q};  // AstCvtQueueToUnpack keeping its size check
+  int qfixed2[2];
+  initial qfixed2 = q;  // AstCvtQueueToUnpack
 
   typedef struct packed {
     logic nn1;

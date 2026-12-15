@@ -610,6 +610,7 @@ class WidthVisitor final : public VNVisitor {
     bool m_inConstraintExpr = false;  // Under a class or inline ('with') constraint expression
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
     const AstNode* m_writerp = nullptr;  // Assignment, pin, alias, etc. whose lvalue is iterated
+    bool m_inForce = false;  // Under a force or procedural continuous assignment
     // Arguments of the enclosing 'with' clauses, by name, innermost shadowing outer
     std::map<std::string, const AstLambdaArgRef*> m_withArgps;
     // For each item.index name in scope: its 'with' argument, and the declared index of the
@@ -10473,6 +10474,10 @@ class WidthVisitor final : public VNVisitor {
             for (const auto& item : items) addConsItem(consp, item.first);
             AstCvtQueueToUnpack* const cvtp
                 = new AstCvtQueueToUnpack{nodep->fileline(), consp, arrayDtp};
+            // A force or procedural continuous assignment follows what its value reads only if
+            // the value is pure, so its conversion is left unflagged; each evaluation of the
+            // value still checks the size
+            if (!m_inForce) cvtp->sizeChecked(true);
             nodep->replaceWith(cvtp);
             concatBracesWarnAccepted(braces, errors);
             return;
@@ -12282,6 +12287,8 @@ class WidthVisitor final : public VNVisitor {
         //       handled in each visitor.
         //    Then LHS sign-extends only if *RHS* is signed
         assertAtStatement(nodep);
+        VL_RESTORER(m_inForce);
+        m_inForce = VN_IS(nodep, AssignForce) || VN_IS(nodep, AssignCont);
         {
             // UINFOTREE(1, nodep, "", "assin:");
             {
@@ -13578,6 +13585,8 @@ class WidthVisitor final : public VNVisitor {
         m_inConcurrentAssert = false;  // And outside the assertion
         VL_RESTORER(m_inConcurrentAction);
         m_inConcurrentAction = false;  // The body is not lexically inside the caller's action.
+        VL_RESTORER(m_inForce);
+        m_inForce = false;  // Nor inside the caller's force
         // Grab width from the output variable (if it's a function)
         if (nodep->didWidth()) return;
         if (nodep->doingWidth()) {
