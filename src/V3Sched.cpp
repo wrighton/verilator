@@ -3207,6 +3207,84 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
     return false;
 }
 
+// Whether repeating the evaluation of a subtree with unchanged inputs could have a
+// different result or effect: impure or output-producing nodes, formatting (which
+// reads the global time format), class members, and publicly writable variables
+class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
+    bool m_unsafe = false;  // Found a node that makes the subtree unsafe
+
+    void visit(AstNodeVarRef* nodep) override {
+        if (nodep->varp()->isSigUserRWPublic()) m_unsafe = true;
+    }
+    void visit(AstMemberRef*) override { m_unsafe = true; }
+    void visit(AstSFormatF*) override { m_unsafe = true; }
+    void visit(AstNode* nodep) override {
+        if (nodep->isOutputter() || !nodep->isPure() || !nodep->isPredictOptimizable()) {
+            m_unsafe = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+    explicit LibComboGuardUnsafeVisitor(const AstNode* nodep) {
+        iterateConst(const_cast<AstNode*>(nodep));
+    }
+
+public:
+    static bool found(const AstNode* nodep) { return LibComboGuardUnsafeVisitor{nodep}.m_unsafe; }
+};
+
+// Whether a process reads a variable it also writes before an unconditional write to
+// it, so repeating its evaluation with unchanged inputs could change its result
+static bool libComboHasSelfState(AstNode* procp) {
+    std::unordered_set<const AstVarScope*> liveIn;
+    LibLiveInVisitor{procp, liveIn};
+    return procp->exists([&liveIn](const AstVarRef* refp) {
+        return refp->access().isWriteOrRW() && liveIn.count(refp->varScopep()) != 0;
+    });
+}
+
+// Whether an input port is integral or packed, or an unpacked array of those, with
+// at most MAX_WORDS words of storage, so a byte comparison detects any change
+static bool libComboGuardablePort(const AstNodeDType* dtypep) {
+    static constexpr uint64_t MAX_WORDS = 1024;
+    uint64_t elements = 1;
+    dtypep = dtypep->skipRefp();
+    while (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+        elements *= adtypep->elementsConst();
+        dtypep = adtypep->subDTypep()->skipRefp();
+    }
+    return dtypep->isIntegralOrPacked() && elements * dtypep->widthWords() <= MAX_WORDS;
+}
+
+// Whether a library's combinational wrapper can skip handle->eval() when all
+// data inputs are unchanged since the previous evaluation. Skipped when
+// libComboCache already caches combo_update on the caller side.
+static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicClasses,
+                              const LogicRegions& logicRegions, const LogicReplicas& logicReplicas,
+                              const TimingKit& timingKit) {
+    if (v3Global.libComboCache() || v3Global.opt.savable() || v3Global.opt.profExec()
+        || v3Global.opt.trace() || v3Global.opt.coverage() || v3Global.usesTiming()
+        || v3Global.hasEvents() || v3Global.hasSampled() || !logicClasses.m_postponed.empty()) {
+        return false;
+    }
+    if (netlistp->exists([](const AstCFunc* fp) { return fp->dpiExportImpl(); })) return false;
+    for (const AstVarScope* const vscp : netlistp->topScopep()->scopep()->varspList()) {
+        const AstVar* const varp = vscp->varp();
+        if (!varp->isPrimaryIO() || !varp->isNonOutput()) continue;
+        if (varp->libInoutId() || !libComboGuardablePort(varp->dtypep())) return false;
+    }
+    const std::vector<const AstSenTree*> senTreeps
+        = getSenTreesUsedBy({&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
+                             &logicRegions.m_obs, &logicRegions.m_react, &timingKit.m_procList});
+    return std::none_of(senTreeps.begin(), senTreeps.end(), LibComboGuardUnsafeVisitor::found)
+           && std::none_of(logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(),
+                           [](const Process& proc) {
+                               return LibComboGuardUnsafeVisitor::found(proc.m_procp)
+                                      || libComboHasSelfState(proc.m_procp);
+                           });
+}
+
 void schedule(AstNetlist* netlistp) {
     const auto addSizeStat = [](const string& name, const ProcessList& procList) {
         uint64_t size = 0;
@@ -3305,6 +3383,12 @@ void schedule(AstNetlist* netlistp) {
         addSizeStat("size of replicated logic: Observed", logicReplicas.m_obs);
         addSizeStat("size of replicated logic: Reactive", logicReplicas.m_react);
         V3Stats::statsStage("sched-replicate");
+    }
+
+    if (!v3Global.opt.libCreate().empty()
+        && libComboGuardable(netlistp, logicClasses, logicRegions, logicReplicas, timingKit)) {
+        v3Global.libComboGuard(true);
+        V3Stats::addStat("Scheduling, library combo eval guard enabled", 1);
     }
 
     // Step 9: Create the input combinational logic
