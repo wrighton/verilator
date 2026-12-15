@@ -325,6 +325,46 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         return false;
     }
+    // Whether classp has constraints and its first extends entries lead to an interface class
+    static bool constrainedImplementer(const AstClass* classp) {
+        const AstClass* rootp = classp;
+        while (rootp->extendsp()) rootp = rootp->extendsp()->classp();
+        return rootp->isInterfaceClass()
+               && classp->existsMember([](const AstClass*, const AstConstraint*) { return true; });
+    }
+    // Whether a class derived from classp is a constrainedImplementer(): a rand handle of
+    // classp randomizes such objects without their constraints
+    bool implementedWithConstraints(const AstClass* classp) const {
+        const auto it = m_allDerivedMap.find(classp);
+        if (it == m_allDerivedMap.end()) return false;
+        for (const AstClass* const derivedp : it->second) {
+            if (constrainedImplementer(derivedp) || implementedWithConstraints(derivedp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Whether a random variable of dtypep holds a handle whose objects are randomized without
+    // their constraints; in an unpacked struct, also of a constrainedImplementer() itself
+    bool randHandleMissesConstraints(const AstNodeDType* dtypep, bool inStruct = false) const {
+        dtypep = dtypep->skipRefp();
+        if (const AstNodeDType* const subp = dtypep->subDTypep()) {
+            return randHandleMissesConstraints(subp, inStruct);
+        }
+        if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            return implementedWithConstraints(classRefp->classp())
+                   || (inStruct && constrainedImplementer(classRefp->classp()));
+        }
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* const memberp : structp->memberspList()) {
+                if (memberp->rand().isRandomizable()
+                    && randHandleMissesConstraints(memberp->subDTypep(), true)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     // True for a static rand member of another class that neither the class of the current
     // constraint nor one derived from it reaches through rand class handles: a state
     // variable of the constraint (IEEE 1800-2023 18.4)
@@ -767,6 +807,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (const AstClassRefDType* const classRefp
                 = VN_CAST(methodCallp->fromp()->dtypep()->skipRefp(), ClassRefDType)) {
                 classp = classRefp->classp();
+                if (classp->isInterfaceClass() && implementedWithConstraints(classp)) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: randomize() through a handle of an "
+                                                 "interface class implemented by a class with "
+                                                 "constraints");
+                }
             }
         }
         if (classp) {
@@ -912,6 +957,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
         nodep->user2p(m_modp);
         if (nodep->rand().isRandomizable()) {
             checkRandTypeEligibility(nodep, nodep->dtypep(), nodep->rand().isRandC());
+            if (randHandleMissesConstraints(nodep->dtypep())) {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: random handle that can hold an object "
+                                             "with constraints of a class implementing an "
+                                             "interface class");
+            }
         }
         iterateChildrenConst(nodep);
     }
@@ -1328,18 +1378,14 @@ class RandomizeVisitor final : public VNVisitor {
     }
     AstVar* getCreateRandModeVar(AstClass* const classp) {
         if (classp->user2p()) return VN_AS(classp->user2p(), Var);
-        if (AstClassExtends* const extendsp = classp->extendsp()) {
-            return getCreateRandModeVar(extendsp->classp());
-        }
+        if (AstClass* const basep = classp->baseClassp()) return getCreateRandModeVar(basep);
         AstVar* const randModeVarp = createModeVar(classp, "__Vrandmode");
         classp->user2p(randModeVarp);
         return randModeVarp;
     }
     AstVar* getCreateConstraintModeVar(AstClass* const classp) {
         if (classp->user4p()) return VN_AS(classp->user4p(), Var);
-        if (AstClassExtends* const extendsp = classp->extendsp()) {
-            return getCreateConstraintModeVar(extendsp->classp());
-        }
+        if (AstClass* const basep = classp->baseClassp()) return getCreateConstraintModeVar(basep);
         AstVar* const constraintModeVarp = createModeVar(classp, "__Vconstraintmode");
         classp->user4p(constraintModeVarp);
         return constraintModeVarp;
@@ -1351,8 +1397,8 @@ class RandomizeVisitor final : public VNVisitor {
         if (AstVar* const staticModeVarp = m_modeVars.staticConstraintModeVarp(classp)) {
             return staticModeVarp;
         }
-        if (AstClassExtends* const extendsp = classp->extendsp()) {
-            return getCreateStaticConstraintModeVar(extendsp->classp());
+        if (AstClass* const basep = classp->baseClassp()) {
+            return getCreateStaticConstraintModeVar(basep);
         }
         AstVar* const staticModeVarp = createStaticModeVar(classp, "__Vstaticconstraintmode");
         m_modeVars.addStaticConstraintModeVar(classp, staticModeVarp);
@@ -1365,9 +1411,7 @@ class RandomizeVisitor final : public VNVisitor {
         if (AstVar* const staticModeVarp = m_modeVars.staticRandModeVarp(classp)) {
             return staticModeVarp;
         }
-        if (AstClassExtends* const extendsp = classp->extendsp()) {
-            return getCreateStaticRandModeVar(extendsp->classp());
-        }
+        if (AstClass* const basep = classp->baseClassp()) return getCreateStaticRandModeVar(basep);
         AstVar* const staticModeVarp = createStaticModeVar(classp, "__Vstaticrandmode");
         m_modeVars.addStaticRandModeVar(classp, staticModeVarp);
         return staticModeVarp;
@@ -1504,7 +1548,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (staticRandModeCount > 0) {
                 getCreateStaticRandModeVar(classp);
                 AstClass* rootp = classp;
-                while (AstClassExtends* const ep = rootp->extendsp()) rootp = ep->classp();
+                while (AstClass* const basep = rootp->baseClassp()) rootp = basep;
                 uint32_t& slot = rootStaticRandModeCount[rootp];
                 if (staticRandModeCount > slot) slot = staticRandModeCount;
             }

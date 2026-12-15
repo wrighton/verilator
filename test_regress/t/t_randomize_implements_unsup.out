@@ -1,0 +1,34 @@
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:61:18: Unsupported: randomize() through a handle of an interface class implemented by a class with constraints
+                                                          : ... note: In instance 't'
+   61 |     void'(getter.randomize());
+      |                  ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:40:15: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   40 |   rand Getter m_getter;
+      |               ^~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:41:15: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   41 |   rand Getter m_getters[2];
+      |               ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:43:14: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   43 |   rand Named m_named;
+      |              ^~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:45:13: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   45 |   rand Deep m_deep;
+      |             ^~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:46:16: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   46 |   rand Shallow m_shallow;
+      |                ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:48:17: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   48 |   rand getter_s m_struct;
+      |                 ^~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_implements_unsup.v:50:15: Unsupported: random handle that can hold an object with constraints of a class implementing an interface class
+                                                          : ... note: In instance 't'
+   50 |   rand impl_s m_impl_struct;
+      |               ^~~~~~~~~~~~~
+%Error: Exiting due to

@@ -1078,6 +1078,10 @@ void AstCgOptionAssign::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, typeOption);
     dumpJsonGen(str);
 }
+AstClass* AstClass::baseClassp() const {
+    const AstClassExtends* const cextendsp = extendsp();
+    return cextendsp && !cextendsp->isImplements() ? cextendsp->classp() : nullptr;
+}
 AstClass* AstClass::baseMostClassp() {
     AstClass* basep = this;
     while (basep->extendsp() && basep->extendsp()->classp()) {

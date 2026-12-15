@@ -3503,6 +3503,8 @@ public:
     }
     void baseOverride(const VBaseOverride& flag) { m_baseOverride = flag; }
     VBaseOverride baseOverride() const { return m_baseOverride; }
+    // The class this class extends, nullptr if none: an implemented interface class is not one
+    AstClass* baseClassp() const;
     // Return the lowest class extended from, or this class
     AstClass* baseMostClassp();
     static bool isCacheableChild(const AstNode* nodep);
