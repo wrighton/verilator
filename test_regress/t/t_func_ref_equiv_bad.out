@@ -43,12 +43,13 @@
                                      : ... note: In instance 't'
    69 |     fc(l32);   
       |        ^~~
-%Warning-WIDTHEXPAND: t/t_func_ref_equiv_bad.v:69:5: Operator TASKREF 'fc' expects 64 bits on the Function Argument, but Function Argument's VARREF 'l32' generates 32 bits.
-                                                   : ... note: In instance 't'
+%Warning-NONSTD: t/t_func_ref_equiv_bad.v:69:5: Function Argument has data type 'logic[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                              : ... note: In instance 't'
+                                              : ... Suggest use 'null' or a chandle
    69 |     fc(l32);   
       |     ^~
-                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
-                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
 %Error: t/t_func_ref_equiv_bad.v:76:10: Ref argument requires matching types; port 'a' requires 'byte$[]' but connection is 'byte$[$]'.
                                       : ... note: In instance 't'
    76 |       fd(q);   

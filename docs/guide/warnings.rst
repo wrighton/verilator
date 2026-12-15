@@ -1790,6 +1790,11 @@ List Of Warnings
    unpacked array of its base class, as accepted by other simulators, though
    IEEE 1800-2023 7.6 requires equivalent element types.
 
+   Also warns when a value other than a chandle or ``null``, such as an
+   integral or real value, is assigned to a chandle, which IEEE 1800-2023
+   6.14 does not allow. Verilator converts the value to a pointer, so zero
+   gives a null chandle. Instead assign ``null`` or a chandle.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
