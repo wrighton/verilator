@@ -632,6 +632,40 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     }
     void visit(AstCoverTransItem* nodep) override { iterateChildrenConst(nodep); }
 
+    // A conversion, as a cast to its type, which describes it, if not as it was written
+    void emitConversion(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        iterateConst(fromp);
+        puts(")");
+    }
+    // A streaming concatenation of the stream, the source of a bit-stream conversion
+    void emitStream(AstNodeExpr* fromp, bool reverse, int blockSize) {
+        puts(reverse ? "{<<" + (blockSize > 1 ? std::to_string(blockSize) : ""s) + "{" : "{>>{");
+        iterateConst(fromp);
+        puts("}}");
+    }
+    void visit(AstCvtArrayToArray* nodep) override {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        emitStream(nodep->fromp(), nodep->reverse(), nodep->blockSize());
+        puts(")");
+    }
+    void visit(AstCvtArrayToPacked* nodep) override {
+        // Of a stream, or of the source as a stream to the right
+        if (VN_IS(nodep->fromp(), CvtArrayToArray)) {
+            emitConversion(nodep, nodep->fromp());
+            return;
+        }
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        emitStream(nodep->fromp(), false, 1);
+        puts(")");
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
