@@ -13,7 +13,7 @@ test.scenarios('vlt')
 
 test.compile(verilator_flags2=['--binary', '--stats', '--x-initial-edge', '--x-initial 0'])
 
-test.execute()
+test.execute(all_run_flags=['+X_INJECT=1'])
 
 # Kept for the edge at time 0 only
 test.file_grep(test.stats, r'Scheduling, sensed variables never written\s+(\d+)', 5)

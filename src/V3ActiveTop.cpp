@@ -29,6 +29,7 @@
 
 #include "V3Const.h"
 #include "V3Sched.h"
+#include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
 #include "V3Stats.h"
 
@@ -77,8 +78,11 @@ class ActiveTopVisitor final : public VNVisitor {
     static bool neverChanges(const AstSenItem* senItemp) {
         const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef);
         if (!refp) return false;
-        // A qualifier with side effects is evaluated with each evaluation of the triggers
-        if (senItemp->condp() && !senItemp->condp()->isPure()) return false;
+        // The edge kept for --x-initial-edge would evaluate a qualifier with side effects or
+        // random draws before testing that edge (see keepInitialEdgeOnly)
+        if (senItemp->condp() && !SenExprBuilder::isRepeatableCond(senItemp->condp())) {
+            return false;
+        }
         const AstVarScope* const vscp = refp->varScopep();
         const AstVar* const varp = vscp->varp();
         // Written by the logic, or with an initial value
