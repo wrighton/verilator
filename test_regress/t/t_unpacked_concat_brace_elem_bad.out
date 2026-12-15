@@ -1,0 +1,383 @@
+%Error: t/t_unpacked_concat_brace_elem_bad.v:15:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   15 |       r = {{4, 5}, pa2_t'{6, 7}};
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_brace_elem_bad.v:15:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   15 |       r = {{4, 5}, pa2_t'{6, 7}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:19:27: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   19 |       r = {pa2_t'{6, 7}, {4, 5}};
+      |                           ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:19:30: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   19 |       r = {pa2_t'{6, 7}, {4, 5}};
+      |                              ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:23:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   23 |       r = {{4, 5}, {8, 9}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:23:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   23 |       r = {{4, 5}, {8, 9}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:23:21: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   23 |       r = {{4, 5}, {8, 9}};
+      |                     ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:23:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   23 |       r = {{4, 5}, {8, 9}};
+      |                        ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:27:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   27 |       r = {{4, 5}, pa2_t'{6, 7}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:27:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   27 |       r = {{4, 5}, pa2_t'{6, 7}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:31:27: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   31 |       r = {pa2_t'{6, 7}, {4, 5}};
+      |                           ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:31:30: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   31 |       r = {pa2_t'{6, 7}, {4, 5}};
+      |                              ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:35:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   35 |       r = {{4, 5}, {8, 9}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:35:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   35 |       r = {{4, 5}, {8, 9}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:35:21: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   35 |       r = {{4, 5}, {8, 9}};
+      |                     ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:35:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[0:1]'
+                                                  : ... Item data type: 'bit[31:0]'
+   35 |       r = {{4, 5}, {8, 9}};
+      |                        ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:39:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   39 |       r = {{4, 5}, da_t'{6}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:39:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   39 |       r = {{4, 5}, da_t'{6}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:43:23: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   43 |       r = {da_t'{6}, {4, 5}};
+      |                       ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:43:26: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   43 |       r = {da_t'{6}, {4, 5}};
+      |                          ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:47:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   47 |       r = {{4, 5}, {7, 8}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:47:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   47 |       r = {{4, 5}, {7, 8}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:47:21: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   47 |       r = {{4, 5}, {7, 8}};
+      |                     ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:47:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   47 |       r = {{4, 5}, {7, 8}};
+      |                        ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:51:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   51 |       r = {{4, 5}, da_t'{6}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:51:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   51 |       r = {{4, 5}, da_t'{6}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:55:23: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   55 |       r = {da_t'{6}, {4, 5}};
+      |                       ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:55:26: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   55 |       r = {da_t'{6}, {4, 5}};
+      |                          ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:59:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   59 |       r = {{4, 5}, {7, 8}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:59:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   59 |       r = {{4, 5}, {7, 8}};
+      |                ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:59:21: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   59 |       r = {{4, 5}, {7, 8}};
+      |                     ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:59:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[]'
+                                                  : ... Item data type: 'bit[31:0]'
+   59 |       r = {{4, 5}, {7, 8}};
+      |                        ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:66:12: Assignment pattern missed initializing elements: 0
+                                                  : ... note: In instance 't'
+   66 |       r = {{m}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:71:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'int$[]$[0:1]'
+   71 |       r = {{dm}};
+      |             ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:77:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'int$[$]$[$]'
+   77 |       r = {{qq}};
+      |             ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:84:14: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int'
+                                                  : ... Item data type: 'int$[0:1][0:2]'
+   84 |       qe = {{fa3}, p2'{5, 6}};
+      |              ^~~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:92:14: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                  : ... Element data type: 'int'
+                                                  : ... Pattern member data type: 'int$[0:1]'
+                                                  : ... Suggest use an unpacked array concatenation {...} to splice arrays
+   92 |       qe = {{fa}};
+      |              ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:92:13: Assignment pattern missed initializing elements: 0
+                                                  : ... note: In instance 't'
+   92 |       qe = {{fa}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:93:14: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                  : ... Element data type: 'int'
+                                                  : ... Pattern member data type: 'int$[0:1]'
+                                                  : ... Suggest use an unpacked array concatenation {...} to splice arrays
+   93 |       de = {{fa}};
+      |              ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:93:13: Assignment pattern missed initializing elements: 0
+                                                  : ... note: In instance 't'
+   93 |       de = {{fa}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:94:16: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                  : ... Element data type: 'int'
+                                                  : ... Pattern member data type: 'int$[1:0]'
+                                                  : ... Suggest use an unpacked array concatenation {...} to splice arrays
+   94 |       qe = {{p2'{5, 6}}};
+      |                ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:94:13: Assignment pattern missed initializing elements: 0
+                                                  : ... note: In instance 't'
+   94 |       qe = {{p2'{5, 6}}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:95:16: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                  : ... Element data type: 'int'
+                                                  : ... Pattern member data type: 'int$[1:0]'
+                                                  : ... Suggest use an unpacked array concatenation {...} to splice arrays
+   95 |       de = {{p2'{5, 6}}};
+      |                ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:95:13: Assignment pattern missed initializing elements: 0
+                                                  : ... note: In instance 't'
+   95 |       de = {{p2'{5, 6}}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:102:14: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]$[$]'
+  102 |       r = {{{qq}}, iq_t'{6}};
+      |              ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:108:12: Unpacked array concatenation has 1 elements, but its target has 2 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  108 |       r = {{{m}}, p2'{5, 6}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:116:12: Assignment pattern missed initializing elements: 0
+                                                   : ... note: In instance 't'
+  116 |       f = {{m}, p2'{5, 6}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:116:11: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  116 |       f = {{m}, p2'{5, 6}};
+      |           ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:122:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]$[$]'
+  122 |       f = {{qq}, iq_t'{6}};
+      |             ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:122:11: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  122 |       f = {{qq}, iq_t'{6}};
+      |           ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:130:14: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                   : ... Element data type: 'int'
+                                                   : ... Pattern member data type: 'int$[0:1]'
+                                                   : ... Suggest use an unpacked array concatenation {...} to splice arrays
+  130 |       f1 = {{fa}};
+      |              ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:130:13: Assignment pattern missed initializing elements: 0
+                                                   : ... note: In instance 't'
+  130 |       f1 = {{fa}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:131:14: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                   : ... Element data type: 'int'
+                                                   : ... Pattern member data type: 'int$[0:1]'
+                                                   : ... Suggest use an unpacked array concatenation {...} to splice arrays
+  131 |       f2 = {{fa}, p2'{5, 6}};
+      |              ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:131:13: Assignment pattern missed initializing elements: 0
+                                                   : ... note: In instance 't'
+  131 |       f2 = {{fa}, p2'{5, 6}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:132:16: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                   : ... Element data type: 'int'
+                                                   : ... Pattern member data type: 'int$[1:0]'
+                                                   : ... Suggest use an unpacked array concatenation {...} to splice arrays
+  132 |       f1 = {{p2'{5, 6}}};
+      |                ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:132:13: Assignment pattern missed initializing elements: 0
+                                                   : ... note: In instance 't'
+  132 |       f1 = {{p2'{5, 6}}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:133:16: Assignment pattern member is an array of the elements, not an element (IEEE 1800-2023 10.9.1)
+                                                   : ... Element data type: 'int'
+                                                   : ... Pattern member data type: 'int$[1:0]'
+                                                   : ... Suggest use an unpacked array concatenation {...} to splice arrays
+  133 |       f2 = {{p2'{5, 6}}, p2'{7, 8}};
+      |                ^~
+%Error: t/t_unpacked_concat_brace_elem_bad.v:133:13: Assignment pattern missed initializing elements: 0
+                                                   : ... note: In instance 't'
+  133 |       f2 = {{p2'{5, 6}}, p2'{7, 8}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:140:18: Value of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+                                                   : ... note: In instance 't'
+                                                   : ... Source data type: 'string'
+                                                   : ... Destination data type: 'int'
+                                                   : ... Suggest use an explicit cast to the destination type
+  140 |       f = {{iq}, s};
+      |                  ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:140:11: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  140 |       f = {{iq}, s};
+      |           ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:152:12: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  152 |       f3 = {{q}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:153:12: Unpacked array concatenation has 2 elements, but its target has 5 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  153 |       f5 = {{q, q}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:154:12: Unpacked array concatenation has 2 elements, but its target has 5 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  154 |       f5 = {{q, {q}}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:155:12: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  155 |       f3 = {{{q}}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:156:12: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  156 |       f3 = {{1{q}}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:157:12: Unpacked array concatenation has 2 elements, but its target has 9 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  157 |       f9 = {{q, {q, {q, q}}}, 1};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:158:12: Unpacked array concatenation has 1 elements, but its target has 2 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  158 |       f2 = {{q}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:159:12: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  159 |       f3 = {{fa}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:160:12: Unpacked array concatenation has 2 elements, but its target has 5 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  160 |       f5 = {{fa, fa}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:161:12: Unpacked array concatenation has 2 elements, but its target has 4 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  161 |       f4 = {{fa, 7}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:162:12: Unpacked array concatenation has 2 elements, but its target has 4 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  162 |       f4 = {{q, 7}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:163:12: Unpacked array concatenation has 2 elements, but its target has 4 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  163 |       f4 = {{7, q}, 2};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:164:12: Unpacked array concatenation has 2 elements, but its target has 4 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  164 |       f4 = {{q, {16'd1, 16'd2}}, 3};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:165:12: Unpacked array concatenation has 1 elements, but its target has 2 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  165 |       f2 = {{fa}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:166:12: Unpacked array concatenation has 1 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                                   : ... note: In instance 't'
+  166 |       f3 = {{fa, 7}};
+      |            ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:168:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]'
+  168 |       f2 = {{q, 7}, 2};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:169:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]'
+  169 |       f2 = {{{q}}, 2};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:170:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]'
+  170 |       f2 = {{{7}, q}, 2};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:171:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[0:1]'
+  171 |       f1 = {{fa}};
+      |             ^
+%Error: t/t_unpacked_concat_brace_elem_bad.v:172:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                   : ... Element data type: 'int'
+                                                   : ... Item data type: 'int$[$]'
+  172 |       f4 = {{q}, q};
+      |             ^
+%Error: Exiting due to

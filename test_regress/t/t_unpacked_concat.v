@@ -212,6 +212,69 @@ module t;
     if (s3b[3] != s1b[2]) $stop;
     if (s3b[2] != s1b[1]) $stop;
 
+    // An array of elements of another type, or of rows of other bounds, whose range descends,
+    // spliced into a queue in its left-to-right order (IEEE 1800-2023 10.10)
+    begin
+      typedef int irow_t[9:8];
+      typedef int isrc_t[3:2];
+      bit [31:0] ab[3:2];
+      int unsigned uq[$];
+      isrc_t mi[3:2];
+      irow_t qi[$];
+      irow_t itail;
+      ab[3] = 3;
+      ab[2] = 2;
+      uq = {ab, 9};
+      `checkd(uq.size(), 3);
+      `checkd(uq[0], 3);
+      `checkd(uq[1], 2);
+      `checkd(uq[2], 9);
+      mi[3] = '{1, 2};
+      mi[2] = '{3, 4};
+      itail = '{5, 6};
+      qi = {mi, itail};
+      `checkd(qi.size(), 3);
+      `checkd(qi[0][9], 1);
+      `checkd(qi[0][8], 2);
+      `checkd(qi[1][9], 3);
+      `checkd(qi[1][8], 4);
+      `checkd(qi[2][9], 5);
+    end
+    // Single-element arrays of another element type
+    begin
+      bit [31:0] e0[0:0];
+      bit [31:0] e3[3:3];
+      int unsigned uq2[$];
+      e0[0] = 4;
+      e3[3] = 5;
+      uq2 = {e0, 6, e3};
+      `checkd(uq2.size(), 3);
+      `checkd(uq2[0], 4);
+      `checkd(uq2[1], 6);
+      `checkd(uq2[2], 5);
+    end
+    // The same into a dynamic array
+    begin
+      bit [31:0] ab[3:2];
+      bit [31:0] e0[0:0];
+      bit [31:0] e3[3:3];
+      int unsigned ud[];
+      ab[3] = 3;
+      ab[2] = 2;
+      e0[0] = 4;
+      e3[3] = 5;
+      ud = {ab, 9};
+      `checkd(ud.size(), 3);
+      `checkd(ud[0], 3);
+      `checkd(ud[1], 2);
+      `checkd(ud[2], 9);
+      ud = {e0, 6, e3};
+      `checkd(ud.size(), 3);
+      `checkd(ud[0], 4);
+      `checkd(ud[1], 6);
+      `checkd(ud[2], 5);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
