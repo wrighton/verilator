@@ -29,9 +29,7 @@ class Cls;
     return e == null;
   endfunction
   task gateFuncWait();
-    // verilator lint_off SIDEEFFECT
     @(gate iff isNull(a[idx]));
-    // verilator lint_on SIDEEFFECT
     gateFuncSeen = $time;
   endtask
   task gateNotWait();

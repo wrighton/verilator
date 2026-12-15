@@ -1,0 +1,4 @@
+Before the edge
+%Error: t/t_event_iff_cast_bad.v:16: Bit-stream cast of 96 bits to a type of 64 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_event_iff_cast_bad.v:16: Verilog $stop
+Aborting...

@@ -993,9 +993,8 @@ bool SenExprBuilder::isRepeatableCond(AstNodeExpr* condp) {
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {
     AstNodeExpr* const condp = senItemp->condp();
-    // Evaluated instead of the condition, so its random draws are not drawn twice
-    return wrapExprWithNullCheck(senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
-                                 condp);
+    // Evaluated instead of the condition, so the copy repeats none of its effects or random draws
+    return wrapExprWithNullCheck(senItemp->fileline(), condp->cloneTree(false), condp);
 }
 
 AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
@@ -1015,10 +1014,7 @@ AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
     default: return nullptr;
     }
     termp = wrapExprWithNullCheck(flp, termp, senp);
-    if (AstNodeExpr* const condp = senItemp->condp()) {
-        termp = newIffAndp(senItemp, termp,
-                           wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp));
-    }
+    if (senItemp->condp()) termp = newIffAndp(senItemp, termp, newIffCondp(senItemp));
     return termp;
 }
 

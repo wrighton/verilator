@@ -27,12 +27,10 @@ module sub (
   always @(posedge plusarg) n_plusarg++;
   // Each check of its qualifier writes it, so it is not listened to, which would not converge
   always @(seed iff seed_listen) n_seed++;
-  // verilator lint_off SIDEEFFECT
   always @(posedge clk iff ($sscanf($sformatf("%0d", data), "%d", scanned) == 1)) n_clk++;
   always @(posedge clk iff $value$plusargs("X_IFF=%d", plusarg)) n_clk++;
   // $random, not $urandom, which does not write its seed argument
   always @(posedge clk iff ($random(seed) != 0)) n_clk++;
-  // verilator lint_on SIDEEFFECT
 endmodule
 
 module t;
