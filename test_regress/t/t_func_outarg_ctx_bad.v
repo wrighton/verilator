@@ -47,4 +47,7 @@ module t;
 
   always @(posedge fref(y)) z = 1;  // BAD
 
+  int q[$], s;
+  assign s = q.sum with (item + fout(x));  // BAD
+
 endmodule

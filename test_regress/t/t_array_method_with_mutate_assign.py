@@ -12,9 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 
 # The values read are checked; where AddressSanitizer is available, also that no read is past an
-# array's elements or of an element removed. Without --debug-check, which rejects such an
-# assignment, as its target is not marked as written (a known internal error)
-flags = ['--no-debug-check']
+# array's elements or of an element removed
+flags = []
 if test.have_dev_asan and not test.tsan:
     flags += ['-CFLAGS -fsanitize=address -LDFLAGS -fsanitize=address']
 

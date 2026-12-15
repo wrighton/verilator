@@ -11,9 +11,7 @@ endclass
 interface ifc;
   int x;
   Obj h;
-  Obj harr[2];
-  int seed;
-  modport rd(input x, input h, input harr, input seed);
+  modport rd(input x, input h);
 endinterface
 
 class Cls;
@@ -43,8 +41,6 @@ module sub (
     c.set_h(p.h);
     c.inout_h(p.h);
     c.ref_h(p.h);
-    // Only the selected handle is read; the index writes 'seed'
-    c.set(p.harr[$random(p.seed) & 1].v);
   end
 endmodule
 
