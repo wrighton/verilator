@@ -962,11 +962,8 @@ bool AstCMethodHard::getPurity() {
     for (AstNodeExpr* const argp : pinspList()) {
         if (!argp->isPure()) return false;
     }
-    if (withp()) {
-        for (AstNode* const itemp : withp()->exprpList()) {
-            if (!itemp->isPure()) return false;
-        }
-    }
+    // Every node of the 'with' body, as its statements ignore their children
+    if (withp() && !withp()->isPure()) return false;
     return true;
 }
 int AstCMethodHard::instrCount() const {
@@ -5279,6 +5276,27 @@ void AstWith::dumpJson(std::ostream& str) const {
     }
     dumpJsonGen(str);
 }
+bool AstWith::isPure() {
+    // Check every node, as statements in the body (AstCReturn after V3Task) ignore their children.
+    // A nested 'with' is checked by its array method's purity, which is cached, so is not walked
+    // again, keeping this linear in the size of the body
+    std::vector<AstNode*> stack;
+    for (AstNode* const itemp : exprpList()) stack.push_back(itemp);
+    while (!stack.empty()) {
+        AstNode* const nodep = stack.back();
+        stack.pop_back();
+        if (VN_IS(nodep, With)) continue;
+        ++s_purityChecks;
+        if (!nodep->isPure()) return false;
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            // A child is the first of its list, e.g. of the arguments of $sformatf
+            for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) stack.push_back(itemp);
+        }
+    }
+    return true;
+}
+uint64_t AstWith::s_purityChecks = 0;
 void AstWithParse::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_restricted) str << " [RESTRICTED]";

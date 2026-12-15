@@ -665,6 +665,9 @@ private:
     std::set<std::string> m_restrictedNames;  // Names reference is restricted to
 
 public:
+    // For statistics, nodes and selects checked to find the purity of a 'with' statement
+    static uint64_t s_purityChecks;
+
     AstWith(FileLine* fl, AstLambdaArgRef* indexArgRefp, AstLambdaArgRef* valueArgRefp,
             AstNode* exprp)
         : ASTGEN_SUPER_With(fl) {
@@ -674,6 +677,7 @@ public:
     }
     ASTGEN_MEMBERS_AstWith;
     bool hasDType() const override { return true; }
+    bool isPure() override;
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
     const char* broken() const override {
         BROKEN_RTN(!indexArgRefp());  // varp needed to know lambda's arg dtype
@@ -2015,6 +2019,7 @@ class AstMemberRef final : public AstNodeExpr {
     // Don't need the class we are extracting from, as the "fromp()"'s datatype can get us to it
     string m_name;
     VAccess m_access;  // Read or write, as in AstNodeVarRef
+    VIsCached m_purity;  // Pure state
 public:
     AstMemberRef(FileLine* fl, AstNodeExpr* fromp, VFlagChildDType, const string& name)
         : ASTGEN_SUPER_MemberRef(fl)
@@ -2033,7 +2038,14 @@ public:
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
-    bool isPure() override { return fromp()->isPure(); }
+    bool isPure() override {
+        // Cached, as a chain of selects would otherwise be walked again from each of its selects
+        if (!m_purity.isCached()) {
+            ++AstWith::s_purityChecks;
+            m_purity.set(fromp()->isPure());
+        }
+        return m_purity.get();
+    }
     bool sameNode(const AstNode* samep) const override;
     int instrCount() const override { return widthInstrs(); }
     AstVar* varp() const { return m_varp; }
@@ -2825,6 +2837,7 @@ class AstStructSel final : public AstNodeExpr {
     // Children: varref, math
     // @astgen op1 := fromp : AstNodeExpr
     // @astgen ptr := m_memberp : AstMemberDType  // The member selected
+    VIsCached m_purity;  // Pure state
 public:
     AstStructSel(FileLine* fl, AstNodeExpr* fromp, AstMemberDType* memberp)
         : ASTGEN_SUPER_StructSel(fl)
@@ -2845,7 +2858,14 @@ public:
         // Not a union
         return VN_IS(m_memberp->parentp(), StructDType);
     }
-    bool isPure() override { return fromp()->isPure(); }
+    bool isPure() override {
+        // Cached, as a chain of selects would otherwise be walked again from each of its selects
+        if (!m_purity.isCached()) {
+            ++AstWith::s_purityChecks;
+            m_purity.set(fromp()->isPure());
+        }
+        return m_purity.get();
+    }
     bool sameNode(const AstNode* samep) const override {
         const AstStructSel* const sp = VN_DBG_AS(samep, StructSel);
         return m_memberp == sp->m_memberp;
