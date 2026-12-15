@@ -55,6 +55,8 @@ class PremitVisitor final : public VNVisitor {
     AstNode* m_stmtp = nullptr;  // Current statement
     bool m_assignLhs = false;  // Inside assignment lhs, don't breakup extracts
     bool m_inCons = false;  // Inside a NodeCons, so not the root of a value
+    bool m_inGuarded = false;  // Inside an expression evaluated only conditionally, or only after
+                               // other parts of the statement
 
     // METHODS
     bool needsTemp(AstNodeExpr* nodep) {
@@ -305,7 +307,9 @@ class PremitVisitor final : public VNVisitor {
     if ((stmtp)->user1SetOnce()) return; \
     VL_RESTORER(m_assignLhs); \
     VL_RESTORER(m_stmtp); \
+    VL_RESTORER(m_inGuarded); \
     m_assignLhs = false; \
+    m_inGuarded = false; \
     m_stmtp = (stmtp);
 
     void visit(AstNodeAssign* nodep) override {
@@ -629,8 +633,46 @@ class PremitVisitor final : public VNVisitor {
             iterate(ifp);
             return;
         }
-        iterateChildren(nodep);
+        iterateAndNextNull(nodep->condp());
+        VL_RESTORER(m_inGuarded);
+        m_inGuarded = true;
+        iterateAndNextNull(nodep->thenp());
+        iterateAndNextNull(nodep->elsep());
     }
+    void visit(AstExprStmt* nodep) override {
+        iterateAndNextNull(nodep->stmtsp());
+        VL_RESTORER(m_inGuarded);
+        m_inGuarded = true;
+        iterateAndNextNull(nodep->resultp());
+    }
+    // Convert '&&' and '||' with an impure right operand to an AstIf, so the temporaries of the
+    // right operand are computed only when the left operand does not decide the result. Not in a
+    // guarded expression, as the statements created would be evaluated outside of its guard.
+    void visitLogAndOr(AstNodeBiop* nodep, const bool isAnd) {
+        if (!m_stmtp || m_inGuarded || nodep->rhsp()->isPure()) {
+            iterateChildren(nodep);
+            return;
+        }
+        FileLine* const flp = nodep->fileline();
+        AstVar* const varp = newTmpFor(nodep);
+        // Can't substitute across basic blocks
+        varp->noSubst(true);
+        AstAssign* const lhsAssignp = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                                    nodep->lhsp()->unlinkFrBack()};
+        m_stmtp->addHereThisAsNext(lhsAssignp);
+        AstNodeExpr* condp = new AstVarRef{flp, varp, VAccess::READ};
+        if (!isAnd) condp = new AstLogNot{flp, condp};
+        AstAssign* const rhsAssignp = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                                    nodep->rhsp()->unlinkFrBack()};
+        AstIf* const ifp = new AstIf{flp, condp, rhsAssignp};
+        m_stmtp->addHereThisAsNext(ifp);
+        nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(lhsAssignp);
+        iterate(ifp);
+    }
+    void visit(AstLogAnd* nodep) override { visitLogAndOr(nodep, true); }
+    void visit(AstLogOr* nodep) override { visitLogAndOr(nodep, false); }
     void visit(AstSFormatF* nodep) override {
         iterateChildren(nodep);
         // Any strings sent to a display must be var of string data type,
