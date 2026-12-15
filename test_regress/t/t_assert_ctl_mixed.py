@@ -16,7 +16,8 @@ test.scenarios('vlt_all')
 test.compile(verilator_flags2=[
     '--binary', '--assert', '--stats', '--dumpi-tree 3', '--dumpi-tree-json 3', '--no-json-ids',
     '--debug-emitv'
-], threads=2 if test.vltmt else 1)
+],
+             threads=2 if test.vltmt else 1)
 
 test.execute()
 
@@ -60,6 +61,7 @@ if not required <= seen:
 
 # Route metadata is dumped as AST, not emitted as Verilog.
 for filename in test.glob_some(test.obj_dir + "/*.tree.v"):
-    test.file_grep_not(filename, r'assertion control target at depth|ASSERTCTLCALLER|ASSERTCTLPLAN')
+    test.file_grep_not(filename,
+                       r'assertion control target at depth|ASSERTCTLCALLER|ASSERTCTLPLAN')
 
 test.passes()

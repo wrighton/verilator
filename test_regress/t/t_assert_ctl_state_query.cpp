@@ -102,7 +102,8 @@ int main(int argc, char** argv) {
             ++bindings;
             targets.push_back({&state, 0});
         };
-        for (uint32_t effect : {3U, 6U, 8U}) contextp->assertCtlTable(effect, 2, 1, 1, table, bind);
+        for (uint32_t effect : {3U, 6U, 8U})
+            contextp->assertCtlTable(effect, 2, 1, 1, table, bind);
         require(observe(state) == std::array<uint32_t, 5>{{1, 0, 1, 1, 1}},
                 "On/PassOn/FailOn state failed");
         for (uint32_t effect : {11U, 5U}) contextp->assertCtlTable(effect, 2, 1, 1, table, bind);

@@ -13,7 +13,10 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = "t/t_mailbox_wait_gate.v"
 
-test.compile(verilator_flags2=["--binary", "--stats", "+define+T_GATE_CINIT", "+define+T_GATE_CINIT_IMPL", "t/t_mailbox_wait_gate_systemc.cpp"])
+test.compile(verilator_flags2=[
+    "--binary", "--stats", "+define+T_GATE_CINIT", "+define+T_GATE_CINIT_IMPL",
+    "t/t_mailbox_wait_gate_systemc.cpp"
+])
 
 test.execute()
 

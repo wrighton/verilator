@@ -11,11 +11,11 @@ import vltest_bootstrap
 
 test.scenarios('vltmt')
 
-test.compile(make_top_shell=False,
-             make_main=False,
-             verilator_flags2=['--exe', '-CFLAGS', '-DVL_THREADS_SERIAL_COST=0',
-                               't/' + test.name + '.cpp'],
-             threads=2)
+test.compile(
+    make_top_shell=False,
+    make_main=False,
+    verilator_flags2=['--exe', '-CFLAGS', '-DVL_THREADS_SERIAL_COST=0', 't/' + test.name + '.cpp'],
+    threads=2)
 
 test.file_grep_any(test.glob_some(test.obj_dir + "/V" + test.name + "___024root__*.cpp"),
                    r'->addTaskFast\(')

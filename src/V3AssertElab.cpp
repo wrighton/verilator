@@ -475,8 +475,7 @@ class AssertElabVisitor final : public VNVisitor {
         ++m_statPropInlined;
         return specp;
     }
-    void inlineProperty(AstPropSpec* outerSpecp, AstSchemaRef* schemaRefp,
-                        AstProperty* propp) {
+    void inlineProperty(AstPropSpec* outerSpecp, AstSchemaRef* schemaRefp, AstProperty* propp) {
         AstPropSpec* const propSpecp = cloneProperty(schemaRefp, propp);
         if (outerSpecp->fromInstanceChain() || instancedProperty(propSpecp)) {
             propSpecp->fromInstanceChain(true);

@@ -5393,7 +5393,8 @@ class AssertVisitor final : public VNVisitor {
         exprsp->foreachAndNext([&](AstVarRef* refp) {
             AstVar* const varp = refp->varp();
             if (!varp->isFuncLocal()) return;
-            // Other static variables are read when shown (V3Begin moves them out of the subroutine)
+            // Other static variables are read when shown (V3Begin moves them out of the
+            // subroutine)
             if (!varp->isIO() && varp->lifetime().isStatic()) return;
             AstVar*& shadowpr = shadowps[varp];
             if (!shadowpr) {

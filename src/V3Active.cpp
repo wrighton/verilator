@@ -639,9 +639,7 @@ class ActiveVisitor final : public VNVisitor {
             // Functions inlined into a continuous assignment must not schedule events
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_CONT_ASSIGN};
             return;
-        case VAlwaysKwd::COVER_TOGGLE:
-            moveUnderSpecial<AstSenItem::Combo>(nodep);
-            return;
+        case VAlwaysKwd::COVER_TOGGLE: moveUnderSpecial<AstSenItem::Combo>(nodep); return;
         case VAlwaysKwd::ALWAYS_COMB:
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};

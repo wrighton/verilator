@@ -9,7 +9,9 @@
 import vltest_bootstrap
 
 test.scenarios('vlt_all')
-test.compile(make_top_shell=False, verilator_flags2=['--assert', '--no-timing'],
-             threads=2 if test.vltmt else 1, make_flags=['-j2'])
+test.compile(make_top_shell=False,
+             verilator_flags2=['--assert', '--no-timing'],
+             threads=2 if test.vltmt else 1,
+             make_flags=['-j2'])
 test.execute(expect_filename=test.golden_filename)
 test.passes()

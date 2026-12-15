@@ -11,6 +11,5 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 test.compile(verilator_flags2=['--stats', '--top-module t_range_queue'])
-test.execute(run_env='VERILATOR_SOLVER=/bin/false',
-             all_run_flags=['+verilator+wno+unsatconstr+1'])
+test.execute(run_env='VERILATOR_SOLVER=/bin/false', all_run_flags=['+verilator+wno+unsatconstr+1'])
 test.passes()
