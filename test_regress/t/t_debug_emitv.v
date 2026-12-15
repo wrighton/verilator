@@ -898,6 +898,12 @@ module t (/*AUTOARG*/
   function automatic int read_cref_of(const ref int ca[string]);
     return read_cref(ca["k"]);
   endfunction
+
+  // Events guarded by iff, with and without an edge
+  int ev_iff_n;
+  always @(posedge clk iff in) ev_iff_n <= ev_iff_n + 1;
+  int ev_iff_m;
+  always @(ev_iff_n iff (ev_iff_n > 2)) ev_iff_m = ev_iff_n;
 endmodule
 
 module param_mod #(
