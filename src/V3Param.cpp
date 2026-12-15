@@ -2342,9 +2342,13 @@ private:
                 = VN_CAST(fwdRefp->varp()->childDTypep()->elemDTypep(), IfaceRefDType);
             UASSERT_OBJ(resolvedp, pinp,
                         "Generic interface forwarding pin not specialized before use");
+            // The modport the connection names, else the one of the port it forwards
+            const bool pinModport = pinp->explicitModport();
             AstIfaceRefDType* const newIrefp = new AstIfaceRefDType{
-                resolvedp->fileline(), resolvedp->modportFileline(), resolvedp->cellName(),
-                resolvedp->ifaceName(), resolvedp->modportName()};
+                resolvedp->fileline(),
+                pinModport ? pinp->fileline() : resolvedp->modportFileline(),
+                resolvedp->cellName(), resolvedp->ifaceName(),
+                pinModport ? pinp->modportName() : resolvedp->modportName()};
             newIrefp->ifacep(resolvedp->ifacep());
             if (resolvedp->paramsp()) {
                 newIrefp->addParamsp(resolvedp->paramsp()->cloneTree(true));
@@ -3211,9 +3215,14 @@ private:
                     paramspMap.erase(iter);
                     const AstIfaceRefDType* const ifacerefp
                         = VN_AS(paramp->exprp(), IfaceRefDType);
+                    // The modport the port names, else the one its connection names
+                    const bool portModport = !ifaceGDTypep->modportName().empty();
                     AstIfaceRefDType* const newIfacerefp = new AstIfaceRefDType{
-                        ifaceGDTypep->fileline(), ifaceGDTypep->modportFileline(),
-                        ifaceGDTypep->name(), ifacerefp->ifaceName(), ifaceGDTypep->modportName()};
+                        ifaceGDTypep->fileline(),
+                        portModport ? ifaceGDTypep->modportFileline()
+                                    : ifacerefp->modportFileline(),
+                        ifaceGDTypep->name(), ifacerefp->ifaceName(),
+                        portModport ? ifaceGDTypep->modportName() : ifacerefp->modportName()};
                     newIfacerefp->ifacep(ifacerefp->ifacep());
                     if (auto* const arrDtp = VN_CAST(backp, NodeArrayDType)) {
                         arrDtp->childDTypep(newIfacerefp);
