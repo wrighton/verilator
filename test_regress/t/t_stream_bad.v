@@ -122,6 +122,28 @@ module t;
     narrow16 = {>>{byte4_q}};
   end
 
+  // A streaming concatenation of a dynamically sized value as a 'with'
+  // expression has no self-determined type without a cast
+  initial begin
+    typedef struct {
+      int a;
+      int b;
+    } ustruct_t;
+    int int_q[$];
+    string string_q[$];
+    byte byte_qq[$][$];
+    byte byte_qd[$][];
+    ustruct_t ustruct_q[$];
+    bit bit_qq[$][$];
+    int sum;
+    int_q = string_q.map() with ({<<8{item}});
+    bit_qq = byte_qq.map() with ({<<8{item}});
+    bit_qq = byte_qd.map() with ({>>{item}});
+    bit_qq = ustruct_q.map() with ({<<{item}});
+    sum = byte_qq.sum() with ({<<8{item}});
+    byte_qq.sort() with ({<<8{item}});
+  end
+
 endmodule
 
 module sub_inout (
