@@ -1,0 +1,20 @@
+%Error: t/t_inst_port_class_null_bad.v:20:8: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[$]'
+                                           : ... Right-hand data type: 'null'
+   20 |       .q(null),   
+      |        ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_inst_port_class_null_bad.v:21:8: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[]'
+                                           : ... Right-hand data type: 'null'
+   21 |       .d(null),   
+      |        ^
+%Error: t/t_inst_port_class_null_bad.v:22:8: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'int$[string]'
+                                           : ... Right-hand data type: 'null'
+   22 |       .a(null),   
+      |        ^
+%Error: Exiting due to
