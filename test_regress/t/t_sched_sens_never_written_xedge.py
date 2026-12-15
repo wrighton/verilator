@@ -16,6 +16,6 @@ test.compile(verilator_flags2=['--binary', '--stats', '--x-initial-edge', '--x-i
 test.execute()
 
 # Kept for the edge at time 0 only
-test.file_grep(test.stats, r'Scheduling, sensed variables never written\s+(\d+)', 5)
+test.file_grep(test.stats, r'Scheduling, sensed variables never written\s+(\d+)', 6)
 
 test.passes()

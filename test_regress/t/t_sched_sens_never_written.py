@@ -15,7 +15,7 @@ test.compile(verilator_flags2=['--binary', '--timing', '--stats', '-Wno-SPECIFYI
 
 test.execute(all_run_flags=['+X_PLUSARG=1', '+X_QUALIFIER=1'])
 
-# The notifier of each of the 7 cells, and the variable never written
-test.file_grep(test.stats, r'Scheduling, sensed variables never written\s+(\d+)', 8)
+# The notifier of each of the 7 cells, and the 3 variables never written, also when qualified
+test.file_grep(test.stats, r'Scheduling, sensed variables never written\s+(\d+)', 10)
 
 test.passes()
