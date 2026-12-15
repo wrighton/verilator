@@ -1493,7 +1493,7 @@ module t;
     } __Vcg_illegal_defaults__option;
     endcovergroup
     int cg_set_values[$];
-    cg_set_values = '{32'sh1, 32'sh2};
+    cg_set_values = int[$]'{32'sh1, 32'sh2};
     covergroup cg_forms;
     bit [3:0]  value;
     function new();
@@ -1880,6 +1880,22 @@ module t;
             disable label8;
         end
     endfunction
+    bit [3:0]  emitv_unpack_d[];
+    int emitv_pack_a[0:1];
+    logic [63:0]  emitv_pack_w;
+    typedef logic [63:0]  emitv_w_t;
+    initial begin
+        begin
+            $stream_check(q);
+            { << 32'sh3 {emitv_unpack_d} } = q;
+            emitv_pack_w = $unsigned(64'({(emitv_pack_a
+                                           [32'h0]), 
+                                         (emitv_pack_a
+                                          [32'h1])}));
+            emitv_pack_w = logic [63:0] '(int[$]'($_CVTARRAY(
+                                                             q)));
+        end
+    end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_288__0;

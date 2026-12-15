@@ -675,6 +675,9 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     void visit(AstCvtArrayToArray* nodep) override {
         emitCvtArray(nodep, nodep->fromp(), nodep->reverse(), nodep->blockSize(), nodep->unpack());
     }
+    void visit(AstCvtPackedToArray* nodep) override {
+        emitCvtArray(nodep, nodep->fromp(), false, 1, false);
+    }
     void visit(AstCvtArrayToPacked* nodep) override {
         // Of a conversion, or of the source's bits in order
         if (VN_IS(nodep->fromp(), CvtArrayToArray)) {
@@ -685,19 +688,27 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     }
     void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
     void visit(AstConsQueue* nodep) override {
-        // As the assignment pattern of its values, or with an array to splice the concatenation
-        // of its items (IEEE 1800-2023 10.9, 10.10)
-        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep()->skipRefp();
-        bool elements = true;
-        for (const AstConsQueueItem* itemp = nodep->itemsp(); itemp;
-             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
-            const AstNodeDType* const dtp = itemp->valuep()->dtypep()->skipRefp();
-            if ((dtp->isNonPackedArray() || VN_IS(dtp, WildcardArrayDType))
-                && !dtp->similarDType(elemDtp)) {
-                elements = false;
+        // A pattern cast to the queue's type, as the other conversions are, which shows its
+        // bound; keyed if it has a size, else of positional items that are each an element, as
+        // when widthed. Otherwise the concatenation splicing its arrays (IEEE 1800-2023 10.10).
+        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
+        bool pattern = nodep->sizep() || nodep->itemsp();
+        if (!nodep->sizep()) {
+            for (const AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+                if (!AstNode::computeCastable(elemDtp, itemp->valuep()->dtypep(), nullptr)
+                         .isAssignable()) {
+                    pattern = false;
+                }
             }
         }
-        putfs(nodep, elements ? "'{" : "{");
+        putfs(nodep, "");
+        if (pattern) {
+            emitDType(nodep->dtypep());
+            puts("'{");
+        } else {
+            puts("{");
+        }
         for (AstConsQueueItem* itemp = nodep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
             if (itemp != nodep->itemsp()) putbs(", ");

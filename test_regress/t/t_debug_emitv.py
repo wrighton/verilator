@@ -118,5 +118,12 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widt
 test.file_grep_any(
     test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
     r'"type":"ASSOCSEL"[^}]*"refCopySite":1')
+# Bit-stream conversions, as they order and slice their sources' bits: an unpack into a left
+# stream, and a pack of a queue's elements
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_const.tree.v"),
+    r"emitv_unpack_d = bit \[3:0\] \[\]'\(\$_CVTARRAY\(q, reverse, block 3, unpack\)\);")
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_const.tree.v"),
+                   r"emitv_pack_w = logic \[63:0\] '\(\$_CVTARRAY\(__VlemExpr_\d+\)\);")
 
 test.passes()
