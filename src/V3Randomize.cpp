@@ -140,6 +140,10 @@ static AstVar* randModeElemArrayp(AstNodeExpr* fromp) {
         arrayp = selp->fromp();
     } else if (const AstQueueSel* const selp = VN_CAST(fromp, QueueSel)) {
         if (!selp->fromBack()) arrayp = selp->fromp();
+    } else if (const AstAssocSel* const selp = VN_CAST(fromp, AssocSel)) {
+        arrayp = selp->fromp();
+    } else if (const AstWildcardSel* const selp = VN_CAST(fromp, WildcardSel)) {
+        arrayp = selp->fromp();
     }
     AstVar* varp = nullptr;
     if (const AstVarRef* const varrefp = VN_CAST(arrayp, VarRef)) {
@@ -2714,6 +2718,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // evaluate objp, what it is called on, if that has side effects, as a function giving the
     // object or an index of an element
     void dropModeCallStmt(AstNodeExpr* const objp) {
+        if (!m_stmtp->backp()) return;  // Dropped for a mode call in objp
         if (!objp || objp->isPure()) {
             m_stmtp->unlinkFrBack();
             return;
@@ -2731,8 +2736,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
             AstNodeExpr* const fromp = methodCallp ? methodCallp->fromp() : nullptr;
             bool valid = true;
             AstVar* const elemArrVarp = randModeElemArrayp(fromp);
-            const bool elemMode
-                = elemArrVarp && elemArrVarp->isRand() && !elemArrVarp->lifetime().isStatic();
+            const bool elemMode = elemArrVarp && elemArrVarp->isRand()
+                                  && !elemArrVarp->lifetime().isStatic() && !VN_IS(fromp, AssocSel)
+                                  && !VN_IS(fromp, WildcardSel);
             if (elemMode) {
                 m_elemModeArrays.insert(elemArrVarp);
             } else if (elemArrVarp && !elemArrVarp->isRand()
@@ -2787,6 +2793,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     valid = false;
                 } else if (!randModeTarget.classp) {
                     nodep->v3error("Cannot call 'rand_mode()' on non-random, non-class variable");
+                    valid = false;
+                } else if (randModeTarget.classp->isInterfaceClass()) {
+                    nodep->v3error("Cannot call 'rand_mode()' on an interface class handle "
+                                   "(IEEE 1800-2023 8.26.9)");
                     valid = false;
                 } else if (nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
                     nodep->v3error("'rand_mode()' with arguments cannot be called as a function");
@@ -2843,6 +2853,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 } else if (AstClassRefDType* classRefDtp
                            = VN_CAST(methodCallp->fromp()->dtypep()->skipRefp(), ClassRefDType)) {
                     classp = classRefDtp->classp();
+                    if (classp->isInterfaceClass()) {
+                        nodep->v3error("Cannot call 'constraint_mode()' on an interface class "
+                                       "handle (IEEE 1800-2023 8.26.9)");
+                        valid = false;
+                    }
                 } else {
                     nodep->v3error("Cannot call 'constraint_mode()' on a non-class variable");
                     valid = false;
