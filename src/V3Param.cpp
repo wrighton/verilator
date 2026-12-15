@@ -5165,25 +5165,27 @@ public:
     // Of defparam pins of a cell setting one parameter, keep the one of the defparam last in the
     // source text (IEEE 1800-2023 23.10.1), or of those in different files, the last here, before
     // they give the instance its parameters. If one selects generate loop iterations, keep the
-    // last of each scope of their defparams instead, see checkDefparamPins. Add the others to
+    // last of each scope of their defparams instead, see checkDefparamPins, and of those with
+    // their own value not selecting of one path, the one visited last. Add the others to
     // checkPinps, to remove once their values are checked to be constant.
-    void
-    removeSupersededDefparamPins(AstCell* cellp,
-                                 const std::unordered_map<const AstPin*, FileLine*>& defparamFlps,
-                                 std::vector<AstPin*>& checkPinps) {
-        // By parameter, whether a pin selects, the last pin of each scope, and the last pin
+    void removeSupersededDefparamPins(
+        AstCell* cellp, const std::unordered_map<const AstPin*, FileLine*>& defparamFlps,
+        const std::unordered_set<const AstPin*>& ownValuePins, std::vector<AstPin*>& checkPinps) {
+        // By parameter, whether a pin selects, the last pin of each scope not superseded (see
+        // below), the last pin, and all
         struct ParamPins final {
             bool select = false;
             std::unordered_map<int, AstPin*> lastPins;
             AstPin* lastPinp = nullptr;
+            std::vector<const AstPin*> pinps;
         };
         std::unordered_map<const AstNode*, ParamPins> params;
         std::vector<AstPin*> pins;  // In order
         for (AstPin* const pinp : cellp->paramspList()) {
             if (pinp->paramPath().empty() || !pinp->exprp()) continue;
             ParamPins& paramPins = params[paramOf(pinp)];
-            paramPins.select = paramPins.select || pinp->paramPath().find('[') != string::npos;
-            paramPins.lastPins[pinp->defparamScope()] = pinp;
+            paramPins.select = paramPins.select || defparamSelects(pinp);
+            paramPins.pinps.push_back(pinp);
             // Of pins with one registered value, keep that of its defparam, for errors
             FileLine* const lastFlp
                 = paramPins.lastPinp ? defparamFlps.at(paramPins.lastPinp) : nullptr;
@@ -5197,14 +5199,37 @@ public:
             m_defparamFolded.emplace(pinp->fileline(),
                                      std::make_pair(pinp->defparamScope(), nullptr));
         }
+        // Of pins with their own value, not selecting, of the same path, V3LinkDot keeps more
+        // than one for V3Param to pick the one last in the source text; here, as in each scope,
+        // keep the one it visited last, before taking the last of each scope. Quadratic in the
+        // pins setting one parameter, which are few.
+        const auto superseded = [&](const AstPin* pinp, const ParamPins& paramPins) {
+            const auto it = std::find(paramPins.pinps.begin(), paramPins.pinps.end(), pinp);
+            return !defparamSelects(pinp) && ownValuePins.count(pinp)
+                   && std::any_of(it + 1, paramPins.pinps.end(), [&](const AstPin* laterp) {
+                          return laterp->paramPath() == pinp->paramPath()
+                                 && ownValuePins.count(laterp);
+                      });
+        };
+        for (AstPin* const pinp : pins) {
+            ParamPins& paramPins = params[paramOf(pinp)];
+            if (paramPins.select && !superseded(pinp, paramPins)) {
+                paramPins.lastPins[pinp->defparamScope()] = pinp;
+            }
+        }
         for (AstPin* const pinp : pins) {
             const ParamPins& paramPins = params[paramOf(pinp)];
-            if (paramPins.select ? paramPins.lastPins.at(pinp->defparamScope()) == pinp
+            const auto it = paramPins.lastPins.find(pinp->defparamScope());
+            if (paramPins.select ? it != paramPins.lastPins.end() && it->second == pinp
                                  : paramPins.lastPinp == pinp) {
                 continue;
             }
             checkPinps.push_back(pinp);
         }
+    }
+    // Whether a defparam pin's path selects a generate loop iteration
+    static bool defparamSelects(const AstPin* pinp) {
+        return pinp->paramPath().find('[') != string::npos;
     }
     static const AstNode* paramOf(const AstPin* pinp) {
         if (pinp->modVarp()) return pinp->modVarp();
@@ -5221,7 +5246,7 @@ public:
         std::vector<const AstNode*> paramOrder;
         for (AstPin* const pinp : cellp->paramspList()) {
             if (pinp->paramPath().empty() || !pinp->exprp()) continue;
-            const bool select = pinp->paramPath().find('[') != string::npos;
+            const bool select = defparamSelects(pinp);
             AstNode* const valuep = pinp->exprp()->cloneTree(false);
             m_deleter.pushDeletep(valuep);
             if (ownValuePins.count(pinp)) {
@@ -5373,7 +5398,7 @@ public:
         // lparam reachable from the pin tree, so constify sees Consts.
         resolveDeferredDotsReachableFrom(nodep, modp);
         if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
-            removeSupersededDefparamPins(cellp, defparamFlps, checkPinps);
+            removeSupersededDefparamPins(cellp, defparamFlps, ownValuePins, checkPinps);
         }
         // Evaluate all module constants
         V3Const::constifyParamsEdit(nodep);
