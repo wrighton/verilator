@@ -3,4 +3,18 @@
    15 |     e.bad_no_such_method();
       |       ^~~~~~~~~~~~~~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_enum_type_nomethod_bad.v:23:11: Unknown built-in enum method 'bad_value_method'
+                                          : ... note: In instance 't'
+   23 |     r = e.bad_value_method();
+      |           ^~~~~~~~~~~~~~~~
+%Error: t/t_enum_type_nomethod_bad.v:25:35: Unknown built-in enum method 'bad_member'
+                                          : ... note: In instance 't'
+   25 |     r = ea.sum() with (item.index.bad_member);
+      |                                   ^~~~~~~~~~
+%Warning-WIDTHEXPAND: t/t_enum_type_nomethod_bad.v:25:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+                                                       : ... note: In instance 't'
+   25 |     r = ea.sum() with (item.index.bad_member);
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
 %Error: Exiting due to

@@ -23,4 +23,42 @@
                                           : ... note: In instance 't'
    26 |     PA[1].putc(0, "Y");   
       |     ^~
+%Error: t/t_string_type_methods_bad.v:35:11: Unknown built-in string method 'bad_value_method'
+                                           : ... note: In instance 't'
+   35 |     r = s.bad_value_method();   
+      |           ^~~~~~~~~~~~~~~~
+%Error: t/t_string_type_methods_bad.v:36:11: Cannot call a task/void-function as a function: 'putc'
+                                           : ... note: In instance 't'
+   36 |     r = s.putc(0, "x");   
+      |           ^~~~
+%Error: t/t_string_type_methods_bad.v:37:15: Cannot call a task/void-function as a function: 'itoa'
+                                           : ... note: In instance 't'
+   37 |     r = 1 + s.itoa(5);   
+      |               ^~~~
+%Error: t/t_string_type_methods_bad.v:39:35: Unknown built-in string method 'bad_member'
+                                           : ... note: In instance 't'
+   39 |     r = sa.sum() with (item.index.bad_member);   
+      |                                   ^~~~~~~~~~
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:39:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+                                                        : ... note: In instance 't'
+   39 |     r = sa.sum() with (item.index.bad_member);   
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_string_type_methods_bad.v:40:35: Cannot call a task/void-function as a function: 'hextoa'
+                                           : ... note: In instance 't'
+   40 |     r = sa.sum() with (item.index.hextoa(5));   
+      |                                   ^~~~~~
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:40:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+                                                        : ... note: In instance 't'
+   40 |     r = sa.sum() with (item.index.hextoa(5));   
+      |       ^
+%Error: t/t_string_type_methods_bad.v:42:34: Unknown built-in string method 'bad_member'
+                                           : ... note: In instance 't'
+   42 |     r = w.sum() with (item.index.bad_member);   
+      |                                  ^~~~~~~~~~
+%Warning-WIDTHEXPAND: t/t_string_type_methods_bad.v:42:7: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+                                                        : ... note: In instance 't'
+   42 |     r = w.sum() with (item.index.bad_member);   
+      |       ^
 %Error: Exiting due to
