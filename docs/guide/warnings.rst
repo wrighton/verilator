@@ -1832,6 +1832,10 @@ List Of Warnings
    allow. Verilator uses it as the initial value of the net. Instead use a
    continuous assignment, or declare the port as a variable.
 
+   Also warns when an unpacked array of a derived class is assigned to an
+   unpacked array of its base class, as accepted by other simulators, though
+   IEEE 1800-2023 7.6 requires equivalent element types.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 

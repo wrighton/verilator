@@ -8699,6 +8699,8 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* const index_exprp = methodCallQueueIndexExpr(nodep);
             AstArg* const argp = VN_AS(nodep->argsp()->nextp(), Arg);
             iterateCheckIndex(nodep, "insert value", argp->exprp(), adtypep->subDTypep(), BOTH);
+            checkClassArrayAssign(argp, adtypep->subDTypep(), argp->exprp()->dtypep(),
+                                  ClassArrayConv::WHOLE);
             if (index_exprp->isZero()) {  // insert(0, ...) is a push_front
                 newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                           VCMethod::DYN_PUSH_FRONT, argp->exprp()->unlinkFrBack()};
@@ -8721,6 +8723,8 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
             AstArg* const argp = nodep->argsp();
             iterateCheckIndex(nodep, "argument", argp->exprp(), adtypep->subDTypep(), BOTH);
+            checkClassArrayAssign(argp, adtypep->subDTypep(), argp->exprp()->dtypep(),
+                                  ClassArrayConv::WHOLE);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name()),
                                       argp->exprp()->unlinkFrBack()};
@@ -9503,6 +9507,8 @@ class WidthVisitor final : public VNVisitor {
         }
         if (nodep->rhsp()) {
             iterateCheckTyped(nodep, "Dynamic array new RHS", nodep->rhsp(), adtypep, BOTH);
+            checkClassArrayAssign(nodep->rhsp(), adtypep, nodep->rhsp()->dtypep(),
+                                  ClassArrayConv::NEW);
             // A keyed or defaulted initializer became a constructor, which takes the size
             AstConsDynArray* const consp = VN_CAST(nodep->rhsp(), ConsDynArray);
             if (consp && (consp->defaultp() || (consp->itemsp() && consp->itemsp()->keyp()))) {
@@ -13563,6 +13569,16 @@ class WidthVisitor final : public VNVisitor {
                 if (unpackedStreamArg) {
                     userIterate(pinp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
                 } else if (!portp->basicp() || portp->basicp()->isOpaque()) {
+                    if (!portp->isRef() && !portp->isConstRef()) {
+                        // An inout argument is also copied back, so it needs the same class
+                        const bool isOutput = portp->direction() == VDirection::OUTPUT;
+                        const ClassArrayConv conv = portp->isInout() ? ClassArrayConv::NONE
+                                                    : !isOutput && nodep->taskp()->classMethod()
+                                                        ? ClassArrayConv::CALL
+                                                        : ClassArrayConv::ASSIGN;
+                        checkClassArrayAssign(pinp, isOutput ? pinDTypep : portDTypep,
+                                              isOutput ? portDTypep : pinDTypep, conv);
+                    }
                     // Output args: at return caller = callee, reverse direction.
                     pinp = checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
                                             portp->direction() == VDirection::OUTPUT);
@@ -14416,8 +14432,8 @@ class WidthVisitor final : public VNVisitor {
         if ((lbp && !lbp->isIntegralOrPacked()) || (rbp && !rbp->isIntegralOrPacked())) {
             return lbp && rbp && lbp->keyword() == rbp->keyword();
         }
-        // Class types are equivalent only to the same class, but arrays of a derived class are
-        // also accepted for arrays of its base class (see t_queue_bounded)
+        // Class types are equivalent only to the same class, but related classes are also
+        // accepted here, as when comparing arrays; assignments use checkClassArrayAssign
         const AstClassRefDType* const lclassp = VN_CAST(lhsp, ClassRefDType);
         const AstClassRefDType* const rclassp = VN_CAST(rhsp, ClassRefDType);
         if (lclassp || rclassp) {
@@ -15541,6 +15557,97 @@ class WidthVisitor final : public VNVisitor {
                            << warnDTypes(nodep, lhsDtp, rhsDtp, lhsName, rhsName));
         }
     }
+    // How an assignment-like context converts an array of class handles
+    enum class ClassArrayConv : uint8_t {
+        ASSIGN,  // Assignment, argument copy or return value
+        CALL,  // Argument of a class method, passed as one value
+        WHOLE,  // Queue method value, passed as one element
+        NEW,  // Dynamic array new initializer
+        NONE  // Inout argument, also copied back
+    };
+    static bool isQueueOrDynArray(const AstNodeDType* dtypep) {
+        return VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType);
+    }
+    // Whether generated code converts an array of handles of a derived class to one of its base
+    // class as one value: a queue or dynamic array directly holding the handles, though a
+    // bounded queue is not 'assigned' that way, only passed as a queue method value
+    static bool classArrayConvertsWhole(const AstNodeDType* dstp, const AstNodeDType* srcp,
+                                        bool assigned) {
+        const AstQueueDType* const srcQueuep = VN_CAST(srcp, QueueDType);
+        if (assigned && srcQueuep && srcQueuep->boundp()) return false;
+        return VN_IS(dstp, ClassRefDType)
+               || (isQueueOrDynArray(dstp) && isQueueOrDynArray(srcp)
+                   && VN_IS(dstp->subDTypep()->skipRefp(), ClassRefDType));
+    }
+    // Whether an assignment converts it: element by element through fixed-size dimensions, then
+    // as one value, though a fixed-size array is not copied by element when passed as one value
+    // ('byElement' false). A fixed-size array takes a queue or dynamic array by element only at
+    // its outermost dimensions, and a queue or dynamic array takes a fixed-size array only of
+    // handles.
+    static bool classArrayConvertsAssign(const AstNodeDType* dstp, const AstNodeDType* srcp,
+                                         bool byElement) {
+        const bool dstFixed = VN_IS(dstp, UnpackArrayDType);
+        const bool srcFixed = VN_IS(srcp, UnpackArrayDType);
+        if (dstFixed && srcFixed) {
+            if (!byElement) return false;
+            do {
+                dstp = dstp->subDTypep()->skipRefp();
+                srcp = srcp->subDTypep()->skipRefp();
+            } while (VN_IS(dstp, UnpackArrayDType) && VN_IS(srcp, UnpackArrayDType));
+            return classArrayConvertsWhole(dstp, srcp, true);
+        }
+        if (dstFixed) {
+            if (!isQueueOrDynArray(srcp)) return false;
+            do {
+                dstp = dstp->subDTypep()->skipRefp();
+                srcp = srcp->subDTypep()->skipRefp();
+            } while (VN_IS(dstp, UnpackArrayDType) && isQueueOrDynArray(srcp));
+            return !VN_IS(dstp, UnpackArrayDType) && classArrayConvertsWhole(dstp, srcp, true);
+        }
+        if (srcFixed) {
+            return isQueueOrDynArray(dstp) && VN_IS(dstp->subDTypep()->skipRefp(), ClassRefDType);
+        }
+        return classArrayConvertsWhole(dstp, srcp, true);
+    }
+    // Unpacked arrays of class handles are assignment compatible only with the same class as
+    // element type (IEEE 1800-2023 7.6, 6.22.2). An array of a derived class assigned to one of
+    // its base class, as accepted by other simulators, warns where generated code converts it.
+    void checkClassArrayAssign(const AstNode* nodep, const AstNodeDType* dstDtp,
+                               const AstNodeDType* srcDtp, ClassArrayConv conv) {
+        const AstNodeDType* const dstp = dstDtp->skipRefp();
+        const AstNodeDType* const srcp = srcDtp->skipRefp();
+        if (!dstp->isNonPackedArray() || !srcp->isNonPackedArray()) return;
+        const AstNodeDType* dstElemp = dstp;
+        const AstNodeDType* srcElemp = srcp;
+        while (dstElemp->isNonPackedArray() && srcElemp->isNonPackedArray()) {
+            dstElemp = dstElemp->subDTypep()->skipRefp();
+            srcElemp = srcElemp->subDTypep()->skipRefp();
+        }
+        const AstClassRefDType* const dstClassp = VN_CAST(dstElemp, ClassRefDType);
+        const AstClassRefDType* const srcClassp = VN_CAST(srcElemp, ClassRefDType);
+        if (!dstClassp || !srcClassp || dstClassp->classp() == srcClassp->classp()) return;
+        bool converts = false;
+        if (conv == ClassArrayConv::ASSIGN || conv == ClassArrayConv::CALL) {
+            converts = classArrayConvertsAssign(dstp, srcp, conv == ClassArrayConv::ASSIGN);
+        } else if (conv == ClassArrayConv::WHOLE) {
+            converts = classArrayConvertsWhole(dstp, srcp, false);
+        } else if (conv == ClassArrayConv::NEW) {
+            // A fixed-size initializer is copied by element
+            converts = VN_IS(srcp, UnpackArrayDType)
+                           ? classArrayConvertsWhole(dstp->subDTypep()->skipRefp(),
+                                                     srcp->subDTypep()->skipRefp(), true)
+                           : classArrayConvertsAssign(dstp, srcp, true);
+        }
+        if (converts && isBaseClassRecurse(dstClassp->classp(), srcClassp->classp())) {
+            nodep->v3warn(NONSTD, "Non-standard assignment of an array of a derived class to an "
+                                  "array of its base class (IEEE 1800-2023 7.6)"
+                                      << warnDTypes(nodep, dstDtp, srcDtp));
+        } else {
+            nodep->v3error("Illegal assignment: Array element types are not equivalent (IEEE "
+                           "1800-2023 6.22.2)"
+                           << warnDTypes(nodep, dstDtp, srcDtp));
+        }
+    }
     AstNodeExpr* checkClassAssign(const AstNode* nodep, const char* side, AstNodeExpr* rhsp,
                                   AstNodeDType* const lhsDTypep, bool isOutputArg = false) {
         UASSERT_OBJ(rhsp->dtypep(), rhsp, "Node has no type");
@@ -15848,7 +15955,12 @@ class WidthVisitor final : public VNVisitor {
         // We iterate and size the RHS based on the result of RHS evaluation
         // A datatype RHS is diagnosed by iterateCheck below
         if (AstNodeExpr* const exprp = VN_CAST(rhsp, NodeExpr)) {
+            const AstNodeDType* const rhsDTypep = exprp->dtypep();
             rhsp = checkClassAssign(parentp, side, exprp, lhsDTypep);
+            // Port connections keep their own checks
+            if (!VN_IS(parentp, Pin)) {
+                checkClassArrayAssign(parentp, lhsDTypep, rhsDTypep, ClassArrayConv::ASSIGN);
+            }
         }
         const bool lhsStream = (VN_IS(parentp, NodeAssign)
                                 && VN_IS(VN_AS(parentp, NodeAssign)->lhsp(), NodeStream));
