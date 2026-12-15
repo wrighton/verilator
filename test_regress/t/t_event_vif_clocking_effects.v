@@ -77,7 +77,6 @@ module t;
     virtual bus_if m_vif;
     int m_log[2][$];
     task set(int k);
-      // verilator lint_off SIDEEFFECT
       forever begin
         case (k)
           1: @(m_vif.cb iff $value$plusargs("v1=%d", gate) or never);
@@ -85,16 +84,13 @@ module t;
           default: @(m_vif.cb iff $value$plusargs("v3=%d", gate) or never);
         endcase
       end
-      // verilator lint_on SIDEEFFECT
     endtask
     task wait_set(int k);
-      // verilator lint_off SIDEEFFECT
       case (k)
         1: wait ($value$plusargs("v1=%d", gate) != 0 && stop);
         2: wait ($value$plusargs("v2=%d", gate) != 0 && stop);
         default: wait ($value$plusargs("v3=%d", gate) != 0 && stop);
       endcase
-      // verilator lint_on SIDEEFFECT
     endtask
     task listen(int f, int k, int n);
       repeat (n) begin
@@ -990,9 +986,7 @@ module t;
     // A qualifier with a side effect, not started
     int m_one;
     task run_plus();
-      // verilator lint_off SIDEEFFECT
       @(m_vif.cb iff $value$plusargs("one=%d", m_one));
-      // verilator lint_on SIDEEFFECT
     endtask
   endclass
   initial begin
@@ -1121,13 +1115,11 @@ module t;
     endfunction
     task run_set();
       forever begin
-        // verilator lint_off SIDEEFFECT
 `ifdef T_ASSOC
         @(m_vif.cb iff lookup[int'($value$plusargs("one=%d", gate))] or never);
 `else
         @(m_vif.cb iff $value$plusargs("one=%d", gate) or never);
 `endif
-        // verilator lint_on SIDEEFFECT
       end
     endtask
     task run();
@@ -1138,13 +1130,11 @@ module t;
     endtask
     task run_clear();
       forever begin
-        // verilator lint_off SIDEEFFECT
 `ifdef T_ASSOC
         @(m_vif.cb iff lookup[int'($value$plusargs("zero=%d", gate))] or never);
 `else
         @(m_vif.cb iff $value$plusargs("zero=%d", gate) or never);
 `endif
-        // verilator lint_on SIDEEFFECT
       end
     endtask
     // Associative array element reads, which do not create the elements

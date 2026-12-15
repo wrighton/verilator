@@ -190,9 +190,7 @@ module t;
   endclass
   class Watcher;
     task watch(Base b);
-      // verilator lint_off SIDEEFFECT
       @(b.e iff b.send());
-      // verilator lint_on SIDEEFFECT
     endtask
   endclass
   Sender s = new;

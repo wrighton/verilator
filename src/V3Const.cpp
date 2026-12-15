@@ -6589,21 +6589,6 @@ uint32_t ConstVisitor::s_globalPassNum = 0;
 //######################################################################
 // Const class functions
 
-AstNodeExpr* V3Const::cloneTreePureButDraws(AstNodeExpr* nodep) {
-    if (nodep->isPure()) return nodep->cloneTree(false);
-    AstNodeExpr* const clonep = cloneWithoutDraws(nodep, true);
-    // The copy has the same nodes in the same order, so warn on the matching original node
-    std::vector<AstNode*> origps;
-    nodep->foreach([&](AstNode* np) { origps.push_back(np); });
-    size_t i = 0;
-    clonep->foreach([&](AstNode* np) {
-        if (!np->isPure()) origps.at(i)->purityCheck();
-        ++i;
-    });
-    VL_DO_DANGLING(clonep->deleteTree(), clonep);
-    return nodep->cloneTree(false);
-}
-
 AstNodeExpr* V3Const::cloneWithoutDraws(AstNodeExpr* nodep, bool urandom) {
     // A node's purity cannot tell its own side effects from those of a draw beneath it
     AstNot* const holderp = new AstNot{nodep->fileline(), nodep->cloneTree(false)};

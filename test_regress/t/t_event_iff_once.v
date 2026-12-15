@@ -50,8 +50,6 @@ module t;
   int evs = 0;
   int fmts = 0;
 
-  // Each condition pops a queue to count its evaluations, a side effect, which warns
-  // verilator lint_off SIDEEFFECT
   always @(posedge clk iff (qPos.pop_front() % 2 == 1)) pos = pos + 1;
   always @(negedge clk iff (qNeg.pop_front() % 2 == 1)) neg = neg + 1;
   always @(edge clk iff (qEdge.pop_front() % 2 == 1)) edges = edges + 1;
@@ -66,7 +64,6 @@ module t;
       @(posedge clk iff (qWait.pop_front() % 2 == 1));
       waits = waits + 1;
     end
-  // verilator lint_on SIDEEFFECT
   initial
     forever begin
       @(cb);
@@ -79,9 +76,7 @@ module t;
   initial clkInit = 1'b1;
   q_t qInit = '{1, 0};
   int inits = 0;
-  // verilator lint_off SIDEEFFECT
   always @(posedge clkInit iff (qInit.pop_front() == 1)) inits = inits + 1;
-  // verilator lint_on SIDEEFFECT
 `endif
 
   // A condition drawing a random value draws only while a process waits, once for each edge: the

@@ -775,7 +775,8 @@ private:
             }
             sentreep = new AstSenTree{flp, m_senip->cloneTree(true)};
         } else {
-            sentreep = m_defaultClockingp->sentreep()->cloneTree(false);
+            // The block may also evaluate its clocking event, as its uses and optimization decide
+            sentreep = m_defaultClockingp->sentreep()->cloneTreePure(false);
         }
         AstEventControl* const controlp
             = new AstEventControl{nodep->fileline(), sentreep, nullptr};

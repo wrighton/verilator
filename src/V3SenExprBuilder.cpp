@@ -161,9 +161,9 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         }
         m_guardp = outerp;
         FileLine* const flp = nodep->fileline();
-        // Whether the operand ends the evaluation of the chain
+        // Whether the operand ends the evaluation of the chain, evaluating it a second time
         const auto newEndsp = [&](AstNodeExpr* const operandp) -> AstNodeExpr* {
-            AstNodeExpr* const clonep = operandp->cloneTree(false);
+            AstNodeExpr* const clonep = operandp->cloneTreePure(false);
             return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, clonep}) : clonep;
         };
         // From the last operand back, the checks of the operands after one, if they are
@@ -190,8 +190,9 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         AstNodeExpr* const elseGuardp = newSubGuard(elsesp);
         if (!thenGuardp && !elseGuardp) return;
         FileLine* const flp = condp->fileline();
+        // The selector is evaluated a second time
         AstNodeExpr* const selectp
-            = new AstCond{flp, condp->cloneTree(false),
+            = new AstCond{flp, condp->cloneTreePure(false),
                           thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
                           elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
         selectp->dtypeSetBit();
@@ -993,9 +994,12 @@ bool SenExprBuilder::isRepeatableCond(AstNodeExpr* condp) {
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {
     AstNodeExpr* const condp = senItemp->condp();
-    // Evaluated instead of the condition, so its random draws are not drawn twice
-    return wrapExprWithNullCheck(senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
-                                 condp);
+    // The copy is evaluated in place of the condition, not in addition to it, but an operation on
+    // values wider than 64 bits in it is evaluated before the trigger is (V3Premit)
+    condp->foreach([](AstNodeExpr* nodep) {
+        if (nodep->isWide()) nodep->purityCheck();
+    });
+    return wrapExprWithNullCheck(senItemp->fileline(), condp->cloneTree(false), condp);
 }
 
 AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
@@ -1015,10 +1019,7 @@ AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
     default: return nullptr;
     }
     termp = wrapExprWithNullCheck(flp, termp, senp);
-    if (AstNodeExpr* const condp = senItemp->condp()) {
-        termp = newIffAndp(senItemp, termp,
-                           wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp));
-    }
+    if (senItemp->condp()) termp = newIffAndp(senItemp, termp, newIffCondp(senItemp));
     return termp;
 }
 
