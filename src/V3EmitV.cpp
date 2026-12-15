@@ -650,6 +650,71 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts("]");
     }
 
+    // A conversion, as a cast to its type, which describes it, if not as it was written
+    void emitConversion(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        iterateConst(fromp);
+        puts(")");
+    }
+    // A bit-stream conversion of an array, as a pseudo-function of its source and how it orders
+    // and slices the source's bits, which are not the operator of a streaming concatenation
+    // written: an array of a descending range is reordered too
+    void emitCvtArray(AstNodeExpr* nodep, AstNodeExpr* fromp, bool reverse, uint32_t blockSize,
+                      bool unpack) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'($_CVTARRAY(");
+        iterateConst(fromp);
+        if (reverse) puts(", reverse");
+        if (blockSize > 1) puts(", block " + std::to_string(blockSize));
+        if (unpack) puts(", unpack");
+        puts("))");
+    }
+    void visit(AstCvtArrayToArray* nodep) override {
+        emitCvtArray(nodep, nodep->fromp(), nodep->reverse(), nodep->blockSize(), nodep->unpack());
+    }
+    void visit(AstCvtArrayToPacked* nodep) override {
+        // Of a conversion, or of the source's bits in order
+        if (VN_IS(nodep->fromp(), CvtArrayToArray)) {
+            emitConversion(nodep, nodep->fromp());
+        } else {
+            emitCvtArray(nodep, nodep->fromp(), false, 1, false);
+        }
+    }
+    void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstConsQueue* nodep) override {
+        // As the assignment pattern of its values, or with an array to splice the concatenation
+        // of its items (IEEE 1800-2023 10.9, 10.10)
+        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep()->skipRefp();
+        bool elements = true;
+        for (const AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            const AstNodeDType* const dtp = itemp->valuep()->dtypep()->skipRefp();
+            if ((dtp->isNonPackedArray() || VN_IS(dtp, WildcardArrayDType))
+                && !dtp->similarDType(elemDtp)) {
+                elements = false;
+            }
+        }
+        putfs(nodep, elements ? "'{" : "{");
+        for (AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            if (itemp->keyp()) {
+                iterateConst(itemp->keyp());
+                puts(": ");
+            }
+            iterateConst(itemp->valuep());
+        }
+        if (nodep->defaultp()) {
+            putbs(", ");
+            puts("default: ");
+            iterateConst(nodep->defaultp());
+        }
+        puts("}");
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
