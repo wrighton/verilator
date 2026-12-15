@@ -1,0 +1,193 @@
+%Error: t/t_unpacked_concat_item_bad.v:22:15: Replication value isn't a constant.
+                                            : ... note: In instance 't'
+   22 |     r = {5, {n{a}}};
+      |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_item_bad.v:23:15: Replication value isn't a constant.
+                                            : ... note: In instance 't'
+   23 |     r = {5, {n{q}}};
+      |               ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_item_bad.v:25:12: Operator CONSQUEUEITEM expects 16 bits on the value, but value's REPLICATE generates 24 bits.
+   25 |     shq = {{b8, b8, b8}, 2};
+      |            ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_item_bad.v:35:11: element expects a CLASSREFDTYPE 'ClsD', got CLASSREFDTYPE 'ClsB'
+   35 |     dq = {bq};
+      |           ^~
+%Error: t/t_unpacked_concat_item_bad.v:37:12: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[0:0]'
+   37 |     dh2 = {bh, bh};
+      |            ^~
+%Error: t/t_unpacked_concat_item_bad.v:37:16: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[0:0]'
+   37 |     dh2 = {bh, bh};
+      |                ^~
+%Error: t/t_unpacked_concat_item_bad.v:50:15: Neither 'class ClsD$[$]' or 'class ClsB$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   50 |     bq = {sel ? dq : {b, b}, b};
+      |               ^
+%Error: t/t_unpacked_concat_item_bad.v:51:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsB$[$]'
+                                            : ... Item data type: 'class ClsB'
+   51 |     bqq = {sel ? dq : {b}};
+      |                        ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: Neither 'class ClsD$[$]' or 'class ClsB$[$]$[$]' is castable to the other one
+                                            : ... note: In instance 't'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: element 'class ClsD' cannot be assigned to non-class 'class ClsB$[$]'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:51:16: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                            : ... Left-hand data type: 'class ClsB$[$]'
+                                            : ... Right-hand data type: 'class ClsD'
+   51 |     bqq = {sel ? dq : {b}};
+      |                ^
+%Error: t/t_unpacked_concat_item_bad.v:53:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'class ClsB$[$]$[$]'
+   53 |     dqq = {{bqq}, dq};
+      |             ^~~
+%Error: t/t_unpacked_concat_item_bad.v:54:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsB'
+                                            : ... Item data type: 'class ClsD$[$]$[$]'
+   54 |     bqq = {{dqq}, bq};
+      |             ^~~
+%Error: t/t_unpacked_concat_item_bad.v:66:12: element expects a CLASSREFDTYPE 'ClsD', got CLASSREFDTYPE 'ClsB'
+   66 |     dq = {{bq}, d};
+      |            ^~
+%Error: t/t_unpacked_concat_item_bad.v:68:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'int'
+                                            : ... Item data type: 'class ClsD$[$]'
+   68 |     r = {{dq}, 5};
+      |           ^~
+%Error: t/t_unpacked_concat_item_bad.v:69:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'class ClsD'
+                                            : ... Item data type: 'int$[$]'
+   69 |     dqq = {{iq}, dq};
+      |             ^~
+%Error: t/t_unpacked_concat_item_bad.v:83:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'enum t.e_t'
+                                            : ... Item data type: 'bit[2:0]$[0:0]'
+   83 |     edst = {esrc, EA};
+      |             ^~~~
+%Error: t/t_unpacked_concat_item_bad.v:84:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'enum t.e_t'
+                                            : ... Item data type: 'bit[2:0]$[0:0]'
+   84 |     edst = {fsrc, EA};
+      |             ^~~~
+%Error: t/t_unpacked_concat_item_bad.v:86:13: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                            : ... Element data type: 'bit[2:0]$[0:1]'
+                                            : ... Item data type: 'bit[2:0]$[0:1][0:1]'
+   86 |     rdst = {erows, r_t'{3'd3, 3'd4}};
+      |             ^~~~~
+%Error: t/t_unpacked_concat_item_bad.v:104:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'int'
+  104 |     fq2 = {x, q};
+      |            ^
+%Error: t/t_unpacked_concat_item_bad.v:105:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[31:0]'
+  105 |     fq2 = {1, q};
+      |            ^
+%Error: t/t_unpacked_concat_item_bad.v:106:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[63:0]'
+  106 |     fq2 = {64'd5, q};
+      |            ^~~~~
+%Error: t/t_unpacked_concat_item_bad.v:107:14: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[31:0]'
+  107 |     fq2 = {x + 1, q};
+      |              ^
+%Error: t/t_unpacked_concat_item_bad.v:108:14: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'int'
+  108 |     fq2 = {s ? x : x, q};
+      |              ^
+%Error: t/t_unpacked_concat_item_bad.v:109:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'string'
+  109 |     fq2 = {sv, q};
+      |            ^~
+%Error: t/t_unpacked_concat_item_bad.v:110:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[]'
+                                             : ... Right-hand data type: 'int'
+  110 |     df = {x, dd};
+      |           ^
+%Error: t/t_unpacked_concat_item_bad.v:111:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'struct t.us_t'
+                                             : ... Right-hand data type: 'int'
+  111 |     uf = {x, us};
+      |           ^
+%Error: t/t_unpacked_concat_item_bad.v:113:14: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[31:0]'
+  113 |     fq2 = {s ? x : {x}, q};
+      |              ^
+%Error: t/t_unpacked_concat_item_bad.v:114:14: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[$]'
+                                             : ... Right-hand data type: 'bit[31:0]'
+  114 |     fq2 = {s ? 5 : {7}, q};
+      |              ^
+%Warning-WIDTHCONCAT: t/t_unpacked_concat_item_bad.v:114:21: Unsized numbers/parameters not allowed in replications.
+                                                           : ... note: In instance 't'
+  114 |     fq2 = {s ? 5 : {7}, q};
+      |                     ^
+                      ... For warning description see https://verilator.org/warn/WIDTHCONCAT?v=latest
+                      ... Use "/* verilator lint_off WIDTHCONCAT */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_item_bad.v:128:13: Neither 'int$[0:1]' or 'bit[63:0]' is castable to the other one
+                                             : ... note: In instance 't'
+  128 |     f3 = {s ? fa : {x, x}, x};
+      |             ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_item_bad.v:128:13: Operator COND expects 32 bits on the Conditional False, but Conditional False's REPLICATE generates 64 bits.
+                                                          : ... note: In instance 't'
+  128 |     f3 = {s ? fa : {x, x}, x};
+      |             ^
+%Warning-WIDTHCONCAT: t/t_unpacked_concat_item_bad.v:129:21: Unsized numbers/parameters not allowed in concatenations.
+                                                           : ... note: In instance 't'
+  129 |     f3 = {s ? fa : {1, 2}, 3};
+      |                     ^
+%Error: t/t_unpacked_concat_item_bad.v:129:13: Neither 'int$[0:1]' or 'bit[63:0]' is castable to the other one
+                                             : ... note: In instance 't'
+  129 |     f3 = {s ? fa : {1, 2}, 3};
+      |             ^
+%Warning-WIDTHCONCAT: t/t_unpacked_concat_item_bad.v:129:22: Unsized numbers/parameters not allowed in replications.
+                                                           : ... note: In instance 't'
+  129 |     f3 = {s ? fa : {1, 2}, 3};
+      |                      ^
+%Error: t/t_unpacked_concat_item_bad.v:130:13: Neither 'int$[0:1]' or 'int$[$]' is castable to the other one
+                                             : ... note: In instance 't'
+  130 |     q2 = {s ? fa : {x, x}, x};
+      |             ^
+%Error: t/t_unpacked_concat_item_bad.v:131:13: Neither 'int$[$]' or 'int$[0:1]' is castable to the other one
+                                             : ... note: In instance 't'
+  131 |     q2 = {s ? {x, x} : fa, x};
+      |             ^
+%Error: t/t_unpacked_concat_item_bad.v:132:13: Neither 'int$[]' or 'int$[$]' is castable to the other one
+                                             : ... note: In instance 't'
+  132 |     q2 = {s ? d : {x, x}, x};
+      |             ^
+%Error: t/t_unpacked_concat_item_bad.v:133:13: Neither 'int$[0:1]' or 'int$[]' is castable to the other one
+                                             : ... note: In instance 't'
+  133 |     d2 = {s ? fa : {x, x}, x};
+      |             ^
+%Error: t/t_unpacked_concat_item_bad.v:134:13: Neither 'int$[$]' or 'int$[]' is castable to the other one
+                                             : ... note: In instance 't'
+  134 |     d2 = {s ? q : {x, x}, x};
+      |             ^
+%Error: Exiting due to
