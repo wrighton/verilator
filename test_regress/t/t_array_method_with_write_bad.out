@@ -1,0 +1,11 @@
+%Error: t/t_array_method_with_write_bad.v:24:26: Function 'fo' with output, inout or ref argument 'b' is called in a continuous assignment (IEEE 1800-2023 13.4)
+   24 |   assign s = q.sum with (fo(item, o));
+      |                          ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_with_write_bad.v:26:25: Function 'fo' with output, inout or ref argument 'b' is called in an instance connection (IEEE 1800-2023 13.4)
+   26 |   sub u (.i(q.sum with (fo(item, o))));
+      |                         ^~
+%Error: t/t_array_method_with_write_bad.v:27:24: Function 'fo' with output, inout or ref argument 'b' is called in an event expression (IEEE 1800-2023 13.4)
+   27 |   always @(q.sum with (fo(item, o))) e = 1;
+      |                        ^~
+%Error: Exiting due to
