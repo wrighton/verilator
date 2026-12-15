@@ -8,8 +8,13 @@ module t #(
     string S = "<unset>"
 );
 
+  string q[$];
+
   initial begin
     $value$plusargs("S=%s", S);  // BAD assignment to S
+    // verilator lint_off ASSIGNEQEXPR
+    void'(q.sum with (int'((S = item) != "")));  // BAD assignment to S
+    // verilator lint_on ASSIGNEQEXPR
     #1;  // Original bug got compile time error only with this line
     $display("S=%s", S);
     $finish;

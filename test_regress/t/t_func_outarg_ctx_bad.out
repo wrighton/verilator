@@ -20,4 +20,7 @@
 %Error: t/t_func_outarg_ctx_bad.v:48:20: Function 'fref' with output, inout or ref argument 'r' is called in an event expression (IEEE 1800-2023 13.4)
    48 |   always @(posedge fref(y)) z = 1;   
       |                    ^~~~
+%Error: t/t_func_outarg_ctx_bad.v:51:33: Function 'fout' with output, inout or ref argument 'o' is called in a continuous assignment (IEEE 1800-2023 13.4)
+   51 |   assign s = q.sum with (item + fout(x));   
+      |                                 ^~~~
 %Error: Exiting due to
