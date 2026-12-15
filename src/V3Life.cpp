@@ -33,6 +33,7 @@
 #include "V3Sched.h"
 #include "V3Stats.h"
 
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -341,8 +342,18 @@ class LifeVisitor final : public VNVisitor {
     bool m_tracingCall = false;  // Iterating into a CCall to a CFunc
     bool m_inSampled = false;  // Under AstSampled
     LifeBlock* m_lifep = nullptr;  // Current active lifetime map for current scope
+    std::unordered_map<const AstWith*, bool> m_withPure;  // Purity of 'with' clauses being visited
 
     // METHODS
+    bool withPure(AstWith* nodep) {
+        // Find the purity of a clause and of the clauses in it together, before any edit in them,
+        // as an edit clears every cached purity, so finding it after each edit is quadratic
+        if (!m_withPure.count(nodep)) {
+            m_withPure.clear();
+            nodep->foreach([this](AstWith* withp) { m_withPure.emplace(withp, withp->isPure()); });
+        }
+        return m_withPure.at(nodep);
+    }
     void setNoopt(const char* reasonp) {
         (void)reasonp;
         // UINFO(9, "setNoopt " << reasonp);
@@ -491,12 +502,19 @@ class LifeVisitor final : public VNVisitor {
         if (m_containsTiming) setNoopt("timing");
     }
     void visit(AstWith* nodep) override {
-        // The array method runs the lambda body once per element, so treat it as AstLoop
+        // A lambda body without side effects is an expression like any other
+        if (withPure(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
+        // The array method may run the lambda body many times, so treat it as AstLoop
         VL_RESTORER(m_containsTiming);
         {
             VL_RESTORER(m_noopt);
             VL_RESTORER(m_lifep);
             m_lifep = new LifeBlock{m_lifep, m_statep};
+            // A write in one branch of the clause stops earlier values propagating into later
+            // elements
             m_noopt = true;
             iterateChildren(nodep);
             m_lifep->lifeToAbove();
@@ -504,7 +522,7 @@ class LifeVisitor final : public VNVisitor {
         }
         if (m_containsTiming) setNoopt("timing");
         // Effects of the lambda body are effects of the enclosing assignment
-        if (!nodep->isPure()) m_sideEffect = true;
+        m_sideEffect = true;
     }
     void visit(AstJumpBlock* nodep) override {
         // As with Loop's we can't predict if a JumpGo will kill us or not
