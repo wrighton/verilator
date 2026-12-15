@@ -248,7 +248,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
 
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
-    BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
+    // As m_baseToDerivedMap, but complete before traversal, also for interface classes
+    BaseToDerivedMap m_allDerivedMap;
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -309,6 +310,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (it == m_allDerivedMap.end()) return false;
         for (const AstClass* const derivedp : it->second) {
             if (hierarchyReaches(derivedp, declClassp, visited)) return true;
+        }
+        return false;
+    }
+    // Whether an object of classp, or of a class derived from it, has constraints
+    bool mayHaveConstraints(const AstClass* classp) const {
+        if (classp->existsMember([](const AstClass*, const AstConstraint*) { return true; })) {
+            return true;
+        }
+        const auto it = m_allDerivedMap.find(classp);
+        if (it == m_allDerivedMap.end()) return false;
+        for (const AstClass* const derivedp : it->second) {
+            if (mayHaveConstraints(derivedp)) return true;
         }
         return false;
     }
@@ -701,6 +714,24 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 constraintMode.usesMode = true;
                 if (constrp) {
                     constrp->user1(constraintMode.asUQuad);
+                } else if (!mayHaveConstraints(classp)) {
+                    // Nothing to set, but keep the side effects of the object and argument
+                    FileLine* const flp = new FileLine{nodep->fileline()};
+                    flp->warnOff(V3ErrorCode::IGNOREDRETURN, true);
+                    const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+                    AstNodeStmt* stmtsp = nullptr;
+                    for (AstNodeExpr* const exprp :
+                         {callp ? callp->fromp() : nullptr, nodep->argsp()->exprp()}) {
+                        if (exprp && !exprp->isPure()) {
+                            stmtsp = AstNode::addNext(stmtsp,
+                                                      new AstStmtExpr{flp, exprp->unlinkFrBack()});
+                        }
+                    }
+                    if (stmtsp) {
+                        m_stmtp->replaceWith(stmtsp);
+                    } else {
+                        m_stmtp->unlinkFrBack();
+                    }
                 } else {
                     classp->foreachMember([=](AstClass*, AstConstraint* constrp) {
                         constrp->user1(constraintMode.asUQuad);
@@ -915,7 +946,8 @@ public:
     explicit RandomizeMarkVisitor(AstNode* nodep) {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
-            if (const AstClassExtends* const extendsp = classp->extendsp()) {
+            for (const AstClassExtends* extendsp = classp->extendsp(); extendsp;
+                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
                 m_allDerivedMap[extendsp->classp()].insert(classp);
             }
         });
@@ -2620,6 +2652,13 @@ class RandomizeVisitor final : public VNVisitor {
             AstVar* const constraintModeVarp = (constrp && constrp->isStatic())
                                                    ? getStaticConstraintModeVar(classp)
                                                    : getConstraintModeVar(classp);
+            if (!constraintModeVarp) {
+                // Only static constraints, or constraints of derived classes not named
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'constraint_mode()' on an object "
+                                             "whose class has no non-static constraints");
+                VL_DO_CLEAR(pushDeletep(m_stmtp->unlinkFrBack()), m_stmtp = nullptr);
+                return;
+            }
             AstNodeExpr* const lhsp
                 = makeModeAssignLhs(nodep->fileline(), classp, fromp, constraintModeVarp);
             replaceWithModeAssign(nodep, constrp, lhsp);

@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_constraint_mode_none_unsup.v:27:8: Unsupported: 'constraint_mode()' on an object whose class has no non-static constraints
+                                                         : ... note: In instance 't'
+   27 |     so.constraint_mode(0);
+      |        ^~~~~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_constraint_mode_none_unsup.v:29:10: Unsupported: 'constraint_mode()' on an object whose class has no non-static constraints
+                                                          : ... note: In instance 't'
+   29 |     base.constraint_mode(0);
+      |          ^~~~~~~~~~~~~~~
+%Error: Exiting due to
