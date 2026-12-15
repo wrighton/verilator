@@ -1655,8 +1655,18 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                if (!keepsWholeIndex(adtypep, nodep->bitp())
-                    || nodep->bitp()->width() < selwidth) {
+                const bool wholeIndex = keepsWholeIndex(adtypep, nodep->bitp());
+                if (wholeIndex && nodep->bitp()->isSigned() && !nodep->bitp()->isDouble()
+                    && nodep->bitp()->width() <= selwidth) {
+                    // Extended by one more bit, so a negative value compares above every element;
+                    // its minimum width stays the one addressing an element, which a later visit
+                    // checks
+                    AstNodeDType* const signedDTypep
+                        = nodep->findBitOrLogicDType(selwidth + 1, selwidth, VSigning::SIGNED,
+                                                     nodep->bitp()->isFourstateOrNoDtype());
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), signedDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                } else if (!wholeIndex || nodep->bitp()->width() < selwidth) {
                     widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
                                     EXTEND_EXP, false /*NOWARN*/);
                 }
