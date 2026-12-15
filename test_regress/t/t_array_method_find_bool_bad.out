@@ -1,0 +1,188 @@
+%Error: t/t_array_method_find_bool_bad.v:195:32: Operator SUB is not legal on string data types (IEEE 1800-2023 6.16)
+                                               : ... note: In instance 't.u2'
+  195 |   initial r = q.find() with (s - P);
+      |                                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_find_bool_bad.v:35:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   35 |     r = q.find() with (s);
+      |           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:36:11: Array method 'find_first' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   36 |     r = q.find_first() with (ts);
+      |           ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:37:11: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   37 |     r = q.find_last() with ({s, "x"});
+      |           ^~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:38:11: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   38 |     r = q.find_index() with (s.toupper());
+      |           ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:39:11: Array method 'find_first_index' requires a Boolean 'with' expression, but has data type 'struct t.us_t' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   39 |     r = q.find_first_index() with (st);
+      |           ^~~~~~~~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:40:11: Array method 'find_last_index' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   40 |     r = q.find_last_index() with (st.a == 0 ? s : s);
+      |           ^~~~~~~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:54:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'union t.uu_t' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   54 |     r = d.find() with (un);
+      |           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:55:11: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'int$[0:1]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   55 |     r = d.find_index() with (fa);
+      |           ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:56:11: Array method 'find_first' requires a Boolean 'with' expression, but has data type 'int$[]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   56 |     r = f.find_first() with (da);
+      |           ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:57:11: Array method 'find_last_index' requires a Boolean 'with' expression, but has data type 'int$[$]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   57 |     r = f.find_last_index() with (qa);
+      |           ^~~~~~~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:58:11: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'int$[int]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   58 |     r = f.find_last() with (aa);
+      |           ^~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:59:11: Array method 'find_first_index' requires a Boolean 'with' expression, but has data type 'int$[*]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   59 |     r = f.find_first_index() with (wa);
+      |           ^~~~~~~~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:61:11: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'virtual interface ifc' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   61 |     r = d.find_last() with (vi);
+      |           ^~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:71:12: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   71 |     r = ai.find() with (sq[0]);
+      |            ^~~~
+%Error: t/t_array_method_find_bool_bad.v:72:12: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'string$[$]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   72 |     r = ai.find_index() with (sq);
+      |            ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:73:12: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   73 |     r = as.find() with (item.index);
+      |            ^~~~
+%Error: t/t_array_method_find_bool_bad.v:74:13: Array method 'find_first_index' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   74 |     rs = as.find_first_index() with (item.index);
+      |             ^~~~~~~~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:75:12: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   75 |     r = aw.find() with (sq[0].substr(0, 0));
+      |            ^~~~
+%Error: t/t_array_method_find_bool_bad.v:76:12: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'string$[$]' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   76 |     r = aw.find_last() with (sq);
+      |            ^~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:77:13: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   77 |     rs = sq.find() with (item);
+      |             ^~~~
+%Error: t/t_array_method_find_bool_bad.v:78:12: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   78 |     r = sq.find_index() with (item);
+      |            ^~~~~~~~~~
+%Error: t/t_array_method_find_bool_bad.v:85:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'VOIDDTYPE' (IEEE 1800-2023 7.12.1).
+                                              : ... note: In instance 't'
+   85 |     r = q.find() with (p.delete());
+      |           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:97:24: Cannot call a task/void-function as a function: 'vf'
+                                              : ... note: In instance 't'
+   97 |     r = q.find() with (vf());
+      |                        ^~
+%Error: t/t_array_method_find_bool_bad.v:98:32: Operator ADD is not legal on string data types (IEEE 1800-2023 6.16)
+                                              : ... note: In instance 't'
+                                              : ... Suggest to concatenate strings use '{LHS, RHS, ...}'
+   98 |     r = q.find_index() with (s + 1);
+      |                                ^
+%Error: t/t_array_method_find_bool_bad.v:99:33: Operator ADD is not legal on string data types (IEEE 1800-2023 6.16)
+                                              : ... note: In instance 't'
+                                              : ... Suggest to concatenate strings use '{LHS, RHS, ...}'
+   99 |     r = q.find_first() with ({s + 1, "x"});
+      |                                 ^
+%Error: t/t_array_method_find_bool_bad.v:100:46: Operator ADD is not legal on string data types (IEEE 1800-2023 6.16)
+                                               : ... note: In instance 't'
+                                               : ... Suggest to concatenate strings use '{LHS, RHS, ...}'
+  100 |     r = q.find_last() with (q.size() > 0 ? s + 1 : s);
+      |                                              ^
+%Error: t/t_array_method_find_bool_bad.v:101:49: Neither 'int$[0:1]' or 'int$[0:2]' is castable to the other one
+                                               : ... note: In instance 't'
+  101 |     r = q.find_first_index() with (q.size() > 0 ? fa : fb);
+      |                                                 ^
+%Error: t/t_array_method_find_bool_bad.v:108:26: Cannot call a task/void-function as a member function: 'f'
+                                               : ... note: In instance 't'
+  108 |     r = q.find() with (c.f());
+      |                          ^
+%Error-UNSUPPORTED: t/t_array_method_find_bool_bad.v:109:32: Unsupported: Member call on object VARREF 'n' which is a BASICDTYPE 'int'
+                                                           : ... note: In instance 't'
+  109 |     r = q.find_index() with (n.nosuch());
+      |                                ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_array_method_find_bool_bad.v:119:27: Unknown wildcard associative array method 'nosuch'
+                                               : ... note: In instance 't'
+  119 |     r = q.find() with (sw.nosuch());
+      |                           ^~~~~~
+%Error: t/t_array_method_find_bool_bad.v:120:27: Unknown built-in associative array method 'nosuch'
+                                               : ... note: In instance 't'
+  120 |     r = q.find() with (sa.nosuch());
+      |                           ^~~~~~
+%Error-UNSUPPORTED: t/t_array_method_find_bool_bad.v:121:27: Unsupported/unknown built-in dynamic array method 'nosuch'
+                                                           : ... note: In instance 't'
+  121 |     r = q.find() with (sd.nosuch());
+      |                           ^~~~~~
+%Error-UNSUPPORTED: t/t_array_method_find_bool_bad.v:122:27: Unsupported/unknown built-in queue method 'nosuch'
+                                                           : ... note: In instance 't'
+  122 |     r = q.find() with (sq.nosuch());
+      |                           ^~~~~~
+%Error: t/t_array_method_find_bool_bad.v:123:27: Unknown built-in array method 'nosuch'
+                                               : ... note: In instance 't'
+  123 |     r = q.find() with (su.nosuch());
+      |                           ^~~~~~
+%Error: t/t_array_method_find_bool_bad.v:129:45: Operator ADD is not legal on string data types (IEEE 1800-2023 6.16)
+                                               : ... note: In instance 't'
+                                               : ... Suggest to concatenate strings use '{LHS, RHS, ...}'
+  129 |     initial r = q.find_last_index() with (s + i);
+      |                                             ^
+%Error: t/t_array_method_find_bool_bad.v:139:27: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                               : ... note: In instance 't'
+  139 |     r = q.find(x) with (q.find(y) with (s));
+      |                           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:139:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'int$[$]' (IEEE 1800-2023 7.12.1).
+                                               : ... note: In instance 't'
+  139 |     r = q.find(x) with (q.find(y) with (s));
+      |           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:140:55: Operator ADD is not legal on string data types (IEEE 1800-2023 6.16)
+                                               : ... note: In instance 't'
+                                               : ... Suggest to concatenate strings use '{LHS, RHS, ...}'
+  140 |     r = q.find_index(x) with (q.find_index(y) with (s + 1));
+      |                                                       ^
+%Error: t/t_array_method_find_bool_bad.v:140:11: Array method 'find_index' requires a Boolean 'with' expression, but has data type 'int$[$]' (IEEE 1800-2023 7.12.1).
+                                               : ... note: In instance 't'
+  140 |     r = q.find_index(x) with (q.find_index(y) with (s + 1));
+      |           ^~~~~~~~~~
+%Error-WIDTHTRUNC: t/t_array_method_find_bool_bad.v:148:29: Logical operator COND expects 1 bit on the Conditional Test, but Conditional Test's LAMBDAARGREF 'item' generates 32 bits.
+                                                          : ... note: In instance 't'
+  148 |     r = q.find() with (item ? s : s);
+      |                             ^
+                   ... For error description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+%Error: t/t_array_method_find_bool_bad.v:148:11: Array method 'find' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                               : ... note: In instance 't'
+  148 |     r = q.find() with (item ? s : s);
+      |           ^~~~
+%Error: t/t_array_method_find_bool_bad.v:155:7: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                              : ... note: In instance 't'
+        ... Array needs an array index
+                                              : ... Left-hand data type: 'int'
+                                              : ... Right-hand data type: 'int$[0:1]'
+  155 |     y = a;
+      |       ^
+%Error: t/t_array_method_find_bool_bad.v:161:11: Array method 'find_last' requires a Boolean 'with' expression, but has data type 'string' (IEEE 1800-2023 7.12.1).
+                                               : ... note: In instance 't'
+  161 |     r = q.find_last() with (fs(item));
+      |           ^~~~~~~~~
+%Error: Exiting due to
