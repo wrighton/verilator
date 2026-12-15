@@ -6025,14 +6025,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                || (strength1 <= strength && assignmentOfValueOnAllBits(assignp, 1));
     }
 
-    AstNodeExpr* newMergeExpr(AstNodeExpr* const lhsp, AstNodeExpr* const rhsp, FileLine* const fl,
-                              bool isWor) {
-        AstNodeExpr* exprp = nullptr;
-        if (isWor)
-            exprp = new AstOr{fl, lhsp, rhsp};
-        else
-            exprp = new AstAnd{fl, lhsp, rhsp};
-        return exprp;
+    // The merge of the drivers' terms, by '|' for a wor, else '&', as a balanced tree, so that
+    // walking it recurses only to the log2 of the drivers' number
+    static AstNodeExpr* newMergeExpr(std::vector<AstNodeExpr*> termps, FileLine* fl, bool isWor) {
+        while (termps.size() > 1) {
+            std::vector<AstNodeExpr*> mergeps;
+            for (size_t i = 0; i + 1 < termps.size(); i += 2) {
+                AstNodeExpr* const mergep
+                    = isWor ? static_cast<AstNodeExpr*>(new AstOr{fl, termps[i], termps[i + 1]})
+                            : new AstAnd{fl, termps[i], termps[i + 1]};
+                mergep->user2Or(U2_WIRED_MERGE);
+                mergeps.push_back(mergep);
+            }
+            if (termps.size() % 2) mergeps.push_back(termps.back());
+            termps.swap(mergeps);
+        }
+        return termps.front();
     }
 
     void graphWiredAssign(AstAssignW* nodep) {
@@ -6090,7 +6098,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             const int width = elemp->width();
             FileLine* const fl = assigns[0]->fileline();
             V3Number driven{fl, width, 0};  // Bits with any driver
-            AstNodeExpr* wExp = nullptr;
+            std::vector<AstNodeExpr*> mergeps;  // Terms of the drivers
             std::vector<AstNodeExpr*> termps;  // Values of whole drivers
             for (AstAssignW* const assignp : assigns) {
                 AstNodeExpr* termp = assignp->rhsp()->cloneTreePure(false);
@@ -6109,13 +6117,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                     }
                     termp->user2Or(U2_WIRED_PART);
                 }
-                if (wExp) {
-                    wExp = newMergeExpr(wExp, termp, fl, varp->isWor());
-                    wExp->user2Or(U2_WIRED_MERGE);
-                } else {
-                    wExp = termp;
-                }
+                mergeps.push_back(termp);
             }
+            AstNodeExpr* wExp = newMergeExpr(mergeps, fl, varp->isWor());
             // Undriven bits of an and are not driven to 1
             if (!varp->isWor() && !driven.isEqAllOnes()) {
                 wExp = new AstAnd{fl, wExp, new AstConst{fl, driven}};
