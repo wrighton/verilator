@@ -1994,6 +1994,24 @@ public:
     }
 
     // METHODS
+    // Save or restore the bound, default and elements, for --savable. A model with another bound
+    // is another model, so its save is refused as one.
+    template <typename T_Os>
+    void save(T_Os& os, size_t maxSize = 0) const {
+        os << static_cast<uint64_t>(maxSize) << m_defaultValue << m_defaultSet;
+        const uint32_t len = m_deque.size();
+        os << len;
+        for (const T_Value& value : m_deque) os << value;
+    }
+    template <typename T_Is>
+    void restore(T_Is& is, size_t maxSize = 0) {
+        is.readAssert(static_cast<uint64_t>(maxSize));
+        is >> m_defaultValue >> m_defaultSet;
+        uint32_t len = 0;
+        is >> len;
+        renew(len);
+        for (T_Value& value : m_deque) is >> value;
+    }
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
     // The default of a variable, the value of its element type read past the end (IEEE
@@ -2695,6 +2713,14 @@ public:
         Base::assign(first, last);
         this->applyBound(N_MaxSize);
     }
+    template <typename T_Os>
+    void save(T_Os& os) const {
+        Base::save(os, N_MaxSize);
+    }
+    template <typename T_Is>
+    void restore(T_Is& is) {
+        Base::restore(is, N_MaxSize);
+    }
     VL_ATTR_ALWINLINE void push_front(const T_Value& value) { Base::push_front(value, N_MaxSize); }
     VL_ATTR_ALWINLINE void push_back(const T_Value& value) { Base::push_back(value, N_MaxSize); }
     VL_ATTR_ALWINLINE void insert(int32_t index, const T_Value& value) {
@@ -2944,7 +2970,7 @@ public:
     }
     // Save or restore the defaults, for --savable
     template <typename T_Os>
-    void saveDefaults(T_Os& os) {
+    void saveDefaults(T_Os& os) const {
         os << m_defaultValue << m_hasExplicitDefault << m_typeDefault << m_typeDefaultSet;
     }
     template <typename T_Is>

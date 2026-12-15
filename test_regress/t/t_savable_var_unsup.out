@@ -1,0 +1,48 @@
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:15:17: Unsupported: --savable with a variable holding an unpacked structure or union.
+                                                 : ... note: In instance '$unit::Held__Vclpkg'
+   15 |   static pair_t s;
+      |                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:32:15: Unsupported: --savable with a variable holding a virtual interface.
+   32 |   virtual ifc vi;
+      |               ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:33:15: Unsupported: --savable with a variable holding a virtual interface.
+   33 |   virtual ifc va[2];
+      |               ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:34:9: Unsupported: --savable with a variable holding an event.
+   34 |   event e;
+      |         ^
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:35:9: Unsupported: --savable with a variable holding an event.
+   35 |   event ea[2];
+      |         ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:36:10: Unsupported: --savable with a variable holding an unpacked structure or union.
+   36 |   word_t u;
+      |          ^
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:37:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   37 |   plain_t pq[$];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:38:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   38 |   plain_t pa[2];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:39:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   39 |   plain_t pd[];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:40:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   40 |   plain_t pas[int];
+      |           ^~~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:41:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   41 |   plain_t pw[*];
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:42:7: Unsupported: --savable with a variable holding an unpacked structure or union.
+   42 |   int pk[plain_t];
+      |       ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:43:11: Unsupported: --savable with a variable holding an unpacked structure or union.
+   43 |   plain_t ps;
+      |           ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:71:35: Unsupported: --savable with a variable holding an unpacked structure or union.
+   71 |   always @(posedge clk) if ($past(ps) == ps) o = 1;
+      |                                   ^~
+%Error-UNSUPPORTED: t/t_savable_var_unsup.v:73:5: Unsupported: --savable with a variable holding the samples of a clocking block input skew.
+   73 |     input #3 d;
+      |     ^~~~~
+%Error: Exiting due to
