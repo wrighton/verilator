@@ -16,4 +16,13 @@ module t;
     $stop;
   end
 
+  // A method that is not an enum method has no value
+  initial begin
+    int r;
+    int ea[my_t];
+    r = e.bad_value_method();
+    ea[E01] = 1;
+    r = ea.sum() with (item.index.bad_member);
+  end
+
 endmodule
