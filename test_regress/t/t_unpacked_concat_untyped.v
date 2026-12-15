@@ -675,6 +675,68 @@ module t;
       `checkh(r[1], (s1 && s2) ? 2 : 8);
       `checkh(r[2], 5);
     end
+    // One that takes the element type, beside an array, is its one element
+    for (int k = 0; k < 4; ++k) begin
+      bit s1;
+      bit s2;
+      logic one;
+      logic [30:0] q[$];
+      logic [30:0] r[$];
+      logic [0:0] b[$];
+      logic [0:0] rb[$];
+      int d[];
+      int rd[];
+      int iq[$];
+      int f[2];
+      bit signed [31:0] bq[$:2];
+      int ri[$];
+      logic [7:0] sv[$];
+      struct packed {logic [7:0] f;} rp[$];
+      iq_t row;
+      iq_t rows[$];
+      s1 = k[0];
+      s2 = k[1];
+      one = 1'b1;
+      q = '{7, 8};
+      r = {s1 ? q : '{0: one, default: 1'b0}};
+      `checkh(r.size(), s1 ? 2 : 1);
+      `checkh(r[0], s1 ? 7 : 1);
+      r = {s1 ? '{3: one, default: 1'b0} : q};
+      `checkh(r.size(), s1 ? 1 : 2);
+      `checkh(r[0], s1 ? 8 : 7);
+      r = {s1 ? q : (s2 ? '{default: one} : '{0: one, default: 1'b0})};
+      `checkh(r.size(), s1 ? 2 : 1);
+      `checkh(r[0], s1 ? 7 : s2 ? 31'h7fffffff : 1);
+      r = {s1 ? (s2 ? q : '{1: one, default: 1'b0}) : q};
+      `checkh(r.size(), (s1 && !s2) ? 1 : 2);
+      `checkh(r[0], (s1 && !s2) ? 2 : 7);
+      b = '{1'b0};
+      rb = {s1 ? b : '{default: s2 ? one : 1'b0}};
+      `checkh(rb.size(), 1);
+      `checkh(rb[0], s1 ? 1'b0 : s2);
+      d = '{3, 4};
+      rd = {s1 ? d : '{default: one}};
+      `checkh(rd.size(), s1 ? 2 : 1);
+      `checkh(rd[0], s1 ? 3 : 32'hffffffff);
+      iq = '{5};
+      f = {s1 ? iq : '{2: one, default: 1'b0}, 6};
+      `checkh(f[0], s1 ? 5 : 4);
+      `checkh(f[1], 6);
+      // Beside an array of equivalent elements, also a bounded queue
+      bq = '{9};
+      ri = {s1 ? bq : '{1: one, default: 1'b0}};
+      `checkh(ri.size(), 1);
+      `checkh(ri[0], s1 ? 9 : 2);
+      sv = '{8'h11};
+      rp = {s1 ? sv : '{f: 8'h80}};
+      `checkh(rp.size(), 1);
+      `checkh(rp[0].f, s1 ? 8'h11 : 8'h80);
+      // Beside an element that is an array, an array of the elements
+      row = '{3};
+      rows = {s1 ? row : '{1, 2}};
+      `checkh(rows.size(), 1);
+      `checkh(rows[0].size(), s1 ? 1 : 2);
+    end
     // Keyed assignment patterns without a type, accepted the same way
     begin
       aq_int_t r;

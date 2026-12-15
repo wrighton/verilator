@@ -456,4 +456,132 @@
                                                     : ... Standard equivalent: a variable of the element type, assigned the braces, used as the item
   818 |         fqb = {sel ? {xb} : {xb, xb}, {xb}};
       |                                       ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:846:28: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  846 |         rq = {sel ? q : xe + 1};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:849:24: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  849 |         rq = {sel ? xe + 1 : q, 9};
+      |                        ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:854:25: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  854 |         rq = {sel ? q : $signed(v)};
+      |                         ^~~~~~~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:856:25: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  856 |         rq = {sel ? q : v};
+      |                         ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:859:27: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  859 |         rq = {sel ? q : v + 2'd2};
+      |                           ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:862:34: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  862 |         rq = {sel ? q : (s2 ? int'(xe) : qone)};
+      |                                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:865:23: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  865 |         rq = {P ? q : xe};
+      |                       ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:872:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'shortint$[$]' with the element as its only member
+  872 |         rq = {sel ? sqe : xe - 35};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:878:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  878 |         rds = {sel ? dye : xe + 1};
+      |                               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:881:32: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  881 |         fe2 = {sel ? qone : xe + 1, 9};
+      |                                ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:886:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$:1]' with the element as its only member
+  886 |         rq = {sel ? bqe : xe + 1};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:889:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$:1]' with the element as its only member
+  889 |         rds = {sel ? bqe : xe + 1};
+      |                               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:891:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$:1]' with the element as its only member
+  891 |         fe2 = {sel ? bqe : xe + 1, 9};
+      |                               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:893:32: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  893 |         rbq = {sel ? qone : xe + 1};
+      |                                ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:896:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  896 |         rbq = {sel ? dye : xe + 1};
+      |                               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:899:28: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the pattern as its only member
+  899 |         rbq = {sel ? dye : '{default: 1'b1}};
+      |                            ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:902:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  902 |         rq = {sel ? dye : xe + 1};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:905:32: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  905 |         rds = {sel ? qone : xe + 1};
+      |                                ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:907:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  907 |         fe2 = {sel ? dye : xe + 1, 9};
+      |                               ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:920:31: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  920 |         cq = {cs ? iq_t'{1} : $signed(cv)};
+      |                               ^~~~~~~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:923:34: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the element as its only member
+  923 |         cq = {cs ? iq_t'{1} : cv + 2'd2};
+      |                                  ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:927:28: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  927 |         cq = {cs ? cd : cv + 2'd2};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:929:28: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  929 |         cf = {cs ? cd : cv + 2'd2, 9};
+      |                            ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:933:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  933 |           cq = {cs ? cd : cv + 2'd2};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:935:27: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the pattern as its only member
+  935 |           cq = {cs ? cd : '{default: 1'b1}};
+      |                           ^~
+%Warning-NONSTD: t/t_unpacked_concat_nonstd.v:937:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                    : ... note: In instance 't'
+                                                    : ... Standard equivalent: an assignment pattern of type 'int$[]' with the element as its only member
+  937 |           cf = {cs ? cd : cv + 2'd2, 9};
+      |                              ^
 %Error: Exiting due to

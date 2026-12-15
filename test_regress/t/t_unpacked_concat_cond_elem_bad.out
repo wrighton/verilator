@@ -1,0 +1,26 @@
+%Error: t/t_unpacked_concat_cond_elem_bad.v:15:30: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'int'
+                                                 : ... Conditional data type: 'shortint$[$]'
+   15 |     q = {s ? sq : '{default: 1'b1}};
+      |                              ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_cond_elem_bad.v:16:23: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'int'
+                                                 : ... Conditional data type: 'shortint$[$]'
+   16 |     q = {s ? sq : (s2 ? '{default: 1'b1} : '{0: 1'b1, default: 1'b0})};
+      |                       ^
+%Error: t/t_unpacked_concat_cond_elem_bad.v:23:39: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'logic[7:0]'
+                                                 : ... Conditional data type: 'logic[6:0]$[$]'
+   23 |     r = {s ? q7 : '{7: 1'b1, default: 1'b0}};
+      |                                       ^~~~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:24:22: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'logic[7:0]'
+                                                 : ... Conditional data type: 'logic[6:0]$[$]'
+   24 |     r = {s ? q7 : (s ? '{7: 1'b1, default: 1'b0} : 8'h40)};
+      |                      ^
+%Error: Exiting due to
