@@ -472,7 +472,10 @@ class EmitCImp final : public EmitCFunc {
                             // Closure pools are not saved, they are simply memory pools
                         } else if (varp->basicp() && varp->basicp()->isNbaGenericQueue()) {
                             // NBAs enqueued in an eval are committed by its end. Those made by
-                            // a DPI export called between evals are pending, so a save drops them
+                            // a DPI export called between evals are pending, so a save drops them,
+                            // counting them to report
+                            if (!de)
+                                putns(varp, "os.nbasDropped(" + varName(varp) + ".pending());\n");
                         } else {
                             int vects = 0;
                             AstNodeDType* elementp = varp->dtypeSkipRefp();

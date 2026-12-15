@@ -46,6 +46,7 @@ protected:
     bool m_isOpen = false;  // True indicates open file/stream
     std::string m_filename;  // Filename, for error messages
     VerilatedAssertOneThread m_assertOne;  // Assert only called from single thread
+    size_t m_nbasDropped = 0;  // Nonblocking assignments pending, not saved, of the model saving
 
     static constexpr size_t bufferSize() {
         return 256 * 1024L;
@@ -91,6 +92,12 @@ public:
         }
         return *this;  // For function chaining
     }
+
+    // Internal use:
+    // Count nonblocking assignments a model saving has pending, which are not saved
+    void nbasDropped(size_t count) VL_MT_UNSAFE_ONE { m_nbasDropped += count; }
+    // Warn once if the model saved had any, then count again for the next
+    void reportNbasDropped() VL_MT_UNSAFE_ONE;
 
 private:
     VerilatedSerialize& bufferCheck() VL_MT_UNSAFE_ONE {
