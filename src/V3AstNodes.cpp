@@ -6466,6 +6466,7 @@ void AstWith::dumpJson(std::ostream& str) const {
     }
     dumpJsonGen(str);
 }
+uint64_t AstWith::s_purityChecks = 0;
 bool AstWith::isPure() {
     // Check every node, as statements in the body (AstCReturn after V3Task) ignore their children.
     // A nested 'with' is checked by its array method's purity, which is cached, so is not walked
@@ -6477,6 +6478,7 @@ bool AstWith::isPure() {
         AstNode* const nodep = stack.back();
         stack.pop_back();
         if (VN_IS(nodep, With)) continue;
+        ++s_purityChecks;
         if (!nodep->isPure()) return false;
         for (AstNode* const childp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
