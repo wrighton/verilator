@@ -41,12 +41,14 @@
 #include "V3Control.h"
 #include "V3EmitCBase.h"
 #include "V3Graph.h"
+#include "V3InstrCount.h"
 #include "V3LanguageWords.h"
 #include "V3LinkLValue.h"
 #include "V3SenExprBuilder.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
 
+#include <algorithm>
 #include <deque>
 #include <string>
 #include <tuple>
@@ -2085,7 +2087,8 @@ class TaskVisitor final : public VNVisitor {
         funcp->protect(false);
         funcp->dpiPure(nodep->dpiPure());
 
-        const int cost = static_cast<int>(V3Control::getProfileData(funcp->name()));
+        const uint64_t cost
+            = std::min(V3Control::getProfileData(funcp->name()), V3InstrCount::MAX_COUNT);
         m_statHierDpisWithCosts += (cost != 0);
         funcp->cost(cost);
 
@@ -2659,7 +2662,11 @@ class TaskVisitor final : public VNVisitor {
         cfuncp->verilogFunction(nodep->verilogFunction());
         if (cfuncp->dpiExportImpl()) cfuncp->cname(nodep->cname());
 
-        if (cfuncp->dpiImportWrapper()) cfuncp->cname(nodep->cname());
+        if (cfuncp->dpiImportWrapper()) {
+            cfuncp->cname(nodep->cname());
+            // A profiled cost is counted at the import call by V3InstrCount
+            if (dpiFuncp->cost()) cfuncp->cost(0);
+        }
 
         const bool needSyms
             = nodep->needsSyms()
