@@ -3502,10 +3502,11 @@ class WidthVisitor final : public VNVisitor {
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl,
-                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
-                                              nodep->fromp()->unlinkFrBack()},
-                                new AstConst{fl, AstConst::Signed32{}, 1}},
+                new AstExprStmt{
+                    fl,
+                    new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
+                                  new AstCast{fl, nodep->fromp()->unlinkFrBack(), enumDtp}},
+                    new AstConst{fl, AstConst::Signed32{}, 1}},
                 new AstConst{fl, AstConst::Signed32{}, 0}};
         } else if ((castable.isSameish() || castable.isCompatible())
                    // Unsupported: the static cast below has no lowering for unpacked arrays
@@ -12034,8 +12035,10 @@ class WidthVisitor final : public VNVisitor {
             fl_nowidth->warnOff(V3ErrorCode::WIDTH, true);
             testp = new AstCond{
                 fl_novalue,
+                // The maximum has the enum's width, so the value has the width it is assigned
                 new AstGt{fl_nowidth, valp->cloneTreePure(false),
-                          new AstConst{fl_nowidth, AstConst::Unsized64{}, maxval}},
+                          new AstConst{fl_nowidth, AstConst::WidthedValue{}, enumDtp->width(),
+                                       static_cast<uint32_t>(maxval)}},
                 new AstConst{fl_novalue, AstConst::BitFalse{}},
                 new AstArraySel{fl_novalue, tabRefp,
                                 new AstSel{fl_novalue, valp->cloneTreePure(false), 0, selwidth}}};
