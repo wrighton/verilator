@@ -40,8 +40,17 @@ public:
     // Optional osp is stream to dump critical path to.
     //
     // Also predicts each AstIf without a prediction yet, see V3Branch.
-    static uint32_t count(AstNode* nodep, bool assertNoDups,
+    static uint64_t count(AstNode* nodep, bool assertNoDups,
                           std::ostream* osp = nullptr) VL_MT_DISABLED;
+
+    // Largest count; larger sums, such as huge profile_data -hier-dpi costs, saturate. MTask
+    // scheduling sums and scales costs in 64 bits; this keeps that arithmetic in range unless
+    // around 10^5 capped counts fall on one critical path.
+    static constexpr uint64_t MAX_COUNT = 1ULL << 40;
+    // Sum of two instruction counts, saturating at MAX_COUNT
+    static uint64_t addCounts(uint64_t a, uint64_t b) VL_PURE {
+        return (a >= MAX_COUNT || b >= MAX_COUNT - a) ? MAX_COUNT : a + b;
+    }
 };
 
 #endif  // guard

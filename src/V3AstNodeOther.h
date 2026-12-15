@@ -668,7 +668,7 @@ class AstCFunc final : public AstNode {
     bool m_isProcessKill : 1;  // std::process::kill() method
     bool m_voidSelf : 1;  // Loose method taking its 'self' pointer as 'void* vlVoidSelf'
     bool m_verilogFunction : 1;  // Made from a Verilog function (versus a task or internal)
-    int m_cost;  // Function call cost
+    uint64_t m_cost;  // Function call cost
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
         : ASTGEN_SUPER_CFunc(fl) {
@@ -722,7 +722,9 @@ public:
     }
     //
     void name(const string& name) override { m_name = name; }
-    int instrCount() const override { return m_cost; }
+    int instrCount() const override {
+        return static_cast<int>(std::min<uint64_t>(m_cost, std::numeric_limits<int>::max()));
+    }
     VBoolOrUnknown isConst() const { return m_isConst; }
     void isConst(bool flag) { m_isConst.setTrueOrFalse(flag); }
     void isConst(VBoolOrUnknown flag) { m_isConst = flag; }
@@ -797,7 +799,8 @@ public:
     void verilogFunction(bool flag) { m_verilogFunction = flag; }
     bool voidSelf() const { return m_voidSelf; }
     void voidSelf(bool flag) { m_voidSelf = flag; }
-    void cost(int cost) { m_cost = cost; }
+    uint64_t cost() const { return m_cost; }
+    void cost(uint64_t cost) { m_cost = cost; }
     bool isProcessKill() const { return m_isProcessKill; }
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
     // Special methods
