@@ -21,7 +21,6 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
-#include "V3Const.h"
 #include "V3UniqueNames.h"
 
 //######################################################################
@@ -41,7 +40,6 @@ public:
     };
 
 private:
-    class GuardVisitor;
     class NullGuardVisitor;
     class NullSafeVisitor;
 
@@ -81,12 +79,6 @@ private:
     // Largest initializer read through to the connections, against reconverging paths
     static constexpr int MAX_CONNECTION_NODES = 1000;
 
-    // A kept port is a copy of its connection, and so are the variables computed from it only
-    // once the logic is first evaluated. A 'previous value' is initialized before that, so read
-    // through to the connections, as the instance would without the copy. Returns the given
-    // expression when this does not end in a small expression reading a variable.
-    AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
-
 public:
     // Whether changes of a value of the given type can be detected
     static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
@@ -98,10 +90,12 @@ private:
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
     // Whether an expression contains statements, as an inlined call
     static bool hasStmts(const AstNode* exprp) VL_MT_DISABLED;
-    // Whether the node accesses a member or calls a method through a nullable reference
-    static bool hasNullableBase(const AstNode* nodep) VL_MT_DISABLED;
-    // Run the statement only as far as its nullable references are not null
-    AstNodeStmt* guardStmt(AstNodeStmt* stmtp) VL_MT_DISABLED;
+    // Guard a statement evaluating 'exprp' with a null check: if (guard) stmt
+    static AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
+                                              AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Guard a trigger expression evaluating 'exprp' with a null check: guard ? trigger : 0
+    static AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
+                                              AstNodeExpr* exprp) VL_MT_DISABLED;
 
     // Statements assigning 'exprp', which has statements, to 'valuep', setting 'nullHitp' if it
     // reads through a null reference, see NullSafeVisitor. Consumes 'exprp'.
@@ -123,6 +117,11 @@ private:
     AstNodeStmt* newClearFiredStmtp(const AstSenItem* senItemp,
                                     AstNodeExpr* clearFromp) VL_MT_DISABLED;
     AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // A kept port is a copy of its connection, and so are the variables computed from it only
+    // once the logic is first evaluated. A 'previous value' is initialized before that, so read
+    // through to the connections, as the instance would without the copy. Returns the given
+    // expression when this does not end in a small expression reading a variable.
+    AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
     // The event an event control waits on, as an expression reading the event itself, not a copy
     // of it: a static trigger clearing its fired state must clear the event's, and a copy of an
     // event, unless the design assigns events, so they share their state, has its own (see
@@ -162,10 +161,8 @@ private:
 public:
     // Returns whether a value differs from its previous value. A real compares by its bits, as
     // -0.0 == 0.0 though they differ, and so that an unchanged NaN is no change.
-    static AstNodeExpr* newChangedp(FileLine* flp, AstNodeExpr* currp, AstNodeExpr* prevp) {
-        if (!currp->dtypep()->skipRefp()->isDouble()) return AstNeq::newTyped(flp, currp, prevp);
-        return new AstNeq{flp, new AstRealToBits{flp, currp}, new AstRealToBits{flp, prevp}};
-    }
+    static AstNodeExpr* newChangedp(FileLine* flp, AstNodeExpr* currp,
+                                    AstNodeExpr* prevp) VL_MT_DISABLED;
 
     // Returns the condition under which evaluating 'exprp' reads through no null class or
     // virtual interface reference, or nullptr if it reads through none
@@ -177,33 +174,16 @@ public:
 
     // Returns the 'iff' condition of an event, false while it would read through a null
     // reference
-    AstNodeExpr* newIffCondp(const AstSenItem* senItemp) VL_MT_DISABLED;
+    static AstNodeExpr* newIffCondp(const AstSenItem* senItemp) VL_MT_DISABLED;
 
     // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none
-    AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) {
-        // Emulate a transition from X to the value the expression has at the first trigger
-        // evaluation: a posedge if it is 1, a negedge if it is 0 (IEEE 1800-2023 9.4.2),
-        // qualified by 'iff' (9.4.2.3). Named events and level triggers have no X state.
-        FileLine* const flp = senItemp->fileline();
-        AstNodeExpr* const senp = senItemp->sensp();
-        // An unevaluable value is no edge, not the value from a previous evaluation
-        const auto lsbp = [&]() {
-            return new AstSel{flp, hasNullableBase(senp) ? senp->cloneTree(false) : getCurr(senp),
-                              0, 1};
-        };
-        AstNodeExpr* termp = nullptr;
-        switch (senItemp->edgeType()) {
-        case VEdgeType::ET_CHANGED:
-        case VEdgeType::ET_BOTHEDGE: termp = new AstConst{flp, AstConst::BitTrue{}}; break;
-        case VEdgeType::ET_POSEDGE: termp = guardExpr(lsbp()); break;
-        case VEdgeType::ET_NEGEDGE: termp = guardExpr(new AstNot{flp, lsbp()}); break;
-        default: return nullptr;
-        }
-        if (AstNodeExpr* const condp = senItemp->condp()) {
-            termp = new AstAnd{flp, guardExpr(condp->cloneTreePure(false)), termp};
-        }
-        return termp;
-    }
+    AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Whether an 'iff' condition may be evaluated more often than its event occurs unseen: no
+    // node in it has side effects or draws a random value
+    static bool isRepeatableCond(AstNodeExpr* condp) VL_MT_DISABLED;
+    // 'termp' qualified by 'condp', a copy of the 'iff' condition of 'senItemp'
+    static AstNodeExpr* newIffAndp(const AstSenItem* senItemp, AstNodeExpr* termp,
+                                   AstNodeExpr* condp) VL_MT_DISABLED;
 
     // Like above, but for a whole SenTree
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) VL_MT_DISABLED;

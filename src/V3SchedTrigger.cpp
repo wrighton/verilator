@@ -513,20 +513,24 @@ void TriggerKit::addExtraTriggerAssignment(AstVarScope* vscp, uint32_t index) co
     m_compVecp->prependStmtsp(setp);
 }
 
+// The element type compared by (nested) dynamic containers of the given type, or the type itself
+static const AstNodeDType* containerElementDType(const AstNodeDType* dtypep) {
+    while (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+           || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
+        dtypep = dtypep->subDTypep()->skipRefp();
+    }
+    return dtypep;
+}
+
 bool TriggerKit::supportsValueChange(const AstNodeDType* dtypep) {
     // A virtual interface compares as a handle, but an interface port or cell is not a variable
     if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
         return !bdtypep->isEvent();
     }
-    // (Nested) dynamic containers compare element by element
-    if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
-        || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
-        return true;
-    }
     const AstIfaceRefDType* const ifaceDtypep = VN_CAST(dtypep, IfaceRefDType);
-    return VN_IS(dtypep, PackArrayDType) || VN_IS(dtypep, UnpackArrayDType)
-           || VN_IS(dtypep, NodeUOrStructDType) || VN_IS(dtypep, ClassRefDType)
-           || (ifaceDtypep && ifaceDtypep->isVirtual());
+    return containerElementDType(dtypep) != dtypep || VN_IS(dtypep, PackArrayDType)
+           || VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, NodeUOrStructDType)
+           || VN_IS(dtypep, ClassRefDType) || (ifaceDtypep && ifaceDtypep->isVirtual());
 }
 
 // Value-change detection for a single interface member VarScope written through a VIF.
@@ -548,17 +552,11 @@ AstNodeStmt* TriggerKit::newValueChangeTriggerAssignment(AstNetlist* netlistp, A
     FileLine* const flp = netlistp->fileline();
     AstNodeDType* const dtypep = instVscp->dtypep()->skipRefp();
 
-    // Reject types that do not support value-change comparison
-    const AstNodeDType* elemDtp = dtypep;  // Element compared by (nested) dynamic containers
-    while (VN_IS(elemDtp, QueueDType) || VN_IS(elemDtp, DynArrayDType)
-           || VN_IS(elemDtp, AssocArrayDType) || VN_IS(elemDtp, WildcardArrayDType)) {
-        elemDtp = elemDtp->subDTypep()->skipRefp();
-    }
     // Writes and reads of members without value-change comparison, i.e. events, are not tracked
     UASSERT_OBJ(supportsValueChange(dtypep), instVscp,
                 "Virtual interface trigger on a type without value-change comparison");
     // Events in a container are compared as handles, so must be assignable (shared) events
-    if (elemDtp->isEvent()) v3Global.setAssignsEvents();
+    if (containerElementDType(dtypep)->isEvent()) v3Global.setAssignsEvents();
 
     const auto rdInst = [flp](AstVarScope* vp) { return new AstVarRef{flp, vp, VAccess::READ}; };
     const auto wrPrev = [flp](AstVarScope* vp) { return new AstVarRef{flp, vp, VAccess::WRITE}; };
@@ -1443,6 +1441,14 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     TriggerGating gater{kit, firstGatedWord, flp};
     // Statements to exectue at initialization time to fire initial triggers
     AstNodeStmt* initialTrigsp = nullptr;
+    // Whether the initialization time triggers were computed, if there are any
+    AstVarScope* initVscp = nullptr;
+    const auto getInitVscp = [&]() {
+        if (!initVscp) {
+            initVscp = netlistp->topScopep()->createTemp("__V" + name + "DidInit", 1);
+        }
+        return initVscp;
+    };
     for (size_t i = 0; i < senItemps.size(); ++i) {
         const AstSenItem* const senItemp = senItemps[i];
 
@@ -1468,22 +1474,27 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         AstNodeExpr* rhsp = nullptr;
         if (pair.second) {
             // An event qualified with 'iff' triggers only when the condition is true
-            // (IEEE 1800-2023 9.4.2.3), which is false while it would read through a null
-            // reference
-            rhsp = senItemp->condp()
-                       ? senExprBuilder.guardExpr(senItemp->condp()->cloneTreePure(false))
-                       : new AstConst{flp, AstConst::BitTrue{}};
+            // (IEEE 1800-2023 9.4.2.3)
+            rhsp = senItemp->condp() ? SenExprBuilder::newIffCondp(senItemp)
+                                     : new AstConst{flp, AstConst::BitTrue{}};
         } else if (v3Global.opt.xInitialEdge()) {
             rhsp = senExprBuilder.buildXInitialEdge(senItemp);
+            // At the first evaluation the edge emulated includes any edge detected, and a
+            // condition only its event may evaluate is evaluated once (IEEE 1800-2023 9.4.2.3)
+            if (rhsp && senItemp->condp()
+                && !SenExprBuilder::isRepeatableCond(senItemp->condp())) {
+                trigps.back() = new AstLogAnd{flp, rd(getInitVscp()), trigps.back()};
+            }
         }
         if (rhsp) {
             const int wrdIndex = static_cast<int>(i / WORD_SIZE);
             const int bitIndex = static_cast<int>(i % WORD_SIZE);
             AstNodeExpr* const wordp = new AstArraySel{flp, wr(kit.m_vscp), wrdIndex};
             AstNodeExpr* const lhsp = new AstSel{flp, wordp, bitIndex, 1};
-            // The --x-initial-edge value depends on what initial blocks assigned, so it is
-            // computed with the first trigger evaluation. It is never 0 when the edge was
-            // detected, so assigning it does not lose a trigger.
+            // The --x-initial-edge value depends on what initial blocks assigned, so like the
+            // other initialization time triggers it is computed with the first trigger
+            // evaluation. It is never 0 when the edge was detected, so assigning it does not
+            // lose a trigger.
             initialTrigsp = AstNode::addNext(initialTrigsp, new AstAssign{flp, lhsp, rhsp});
         }
 
@@ -1572,18 +1583,16 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         // Add the initialization time triggers. There can be one for every sensitivity, so they
         // go in their own function to be split, which is cold as it runs only once.
         if (initialTrigsp) {
-            AstVarScope* const initVscp = topScopep->createTemp("__V" + name + "DidInit", 1);
             AstCFunc* const initialFuncp
                 = util::makeSubFunction(netlistp, "_eval_triggers_initial__" + name, true);
             initialFuncp->addStmtsp(initialTrigsp);
             util::splitCheck(initialFuncp);
-            AstIf* const ifp = new AstIf{flp, new AstNot{flp, rd(initVscp)}};
+            AstIf* const ifp = new AstIf{flp, new AstNot{flp, rd(getInitVscp())}};
             fp->addStmtsp(ifp);
             ifp->branchPred(VBranchPred::BP_UNLIKELY);
-            ifp->addThensp(util::setVar(initVscp, 1));
+            ifp->addThensp(util::setVar(getInitVscp(), 1));
             ifp->addThensp(util::callVoidFunc(initialFuncp));
         }
-        util::splitCheck(fp);
     };
     // If there are 'pre' triggers, compute them
     if (kit.m_nPreWords) {
