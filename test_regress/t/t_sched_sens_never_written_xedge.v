@@ -34,6 +34,35 @@ module t;
   // verilator lint_off SIDEEFFECT
   always @(negedge x_draw iff ($urandom_range(1) == 1)) n_draw++;
   // verilator lint_on SIDEEFFECT
+  // Never written, with qualifiers with side effects on the edge --x-initial-edge does not make
+  logic x_pop;
+  int q_pop[$] = '{1, 0};
+  int n_pop = 0;
+  logic x_inject;
+  int injected = 0;
+  int n_inject = 0;
+  logic x_fmt;
+  int q_fmt[$] = '{1, 0};
+  int n_fmt = 0;
+  logic x_ff;
+  int q_ff[$] = '{1, 0};
+  int n_ff = 0;
+  logic x_cb;
+  int q_cb[$] = '{1, 0};
+  int n_cb = 0;
+  // verilator lint_off SIDEEFFECT
+  always @(posedge x_pop iff (q_pop.pop_front() == 1)) n_pop++;
+  always @(posedge x_inject iff $value$plusargs("X_INJECT=%d", injected)) n_inject++;
+  always @(posedge x_fmt iff ($sformatf("%0d", q_fmt.pop_front()) == "1")) n_fmt++;
+  always_ff @(posedge x_ff iff (q_ff.pop_front() == 1)) n_ff <= n_ff + 1;
+  clocking cb_x @(posedge x_cb iff (q_cb.pop_front() == 1));
+  endclocking
+  // verilator lint_on SIDEEFFECT
+  initial
+    forever begin
+      @(cb_x);
+      n_cb++;
+    end
 
   initial begin
     #1;
@@ -43,6 +72,15 @@ module t;
     `checkd(n_change, 1);
     `checkd(n_mixed, 1);
     if (n_draw > 1) `stop;
+    `checkd(q_pop.size(), 2);
+    `checkd(n_pop, 0);
+    `checkd(injected, 0);
+    `checkd(n_inject, 0);
+    `checkd(n_fmt, 0);
+    `checkd(q_ff.size(), 2);
+    `checkd(n_ff, 0);
+    `checkd(q_cb.size(), 2);
+    `checkd(n_cb, 0);
     clk = 1;
     #1;
     `checkd(n_neg, 1);
