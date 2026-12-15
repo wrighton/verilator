@@ -5017,6 +5017,9 @@ public:
         : AstArraySel{fl, fromp, new AstConst(fl, bit)} {}  // Need () constructor
     ASTGEN_MEMBERS_AstArraySel;
     const char* broken() const override;
+    // Whether an index with X or Z bits can select no element (IEEE 1800-2023 7.4.5) here: in a
+    // read of a basic element, or in a write that is not a force or release target
+    bool unknownIndexSelectsNothing();
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }  // Special cased

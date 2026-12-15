@@ -26,4 +26,42 @@ module t;
       `checkh(a[idx], idx <= 2 ? 1 : 0);
     end
   end
+
+  // An index with X or Z bits selects no element (IEEE 1800-2023 7.4.5): a read of a basic
+  // element gives the default value and a write is ignored
+  int arr8[8] = '{10, 11, 12, 13, 14, 15, 16, 17};
+  int an[-2:5] = '{98, 99, 100, 101, 102, 103, 104, 105};
+  int fx[8];
+  localparam logic [2:0] PX = 3'bx01;
+  localparam logic [2:0] PZ = 3'bz10;
+  localparam logic [2:0] K1 = 3'd1;
+  always @(posedge clk) begin
+    automatic int wx[8];
+    `checkh(arr8[PX], 0);
+    `checkh(arr8[PZ], 0);
+    `checkh(arr8[PX^K1], 0);
+    `checkh(an[PZ], 0);
+    `checkh(arr8[K1], 11);
+    // The X bits are masked out; the sum is three bits wide
+    `checkh(arr8[(PX & 3'b000) | (1'b1 + 1'b1)], 12);
+    wx[PX] = 6;
+    wx[PZ] = 7;
+    foreach (wx[k]) `checkh(wx[k], 0);
+  end
+  // verilator lint_off SELRANGE
+  always @(posedge clk) begin
+    automatic int wx[8];
+    `checkh(arr8[3'bx01], 0);
+    `checkh(arr8[3'bz01], 0);
+    `checkh(an[3'b1z1], 0);
+    wx[3'bx01] = 4;
+    wx[3'bz01] = 5;
+    foreach (wx[k]) `checkh(wx[k], 0);
+  end
+  // A force or release through such an index still builds
+  initial begin
+    force fx[3'bx01] = 1;
+    release fx[3'bx01];
+  end
+  // verilator lint_on SELRANGE
 endmodule

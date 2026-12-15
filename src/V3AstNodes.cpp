@@ -616,6 +616,18 @@ const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
     return nullptr;
 }
+bool AstArraySel::unknownIndexSelectsNothing() {
+    const AstNodeVarRef* const varrefp = VN_CAST(fromp()->baseFromp(true), NodeVarRef);
+    if (!varrefp || !varrefp->access().isWriteOrRW()) {
+        return VN_IS(dtypep()->skipRefp(), BasicDType);
+    }
+    const AstNode* topp = this;
+    while (VN_IS(topp->backp(), NodeSel) || VN_IS(topp->backp(), Sel)
+           || VN_IS(topp->backp(), MemberRef) || VN_IS(topp->backp(), StructSel)) {
+        topp = topp->backp();
+    }
+    return !VN_IS(topp->backp(), AssignForce) && !VN_IS(topp->backp(), Release);
+}
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : AstAssertCtl{fl,

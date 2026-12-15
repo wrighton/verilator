@@ -1592,7 +1592,13 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstConst* nodep) override {
         UINFO(9, dbgState() << nodep);
         if (m_graphing) {
-            if (!m_alhs && nodep->num().hasZ()) {
+            AstArraySel* const selp = VN_CAST(nodep->backp(), ArraySel);
+            if (selp && selp->bitp() == nodep && nodep->num().hasZ()
+                && selp->unknownIndexSelectsNothing()) {
+                // An index with Z bits selects no element, as one with X bits does
+                // (IEEE 1800-2023 7.4.5); it is not a tristate value
+                nodep->num().setAllBitsX();
+            } else if (!m_alhs && nodep->num().hasZ()) {
                 const AstNode* const parentp = nodep->firstAbovep();
                 const bool ordinaryComparison = VN_IS(parentp, Eq) || VN_IS(parentp, Neq)
                                                 || VN_IS(parentp, Lt) || VN_IS(parentp, LtS)
