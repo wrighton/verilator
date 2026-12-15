@@ -8309,6 +8309,7 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else {
             nodep->v3error("Unknown built-in enum method " << nodep->prettyNameQ());
+            VL_DO_DANGLING(replaceWithErroring(nodep), nodep);
         }
     }
     void methodCallWildcard(AstMethodCall* nodep, AstWildcardArrayDType* adtypep) {
@@ -9317,6 +9318,7 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else {
             nodep->v3error("Unknown built-in event method " << nodep->prettyNameQ());
+            VL_DO_DANGLING(replaceWithErroring(nodep), nodep);
         }
     }
     // Returns the method of a wait queue of std::mailbox that a call names, else _ENUM_MAX
@@ -9424,6 +9426,7 @@ class WidthVisitor final : public VNVisitor {
             methodOkArguments(nodep, 2, 2);
             iterateCheckSigned32(nodep, "argument 0", methodArg(nodep, 0), BOTH);
             iterateCheckSigned8(nodep, "argument 1", methodArg(nodep, 1), BOTH);
+            if (!methodCallStmtCheck(nodep)) return;
             AstArg* const arg0p = nodep->argsp();
             AstArg* const arg1p = VN_AS(arg0p->nextp(), Arg);
             // Clone a variable without a side effect before marking fromp as written, so the clone
@@ -9493,7 +9496,16 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else {
             nodep->v3error("Unknown built-in string method " << nodep->prettyNameQ());
+            VL_DO_DANGLING(replaceWithErroring(nodep), nodep);
         }
+    }
+    bool methodCallStmtCheck(AstMethodCall* nodep) {
+        // Return true if called as a statement, else report and replace the call, as a void
+        // method such as putc or itoa has no value (IEEE 1800-2023 13.4.1)
+        if (VN_IS(nodep->backp(), StmtExpr)) return true;
+        nodep->v3error("Cannot call a task/void-function as a function: " << nodep->prettyNameQ());
+        VL_DO_DANGLING(replaceWithErroring(nodep), nodep);
+        return false;
     }
     AstQueueDType* queueDTypeIndexedBy(AstNodeDType* indexDTypep) {
         // Return a Queue data type with the specified index, remembering so can use again if
@@ -17477,11 +17489,17 @@ class WidthVisitor final : public VNVisitor {
     //----------------------------------------------------------------------
     // METHODS - strings
 
+    void replaceWithErroring(AstMethodCall* nodep) {
+        // Replace a call that reported an error with a placeholder, so it has a type
+        nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void replaceWithSFormat(AstMethodCall* nodep, const string& format) {
         // For string.itoa and similar, replace with SFormatF
         AstArg* const argp = nodep->argsp();
         UASSERT_OBJ(argp, nodep,
                     "Argument needed for string method, call methodOkArguments before here");
+        if (!methodCallStmtCheck(nodep)) return;
         methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::WRITE);
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
         AstNode* const newp = new AstAssign{
