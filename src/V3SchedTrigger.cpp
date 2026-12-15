@@ -1332,6 +1332,14 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     TriggerGating gater{kit, firstGatedWord, flp};
     // Statements to exectue at initialization time to fire initial triggers
     AstNodeStmt* initialTrigsp = nullptr;
+    // Whether the initialization time triggers were computed, if there are any
+    AstVarScope* initVscp = nullptr;
+    const auto getInitVscp = [&]() {
+        if (!initVscp) {
+            initVscp = netlistp->topScopep()->createTemp("__V" + name + "DidInit", 1);
+        }
+        return initVscp;
+    };
     for (size_t i = 0; i < senItemps.size(); ++i) {
         const AstSenItem* const senItemp = senItemps[i];
 
@@ -1362,6 +1370,12 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
                                      : new AstConst{flp, AstConst::BitTrue{}};
         } else if (v3Global.opt.xInitialEdge()) {
             rhsp = senExprBuilder.buildXInitialEdge(senItemp);
+            // At the first evaluation the edge emulated includes any edge detected, and a
+            // condition only its event may evaluate is evaluated once (IEEE 1800-2023 9.4.2.3)
+            if (rhsp && senItemp->condp()
+                && !SenExprBuilder::isRepeatableCond(senItemp->condp())) {
+                trigps.back() = new AstLogAnd{flp, rd(getInitVscp()), trigps.back()};
+            }
         }
         if (rhsp) {
             const int wrdIndex = static_cast<int>(i / WORD_SIZE);
@@ -1436,15 +1450,14 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         // Add the initialization time triggers. There can be one for every sensitivity, so they
         // go in their own function to be split, which is cold as it runs only once.
         if (initialTrigsp) {
-            AstVarScope* const initVscp = topScopep->createTemp("__V" + name + "DidInit", 1);
             AstCFunc* const initialFuncp
                 = util::makeSubFunction(netlistp, "_eval_triggers_initial__" + name, true);
             initialFuncp->addStmtsp(initialTrigsp);
             util::splitCheck(initialFuncp);
-            AstIf* const ifp = new AstIf{flp, new AstNot{flp, rd(initVscp)}};
+            AstIf* const ifp = new AstIf{flp, new AstNot{flp, rd(getInitVscp())}};
             fp->addStmtsp(ifp);
             ifp->branchPred(VBranchPred::BP_UNLIKELY);
-            ifp->addThensp(util::setVar(initVscp, 1));
+            ifp->addThensp(util::setVar(getInitVscp(), 1));
             ifp->addThensp(util::callVoidFunc(initialFuncp));
         }
     };
