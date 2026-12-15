@@ -26,6 +26,7 @@
 #include "V3InstrCount.h"
 #include "V3String.h"
 #include "V3Task.h"
+#include "V3Timing.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -104,6 +105,7 @@ class ProtectVisitor final : public VNVisitor {
     std::string m_settledName = "settled__V";  // Its result, passed to the update of clocks
     std::string m_lastComboName = "last_combo_seqnum__V";  // Sequence number of the combo update
     std::string m_lowName;  // Function updating the library at falling edges of its clocks
+    std::string m_tickName;  // Count of the times its delays were due, for the update of clocks
     AstTextBlock* m_selectp = nullptr;  // Results whichever update ran last
     // Suffixes of the C names of the library's DPI functions after the library name
     static constexpr const char* s_checkHashSuffix = "_protectlib_check_hash";
@@ -112,14 +114,19 @@ class ProtectVisitor final : public VNVisitor {
     static constexpr const char* s_seqUpdateSuffix = "_protectlib_seq_update";
     static constexpr const char* s_comboIgnoreSuffix = "_protectlib_combo_ignore";
     static constexpr const char* s_finalSuffix = "_protectlib_final";
+    static constexpr const char* s_nextTimeSuffix = "_protectlib_next_time";
     // The SV names of the library's DPI functions by their C names, which ports may take
     std::unordered_map<std::string, std::string> m_dpiNames;
     AstTextBlock* m_seqFirstp = nullptr;  // Call of the settle function before the first update
     const string m_libName;
     const string m_topName;
+    // A hierarchical child may reach delays, which its wrapper resumes in the time of the model
+    // using it. Both have the time precision of the whole design (see V3LinkLevel).
+    const bool m_timed;
     bool m_foundTop = false;  // Have seen the top module
     // True if the wrapper updates the clocks: the top module has sequential logic, or with --vpi,
-    // for the update after a write through the VPI into it
+    // for the update after a write through the VPI into it, or for the update when its delays are
+    // due
     bool m_hasSeqUpdate = false;
     std::map<int, InoutPorts> m_inouts;  // Lowered ports grouped by original inout
 
@@ -142,7 +149,7 @@ class ProtectVisitor final : public VNVisitor {
         }
         FileLine* const fl = nodep->fileline();
         // Need to know the existence of clk before createSvFile()
-        m_hasSeqUpdate = checkIfClockExists(nodep) || v3Global.opt.vpi();
+        m_hasSeqUpdate = checkIfClockExists(nodep) || v3Global.opt.vpi() || m_timed;
         // The wrapper's signals and functions must not take the name of a port or another of them
         for (const AstNode* const stmtp : nodep->stmtspList()) {
             const AstVar* const varp = VN_CAST(stmtp, Var);
@@ -156,6 +163,11 @@ class ProtectVisitor final : public VNVisitor {
         for (const char* const suffixp : {s_checkHashSuffix, s_createSuffix, s_comboUpdateSuffix,
                                           s_seqUpdateSuffix, s_comboIgnoreSuffix, s_finalSuffix}) {
             m_dpiNames.emplace(m_libName + suffixp, uniqueName(m_libName + suffixp));
+        }
+        if (m_timed) {
+            m_dpiNames.emplace(m_libName + s_nextTimeSuffix,
+                               uniqueName(m_libName + s_nextTimeSuffix));
+            m_tickName = uniqueName("time_tick__V");
         }
         m_seqInitName = uniqueName(m_seqInitName);
         m_settleName = uniqueName(m_libName + "_protectlib_settle");
@@ -279,6 +291,45 @@ class ProtectVisitor final : public VNVisitor {
         addComment(txtp, fl, "Evaluates the library module's final process");
     }
 
+    void nextTimeComment(AstTextBlock* txtp, FileLine* fl) {
+        addComment(txtp, fl, "Returns the time the library module's next delay is due, or all");
+        addComment(txtp, fl, "ones if none");
+    }
+
+    // At the time the library's next delay is due, or past it, have the update of the clocks
+    // evaluate the library, which resumes what was waiting. An update may change that time, so
+    // it is read again after each. The wait not taken ends at its time or at the next update.
+    // This is a process of its own, as the combinational update must not read what a process
+    // that waits writes.
+    void addTimer(AstTextBlock* txtp, FileLine* fl) {
+        const std::string updates = m_lastComboName + " or " + m_seqNumName;
+        addComment(txtp, fl, "Evaluate the library when its delays are due");
+        txtp->add("initial begin\n");
+        txtp->add("longint unsigned next__V;\n");
+        txtp->add("wait (handle__V != null);\n");
+        txtp->add("forever begin\n");
+        txtp->add("next__V = " + dpiName(s_nextTimeSuffix) + "(handle__V);\n");
+        txtp->add("if (next__V == '1) begin\n");
+        txtp->add("@(" + updates + ");\n");
+        txtp->add("end else begin\n");
+        txtp->add("if (next__V > $time) begin\n");
+        txtp->add("fork\n");
+        // Never zero, as it is later than now
+        txtp->add("/*verilator lint_off ZERODLY*/\n");
+        txtp->add("#(next__V - $time);\n");
+        txtp->add("/*verilator lint_on ZERODLY*/\n");
+        txtp->add("@(" + updates + ");\n");
+        txtp->add("join_any\n");
+        txtp->add("end\n");
+        txtp->add("if (next__V <= $time) begin\n");
+        txtp->add(m_tickName + " = " + m_tickName + " + 1;\n");
+        txtp->add("@(" + m_seqNumName + ");\n");
+        txtp->add("end\n");
+        txtp->add("end\n");
+        txtp->add("end\n");
+        txtp->add("end\n\n");
+    }
+
     void createSvFile(FileLine* fl, AstNodeModule* modp) {
         // Comments
         AstTextBlock* const txtp = new AstTextBlock{fl};
@@ -301,7 +352,12 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add(m_modPortsp);
 
         // Timescale
-        if (v3Global.opt.hierChild() && v3Global.rootp()->timescaleSpecified()) {
+        if (m_timed) {
+            // The wrapper waits for the library's next time, counted in its time precision
+            const std::string precision = v3Global.rootp()->timeprecision().ascii();
+            txtp->add("timeunit " + precision + ";\n");
+            txtp->add("timeprecision " + precision + ";\n");
+        } else if (v3Global.opt.hierChild() && v3Global.rootp()->timescaleSpecified()) {
             // Emit timescale for hierarchical Verilation if input HDL specifies timespec
             txtp->add("timeunit "s + modp->timeunit().ascii() + ";\n");
             txtp->add("timeprecision "s + +v3Global.rootp()->timeprecision().ascii() + ";\n");
@@ -347,6 +403,10 @@ class ProtectVisitor final : public VNVisitor {
 
         finalComment(txtp, fl);
         txtp->add(dpiImport(s_finalSuffix, "void") + "chandle handle__V);\n\n");
+        if (m_timed) {
+            nextTimeComment(txtp, fl);
+            txtp->add(dpiImport(s_nextTimeSuffix, "longint unsigned") + "chandle handle__V);\n\n");
+        }
 
         // Local variables
         // Avoid tracing handle, as it is not a stable value, so breaks wavediff
@@ -369,6 +429,7 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add("time " + m_seqNumName + ";\n");
             txtp->add("bit " + m_initName + " = 1'b0;\n");
         }
+        if (m_timed) txtp->add("longint unsigned " + m_tickName + ";\n");
         txtp->add("\n");
 
         m_comboDeclsp = new AstTextBlock{fl};
@@ -394,6 +455,7 @@ class ProtectVisitor final : public VNVisitor {
                   + "($sformatf(\"%m\"));\n");
         if (m_hasSeqUpdate) txtp->add(m_initName + " = 1'b1;\n");
         txtp->add("end\n\n");
+        if (m_timed) addTimer(txtp, fl);
         if (m_hasSeqUpdate) {
             m_settleCallp = new AstTextBlock{fl};
             txtp->add(m_settleCallp);
@@ -415,6 +477,8 @@ class ProtectVisitor final : public VNVisitor {
             m_clkSensp->add(m_initName);
             // Also after a write through the VPI into the library module, updating all inputs
             if (v3Global.opt.vpi()) m_clkSensp->add(m_vpiWritesName);
+            // And when the library's delays are due
+            if (m_timed) m_clkSensp->add(m_tickName);
             txtp->add(m_clkSensp);
             txtp->add(" begin\n");
             m_lowCallp = new AstTextBlock{fl};
@@ -644,6 +708,16 @@ class ProtectVisitor final : public VNVisitor {
                                             ",\n", "\n)\n{ }\n\n"};
         m_cIgnoreParamsp->add("void* vhandlep__V");
         txtp->add(m_cIgnoreParamsp);
+
+        if (m_timed) {
+            nextTimeComment(txtp, fl);
+            txtp->add("unsigned long long " + m_libName + s_nextTimeSuffix
+                      + "(void* vhandlep__V) {\n");
+            castPtr(fl, txtp);
+            txtp->add(/**/ "return handlep__V->eventsPending() ? handlep__V->nextTimeSlot() : "
+                           "~0ULL;\n");
+            txtp->add("}\n\n");
+        }
 
         // Final
         finalComment(txtp, fl);
@@ -885,6 +959,11 @@ class ProtectVisitor final : public VNVisitor {
             m_seqDeclsp->add("int " + writesLast + ";\n");
             addLast(m_vpiWritesName, writesLast, false);
         }
+        if (m_timed) {
+            const std::string tickLast = uniqueName(m_tickName + "_last__V");
+            m_seqDeclsp->add("longint unsigned " + tickLast + ";\n");
+            addLast(m_tickName, tickLast, false);
+        }
         for (const Clock& clock : m_clocks) {
             addLocalVariable(m_seqDeclsp, clock.m_varp, clock.m_lastLocal);
             addLast(clock.m_name, AstNode::verilogIdent(clock.m_lastLocal),
@@ -1027,7 +1106,8 @@ class ProtectVisitor final : public VNVisitor {
 public:
     explicit ProtectVisitor(AstNode* nodep)
         : m_libName{v3Global.opt.libCreate()}
-        , m_topName{v3Global.opt.prefix()} {
+        , m_topName{v3Global.opt.prefix()}
+        , m_timed{v3Global.opt.hierChild() && V3Timing::delaysReachable(v3Global.rootp())} {
         iterate(nodep);
     }
 };
