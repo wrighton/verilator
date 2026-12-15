@@ -1,0 +1,122 @@
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:45:8: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[$]'
+                                                     : ... Right-hand data type: 'class Derived$[$]'
+   45 |     bq = dq;
+      |        ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:48:8: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[]'
+                                                     : ... Right-hand data type: 'class Derived$[$]'
+   48 |     bd = dq;
+      |        ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:50:8: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[0:1]'
+                                                     : ... Right-hand data type: 'class Derived$[$]'
+   50 |     bf = dq;
+      |        ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:52:8: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[$]'
+                                                     : ... Right-hand data type: 'class Derived$[$]'
+   52 |     bq = dq[1:1];
+      |        ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:55:18: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                      : ... note: In instance 't'
+                                                      : ... Left-hand data type: 'class Base$[]'
+                                                      : ... Right-hand data type: 'class Derived$[$]'
+   55 |     bd = new[3] (dq);
+      |                  ^~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:66:8: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[$]'
+                                                     : ... Right-hand data type: 'class Derived$[$]'
+   66 |     bq = dq;
+      |        ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:77:9: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[0:1][0:2]'
+                                                     : ... Right-hand data type: 'class Derived$[0:1][0:2]'
+   77 |     bff = dff;
+      |         ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:80:9: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[$]$[0:1]'
+                                                     : ... Right-hand data type: 'class Derived$[$]$[0:1]'
+   80 |     bfq = dfq;
+      |         ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:84:9: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                     : ... note: In instance 't'
+                                                     : ... Left-hand data type: 'class Base$[$]$[0:1]'
+                                                     : ... Right-hand data type: 'class Derived$[$]$[$]'
+   84 |     bfq = dqq;
+      |         ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:88:12: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                      : ... note: In instance 't'
+                                                      : ... Left-hand data type: 'class Base$[0:1][0:0]'
+                                                      : ... Right-hand data type: 'class Derived$[$]$[$]'
+   88 |       bff1 = dqq;
+      |            ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:96:21: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                      : ... note: In instance 't'
+                                                      : ... Left-hand data type: 'class Base$[]$[]'
+                                                      : ... Right-hand data type: 'class Derived$[]$[0:1]'
+   96 |       bdd = new[2] (dfd);
+      |                     ^~~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:105:19: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  105 |     bqq.push_back(dq);
+      |                   ^~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:106:22: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  106 |     bqq.push_front(dq[1:1]);
+      |                      ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:107:21: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  107 |     bqq.insert(1, dq[0:0]);
+      |                     ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:112:12: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  112 |     bqq[1] = dq;
+      |            ^
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:117:21: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$:3]'
+  117 |       bqq.push_back(dbq);
+      |                     ^~~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:135:5: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                      : ... note: In instance 't'
+                                                      : ... Left-hand data type: 'class Base$[$]'
+                                                      : ... Right-hand data type: 'class Derived$[$]'
+  135 |     return a;
+      |     ^~~~~~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:143:18: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  143 |     sum = sumIds(dq);
+      |                  ^~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:145:16: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  145 |     getDerived(bq);
+      |                ^~
+%Warning-NONSTD: t/t_class_array_assign_nonstd.v:151:30: Non-standard assignment of an array of a derived class to an array of its base class (IEEE 1800-2023 7.6)
+                                                       : ... note: In instance 't'
+                                                       : ... Left-hand data type: 'class Base$[$]'
+                                                       : ... Right-hand data type: 'class Derived$[$]'
+  151 |       automatic Base bi[$] = dq;
+      |                              ^~
