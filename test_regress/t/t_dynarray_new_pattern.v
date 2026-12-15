@@ -452,6 +452,36 @@ module t;
       `checkh(bqqn[0].size, 2);
       `checkh(bqqn[0][0].v, 21);
     end
+    begin  // Each converted element is extended by its own signedness (IEEE 1800-2023 10.7)
+      // verilator lint_off WIDTHEXPAND
+      byte qb[$];
+      byte db[];
+      byte fb[2];
+      bit [31:0] qu[$];
+      bit [31:0] du[];
+      bit signed [3:0] q4s[$];
+      bit [7:0] q8[$];
+      int qi[$];
+      qb = '{-8'sd3, 8'sd5};
+      db = '{-8'sd1};
+      fb = '{-8'sd2, 8'sd7};
+      qu = {qb, db, fb};
+      `checkh(qu.size, 5);
+      `checkh(qu[0], 32'hfffffffd);
+      `checkh(qu[1], 32'h5);
+      `checkh(qu[2], 32'hffffffff);
+      `checkh(qu[3], 32'hfffffffe);
+      `checkh(qu[4], 32'h7);
+      du = {qb};
+      `checkh(du[0], 32'hfffffffd);
+      q4s = '{-4'sd2};
+      q8 = {q4s};
+      `checkh(q8[0], 8'hfe);
+      q8 = '{8'hfd};
+      qi = {q8};
+      `checkh(qi[0], 'hfd);
+      // verilator lint_on WIDTHEXPAND
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
