@@ -7045,7 +7045,10 @@ class WidthVisitor final : public VNVisitor {
                 = methodWithClause(nodep, false, false, adtypep->subDTypep(),
                                    nodep->findUInt32DType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
-            if (withp) {
+            // Kept as a call for rand_mode(), as one element would be taken for a variable
+            const AstMethodCall* const parentp = VN_CAST(m_fromParentp, MethodCall);
+            if (withp
+                || (parentp && parentp->fromp() == nodep && parentp->name() == "rand_mode")) {
                 methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
                 AstCMethodHard* const newp
                     = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
