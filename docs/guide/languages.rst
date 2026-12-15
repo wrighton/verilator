@@ -400,6 +400,26 @@ by a packed array or packed structure net, or by a nested member, are not
 supported. Member-keyed, type-keyed, default and untyped patterns are input
 values, not coercion destinations.
 
+A port whose omitted kind defaults to a net (IEEE 1800-2023 23.2.2.3), such
+as ``input a``, ``input logic a`` or an ``output`` without a data type, is
+handled as a port declared as a wire where it, or a port connected to it
+whole through instances, is written with a strength, so the strengths of
+its drivers are kept. Such a group of connected ports keeps its handling,
+in which the strengths of its drivers are not kept, if any of its ports has
+a continuous assignment or gate whose value may have an effect, such as a
+function call or a file read, or reads a hierarchical reference, or has one
+and is also written by an output or inout connection of an instance of its
+module. As the groups are of port declarations, a port so keeps its
+handling in every instance of its module. For ports declared as wires and
+so handled, a continuous assignment or gate with unequal strengths for 0
+and 1, neither high impedance, can be unsupported beside other continuous
+assignments or gates; drivers of equal strengths and different values
+resolve to one of the values, not to x; an output port whose drivers lose
+to a stronger driver outside reads the value of its own drivers; and the
+strength of the drivers of a port connected to a select of a net, or of an
+output port that never drives high impedance against a continuous
+assignment of the net it connects to, is not kept.
+
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
