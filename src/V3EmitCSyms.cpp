@@ -1189,6 +1189,7 @@ void EmitCSyms::emitSymHdr() {
 
     if (v3Global.opt.savable()) {
         puts("void " + protect("__Vserialize") + "(VerilatedSerialize& os);\n");
+        puts("size_t " + protect("__VnbasPending") + "();\n");
         puts("void " + protect("__Vdeserialize") + "(VerilatedDeserialize& os);\n");
     }
     puts("};\n");
@@ -1817,6 +1818,18 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
     }
 
     if (v3Global.opt.savable()) {
+        // The nonblocking updates pending, made since the last evaluation, which are not saved
+        puts("\nsize_t " + symClassName() + "::" + protect("__VnbasPending") + "() {\n");
+        puts("size_t count = 0;\n");
+        for (const ScopeModPair& itpair : m_scopes) {
+            for (const AstNode* nodep = itpair.second->stmtsp(); nodep; nodep = nodep->nextp()) {
+                const AstVar* const varp = VN_CAST(nodep, Var);
+                if (!varp || !varp->basicp() || !varp->basicp()->isNbaGenericQueue()) continue;
+                puts("count += " + instName(itpair.first) + "." + varName(varp) + ".pending();\n");
+            }
+        }
+        puts("return count;\n");
+        puts("}\n");
         for (const bool& de : {false, true}) {
             const std::string classname = de ? "VerilatedDeserialize" : "VerilatedSerialize";
             const std::string funcname = protect(de ? "__Vdeserialize" : "__Vserialize");
