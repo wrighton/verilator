@@ -1950,7 +1950,7 @@ class AstPin final : public AstNode {
     int m_defparamScope = 0;  // Scope of its defparam, by an ID unique to it
     bool m_svDotName = false;  // Pin is SystemVerilog .name'ed
     bool m_svImplicit = false;  // Pin is SystemVerilog .name'ed, allow implicit
-    bool m_explicitModport = false;  // Actual expression explicitly selected a modport
+    string m_modportName;  // Modport the actual expression explicitly selected, if any
     bool m_returnWrittenInput = false;  // Width-proved original net destination for Tristate
     bool m_eventExpr = false;  // Connected to an event expression, which is not kept
     VForcePin m_forcePin = VForcePin::NONE;  // [Tristate..LinkDotScope] Force-domain status
@@ -1965,7 +1965,7 @@ public:
     void cloneRelink() override {}  // TODO V3Param shouldn't require avoiding cloneRelinkGen
     bool sameNode(const AstNode* samep) const override {
         const AstPin* const asamep = VN_DBG_AS(samep, Pin);
-        return explicitModport() == asamep->explicitModport() && forcePin() == asamep->forcePin();
+        return modportName() == asamep->modportName() && forcePin() == asamep->forcePin();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1994,8 +1994,9 @@ public:
     void svDotName(bool flag) { m_svDotName = flag; }
     bool svImplicit() const { return m_svImplicit; }
     void svImplicit(bool flag) { m_svImplicit = flag; }
-    bool explicitModport() const { return m_explicitModport; }
-    void explicitModport(bool flag) { m_explicitModport = flag; }
+    bool explicitModport() const { return !m_modportName.empty(); }
+    const string& modportName() const { return m_modportName; }
+    void modportName(const string& name) { m_modportName = name; }
     void setReturnWrittenInput() { m_returnWrittenInput = true; }
     bool returnWrittenInput() const { return m_returnWrittenInput; }
     bool eventExpr() const { return m_eventExpr; }

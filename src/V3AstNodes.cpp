@@ -956,10 +956,10 @@ void AstAssert::selfTest() {
     AstPin* const pinp = new AstPin{flp, 1, "p", nullptr};
     AstPin* const pinCopyp = pinp->cloneTree(false);
     UASSERT_OBJ(pinp->sameTree(pinCopyp), pinp, "Interface pin identity must survive cloning");
-    pinCopyp->explicitModport(true);
+    pinCopyp->modportName("mp");
     UASSERT_OBJ(!pinp->sameTree(pinCopyp), pinp,
                 "Interface pins must distinguish explicit modport selection");
-    pinp->explicitModport(true);
+    pinp->modportName("mp");
     UASSERT_OBJ(pinp->sameTree(pinCopyp), pinp,
                 "Interface pins selecting the same explicit modport must match");
     VL_DO_DANGLING(pinp->deleteTree(), pinp);
@@ -4632,7 +4632,7 @@ void AstPin::dump(std::ostream& str) const {
     if (defparamScope()) str << " defparamScope=" << defparamScope();
     if (svDotName()) str << " [.n]";
     if (svImplicit()) str << " [.SV]";
-    if (explicitModport()) str << " [MODPORT]";
+    if (explicitModport()) str << " modport=" << modportName();
     if (returnWrittenInput()) str << " [RETURNWRITTENINPUT]";
     if (eventExpr()) str << " [EVENTEXPR]";
     if (const char* const statusp = forcePinName(forcePin())) str << " forcePin=" << statusp;
@@ -4645,6 +4645,7 @@ void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);
     dumpJsonBoolFuncIf(str, explicitModport);
+    if (explicitModport()) dumpJsonStrFunc(str, modportName);
     dumpJsonBoolFuncIf(str, returnWrittenInput);
     dumpJsonBoolFuncIf(str, eventExpr);
     if (const char* const statusp = forcePinName(forcePin()))
@@ -4693,9 +4694,14 @@ void AstPin::selfTest() {
         VL_DO_DANGLING(copyp->deleteTree(), copyp);
     }
     AstPin* const modportp = plainp->cloneTree(false);
-    modportp->explicitModport(true);
+    modportp->modportName("mp");
     UASSERT_OBJ(!plainp->sameNode(modportp) && !modportp->sameNode(plainp), modportp,
                 "Explicit-modport pins must have distinct identity");
+    AstPin* const otherModportp = modportp->cloneTree(false);
+    otherModportp->modportName("mp2");
+    UASSERT_OBJ(!modportp->sameNode(otherModportp), otherModportp,
+                "Pins selecting different modports must have distinct identity");
+    VL_DO_DANGLING(otherModportp->deleteTree(), otherModportp);
     VL_DO_DANGLING(plainp->deleteTree(), plainp);
     VL_DO_DANGLING(modportp->deleteTree(), modportp);
 }

@@ -2332,7 +2332,12 @@ private:
     //     after its own nodeDeparam has specialized it. That specialization
     //     happens in V3Param's top-down walk, so the window between "outer
     //     port resolved" and "inner cellDeparam starts" exists only here.
-    void resolveGenericIfaceForwardingPins(AstPin* paramsp) {
+    void resolveGenericIfaceForwardingPins(AstPin* paramsp, const AstNodeModule* modp) {
+        // Generic interface ports of the module instanced naming their own modport, which
+        // take no other, so the connections of one view share a specialization (as in
+        // V3LinkDot for an instance)
+        std::unordered_set<string> modportPorts;
+        bool modportPortsFound = false;
         for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
             if (!pinp->exprp()) continue;
             if (!VString::startsWith(pinp->name(), "__VGIfaceParam")) continue;
@@ -2342,9 +2347,29 @@ private:
                 = VN_CAST(fwdRefp->varp()->childDTypep()->elemDTypep(), IfaceRefDType);
             UASSERT_OBJ(resolvedp, pinp,
                         "Generic interface forwarding pin not specialized before use");
+            if (!modportPortsFound) {
+                modportPortsFound = true;
+                for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    const AstVar* const varp = VN_CAST(stmtp, Var);
+                    if (!varp) continue;
+                    const AstIfaceGenericDType* const genericp
+                        = VN_CAST(varp->subDTypep()->elemDTypep(), IfaceGenericDType);
+                    if (genericp && !genericp->modportName().empty()) {
+                        modportPorts.emplace(varp->name());
+                    }
+                }
+            }
+            const bool portModport
+                = modportPorts.count(pinp->name().substr(std::strlen("__VGIfaceParam")));
+            // The modport the connection names, else the one of the port it forwards
+            const bool pinModport = pinp->explicitModport();
+            const string modportName = portModport  ? ""
+                                       : pinModport ? pinp->modportName()
+                                                    : resolvedp->modportName();
             AstIfaceRefDType* const newIrefp = new AstIfaceRefDType{
-                resolvedp->fileline(), resolvedp->modportFileline(), resolvedp->cellName(),
-                resolvedp->ifaceName(), resolvedp->modportName()};
+                resolvedp->fileline(),
+                pinModport ? pinp->fileline() : resolvedp->modportFileline(),
+                resolvedp->cellName(), resolvedp->ifaceName(), modportName};
             newIrefp->ifacep(resolvedp->ifacep());
             if (resolvedp->paramsp()) {
                 newIrefp->addParamsp(resolvedp->paramsp()->cloneTree(true));
@@ -3211,9 +3236,14 @@ private:
                     paramspMap.erase(iter);
                     const AstIfaceRefDType* const ifacerefp
                         = VN_AS(paramp->exprp(), IfaceRefDType);
+                    // The modport the port names, else the one its connection names
+                    const bool portModport = !ifaceGDTypep->modportName().empty();
                     AstIfaceRefDType* const newIfacerefp = new AstIfaceRefDType{
-                        ifaceGDTypep->fileline(), ifaceGDTypep->modportFileline(),
-                        ifaceGDTypep->name(), ifacerefp->ifaceName(), ifaceGDTypep->modportName()};
+                        ifaceGDTypep->fileline(),
+                        portModport ? ifaceGDTypep->modportFileline()
+                                    : ifacerefp->modportFileline(),
+                        ifaceGDTypep->name(), ifacerefp->ifaceName(),
+                        portModport ? ifaceGDTypep->modportName() : ifacerefp->modportName()};
                     newIfacerefp->ifacep(ifacerefp->ifacep());
                     if (auto* const arrDtp = VN_CAST(backp, NodeArrayDType)) {
                         arrDtp->childDTypep(newIfacerefp);
@@ -5296,7 +5326,7 @@ public:
             // Nested generic-iface forwarding (#7454): rewrite VarRef placeholders
             // left by V3LinkDot to concrete IfaceRefDTypes now that the enclosing
             // module has been specialized.
-            resolveGenericIfaceForwardingPins(cellp->paramsp());
+            resolveGenericIfaceForwardingPins(cellp->paramsp(), cellp->modp());
         }
         // Create new module name with _'s between the constants
         UINFOTREE(10, nodep, "", "cell");

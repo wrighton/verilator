@@ -6274,6 +6274,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     }
                 }
             }
+            // A port naming its own modport takes no other, which V3Param applies, so the
+            // connections of one view share a specialization
+            const bool portModport
+                = VN_AS(modIfaceVarp->childDTypep()->elemDTypep(), IfaceGenericDType)->isModport();
             // A whole interface array connects only to a generic interface array port, or to
             // the ports of an array of instances (IEEE 1800-2023 23.3.3.5)
             const bool wholeArray = exprp == pinp->exprp() && enclosingVarp
@@ -6292,6 +6296,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 AstPin* const newPinp = new AstPin{
                     pinp->fileline(), paramNum, "__VGIfaceParam" + modIfaceVarp->name(), fwdRefp};
                 newPinp->param(true);
+                // As for an instance below, a port naming its own modport takes no other
+                if (!portModport) newPinp->modportName(pinp->modportName());
                 visit(newPinp);
                 nodep->addParamsp(newPinp);
             } else if (varRefp) {
@@ -6302,7 +6308,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 if (refp && refp->cellp()) {
                     AstIface* const ifacep = VN_AS(refp->cellp()->modp(), Iface);
                     AstIfaceRefDType* newIfaceRefp;
-                    if (refp->modportp()) {
+                    // The port takes the modport the connection names (IEEE 1800-2023 25.5),
+                    // unless it names its own
+                    if (portModport) {
+                        newIfaceRefp = new AstIfaceRefDType{refp->fileline(), m_modp->name(),
+                                                            ifacep->name()};
+                    } else if (pinp->explicitModport()) {
+                        newIfaceRefp = new AstIfaceRefDType{refp->fileline(), pinp->fileline(),
+                                                            m_modp->name(), ifacep->name(),
+                                                            pinp->modportName()};
+                    } else if (refp->modportp()) {
                         newIfaceRefp = new AstIfaceRefDType{
                             refp->fileline(), refp->modportFileline(), m_modp->name(),
                             ifacep->name(), refp->modportName()};
@@ -7801,7 +7816,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                    << modportp->prettyNameQ());
                 } else {
                     if (m_pinp && m_pinp->exprp() == m_ds.m_dotp) {
-                        m_pinp->explicitModport(true);
+                        m_pinp->modportName(modportp->name());
                         checkPinModport(nodep, modportp);
                     }
                     // Nested cell (e.g. 'o.l.mp'): reference ifaceRefVarp via the prefix
@@ -7815,7 +7830,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     m_ds.m_dotIfaceVarp = nullptr;
                     m_ds.m_dotPos = DP_SCOPE;
                     UINFO(9, indent() << "modport -> iface varref " << foundp->nodep());
-                    // We lose the modport name here, so we cannot detect mismatched modports.
+                    // The modport name is kept only on a pin connection.
                     AstNodeExpr* newp;
                     if (cellScope.empty()) {
                         newp = new AstVarRef{nodep->fileline(), ifaceRefVarp, VAccess::READ};
