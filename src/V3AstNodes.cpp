@@ -2359,6 +2359,14 @@ void AstCvtArrayToPacked::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, packedWidth);
     dumpJsonGen(str);
 }
+void AstCvtQueueToUnpack::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (sizeChecked()) str << " [SIZECHECKED]";
+}
+void AstCvtQueueToUnpack::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, sizeChecked);
+    dumpJsonGen(str);
+}
 void AstDefParam::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromBind()) str << " [FROMBIND]";
