@@ -745,7 +745,8 @@ class TimingControlVisitor final : public VNVisitor {
             if (AstNodeVarRef* varp = VN_CAST(nodep, NodeVarRef)) {
                 return varp->varp()->isFuncLocal();
             }
-            return !nodep->isPure();
+            // Also a random draw, which only a waiting process makes
+            return !nodep->isPure() || VN_IS(nodep, Rand);
         });
     }
     // Creates a trigger scheduler variable
