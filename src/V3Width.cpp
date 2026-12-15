@@ -12269,6 +12269,16 @@ class WidthVisitor final : public VNVisitor {
                 if (nodep->modVarp()->isIfaceArraySplit()) expandIfaceArrayPin(nodep);
                 return;
             }
+            // A data type is not a connection, though one of the port's type would be connected
+            // as if it were a variable
+            if (VN_IS(nodep->exprp(), NodeDType)) {
+                nodep->exprp()->v3error(ucfirst(nodep->prettyOperatorName())
+                                        << " expected non-datatype pin connection but "
+                                        << nodep->exprp()->prettyNameQ() << " is a datatype.");
+                AstNode* const dtypep = nodep->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(dtypep), dtypep);
+                return;
+            }
             // Remember value-only syntax before typing, which can lower it to a net reference.
             if (pinDirection.isInput() && nodep->modVarp()->isNetOrNetPort()
                 && !isNetLValueSyntax(nodep->exprp())) {
