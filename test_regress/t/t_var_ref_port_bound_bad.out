@@ -1,0 +1,17 @@
+%Error: t/t_var_ref_port_bound_bad.v:22:12: Net 'qn' data type must be 4-state integral or array/union/struct of such (IEEE 1800-2023 6.7.1)
+                                          : ... note: In instance 't'
+   22 |   wire int qn[$:4];
+      |            ^~
+        t/t_var_ref_port_bound_bad.v:22:14: ... Location of failing data type 'int$[$:4]'
+   22 |   wire int qn[$:4];
+      |              ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_var_ref_port_bound_bad.v:23:13: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                          : ... note: In instance 't'
+   23 |   sub f (.r(get_q()));   
+      |             ^~~~~
+%Error: t/t_var_ref_port_bound_bad.v:24:13: Ref port 'r' is connected to net 'qn', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                          : ... note: In instance 't'
+   24 |   sub n (.r(qn));   
+      |             ^~
+%Error: Exiting due to

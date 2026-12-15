@@ -1,0 +1,58 @@
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:78:19: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]' but connection is 'int$[$:4]' (queue bound 1 vs 4).
+                                                        : ... note: In instance 't'
+   78 |   sub_bounded b (.r(q4));   
+      |                   ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:79:21: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$]' but connection is 'int$[$:4]' (queue bound none vs 4).
+                                                        : ... note: In instance 't'
+   79 |   sub_unbounded u (.r(q4));   
+      |                     ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:80:20: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]' but connection is 'int$[$]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   80 |   sub_bounded bu (.r(q));   
+      |                    ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:81:22: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$]' but connection is 'int$[$]' (queue bound none vs 0).
+                                                        : ... note: In instance 't'
+   81 |   sub_unbounded u0 (.r(q0));   
+      |                      ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:82:20: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]' but connection is 'int$[$:4]' (queue bound 1 vs 4).
+                                                        : ... note: In instance 't'
+   82 |   sub_typedef td (.r(q4));   
+      |                    ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:83:18: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$]$[$:1]' but connection is 'int$[$]$[$]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   83 |   sub_nested n (.r(qq));   
+      |                  ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:84:17: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]$[$]' but connection is 'int$[$]$[$]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   84 |   sub_inner i (.r(qq));   
+      |                 ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:85:17: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]$[0:1]' but connection is 'int$[$]$[0:1]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   85 |   sub_array a (.r(qa));   
+      |                 ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:86:15: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]$[]' but connection is 'int$[$]$[]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   86 |   sub_dyn d (.r(qd));   
+      |               ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:87:17: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]$[string]' but connection is 'int$[$]$[string]' (queue bound 1 vs none).
+                                                        : ... note: In instance 't'
+   87 |   sub_assoc s (.r(qs));   
+      |                 ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:88:16: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$]' but connection is 'int$[$]' (queue bound 2 vs 4).
+                                                        : ... note: In instance 't'
+   88 |   sub_expr e (.r(qe));   
+      |                ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:89:22: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$]' but connection is 'int$[$:-1]' (queue bound none vs 4294967295).
+                                                        : ... note: In instance 't'
+   89 |   sub_unbounded uw (.r(qw));   
+      |                      ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:90:20: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]' but connection is 'int$[$:-2]' (queue bound 1 vs 4294967294).
+                                                        : ... note: In instance 't'
+   90 |   sub_bounded bv (.r(qv));   
+      |                    ^
+%Error-UNSUPPORTED: t/t_var_ref_port_bound_unsup.v:91:19: Unsupported: Ref port of a queue type with another bound; port 'r' requires 'int$[$:1]' but connection is 'int$[$:4]' (queue bound 1 vs 4).
+                                                        : ... note: In instance 't'
+   91 |   sub_bounded x (.r(qx[sel]));   
+      |                   ^
+%Error: Exiting due to

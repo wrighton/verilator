@@ -12380,6 +12380,30 @@ class WidthVisitor final : public VNVisitor {
             int conwidth = conDTypep->width();
             if (conDTypep == modDTypep  // If match, we're golden
                 || conDTypep->similarDType(modDTypep)) {
+                // A ref port is the variable connected to it (IEEE 1800-2023 23.3.3.2), but
+                // a queue of another bound has another C++ type, so it cannot be one
+                // Not for a connection that is not a variable, reported above
+                int64_t modBound = 0;
+                int64_t conBound = 0;
+                if (nodep->modVarp()->direction() == VDirection::REF
+                    && !VN_IS(nodep->exprp(), NodeStream)
+                    && VN_AS(nodep->exprp(), NodeExpr)->getVAccessTargetRecurse()
+                    && !nodep->exprp()->exists([](const AstNodeVarRef* refp) {
+                           return refp->access().isWriteOrRW() && refp->varp()->isNet();
+                       })
+                    && queueBoundsKnown(modDTypep) && queueBoundsKnown(conDTypep)
+                    && queueBoundDiffers(modDTypep, conDTypep, modBound, conBound)) {
+                    const auto boundName = [](int64_t bound) {
+                        return bound < 0 ? std::string{"none"} : cvtToStr(bound);
+                    };
+                    nodep->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Ref port of a queue type with another bound;"
+                                      << " port " << nodep->modVarp()->prettyNameQ()
+                                      << " requires " << modDTypep->prettyDTypeNameQ()
+                                      << " but connection is " << conDTypep->prettyDTypeNameQ()
+                                      << " (queue bound " << boundName(modBound) << " vs "
+                                      << boundName(conBound) << ").");
+                }
                 userIterateAndNext(nodep->exprp(),
                                    WidthVP{subDTypep, FINAL, STREAM_USE_ASSIGN}.p());
             } else {
@@ -15604,6 +15628,58 @@ class WidthVisitor final : public VNVisitor {
         return elem1p && elem2p && node1p->width() == node2p->width()
                && elem1p->isFourstate() == elem2p->isFourstate()
                && node1p->isSigned() == node2p->isSigned();
+    }
+    // The bound of a queue type, -1 if it is unbounded, or -2 if it is not a constant that
+    // fits an unsigned int
+    static int64_t queueBound(const AstQueueDType* nodep) {
+        if (!nodep->boundp()) return -1;
+        AstNode* const boundp = V3Const::constifyEdit(nodep->boundp()->cloneTree(false));
+        const AstConst* const constp = VN_CAST(boundp, Const);
+        const V3Number* const nump = constp ? &constp->num() : nullptr;
+        const bool known = nump && !nump->isDouble() && !nump->isString() && !nump->isFourState()
+                           && !(nump->isSigned() && nump->isNegative()) && nump->fitsInUInt();
+        const int64_t bound = known ? static_cast<int64_t>(nump->toUInt()) : -2;
+        VL_DO_DANGLING(boundp->deleteTree(), boundp);
+        return bound;
+    }
+    // Whether every queue in a type has a bound that is known, or none
+    static bool queueBoundsKnown(const AstNodeDType* nodep) {
+        nodep = nodep->skipRefToEnump();
+        if (const AstQueueDType* const queuep = VN_CAST(nodep, QueueDType)) {
+            if (queueBound(queuep) == -2) return false;
+        } else if (const AstAssocArrayDType* const assocp = VN_CAST(nodep, AssocArrayDType)) {
+            if (!queueBoundsKnown(assocp->keyDTypep())) return false;
+        } else if (!VN_IS(nodep, UnpackArrayDType) && !VN_IS(nodep, DynArrayDType)
+                   && !VN_IS(nodep, WildcardArrayDType)) {
+            return true;
+        }
+        return queueBoundsKnown(nodep->subDTypep());
+    }
+    // Whether a queue in one of two similar types has a known bound other than the
+    // corresponding queue's in the other, and if so, the two bounds
+    static bool queueBoundDiffers(const AstNodeDType* node1p, const AstNodeDType* node2p,
+                                  int64_t& bound1r, int64_t& bound2r) {
+        node1p = node1p->skipRefToEnump();
+        node2p = node2p->skipRefToEnump();
+        if (node1p->type() != node2p->type()) return false;
+        if (const AstQueueDType* const queue1p = VN_CAST(node1p, QueueDType)) {
+            const int64_t bound1 = queueBound(queue1p);
+            const int64_t bound2 = queueBound(VN_AS(node2p, QueueDType));
+            if (bound1 != -2 && bound2 != -2 && bound1 != bound2) {
+                bound1r = bound1;
+                bound2r = bound2;
+                return true;
+            }
+        } else if (const AstAssocArrayDType* const assoc1p = VN_CAST(node1p, AssocArrayDType)) {
+            if (queueBoundDiffers(assoc1p->keyDTypep(),
+                                  VN_AS(node2p, AssocArrayDType)->keyDTypep(), bound1r, bound2r)) {
+                return true;
+            }
+        } else if (!VN_IS(node1p, UnpackArrayDType) && !VN_IS(node1p, DynArrayDType)
+                   && !VN_IS(node1p, WildcardArrayDType)) {
+            return false;
+        }
+        return queueBoundDiffers(node1p->subDTypep(), node2p->subDTypep(), bound1r, bound2r);
     }
     // Return true if the types are equivalent (IEEE 1800-2023 6.22.2), and queues have the same
     // bound unless 'anyBound', as a reference to a queue has the type of its bound
