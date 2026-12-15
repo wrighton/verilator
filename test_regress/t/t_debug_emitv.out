@@ -2211,13 +2211,10 @@ package std;
                         disable label14;
                     end
                 end
-                m_queue.push_back(
-                    ???? // CONSSTRUCT
-
-                    ???? // CONSSTRUCTITEM
-                    self()
-                    ???? // CONSSTRUCTITEM
-                    keyCount);
+                m_queue.push_back(struct {
+                        process proc;
+                        int reqKeys;
+                    }'{proc: self(), reqKeys: keyCount});
                 while (((m_queue[32'sh0]).proc != self())) begin
                     begin
                         wait((((m_queue[32'sh0]).proc.status() 
