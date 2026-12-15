@@ -1497,7 +1497,7 @@ module t;
     } __Vcg_illegal_defaults__option;
     endcovergroup
     int cg_set_values[$];
-    cg_set_values = '{32'sh1, 32'sh2};
+    cg_set_values = int[$]'{32'sh1, 32'sh2};
     covergroup cg_forms;
     bit [3:0]  value;
     function new();
@@ -1918,6 +1918,20 @@ module t;
         begin
             ev_aa = int[string]'{default: 32'sh4};
             ev_wd = int[*]'{"\001": 32'sh5, default: 32'sh6};
+        end
+    end
+    bit [3:0]  ev_ud[];
+    int ev_pa[0:1];
+    logic [63:0]  ev_pw;
+    typedef logic [63:0]  ev_w_t;
+    initial begin
+        begin
+            $stream_check(q);
+            { << 32'sh3 {ev_ud} } = q;
+            ev_pw = $unsigned(64'({(ev_pa[32'h0]), 
+                                  (ev_pa[32'h1])}));
+            ev_pw = logic [63:0] '(int[$]'($_CVTARRAY(
+                                                      q)));
         end
     end
     Iface bound_iface ();
