@@ -4382,8 +4382,18 @@ class WidthVisitor final : public VNVisitor {
             //          temporary assigned the source first if it has a side effect
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
-            // The source is tested and assigned, but evaluated once
+            // The source is tested and assigned, but evaluated once. An integral source is
+            // tested and assigned as it is assigned to the enum, before it is truncated to the
+            // enum's width; other sources are not numeric
             AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
+            const bool numeric = fromp->dtypep()->skipRefp()->isIntegralOrPacked();
+            // A wider value is tested as converted to the enum's width
+            const bool convert = numeric && fromp->width() > enumDtp->width();
+            if (numeric) {
+                const int width = std::max(fromp->width(), enumDtp->width());
+                fromp = new AstCast{
+                    fl, fromp, fromp->findLogicDType(width, width, fromp->dtypep()->numeric())};
+            }
             AstExprStmt* capturep = nullptr;
             if (!fromp->isPure()) {
                 AstNodeDType* const tempDtp
@@ -4394,12 +4404,14 @@ class WidthVisitor final : public VNVisitor {
                 capturep = newEnumCapture(fromp, tempDtp);
                 fromp = capturep->resultp()->unlinkFrBack();
             }
-            AstNodeExpr* const testp = enumTestValid(fromp, enumDtp);
+            AstNodeExpr* const testp = enumTestValid(fromp, enumDtp, convert);
             FileLine* const fl_novalue = new FileLine{fl};
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
+                new AstExprStmt{fl,
+                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
+                                              numeric ? new AstCast{fl, fromp, enumDtp} : fromp},
                                 newCastResultp(fl, true)},
                 newCastResultp(fl, false)};
             if (capturep) {
@@ -17061,16 +17073,20 @@ class WidthVisitor final : public VNVisitor {
         newp->dtypeFrom(adtypep);
         return newp;
     }
-    AstNodeExpr* enumTestValid(AstNodeExpr* valp, AstEnumDType* enumDtp) {
+    AstNodeExpr* enumTestValid(AstNodeExpr* valp, AstEnumDType* enumDtp, bool convert) {
         const uint64_t maxval = enumMaxValue(enumDtp);
         const bool assoc = maxval > ENUM_LOOKUP_BITS;
         AstNodeExpr* testp = nullptr;
         FileLine* const fl_novalue = new FileLine{valp->fileline()};
         fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
         fl_novalue->warnOff(V3ErrorCode::CMPCONST, true);
+        const int width = enumDtp->width();
+        AstNodeExpr* const keyp
+            = convert ? new AstSel{fl_novalue, valp->cloneTreePure(false), 0, width}
+                      : valp->cloneTreePure(false);
         if (assoc) {
             AstVarRef* const tabRefp = enumVarRefp(enumDtp, VAttrType::ENUM_VALID, true, 0);
-            testp = new AstAssocSel{fl_novalue, tabRefp, valp->cloneTreePure(false)};
+            testp = new AstAssocSel{fl_novalue, tabRefp, keyp};
         } else {
             const int selwidth = V3Number::log2b(maxval) + 1;  // Width to address a bit
             AstVarRef* const tabRefp
@@ -17079,11 +17095,28 @@ class WidthVisitor final : public VNVisitor {
             fl_nowidth->warnOff(V3ErrorCode::WIDTH, true);
             testp = new AstCond{
                 fl_novalue,
-                new AstGt{fl_nowidth, valp->cloneTreePure(false),
+                new AstGt{fl_nowidth, keyp,
                           new AstConst{fl_nowidth, AstConst::Unsized64{}, maxval}},
                 new AstConst{fl_novalue, AstConst::BitFalse{}},
                 new AstArraySel{fl_novalue, tabRefp,
                                 new AstSel{fl_novalue, valp->cloneTreePure(false), 0, selwidth}}};
+        }
+        // A value that the conversion changes is not of the enum: the bits above the enum's
+        // width must be zero, or for a signed enum copies of its sign bit, which are ones only
+        // for a negative signed value
+        if (convert) {
+            const int lsb = enumDtp->isSigned() ? width - 1 : width;
+            AstNodeExpr* const highp
+                = new AstSel{fl_novalue, valp->cloneTreePure(false), lsb, valp->width() - lsb};
+            AstNodeExpr* changedp = new AstRedOr{fl_novalue, highp};
+            if (enumDtp->isSigned() && valp->isSigned()) {
+                changedp = new AstAnd{
+                    fl_novalue, changedp,
+                    new AstNot{fl_novalue,
+                               new AstRedAnd{fl_novalue, highp->cloneTreePure(false)}}};
+            }
+            testp = new AstCond{fl_novalue, changedp,
+                                new AstConst{fl_novalue, AstConst::BitFalse{}}, testp};
         }
         return testp;
     }
