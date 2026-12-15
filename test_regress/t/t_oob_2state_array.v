@@ -108,4 +108,33 @@ module t;
     `checkh(wr8[idx], idx == 0 ? 2 : 0);
   end
   // verilator lint_on WIDTH
+
+  // An index with X or Z bits selects no element (IEEE 1800-2023 7.4.6), also one from a
+  // parameter, which t_oob_2state_array_nocbd checks with no V3Const pass folding it first
+  localparam logic [2:0] PX = 3'bx01;
+  localparam logic [2:0] PZ = 3'bz10;
+  localparam logic [2:0] K1 = 3'd1;
+  function automatic logic [2:0] idf(input logic [2:0] a);
+    return a;
+  endfunction
+  // verilator lint_off SELRANGE
+  always @(posedge clk) begin
+    automatic int wx[8];
+    `checkh(arr8[3'bx01], 0);
+    `checkh(arr8[3'bz01], 0);
+    `checkh(an[3'b1z1], 0);
+    `checkh(arr8[PX], 0);
+    `checkh(arr8[PZ], 0);
+    `checkh(arr8[PX^K1], 0);
+    `checkh(an[PZ], 0);
+    `checkh(arr8[K1], 11);
+    // An index through a function call is not constant; its X bits take --x-assign's value
+    `checkh(arr8[idf(PX)], arr8[5]);
+    wx[3'bx01] = 4;
+    wx[3'bz01] = 5;
+    wx[PX] = 6;
+    wx[PZ] = 7;
+    foreach (wx[k]) `checkh(wx[k], 0);
+  end
+  // verilator lint_on SELRANGE
 endmodule
