@@ -603,6 +603,13 @@ class LinkDotState final {
     const VNUser4InUse m_inuser4;
 
 public:
+    // TYPES
+    // An interface port and modport, through which an out-of-block export body names the
+    // modport's expression ports
+    struct ExportBody final {
+        std::string portName;
+        AstModport* modportp;
+    };
     // ENUMS
     // In order of priority, compute first ... compute last
     enum SAMNum : uint8_t { SAMN_MODPORT, SAMN_IFTOP, SAMN__MAX };  // Values for m_scopeAliasMap
@@ -636,6 +643,8 @@ private:
     std::unordered_set<const AstIface*> m_virtIfaceWarnedps;  // Warned about a reference out
     // Symbols of modport expression ports that may not be written, see readOnlyModportSym
     std::unordered_set<const VSymEnt*> m_readOnlyExprPortSyms;
+    // Block holding an out-of-block export body -> its interface port's name and modport
+    std::unordered_map<const AstNodeBlock*, ExportBody> m_exportBodies;
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
     // Defparam -> the symbol of its scope in each instance of its module
     std::unordered_map<const AstDefParam*, std::vector<VSymEnt*>> m_defParamInstScopes;
@@ -1360,6 +1369,13 @@ public:
     }
 
     void readOnlyExprPort(const VSymEnt* symp) { m_readOnlyExprPortSyms.emplace(symp); }
+    void exportBody(const AstNodeBlock* blockp, const ExportBody& body) {
+        m_exportBodies.emplace(blockp, body);
+    }
+    const ExportBody* exportBody(const AstNodeBlock* blockp) const {
+        const auto it = m_exportBodies.find(blockp);
+        return it == m_exportBodies.end() ? nullptr : &it->second;
+    }
     // Whether a symbol is a port of a modport that may not be written. The symbol of a modport
     // expression port is its variable, which has no direction of its own.
     bool readOnlyModportSym(const VSymEnt* symp) const {
@@ -2703,11 +2719,22 @@ class LinkDotFindVisitor final : public VNVisitor {
             return;
         }
         // Move non-port declarations and statements from the out-of-block task
-        // to the prototype task. Rewrite port.X references to just X in the body.
+        // to the prototype task. Rewrite port.X references to just X in the body, but for an
+        // expression port X of the port's modport, if it exports the task, which names its
+        // expression through the modport (IEEE 1800-2023 25.5.4).
         // They go in a block named for the task, as their unnamed blocks are numbered
         // in this module, so would clash with the interface's own.
         AstBegin* const bodyp
             = new AstBegin{nodep->fileline(), "__Vexport_" + nodep->name(), nullptr, true};
+        std::unordered_set<std::string> exprPortNames;
+        if (AstModport* const modportp
+            = exportingModport(ifaceModp, ifaceRefDtp->modportName(), nodep->name())) {
+            for (const AstNode* itemp = modportp->varsp(); itemp; itemp = itemp->nextp()) {
+                const AstModportVarRef* const mvarp = VN_CAST(itemp, ModportVarRef);
+                if (mvarp && mvarp->exprp()) exprPortNames.emplace(mvarp->name());
+            }
+            m_statep->exportBody(bodyp, {portName, modportp});
+        }
         for (AstNode* const declp : nodep->declspList()) {
             // Skip port declarations -- they already exist in the prototype
             if (const AstVar* const varp = VN_CAST(declp, Var)) {
@@ -2715,13 +2742,13 @@ class LinkDotFindVisitor final : public VNVisitor {
             }
             // Clone this declaration and rewrite port references
             AstNode* const newDeclp = declp->cloneTree(false);
-            rewriteIfacePortRefsSingle(newDeclp, portName);
+            rewriteIfacePortRefsSingle(newDeclp, portName, exprPortNames);
             bodyp->addDeclsp(newDeclp);
         }
         for (AstNodeStmt* const stmtp : nodep->stmtspList()) {
             // Clone this statement and rewrite port references
             AstNodeStmt* const newStmtp = stmtp->cloneTree(false);
-            rewriteIfacePortRefsSingle(newStmtp, portName);
+            rewriteIfacePortRefsSingle(newStmtp, portName, exprPortNames);
             bodyp->addStmtsp(newStmtp);
         }
         protoTaskp->addStmtsp(bodyp);
@@ -2742,20 +2769,43 @@ class LinkDotFindVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
+    // The modport of an interface, if it exports a task/function
+    static AstModport* exportingModport(AstNodeModule* ifaceModp, const string& modportName,
+                                        const string& ftaskName) {
+        for (AstNode* itemp = ifaceModp->stmtsp(); itemp; itemp = itemp->nextp()) {
+            AstModport* const modportp = VN_CAST(itemp, Modport);
+            if (!modportp || modportp->name() != modportName) continue;
+            for (const AstNode* mpItemp = modportp->varsp(); mpItemp; mpItemp = mpItemp->nextp()) {
+                const AstModportFTaskRef* const ftaskRefp = VN_CAST(mpItemp, ModportFTaskRef);
+                if (ftaskRefp && ftaskRefp->isExport() && ftaskRefp->name() == ftaskName) {
+                    return modportp;
+                }
+            }
+        }
+        return nullptr;
+    }
     // Rewrite AstDot nodes where lhsp is AstParseRef with the port name
-    // to just the rhsp (stripping the port prefix).
-    static void rewriteIfacePortRefsSingle(AstNode* nodep, const string& portName) {
+    // to just the rhsp (stripping the port prefix), unless the rhsp names an expression port.
+    static void rewriteIfacePortRefsSingle(AstNode* nodep, const string& portName,
+                                           const std::unordered_set<std::string>& exprPortNames) {
         if (!nodep) return;
         // Check if this is a non-colon Dot with lhs matching portName
         if (AstDot* const dotp = VN_CAST(nodep, Dot)) {
             if (!dotp->colon()) {
                 const AstParseRef* const lhsRefp = VN_CAST(dotp->lhsp(), ParseRef);
-                if (lhsRefp && lhsRefp->name() == portName) {
+                // The name after the port, also when selected from, as in 'port.x[i]'
+                const AstNode* namep = dotp->rhsp();
+                while (const AstNodePreSel* const selp = VN_CAST(namep, NodePreSel)) {
+                    namep = selp->fromp();
+                }
+                const AstParseRef* const rhsRefp = VN_CAST(namep, ParseRef);
+                if (lhsRefp && lhsRefp->name() == portName
+                    && !(rhsRefp && exprPortNames.count(rhsRefp->name()))) {
                     UINFO(5, "   rewriteIfacePortRefs: stripping port prefix from " << dotp);
                     AstNode* const rhsp = dotp->rhsp()->unlinkFrBack();
                     dotp->replaceWith(rhsp);
                     VL_DO_DANGLING(dotp->deleteTree(), dotp);
-                    rewriteIfacePortRefsSingle(rhsp, portName);
+                    rewriteIfacePortRefsSingle(rhsp, portName, exprPortNames);
                     return;
                 }
             }
@@ -2763,7 +2813,7 @@ class LinkDotFindVisitor final : public VNVisitor {
         // Recurse into all children
         for (AstNode* childp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (AstNode* const subp : VNList<AstNode>{childp}) {
-                rewriteIfacePortRefsSingle(subp, portName);
+                rewriteIfacePortRefsSingle(subp, portName, exprPortNames);
             }
         }
     }
@@ -5161,6 +5211,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstGenBlock* m_genBlockp = nullptr;  // Current generate block
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    // Port and modport of the current out-of-block export body, see exportPortModport
+    const LinkDotState::ExportBody* m_exportBodyp = nullptr;
     VSymEnt* m_argDefaultSymp = nullptr;  // Scope containing the subroutine of an argument
     const FileLine* m_declFlp = nullptr;  // Task, function or block declaration being resolved
     VSymEnt* m_declSymp = nullptr;  // SymEnt of the scope of the m_declFlp declaration
@@ -6998,6 +7050,21 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
     }
 
+    // The modport of the port of the out-of-block export body a dot starts with, if it is the
+    // port, as kept by LinkDotFindVisitor::moveIfaceExportBody only before an expression port
+    AstModport* exportPortModport(const AstDot* nodep) const {
+        if (!m_exportBodyp) return nullptr;
+        const AstParseRef* const refp = VN_CAST(nodep->lhsp(), ParseRef);
+        if (!refp || refp->name() != m_exportBodyp->portName) return nullptr;
+        // A name declared or imported in the task/function, such as an argument or a named block,
+        // hides the port, as it does in the module
+        const VSymEnt* const taskSymp = m_statep->getNodeSym(m_ftaskp);
+        for (VSymEnt* symp = m_curSymp; symp && symp != m_modSymp; symp = symp->parentp()) {
+            if (symp->findIdFlat(refp->name())) return nullptr;
+            if (symp == taskSymp) break;
+        }
+        return m_exportBodyp->modportp;
+    }
     static bool isDotThisReference(const AstDot* nodep) {
         const AstParseRef* const refp = VN_CAST(nodep->lhsp(), ParseRef);
         return refp && refp->isThis();
@@ -7091,6 +7158,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         }
                     }
                 }
+            } else if (AstModport* const modportp = exportPortModport(nodep)) {
+                // The interface port of an out-of-block export body names the modport's
+                // expression ports, as outside the interface (IEEE 1800-2023 25.5.4, 25.7)
+                m_ds.m_dotSymp = m_statep->getNodeSym(modportp);
+                m_ds.m_dotText = modportp->name();
             } else if (AstClassOrPackageRef* const lhsp
                        = VN_CAST(nodep->lhsp(), ClassOrPackageRef)) {
                 // m_ds.m_dotText communicates the cell prefix between stages
@@ -9384,6 +9456,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
         {
             VL_RESTORER(m_curSymp);
             VL_RESTORER_COPY(m_ds);
+            VL_RESTORER(m_exportBodyp);
+            if (const LinkDotState::ExportBody* const bodyp = m_statep->exportBody(nodep)) {
+                m_exportBodyp = bodyp;
+            }
             if (nodep->name() != "") {
                 m_ds.m_dotSymp = m_curSymp = m_statep->getNodeSym(nodep);
                 UINFO(5, indent() << "cur=se" << cvtToHex(m_curSymp));
