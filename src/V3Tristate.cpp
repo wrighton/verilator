@@ -66,6 +66,10 @@
 //
 // Another thing done in this phase is signal strength handling.
 //
+// The strengths of the drivers of a port declared without a net type, which is a net of the
+// default net type (IEEE 1800-2023 23.2.2.3), are handled as for an explicit net, unless a
+// continuous assignment of the port has a value with an effect (see findStrengthPorts).
+//
 // The following legacy non-interface route supports strengths in assignments and gates parsed
 // as assignments (see verilog.y) when either case occurs:
 // - it is possible to statically resolve all drivers,
@@ -2434,6 +2438,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
+    // Ports declared without a net type, nets of the default net type (IEEE 1800-2023
+    // 23.2.2.3), whose drivers' strengths are resolved as for a net, see findStrengthPorts
+    std::unordered_set<const AstVar*> m_strengthPortps;
     // Variables the assignments in current module forward each variable's value to
     std::unordered_map<const AstVar*, std::vector<AstVar*>> m_valueReaders;
     // Ordinary INOUT read-enable leaves receive pull masks after pull propagation.
@@ -5907,6 +5914,30 @@ class TristateVisitor final : public TristateBaseVisitor {
                && !refp->varp()->isIO() && VN_IS(varModulep(refp->varp()), Iface);
     }
 
+    // The ports of the module declared without a net type and written with a strength, unless a
+    // continuous assignment of one has a value with an effect, which removing it as a weaker
+    // driver would lose
+    void findStrengthPorts(AstNodeModule* nodep) {
+        for (const AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->varType() == VVarType::PORT && varp->isNetOrNetPort()
+                && varp->hasStrengthAssignment()) {
+                m_strengthPortps.emplace(varp);
+            }
+        }
+        if (m_strengthPortps.empty()) return;
+        nodep->foreach([&](AstAssignW* assignp) {
+            AstNodeExpr* const rhsp = assignp->rhsp();
+            if (rhsp->isPure() && !rhsp->exists([](const AstNode* np) {
+                    return VN_IS(np, NodeFTaskRef) || !np->isPredictOptimizable();
+                })) {
+                return;
+            }
+            assignp->lhsp()->foreach(
+                [&](const AstNodeVarRef* refp) { m_strengthPortps.erase(refp->varp()); });
+        });
+    }
+
     void addToAssignmentList(AstAssignW* nodep) {
         int lsb;
         int width;
@@ -5919,7 +5950,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         if (varRefp) {
-            if (varRefp->varp()->isNet()) {
+            if (varRefp->varp()->isNet() || m_strengthPortps.count(varRefp->varp())) {
                 m_assigns[varRefp->varp()].push_back(nodep);
             } else if (nodep->strengthSpecp()) {
                 nodep->strengthSpecp()->unlinkFrBack()->deleteTree();
@@ -8576,6 +8607,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_unique);
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
+        VL_RESTORER_CLEAR(m_strengthPortps);
         VL_RESTORER_CLEAR(m_valueReaders);
         VL_RESTORER_CLEAR(m_inoutReadEnps);
         VL_RESTORER_CLEAR(m_wiredAssigns);
@@ -8595,6 +8627,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_unique = 0;
         m_logicp = nullptr;
         m_modp = nodep;
+        findStrengthPorts(nodep);
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 m_modVarps.emplace(varp);

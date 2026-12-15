@@ -400,6 +400,15 @@ by a packed array or packed structure net, or by a nested member, are not
 supported. Member-keyed, type-keyed, default and untyped patterns are input
 values, not coercion destinations.
 
+The drivers of a port declared without a net type, a net of the default net
+type (IEEE 1800-2023 23.2.2.3), keep their strengths as for a wire, unless
+a continuous assignment of the port has a value with an effect, such as a
+function call, in which case a weak driver of the port resolves as a strong
+one. As for a wire, drivers of equal strengths and different values resolve
+to one of the values, not to x, a pull of a port does not reach the net
+outside, and a driver of a port connected to a select of a net does not
+keep its strength.
+
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
