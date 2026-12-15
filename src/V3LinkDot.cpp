@@ -3569,6 +3569,7 @@ class LinkDotParamVisitor final : public VNVisitor {
         const VSymEnt* defSymp;  // Symbol of the scope of that defparam
         AstDefParam* ownValuep;  // Else that defparam, kept in case a later one drops it
         std::vector<AstPin*> altPinps;  // Copies of the pin for other generate alternatives
+        bool keepLater;  // Whether to keep that pin for a defparam visited later, see prevLater
     };
     // Defparam pins made, by cell, parameter and recorded path
     std::map<std::tuple<const AstCell*, std::string, const AstVar*, std::string>, DefParamPin>
@@ -4213,12 +4214,17 @@ class LinkDotParamVisitor final : public VNVisitor {
                 // iterations from different scopes are both kept, for V3Param to check that
                 // they agree. So are one of an instance under its scope, whose value V3Param
                 // registers, and one of an instance not under its scope from another scope, for
-                // V3Param to keep the one last in the source text.
+                // V3Param to keep the one last in the source text. So is one later in the source
+                // text than this one, as modules are not visited in source order.
                 const bool bothSelect
                     = checkTarget && prevr.defParamp && prevr.defParamp->checkTarget();
                 const bool prevBelow = prevr.defParamp && !prevr.defParamp->checkTarget();
                 const bool oneBelow = below != prevBelow && prevr.defSymp != defSymp;
-                if (prevr.pinp && !oneBelow && (!bothSelect || prevr.defSymp == defSymp)) {
+                const bool prevLater
+                    = prevr.pinp && prevr.keepLater
+                      && prevr.pinp->fileline()->laterInSource(*nodep->fileline());
+                if (prevr.pinp && !oneBelow && !prevLater
+                    && (!bothSelect || prevr.defSymp == defSymp)) {
                     VL_DO_DANGLING(pushDeletep(prevr.pinp->unlinkFrBack()), prevr.pinp);
                     for (AstPin* const altPinp : prevr.altPinps) {
                         VL_DO_DANGLING(pushDeletep(altPinp->unlinkFrBack()), altPinp);
@@ -4270,12 +4276,21 @@ class LinkDotParamVisitor final : public VNVisitor {
                         .first->second);
                 pinp->modVarp(scopedVarp);
                 cellp->addParamsp(pinp);
+                // Only with a literal value, which is supported (see defParamModuleRefp), for
+                // one instance, not selecting a generate loop iteration, and not if V3Param would
+                // still give it with its generate block not built
+                const bool keepLater
+                    = VN_IS(exprp, Const) && altCellps.empty() && !checkTarget
+                      && std::any_of(instScopes.begin(), instScopes.end(), [&](VSymEnt* symp) {
+                             return !underGenBlock(symp, cellSymp);
+                         });
                 prevr = DefParamPin{pinp,
                                     cellSymp,
                                     exprp && !checkTarget ? nullptr : nodep,
                                     defSymp,
                                     exprp && !checkTarget ? nodep : nullptr,
-                                    {}};
+                                    {},
+                                    keepLater};
                 for (AstCell* const altCellp : altCellps) {
                     AstPin* const altPinp = pinp->cloneTree(false);
                     altCellp->addParamsp(altPinp);
