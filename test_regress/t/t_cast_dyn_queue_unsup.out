@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_cast_dyn_queue_unsup.v:14:12: Unsupported: static cast to 'int$[$]' from 'int$[]'
+                                                    : ... note: In instance 't'
+   14 |     q = q_t'(d);
+      |            ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_cast_dyn_queue_unsup.v:15:12: Unsupported: static cast to 'int$[]' from 'int$[$]'
+                                                    : ... note: In instance 't'
+   15 |     d = d_t'(q);
+      |            ^
+%Error: Exiting due to

@@ -361,6 +361,31 @@ public:
 };
 
 //######################################################################
+// Find a node left in place of an expression that reported an error
+
+class WidthErroringFindVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found an erroring node
+
+    // VISITORS
+    void visit(AstWith*) override {}  // A nested 'with' expression is checked on its own
+    void visit(AstNode* nodep) override {
+        if (nodep->fileline()->erroringOn()) m_found = true;
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    WidthErroringFindVisitor() = default;
+
+public:
+    static bool apply(AstNode* nodesp) {
+        WidthErroringFindVisitor visitor;
+        visitor.iterateAndNextConstNull(nodesp);
+        return visitor.m_found;
+    }
+};
+
+//######################################################################
 
 class WidthVisitor final : public VNVisitor {
     // TYPES
@@ -857,6 +882,7 @@ class WidthVisitor final : public VNVisitor {
                         nodep->v3error("Neither " << thenDTypep->prettyDTypeNameQ() << " or "
                                                   << elseDTypep->prettyDTypeNameQ()
                                                   << " is castable to the other one");
+                        markErroring(nodep);
                     }
                 }
             } else if (thenDTypep->isDouble() || elseDTypep->isDouble()) {
@@ -5514,6 +5540,7 @@ class WidthVisitor final : public VNVisitor {
                               << nodep->fromp()->prettyTypeNameQ() << "' which is a '"
                               << nodep->fromp()->dtypep()->prettyTypeNameQ() << "'");
             nodep->dtypeSetVoid();
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
     }
     AstWith* methodWithClause(AstNodeFTaskRef* nodep, bool required, bool arbReturn,
@@ -5532,6 +5559,25 @@ class WidthVisitor final : public VNVisitor {
                                                                 << " method");
         }
         return nullptr;
+    }
+    // Return the 'with' clause of a find method, which shall be a Boolean value: a string, an
+    // unpacked value or a virtual interface is not (IEEE 1800-2023 7.12.1)
+    AstWith* methodFindWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                  AstNodeDType* valueDtp) {
+        AstWith* const withp
+            = methodWithClause(nodep, true, false, nodep->findBitDType(), indexDtp, valueDtp);
+        // An expression that reported an error is not checked again
+        if (!withp || WidthErroringFindVisitor::apply(withp->exprp())) return withp;
+        const AstNodeDType* const dtypep = withp->dtypep()->skipRefp();
+        if (dtypep->isString() || dtypep->isAggregateType()
+            || (!dtypep->basicp() && !VN_IS(dtypep, ClassRefDType))) {
+            nodep->v3error("Array method " << nodep->prettyNameQ()
+                                           << " requires a Boolean 'with' expression, but has"
+                                              " data type "
+                                           << withp->dtypep()->prettyDTypeNameQ()
+                                           << " (IEEE 1800-2023 7.12.1).");
+        }
+        return withp;
     }
     void methodOkArguments(AstNodeFTaskRef* nodep, int minArg, int maxArg) {
         if (AstWith* const withp = nodep->withp()) {
@@ -5710,8 +5756,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
             AstWith* const withp
-                = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                   adtypep->findStringDType(), adtypep->subDTypep());
+                = methodFindWithClause(nodep, adtypep->findStringDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5733,6 +5778,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown wildcard associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -5851,8 +5897,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5862,8 +5908,8 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5884,6 +5930,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in associative array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -5959,8 +6006,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last" || nodep->name() == "find_index") {
             AstWith* const withp
-                = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                   nodep->findUInt32DType(), adtypep->subDTypep());
+                = methodFindWithClause(nodep, nodep->findUInt32DType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -5971,8 +6017,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
             AstWith* const withp
-                = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                   nodep->findUInt32DType(), adtypep->subDTypep());
+                = methodFindWithClause(nodep, nodep->findUInt32DType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -6027,6 +6072,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported/unknown built-in dynamic array method "
                                              << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -6115,6 +6161,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported/unknown built-in queue method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            if (!nodep->fileline()->warnIsOff(V3ErrorCode::E_UNSUPPORTED)) markErroring(nodep);
         }
         if (newp) {
             newp->protect(false);
@@ -6320,6 +6367,7 @@ class WidthVisitor final : public VNVisitor {
                             nodep->v3error(
                                 "Cannot call a task/void-function as a member function: "
                                 << nodep->prettyNameQ());
+                            markErroring(nodep);
                         }
                         nodep->dtypeSetVoid();
                     }
@@ -6478,6 +6526,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3error("Unknown built-in array method " << nodep->prettyNameQ());
             nodep->dtypeFrom(adtypep->subDTypep());  // Best guess
+            markErroring(nodep);
         }
     }
     void methodCallEvent(AstMethodCall* nodep, AstBasicDType*) {
@@ -9007,9 +9056,11 @@ class WidthVisitor final : public VNVisitor {
         visit(static_cast<AstNodeFTaskRef*>(nodep));
         if (nodep->taskp() && VN_IS(nodep->taskp(), Task)) {
             UASSERT_OBJ(m_vup, nodep, "Function reference where widthed expression expectation");
-            if (m_vup->prelim() && !VN_IS(nodep->backp(), StmtExpr))
+            if (m_vup->prelim() && !VN_IS(nodep->backp(), StmtExpr)) {
                 nodep->v3error(
                     "Cannot call a task/void-function as a function: " << nodep->prettyNameQ());
+                markErroring(nodep);
+            }
             nodep->dtypeSetVoid();
         } else {
             nodep->dtypeFrom(nodep->taskp());
@@ -10275,7 +10326,9 @@ class WidthVisitor final : public VNVisitor {
                             ? (nodep->warnMore()
                                + "... Suggest to concatenate strings use '{LHS, RHS, ...}'")
                             : ""));
-                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::String{}, ""});
+                AstConst* const newp = new AstConst{nodep->fileline(), AstConst::String{}, ""};
+                markErroring(newp);
+                nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             } else {
@@ -11668,6 +11721,14 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWithKeepDType(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
+    }
+    static void markErroring(AstNode* nodep) {
+        // Mark a node left in place of an expression that reported an error, as
+        // AstConst::BitFalseErroring is, so later checks on its type are skipped.  An
+        // UNSUPPORTED error that is turned off reports nothing, so leaves its node unmarked.
+        FileLine* const flp = new FileLine{nodep->fileline()};
+        flp->erroringOn(true);
+        nodep->fileline(flp);
     }
 
     //----------------------------------------------------------------------
