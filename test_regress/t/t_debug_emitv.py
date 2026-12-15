@@ -119,5 +119,11 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widt
 test.file_grep_any(
     test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
     r'"type":"ASSOCSEL"[^}]*"refCopySite":1')
+# The size check of an unpacked array concatenation of a fixed-size target
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
+                   r'CVTQUEUETOUNPACK .* \[SIZECHECKED\]')
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
+    r'"type":"CVTQUEUETOUNPACK"[^}]*"sizeChecked":true')
 
 test.passes()
