@@ -345,6 +345,16 @@ class ParamProcessor final {
     using IfaceRefRefs = std::deque<std::pair<AstIfaceRefDType*, AstIface*>>;
 
     // STATE
+    // Values of pins already widthed to their parameter's type, to name the specialization by
+    // (see evalTypedPins), each owned until taken
+    std::unordered_map<const AstPin*, AstConst*> m_pinNormedValues;
+    // Copies of values of parameters of an explicit type, by pin, before they are folded (see
+    // typedPinValues), each owned until taken
+    std::unordered_map<const AstPin*, AstNode*> m_typedPinValues;
+    // Copy of each location with all warnings off (see quietLocations). Locations are never
+    // deleted.
+    mutable std::unordered_map<FileLine*, FileLine*> m_quietFlps;
+    mutable FileLine* m_quietFlp = nullptr;  // A location with all warnings off
     using CloneMap = std::unordered_map<const AstNode*, AstNode*>;
     struct ModInfo final {
         AstNodeModule* const m_modp;  // Module with specified name
@@ -2385,9 +2395,269 @@ private:
         return resultp;
     }
 
-    // Return a parameter's value widthed to the parameter's type, or nullptr if not computable
+    // Whether value parameter 'varp' is declared with a data type, so is assigned its overrides
+    // (IEEE 1800-2023 10.8); one with only a range or signing is not (6.20.2)
+    // An enum's is not, as a value of another type is not assigned it
+    static bool isExplicitlyTyped(const AstVar* varp) {
+        if (varp->noTypeSpec() || !varp->subDTypep()) return false;
+        // Not of a type parameter's default, as one may be overridden (see typedEnum)
+        if (VN_IS(refTarget(varp->subDTypep()), EnumDType)) return false;
+        const AstBasicDType* const basicp = VN_CAST(varp->subDTypep(), BasicDType);
+        return !basicp || !basicp->implicit();
+    }
+    // Whether expression 'nodep' extended has the value of its operands extended first: an
+    // operand, a value of a self-determined width, or a bitwise and, or, exclusive or, or a
+    // conditional, of such (IEEE 1800-2023 11.6.1, 11.8.2)
+    static bool extensionInvariant(const AstNode* nodep) {
+        if (VN_IS(nodep, And) || VN_IS(nodep, Or) || VN_IS(nodep, Xor)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return extensionInvariant(biopp->lhsp()) && extensionInvariant(biopp->rhsp());
+        }
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            return extensionInvariant(condp->thenp()) && extensionInvariant(condp->elsep());
+        }
+        return VN_IS(nodep, Const) || VN_IS(nodep, VarRef) || VN_IS(nodep, ParseRef)
+               || VN_IS(nodep, Dot) || VN_IS(nodep, Concat) || VN_IS(nodep, Replicate)
+               || VN_IS(nodep, NodePreSel) || VN_IS(nodep, Eq) || VN_IS(nodep, Neq)
+               || VN_IS(nodep, Lt) || VN_IS(nodep, Lte) || VN_IS(nodep, Gt) || VN_IS(nodep, Gte)
+               || VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase) || VN_IS(nodep, EqWild)
+               || VN_IS(nodep, NeqWild) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
+               || VN_IS(nodep, LogNot) || VN_IS(nodep, RedAnd) || VN_IS(nodep, RedOr)
+               || VN_IS(nodep, RedXor);
+    }
+    // The parameter values of instance or reference 'nodep'
+    static AstPin* nodeParamsp(AstNode* nodep) {
+        if (AstCell* const cellp = VN_CAST(nodep, Cell)) return cellp->paramsp();
+        if (AstIfaceRefDType* const refp = VN_CAST(nodep, IfaceRefDType)) return refp->paramsp();
+        if (AstClassRefDType* const refp = VN_CAST(nodep, ClassRefDType)) return refp->paramsp();
+        return VN_AS(nodep, ClassOrPackageRef)->paramsp();
+    }
+    // Copy into m_typedPinValues the values of parameters of an explicit type in 'paramsp',
+    // before they are folded, at their own width, and return all value pins, whose entries
+    // there and in m_pinNormedValues the instance's deparameterization takes or removes. Not a
+    // value whose extension extends its operands alike, nor a defparam's value, which 10.8
+    // does not list
+    std::vector<const AstPin*> typedPinValues(AstPin* paramsp) {
+        std::vector<const AstPin*> pinps;
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            const AstVar* const modvarp = pinp->modVarp();
+            AstNode* const exprp = pinp->exprp();
+            if (modvarp) pinps.push_back(pinp);
+            // Nor a pattern with a default, whose correspondences 10.8 does not list
+            if (!modvarp || !modvarp->isGParam() || !isExplicitlyTyped(modvarp) || !exprp
+                || !pinp->paramPath().empty() || extensionInvariant(exprp)
+                || VN_IS(exprp, NodeCons)
+                || (VN_IS(exprp, Pattern) && exprp->exists([](const AstPatternItem* itemp) {
+                       return itemp->isDefault();
+                   }))) {
+                continue;
+            }
+            m_typedPinValues.emplace(pinp, exprp->cloneTree(false));
+        }
+        return pinps;
+    }
+    // The type 'dtypep' references, but not through a type parameter
+    static const AstNodeDType* refTarget(const AstNodeDType* dtypep) {
+        while (const AstRefDType* const refp = VN_CAST(dtypep, RefDType)) {
+            dtypep = refp->subDTypep();
+        }
+        return dtypep;
+    }
+    // The width of value parameter 'varp's integral type if a basic type with no range or a
+    // small constant one, else 0
+    static constexpr uint32_t maxDeclaredSpan = 1U << 30;  // Range span beyond which to evaluate
+    static int declaredWidth(const AstVar* varp) {
+        // Not of a type parameter's default, as one may be overridden
+        const AstBasicDType* const basicp = VN_CAST(refTarget(varp->subDTypep()), BasicDType);
+        if (!basicp || basicp->keyword().isDouble() || basicp->keyword().isString()) return 0;
+        const AstRange* const rangep = basicp->rangep();
+        if (!rangep) return basicp->keyword().width();
+        const AstConst* const leftp = VN_CAST(rangep->leftp(), Const);
+        const AstConst* const rightp = VN_CAST(rangep->rightp(), Const);
+        if (!leftp || !rightp || leftp->num().isFourState() || rightp->num().isFourState()
+            || leftp->num().isNegative() || rightp->num().isNegative()
+            || !leftp->num().fitsInUInt() || !rightp->num().fitsInUInt()) {
+            return 0;
+        }
+        const uint32_t left = leftp->num().toUInt();
+        const uint32_t right = rightp->num().toUInt();
+        const uint32_t span = left > right ? left - right : right - left;
+        return span < maxDeclaredSpan ? static_cast<int>(span) + 1 : 0;
+    }
+    // State of evalTypedPins over one instance's parameters
+    struct TypedPinsCtx final {
+        AstPin* const m_paramsp;  // The instance's parameter values
+        AstNodeModule* const m_srcModp;  // The module they parameterize
+        std::unordered_map<const AstVar*, AstPin*> m_pinOf;  // Value pin of each parameter
+        // Pin of each overridden type parameter
+        std::unordered_map<const AstParamTypeDType*, AstPin*> m_typePinOf;
+        // Parameters, and type parameters, evaluated or in progress
+        std::unordered_set<const AstNode*> m_visited;
+        // Parameters whose pin holds its value of its type
+        std::unordered_set<const AstVar*> m_settled;
+        TypedPinsCtx(AstPin* paramsp, AstNodeModule* srcModp)
+            : m_paramsp{paramsp}
+            , m_srcModp{srcModp} {}
+    };
+    // Replace the folded values of parameters of an explicit type, from their copies in
+    // m_typedPinValues, by the values as assigned to that type, so their operands are extended
+    // to it first (IEEE 1800-2023 10.8). A value at least as wide as its type is already so. A
+    // value is evaluated after the parameters its type reads, each then of its own type, so in
+    // one order whatever the pins' order. One that cannot be evaluated so keeps its folded
+    // value.
+    void evalTypedPins(AstPin* paramsp, AstNodeModule* srcModp) {
+        TypedPinsCtx ctx{paramsp, srcModp};
+        std::vector<const AstVar*> typedVarps;
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            if (!pinp->exprp()) continue;
+            if (pinp->modPTypep()) ctx.m_typePinOf.emplace(pinp->modPTypep(), pinp);
+            if (!pinp->modVarp()) continue;
+            ctx.m_pinOf.emplace(pinp->modVarp(), pinp);
+            if (m_typedPinValues.count(pinp)) typedVarps.push_back(pinp->modVarp());
+        }
+        for (const AstVar* const varp : typedVarps) evalTypedPin(ctx, varp);
+    }
+    // The folded value of parameter 'varp's pin if an integral constant, else nullptr: a value
+    // not folded was reported an error, and a real or string one is converted, not extended
+    static AstConst* foldedIntegralp(const AstVar* varp, const AstPin* pinp) {
+        AstConst* const constp = VN_CAST(pinp->exprp(), Const);
+        if (!constp || constp->num().isOpaque() || isString(varp->subDTypep())) return nullptr;
+        return constp;
+    }
+    // Give each location in 'nodep' a copy with all warnings off; an error, not suppressed,
+    // is reported at the same location
+    void quietLocations(AstNode* nodep) const {
+        if (!m_quietFlp) {
+            m_quietFlp = new FileLine{nodep->fileline()};
+            for (int i = V3ErrorCode::EC_FIRST_WARN; i < V3ErrorCode::_ENUM_MAX; ++i) {
+                m_quietFlp->warnOff(V3ErrorCode{i}, true);
+            }
+        }
+        nodep->foreach([&](AstNode* np) {
+            FileLine*& quietFlpr = m_quietFlps[np->fileline()];
+            if (!quietFlpr) {
+                quietFlpr = new FileLine{np->fileline()};
+                quietFlpr->warnStateFrom(*m_quietFlp);
+            }
+            np->fileline(quietFlpr);
+        });
+    }
+    // Evaluate the value of parameter 'varp' for evalTypedPins, after the parameters its type
+    // reads, and if not overridden its default; each parameter once, so in linear time
+    void evalTypedPin(TypedPinsCtx& ctx, const AstVar* varp) {
+        if (!ctx.m_visited.emplace(varp).second) return;
+        const auto pinIt = ctx.m_pinOf.find(varp);
+        AstPin* const pinp = pinIt == ctx.m_pinOf.end() ? nullptr : pinIt->second;
+        evalTypedReads(ctx, varp->subDTypep());
+        if (!pinp) {
+            evalTypedReads(ctx, varp->valuep());
+            return;
+        }
+        const auto copyIt = m_typedPinValues.find(pinp);
+        if (copyIt == m_typedPinValues.end()) return;
+        AstVar* const modvarp = pinp->modVarp();
+        AstConst* const foldedp = foldedIntegralp(modvarp, pinp);
+        AstPattern* const patternp = VN_CAST(pinp->exprp(), Pattern);
+        // A value not folded yet, as a class reference's may not be, is evaluated once it is
+        if (!foldedp && !patternp && !VN_IS(pinp->exprp(), Const)) return;
+        AstNode* const copyp = copyIt->second;
+        m_typedPinValues.erase(copyIt);
+        // A value at least as wide as a basic type is already of it
+        const int width = declaredWidth(modvarp);
+        if ((!foldedp && !patternp) || (foldedp && width && foldedp->width() >= width)
+            || typedEnum(ctx, modvarp)) {
+            VL_DO_DANGLING(copyp->deleteTree(), copyp);
+            return;
+        }
+        // Evaluated as assigned to the parameter's type, with the instance's values
+        AstConst* const valuep = newWidthedParamValue(writtenParamp(modvarp), copyp, ctx.m_paramsp,
+                                                      ctx.m_srcModp, &ctx, true);
+        VL_DO_DANGLING(copyp->deleteTree(), copyp);
+        if (!valuep) return;
+        // A value already as wide as its type is so already, and a pattern of the same value
+        // keeps its form
+        AstConst* const ownp = patternp
+                                   ? newWidthedParamValue(writtenParamp(modvarp), patternp,
+                                                          ctx.m_paramsp, ctx.m_srcModp, &ctx, true)
+                                   : nullptr;
+        if (foldedp && foldedp->width() == valuep->num().width() && valuep->dtypep()
+            && !valuep->num().isOpaque() && !modvarp->didWidth()) {
+            // Of its type already, so names the module, and is read so; a wider value's
+            // truncation the naming reports
+            m_pinNormedValues.emplace(pinp, valuep);
+            ctx.m_settled.emplace(varp);
+        } else if (valuep->num().isOpaque() || !valuep->dtypep()
+                   || (foldedp && foldedp->width() >= valuep->num().width())
+                   || (patternp && (!ownp || ownp->num().isCaseEq(valuep->num())))) {
+            VL_DO_DANGLING(valuep->deleteTree(), valuep);
+        } else {
+            AstNode* const oldp = pinp->exprp();
+            valuep->fileline(oldp->fileline());
+            oldp->replaceWith(valuep);
+            VL_DO_DANGLING(oldp->deleteTree(), oldp);
+            m_pinNormedValues.emplace(pinp, valuep->cloneTree(false));
+            ctx.m_settled.emplace(varp);
+        }
+        if (ownp) VL_DO_DANGLING(ownp->deleteTree(), ownp);
+    }
+    // Whether parameter 'varp' is of an enum type through a type parameter, as overridden in
+    // 'ctx', which is assigned only a value of that type, so keeps its value
+    static bool typedEnum(const TypedPinsCtx& ctx, const AstVar* varp) {
+        const AstParamTypeDType* const ptypep
+            = VN_CAST(refTarget(varp->subDTypep()), ParamTypeDType);
+        if (!ptypep) return false;
+        const auto pinIt = ctx.m_typePinOf.find(ptypep);
+        const AstNodeDType* const typep = pinIt == ctx.m_typePinOf.end()
+                                              ? ptypep->subDTypep()
+                                              : VN_CAST(pinIt->second->exprp(), NodeDType);
+        return typep && VN_IS(typep->skipRefToEnump(), EnumDType);
+    }
+    // Evaluate for evalTypedPins the parameters 'nodep' reads, also through the default of a
+    // type parameter not overridden
+    void evalTypedReads(TypedPinsCtx& ctx, AstNode* nodep) {
+        if (!nodep) return;
+        nodep->foreach([&](const AstNode* np) {
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                if (!refp->varp()->isParam()) return;
+                evalTypedPin(ctx, refp->varp());
+                settleTypedPin(ctx, refp->varp());
+            } else if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                AstParamTypeDType* const ptypep = VN_CAST(refp->refDTypep(), ParamTypeDType);
+                if (ptypep && !ctx.m_typePinOf.count(ptypep)
+                    && ctx.m_visited.emplace(ptypep).second) {
+                    evalTypedReads(ctx, ptypep->subDTypep());
+                }
+            }
+        });
+    }
+    // Have the pin of parameter 'varp', read by another's type, hold its value of its type
+    void settleTypedPin(TypedPinsCtx& ctx, const AstVar* varp) {
+        const auto pinIt = ctx.m_pinOf.find(varp);
+        if (pinIt == ctx.m_pinOf.end()) return;
+        AstPin* const pinp = pinIt->second;
+        // Once, also over evaluations of the instance's parameters
+        if (!ctx.m_settled.emplace(varp).second || m_pinNormedValues.count(pinp)) return;
+        // A real value too, converted to an integral type (IEEE 1800-2023 6.12.2)
+        AstConst* const foldedp = VN_CAST(pinp->exprp(), Const);
+        if (!foldedp || foldedp->num().isString() || isString(varp->subDTypep())) return;
+        const AstBasicDType* const basicp = VN_CAST(refTarget(varp->subDTypep()), BasicDType);
+        if (foldedp->num().isDouble() && (!basicp || basicp->isDouble())) return;
+        AstConst* const normedp = newWidthedParamValue(writtenParamp(pinp->modVarp()), foldedp,
+                                                       ctx.m_paramsp, ctx.m_srcModp, &ctx);
+        if (!normedp) return;
+        foldedp->replaceWith(normedp);
+        VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        // Which also names the module
+        m_pinNormedValues.emplace(pinp, normedp->cloneTree(false));
+    }
+    // Return a parameter's value widthed to the parameter's type, or nullptr if not computable.
+    // For evalTypedPins, finding pins in 'ctxp'; 'ownValue' when 'valuep' is a copy of a pin's
+    // value before folding, of the instance's scope, evaluated so quietly, as folding it
+    // reported its warnings.
     AstConst* newWidthedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
-                                   const AstNodeModule* srcModp) const {
+                                   const AstNodeModule* srcModp,
+                                   const TypedPinsCtx* ctxp = nullptr,
+                                   bool ownValue = false) const {
         // References in the value to other parameters take this cell's pin values or defaults
         AstVar* const cloneVarp = modvarp->cloneTree(false);
         bool cloneVarpUnresolved = false;
@@ -2408,18 +2678,39 @@ private:
                 cloneVarp->foreach([&](AstVarRef* varrefp) {
                     AstVar* const targetp = varrefp->varp();
                     AstNode* replacep = nullptr;
-                    for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) {
-                        if (pp->modVarp() == targetp) {
-                            // A pattern or array override names the value too
-                            if (VN_IS(pp->exprp(), Const) || VN_IS(pp->exprp(), Pattern)
-                                || VN_IS(pp->exprp(), ConsArray)) {
-                                replacep = pp->exprp()->cloneTree(false);
+                    AstPin* targetPinp = nullptr;
+                    if (ctxp) {
+                        const auto pinIt = ctxp->m_pinOf.find(targetp);
+                        if (pinIt != ctxp->m_pinOf.end()) targetPinp = pinIt->second;
+                    } else {
+                        for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) {
+                            if (pp->modVarp() == targetp) {
+                                targetPinp = pp;
+                                break;
                             }
-                            break;
                         }
+                    }
+                    // A pattern or array override names the value too
+                    if (targetPinp
+                        && (VN_IS(targetPinp->exprp(), Const)
+                            || VN_IS(targetPinp->exprp(), Pattern)
+                            || VN_IS(targetPinp->exprp(), ConsArray))) {
+                        replacep = targetPinp->exprp()->cloneTree(false);
                     }
                     if (!replacep && writtenDefaultp(targetp)) {
                         replacep = writtenDefaultp(targetp)->cloneTree(false);
+                        // Of the parameter's type, as a select or $bits of it reads the type,
+                        // unless that of another parameter of the same declared type
+                        AstNodeExpr* const exprp = VN_CAST(replacep, NodeExpr);
+                        AstVar* const writtenp = writtenParamp(targetp);
+                        const AstVarRef* const sameRefp = VN_CAST(exprp, VarRef);
+                        if (ctxp && exprp && !VN_IS(exprp, Pattern) && isExplicitlyTyped(writtenp)
+                            && !(sameRefp && sameRefp->varp()->subDTypep()
+                                 && sameRefp->varp()->subDTypep()->sameTree(
+                                     writtenp->subDTypep()))) {
+                            replacep = new AstCast{exprp->fileline(), exprp, VFlagChildDType{},
+                                                   writtenp->subDTypep()->cloneTree(false)};
+                        }
                     }
                     // An inlined pattern takes the type of its parameter
                     AstPattern* const patp = VN_CAST(replacep, Pattern);
@@ -2503,6 +2794,7 @@ private:
         }
         AstConst* resultp = nullptr;
         if (!cloneVarpUnresolved) {
+            if (ownValue) quietLocations(cloneVarp);
             V3Const::constifyParamsEdit(cloneVarp);
             cleanTwoStateParamValue(cloneVarp);
             if (AstConst* const widthedp = VN_CAST(cloneVarp->valuep(), Const)) {
@@ -2780,13 +3072,19 @@ private:
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
                 AstConst* defaultp = nullptr;
-                if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
+                const auto normedIt = m_pinNormedValues.find(pinp);
+                if (normedIt != m_pinNormedValues.end()) {
+                    normedNamep = normedIt->second;
+                    m_pinNormedValues.erase(normedIt);
+                } else if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
                     normedNamep
                         = newWidthedParamValue(writtenParamp(modvarp), exprp, paramsp, srcModp);
+                }
+                if (normedNamep) {
                     // The default is widthed the same way, also one not yet folded, e.g. naming
                     // a package parameter, so a pin of the same value keeps the default
                     // specialization however either is written
-                    if (normedNamep && defaultValuep && defaultEvaluable(modvarp, defaultValuep)) {
+                    if (defaultValuep && defaultEvaluable(modvarp, defaultValuep)) {
                         defaultp = newWidthedParamValue(writtenParamp(modvarp), defaultValuep,
                                                         paramsp, srcModp);
                     }
@@ -3390,6 +3688,25 @@ private:
         return nullptr;
     }
 
+    // Fold the value of value parameter pin 'pinp', as a class reference's may not be yet
+    void foldValuePin(AstPin* pinp) {
+        AstVar* const modvarp = pinp->modVarp();
+        if (!modvarp || !modvarp->isGParam() || !pinp->exprp()) return;
+        resolveDeferredDotsReachableFrom(modvarp->subDTypep(), m_modp);
+        // An untyped pattern can't be folded without its parameter's type
+        const AstPattern* const patternp = VN_CAST(pinp->exprp(), Pattern);
+        if (patternp && !patternp->childDTypep()) return;
+        if (!VN_IS(pinp->exprp(), Const) && !VN_IS(pinp->exprp(), NodeCons)) {
+            // The pin, so a conditional of patterns is typed as an override's value
+            V3Const::constifyParamsEdit(pinp);
+        }
+    }
+    // Evaluate a class reference's value pins as overrides, before its default types take them
+    // (IEEE 1800-2023 6.20.1)
+    void evalClassRefPins(AstPin* paramsp, AstNodeModule* srcModp) {
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) foldValuePin(pinp);
+        evalTypedPins(paramsp, srcModp);
+    }
     // Give a class reference a pin for each default type; return true if it gives no value
     bool resolveDefaultParams(AstNode* nodep) {
         AstClassOrPackageRef* classOrPackageRefp = VN_CAST(nodep, ClassOrPackageRef);
@@ -3542,6 +3859,8 @@ private:
 
         std::vector<SelfPart> selfParts;  // Parts of longname naming m_selfClassRefp
         if (srcModp->hierBlock()) {
+            // Named, as found by the hierarchical block's wrapper, by the values evaluated so
+            evalTypedPins(paramsp, srcModp);
             longname = parameterizedHierBlockName(srcModp, paramsp);
             any_overrides = longname != srcModp->name();
         } else {
@@ -3563,17 +3882,9 @@ private:
                     }
                     continue;
                 }
-                AstVar* const modvarp = pinp->modVarp();
-                if (!modvarp || !modvarp->isGParam()) continue;
-                resolveDeferredDotsReachableFrom(modvarp->subDTypep(), m_modp);
-                // An untyped pattern can't be folded without its parameter's type
-                const AstPattern* const patternp = VN_CAST(pinp->exprp(), Pattern);
-                if (patternp && !patternp->childDTypep()) continue;
-                if (!VN_IS(pinp->exprp(), Const) && !VN_IS(pinp->exprp(), NodeCons)) {
-                    // The pin, so a conditional of patterns is typed as an override's value
-                    V3Const::constifyParamsEdit(pinp);
-                }
+                foldValuePin(pinp);
             }
+            evalTypedPins(paramsp, srcModp);
             if (!typesOk) {
                 // Already reported. Drop the parameters of a class or interface reference, as no
                 // specialization has them.
@@ -3824,6 +4135,7 @@ private:
     }
     AstNodeModule* classRefDeparam(AstClassOrPackageRef* nodep, AstNodeModule* srcModp) {
         relinkClassPins(nodep->paramsp(), srcModp);
+        evalClassRefPins(nodep->paramsp(), srcModp);
         resolveDefaultParams(nodep);
         if (!m_deparamClassRefps.emplace(nodep).second) classRefSelfUnsupported(nodep);
         AstNodeModule* const newModp
@@ -3844,6 +4156,7 @@ private:
     }
     AstNodeModule* classRefDeparam(AstClassRefDType* nodep, AstNodeModule* srcModp) {
         relinkClassPins(nodep->paramsp(), srcModp);
+        evalClassRefPins(nodep->paramsp(), srcModp);
         const bool givesNoValue = resolveDefaultParams(nodep);
         // Being specialized, see deparamTypeClasses()
         if (!m_deparamTypesInProgress.emplace(nodep, m_deparamClassDepth).second) {
@@ -5326,6 +5639,7 @@ public:
         if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
             removeSupersededDefparamPins(cellp, defparamFlps, checkPinps);
         }
+        const std::vector<const AstPin*> typedPinps = typedPinValues(nodeParamsp(nodep));
         // Evaluate all module constants
         V3Const::constifyParamsEdit(nodep);
         for (AstPin* const pinp : checkPinps) {
@@ -5357,6 +5671,19 @@ public:
             newModp = classRefDeparam(classRefp, srcModp);
         } else {
             nodep->v3fatalSrc("Expected module parameterization");
+        }
+        // Values not taken, as the instance named no specialization
+        for (const AstPin* const pinp : typedPinps) {
+            const auto it = m_typedPinValues.find(pinp);
+            if (it != m_typedPinValues.end()) {
+                VL_DO_DANGLING(it->second->deleteTree(), it->second);
+                m_typedPinValues.erase(it);
+            }
+            const auto normedIt = m_pinNormedValues.find(pinp);
+            if (normedIt != m_pinNormedValues.end()) {
+                VL_DO_DANGLING(normedIt->second->deleteTree(), normedIt->second);
+                m_pinNormedValues.erase(normedIt);
+            }
         }
         // A specialized cell does not instantiate srcModp, so srcModp keeps its prior name
         if (newModp != srcModp) srcModp->someInstanceName(prevSrcInstanceName);

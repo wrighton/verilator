@@ -2677,6 +2677,7 @@ class AstVar final : public AstNode {
     bool m_substConstOnly : 1;  // Only substitute if constant
     bool m_overriddenParam : 1;  // Overridden parameter by #(...) or defparam
     bool m_untypedParam : 1;  // Parameter without a type or range, so of its value's type
+    bool m_noTypeSpec : 1;  // Parameter declared with only a range or signing, no data type
     bool m_trace : 1;  // Trace this variable
     bool m_isLatched : 1;  // Not assigned in all control paths of combo always
     bool m_isForceable : 1;  // May be forced/released externally from user C code
@@ -2763,6 +2764,7 @@ class AstVar final : public AstNode {
         m_substConstOnly = false;
         m_overriddenParam = false;
         m_untypedParam = false;
+        m_noTypeSpec = false;
         m_trace = false;
         m_isLatched = false;
         m_isForceable = false;
@@ -2986,6 +2988,8 @@ public:
     void overriddenParam(bool flag) { m_overriddenParam = flag; }
     bool untypedParam() const { return m_untypedParam; }
     void untypedParam(bool flag) { m_untypedParam = flag; }
+    bool noTypeSpec() const { return m_noTypeSpec; }
+    void noTypeSpec(bool flag) { m_noTypeSpec = flag; }
     void trace(bool flag) { m_trace = flag; }
     void isLatched(bool flag) { m_isLatched = flag; }
     bool isForceable() const { return m_isForceable; }

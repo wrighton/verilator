@@ -48,6 +48,7 @@ public:
     bool m_impliedDecl = false;  // Allow implied wire declarations
     bool m_varDeclTyped = false;  // Var got reg/wire for dedup check
     bool m_portDirOmitted = false;  // ANSI port has no direction or net type
+    bool m_varNoTypeSpec = false;  // Parameter with only a range or signing, no data type
     bool m_pinAnsi = false;  // In ANSI parameter or port list
     bool m_tracingParse = true;  // Tracing disable for parser
     bool m_inImplements = false;  // Is inside class implements list
@@ -243,6 +244,7 @@ public:
             VL_DO_CLEAR(m_varDTypep->deleteTree(), m_varDTypep = nullptr);
         }
         m_varDTypep = dtypep;
+        m_varNoTypeSpec = false;
     }
     void setNetDelay(AstDelay* netDelayp) {
         if (m_netDelayp) {
