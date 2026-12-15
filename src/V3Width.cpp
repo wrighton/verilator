@@ -12030,7 +12030,8 @@ class WidthVisitor final : public VNVisitor {
         if (const AstPattern* const patp = VN_CAST(nodep, Pattern)) {
             // Only positional items, as in an assignment_pattern_variable_lvalue (A.8.5)
             for (const AstPatternItem* const itemp : patp->itemspList()) {
-                if (itemp->keyp() || itemp->repp() || !isPinLvalue(itemp->lhssp())) {
+                if (itemp->keyp() || itemp->isDefault() || itemp->repp()
+                    || !isPinLvalue(itemp->lhssp())) {
                     return false;
                 }
             }
@@ -12310,26 +12311,38 @@ class WidthVisitor final : public VNVisitor {
             const AstReplicate* const repp = VN_CAST(exprp, Replicate);
             if (repp && repp->countp()->isOne()) exprp = repp->srcp();  // A '{...}'
             const AstConcat* const concatp = VN_CAST(exprp, Concat);
-            const bool isShort = VN_IS(exprp, Const) || (concatp && VN_IS(concatp->lhsp(), Const));
-            // Decided before its PRELIM visit, reported after the destination checks below
-            const bool notLvalue
-                = (pinDirection == VDirection::OUTPUT || pinDirection == VDirection::INOUT)
-                  && !isShort && !isPinLvalue(exprp);
+            const bool isOutput = pinDirection == VDirection::OUTPUT;
+            const auto isConst = [isOutput](const AstNodeExpr* np) {
+                return VN_IS(np, Const) || (isOutput && VN_IS(np, EnumItemRef));
+            };
+            const bool isShort = isConst(exprp) || (concatp && isConst(concatp->lhsp()));
+            // Decided before its PRELIM visit, and then its destinations are not checked. One with
+            // a conditional expression has that error below.
+            const bool notLvalue = (isOutput || pinDirection == VDirection::INOUT) && !isShort
+                                   && !isPinLvalue(exprp)
+                                   && !exprp->exists([](const AstCond*) { return true; });
+            // A pattern, which its PRELIM visit lowers, is reported as written
+            const bool patternNotLvalue = notLvalue && VN_IS(exprp, Pattern);
+            if (patternNotLvalue) {
+                exprp->v3error(ucfirst(pinDirection.prettyName())
+                               << " port " << nodep->modVarp()->prettyNameQ()
+                               << " is connected to an expression that cannot be"
+                                  " assigned (IEEE 1800-2023 23.3.3)");
+            }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             AstNodeStream* const streamp = VN_CAST(nodep->exprp(), NodeStream);
             if (streamp && !VN_IS(nodep->modVarp()->dtypep()->skipRefp(), UnpackArrayDType)) {
                 addPinStreamCheck(nodep, streamp);
             }
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
-            if (pinDirection.isOutput() || pinDirection.isInout()) {
+            if ((pinDirection.isOutput() || pinDirection.isInout()) && !notLvalue) {
                 if (PortLValueVisitor::apply(nodep)) {
                     AstNode* const exprp = nodep->exprp()->unlinkFrBack();
                     VL_DO_DANGLING(pushDeletep(exprp), exprp);
                     return;
                 }
             }
-            // One error per connection: an invalid destination in it was reported above
-            if (notLvalue) {
+            if (notLvalue && !patternNotLvalue) {
                 nodep->exprp()->v3error(ucfirst(pinDirection.prettyName())
                                         << " port " << nodep->modVarp()->prettyNameQ()
                                         << " is connected to an expression that cannot be"

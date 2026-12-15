@@ -128,8 +128,8 @@ module t (
   );
   output_port stream_nested (.pad({<<{{>>{pin_pad[1+int'($time%3)]}}}}));
 
-  // Calls are not valid destinations. Their read operands must not be mistaken
-  // for destination selections; report the dynamic selection after each call.
+  // Calls are not valid destinations, so a connection with one is reported as
+  // one that cannot be assigned, not by the selections the call reads.
   function automatic logic selected_value(input logic value);
     return value;
   endfunction

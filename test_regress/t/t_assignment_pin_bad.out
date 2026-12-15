@@ -113,14 +113,14 @@
                                        : ... note: In instance 't'
   129 |   output_port stream_nested (.pad({<<{{>>{pin_pad[1+int'($time%3)]}}}}));
       |                                                    ^
-%Error: t/t_assignment_pin_bad.v:139:69: Output port connection 'pad' requires constant selection indices (IEEE 1800-2023 23.3.3, 10.2, A.8.5).
+%Error: t/t_assignment_pin_bad.v:139:12: Output port 'pad' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
                                        : ... note: In instance 't'
   139 |       .pad({selected_value(variable_pad[cyc[2:0]]), variable_pad[cyc[2:0]]})
-      |                                                                     ^
-%Error: t/t_assignment_pin_bad.v:146:76: Output port connection 'pad' requires constant selection indices (IEEE 1800-2023 23.3.3, 10.2, A.8.5).
+      |            ^
+%Error: t/t_assignment_pin_bad.v:146:12: Output port 'pad' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
                                        : ... note: In instance 't'
   146 |       .pad({queue_pad[variable_pad[cyc[2:0]]].pop_front(), variable_pad[cyc[2:0]]})
-      |                                                                            ^
+      |            ^
 %Error: t/t_assignment_pin_bad.v:152:63: Output port connection 'pad' cannot write to a dynamically sized array element (IEEE 1800-2023 23.3.3, 6.21).
                                        : ... note: In instance 't'
   152 |   net_output_port associative_output (.pad(associative_members[int'(variable_pad[cyc[2:0]])]));
