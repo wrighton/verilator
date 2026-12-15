@@ -1,0 +1,42 @@
+%Error: t/t_param_override_typed_bad.v:15:22: Value too wide for 32-bits expected in this context 64'h10000000f
+   15 |     parameter logic [64'h1_0000_000f:64'h1_0000_0000] P = '0
+      |                      ^~~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_param_override_typed_bad.v:15:38: Value too wide for 32-bits expected in this context 64'h100000000
+   15 |     parameter logic [64'h1_0000_000f:64'h1_0000_0000] P = '0
+      |                                      ^~~~~~~~~~~~~~~
+%Warning-WIDTHTRUNC: t/t_param_override_typed_bad.v:21:25: Operator VAR 'W' expects 4 bits on the Initial value, but Initial value's CONST '8'h10' generates 8 bits.
+   21 |     parameter bit [3:0] W = 0,
+      |                         ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error-ENUMVALUE: t/t_param_override_typed_bad.v:45:11: Implicit conversion to enum 'enum pkg::e_t' from 'bit[7:0]' (IEEE 1800-2023 6.19.3)
+                                                      : ... Suggest use enum's mnemonic, or static cast
+   45 |   en #(.P(~8'h0)) u_en ();
+      |           ^
+                  t/t_param_override_typed_bad.v:40:13: ... Source data type: 'bit[7:0]'
+   40 |   sub #(.P(~8'h0)) u_sub ();
+      |             ^~~~
+                  t/t_param_override_typed_bad.v:10:11: ... Target enum data type: 'enum pkg::e_t'
+   10 |   typedef enum logic [15:0] {Z = 0, MAX = 16'hffff} e_t;
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Warning-WIDTHEXPAND: t/t_param_override_typed_bad.v:28:24: Operator VAR 'P' expects 16 bits on the Initial value, but Initial value's CONST '8'hff' generates 8 bits.
+   28 |     parameter pkg::e_t P = pkg::Z
+      |                        ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error-ENUMVALUE: t/t_param_override_typed_bad.v:46:16: Implicit conversion to enum 'enum pkg::e_t' from 'bit[7:0]' (IEEE 1800-2023 6.19.3)
+                                                      : ... Suggest use enum's mnemonic, or static cast
+   46 |   en_type #(.P(~8'h0)) u_en_type ();
+      |                ^
+                  t/t_param_override_typed_bad.v:40:13: ... Source data type: 'bit[7:0]'
+   40 |   sub #(.P(~8'h0)) u_sub ();
+      |             ^~~~
+                  t/t_param_override_typed_bad.v:10:11: ... Target enum data type: 'enum pkg::e_t'
+   10 |   typedef enum logic [15:0] {Z = 0, MAX = 16'hffff} e_t;
+      |           ^~~~
+%Warning-WIDTHEXPAND: t/t_param_override_typed_bad.v:35:17: Operator VAR 'P' expects 16 bits on the Initial value, but Initial value's CONST '8'hff' generates 8 bits.
+   35 |     parameter T P = T'(0)
+      |                 ^
+%Error: Exiting due to
