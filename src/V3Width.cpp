@@ -2514,9 +2514,9 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup && m_vup->prelim()) {
             if (VN_IS(nodep->dtypep()->skipRefToEnump(), EnumDType)
                 || VN_IS(nodep->dtypep()->skipRefp(), StructDType)
-                || VN_IS(nodep->dtypep()->skipRefp(), PackArrayDType)) {
+                || VN_IS(nodep->dtypep()->skipRefp(), PackArrayDType) || nodep->isCHandle()) {
                 // Assume this constant was properly casted earlier
-                // (Otherwise it couldn't have an enum data type)
+                // (Otherwise it couldn't have an enum or chandle data type)
             } else if (nodep->num().isNull()) {
                 nodep->dtypep(nodep->findNullDType());
             } else if (nodep->num().isString()) {
@@ -16084,6 +16084,25 @@ class WidthVisitor final : public VNVisitor {
                              "1800-2023 7.6)"
                              << warnDTypes(parentp, expDtp, underDtp));
         }
+        // A chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14). An output
+        // argument assigns the formal's value to the actual.
+        const AstNodeDType* const fromDtp
+            = rhsAccess.isReadOrRW() && expDTypep->isCHandle() ? underp->dtypep()
+              : rhsAccess.isWriteOrRW() && underp->isCHandle() ? expDTypep
+                                                               : nullptr;
+        bool chandleWarned = false;
+        if (determ == ASSIGN && fromDtp && !VN_IS(underp, NodeDType)
+            && (fromDtp->skipRefp()->isIntegralOrPacked() || fromDtp->isDouble())) {
+            // A parameter's value may come from an instance's override
+            AstNode* const warnp = VN_IS(parentp, Var) ? underp : parentp;
+            warnp->v3warn(NONSTD, ucfirst(side)
+                                      << " has data type " << fromDtp->prettyDTypeNameQ()
+                                      << ", but a chandle may only be assigned a chandle or "
+                                         "null (IEEE 1800-2023 6.14)\n"
+                                      << warnp->warnMore()
+                                      << "... Suggest use 'null' or a chandle");
+            chandleWarned = true;  // Replaces the width warning of this conversion
+        }
         if (VN_IS(underp, NodeDType)) {  // Note the node itself, not node's data type
             // Must be near top of these checks as underp->dtypep() will look normal
             underp->v3error(ucfirst(parentp->prettyOperatorName())
@@ -16093,7 +16112,8 @@ class WidthVisitor final : public VNVisitor {
             underp = userIterateSubtreeReturnEdits(underp,
                                                    WidthVP{expDTypep, FINAL, childStreamUse}.p());
         } else if (underp->isString()
-                   && (expDTypep->skipRefp()->isIntegralOrPacked() || expDTypep->isDouble())) {
+                   && (expDTypep->skipRefp()->isIntegralOrPacked() || expDTypep->isDouble()
+                       || (expDTypep->isCHandle() && rhsAccess.isReadOrRW()))) {
             underp->v3error(ucfirst(side)
                             << " of string type is not implicitly convertible to the "
                                "destination data type (IEEE 1800-2023 6.16)\n"
@@ -16240,7 +16260,7 @@ class WidthVisitor final : public VNVisitor {
                 // Note the check uses the expected size, not the child's subDTypep as we want the
                 // child node's width to end up correct for the assignment (etc)
                 widthCheckSized(parentp, side, VN_AS(underp, NodeExpr), expDTypep, extendRule,
-                                warnOn, rhsAccess);
+                                warnOn && !chandleWarned, rhsAccess);
             } else if (!VN_IS(parentp, Eq) && !VN_IS(parentp, Neq)
                        && !VN_IS(expDTypep->skipRefp(), IfaceRefDType)
                        && VN_IS(underp->dtypep()->skipRefp(), IfaceRefDType)) {
@@ -16319,6 +16339,8 @@ class WidthVisitor final : public VNVisitor {
             if (expWidthMin == 0) expWidthMin = expWidth;
             const bool bad = widthBad(underp, expDTypep);
             if ((bad || underp->width() != expWidth) && fixAutoExtend(underp /*ref*/, expWidth)) {
+                // As in fixWidthExtend, a value converted to a chandle is a chandle
+                if (expDTypep->isCHandle()) underp->dtypeFrom(expDTypep);
                 underp = nullptr;  // Changes underp
                 return;
             }
