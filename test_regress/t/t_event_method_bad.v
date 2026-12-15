@@ -12,4 +12,10 @@ module t;
     e1.bad_method();
   end
 
+  // A method that is not an event method has no value
+  initial begin
+    int r;
+    r = e1.bad_value_method();
+  end
+
 endmodule
