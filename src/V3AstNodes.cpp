@@ -6477,6 +6477,7 @@ bool AstWith::isPure() {
         AstNode* const nodep = stack.back();
         stack.pop_back();
         if (VN_IS(nodep, With)) continue;
+        ++s_purityChecks;
         if (!nodep->isPure()) return false;
         for (AstNode* const childp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
@@ -6486,6 +6487,7 @@ bool AstWith::isPure() {
     }
     return true;
 }
+uint64_t AstWith::s_purityChecks = 0;
 void AstWithParse::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_restricted) str << " [RESTRICTED]";
