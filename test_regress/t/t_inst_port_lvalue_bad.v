@@ -42,6 +42,8 @@ module t;
   sub_arr u_pat_bad (.y('{a & b, a}));  // <--- Error: not assignable
   sub_arr u_pat_key (.y('{0: a, 1: b}));  // <--- Error: not assignable
   sub_arr u_pat_rep (.y('{2{a}}));  // <--- Error: not assignable
+  sub_arr u_pat_def (.y('{default: a}));  // <--- Error: not assignable
+  sub u_pat_def_bits (.y('{default: a[0]}));  // <--- Error: not assignable
   sub u_nest_bad (.y({a[0], {~a[1]}}));  // <--- Error: not assignable
 
   // Legal connections

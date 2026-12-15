@@ -43,12 +43,20 @@
                                         : ... note: In instance 't'
    44 |   sub_arr u_pat_rep (.y('{2{a}}));   
       |                         ^~
-%Error: t/t_inst_port_lvalue_bad.v:45:22: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+%Error: t/t_inst_port_lvalue_bad.v:45:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
                                         : ... note: In instance 't'
-   45 |   sub u_nest_bad (.y({a[0], {~a[1]}}));   
+   45 |   sub_arr u_pat_def (.y('{default: a}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:46:38: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   46 |   sub u_pat_def_bits (.y('{default: a[0]}));   
+      |                                      ^
+%Error: t/t_inst_port_lvalue_bad.v:47:22: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   47 |   sub u_nest_bad (.y({a[0], {~a[1]}}));   
       |                      ^
-%Error: t/t_inst_port_lvalue_bad.v:55:19: Output port connection 'y' requires constant selection indices (IEEE 1800-2023 23.3.3, 10.2, A.8.5).
+%Error: t/t_inst_port_lvalue_bad.v:57:19: Output port connection 'y' requires constant selection indices (IEEE 1800-2023 23.3.3, 10.2, A.8.5).
                                         : ... note: In instance 't'
-   55 |   sub u_sel (.y(v[idx+:2]));
+   57 |   sub u_sel (.y(v[idx+:2]));
       |                   ^~~
 %Error: Exiting due to

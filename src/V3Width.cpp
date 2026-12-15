@@ -12024,7 +12024,8 @@ class WidthVisitor final : public VNVisitor {
         if (const AstPattern* const patp = VN_CAST(nodep, Pattern)) {
             // Only positional items, as in an assignment_pattern_variable_lvalue (A.8.5)
             for (const AstPatternItem* const itemp : patp->itemspList()) {
-                if (itemp->keyp() || itemp->repp() || !isPinLvalue(itemp->lhssp())) {
+                if (itemp->keyp() || itemp->isDefault() || itemp->repp()
+                    || !isPinLvalue(itemp->lhssp())) {
                     return false;
                 }
             }
