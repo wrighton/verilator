@@ -1,0 +1,123 @@
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:56:26: Initial value has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   56 |   localparam ch_t PInt = 7;   
+      |                          ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:54:5: Assign RHS has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   54 |     return 9;   
+      |     ^~~~~~
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:57:20: Assign RHS has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   57 |   chandle h_init = 5;   
+      |                    ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:58:45: Initial value has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   58 |   task automatic take_int(input chandle x = 8);   
+      |                                             ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:67:7: Assign RHS has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   67 |     h = 0;   
+      |       ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:68:7: Assign RHS has data type 'int', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   68 |     h = i;   
+      |       ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:69:7: Assign RHS has data type 'bit[63:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   69 |     h = 64'h1234;   
+      |       ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:70:9: Function Argument has data type 'int', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   70 |     h = pass(i);   
+      |         ^~~~
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:71:7: Assign RHS has data type 'bit', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   71 |     h = '0;   
+      |       ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:72:5: Function Argument has data type 'longint', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   72 |     set_int(h);   
+      |     ^~~~~~~
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:80:7: Assign RHS has data type 'logic[6:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   80 |     h <= l;   
+      |       ^~
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:86:7: Assign RHS has data type 'real', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   86 |     h = r;   
+      |       ^
+%Warning-REALCVT: t/t_var_chandle_assign_bad.v:86:9: Implicit conversion of real to integer
+   86 |     h = r;   
+      |         ^
+                  ... For warning description see https://verilator.org/warn/REALCVT?v=latest
+                  ... Use "/* verilator lint_off REALCVT */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:95:7: Assign RHS has data type 'int', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   95 |     t = i;   
+      |       ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:96:10: Assign RHS has data type 'int', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   96 |     a[1] = i;   
+      |          ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:97:11: Pattern value has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   97 |     a = '{0, 1};   
+      |           ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:97:14: Pattern value has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   97 |     a = '{0, 1};   
+      |              ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:98:10: Assign RHS has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+   98 |     m[1] = 0;   
+      |          ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:99:9: Assign RHS has data type 'bit[31:0]', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                  : ... note: In instance 't'
+                                                  : ... Suggest use 'null' or a chandle
+   99 |     s.c = 6;   
+      |         ^
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:110:5: Function Argument has data type 'enum t.e_t', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+  110 |     put_enum(h);   
+      |     ^~~~~~~~
+%Error-ENUMVALUE: t/t_var_chandle_assign_bad.v:110:14: Implicit conversion to enum 'enum t.e_t' from 'chandle' (IEEE 1800-2023 6.19.3)
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest use enum's mnemonic, or static cast
+  110 |     put_enum(h);   
+      |              ^
+                  t/t_var_chandle_assign_bad.v:108:5: ... Source data type: 'chandle'
+  108 |     chandle h;
+      |     ^~~~~~~
+                  t/t_var_chandle_assign_bad.v:101:11: ... Target enum data type: 'enum t.e_t'
+  101 |   typedef enum bit [63:0] {
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Error: t/t_var_chandle_assign_bad.v:116:9: Assign RHS of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+                                          : ... note: In instance 't'
+                                          : ... Source data type: 'string'
+                                          : ... Destination data type: 'chandle'
+                                          : ... Suggest use an explicit cast to the destination type
+  116 |     h = str;   
+      |         ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
