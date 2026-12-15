@@ -200,6 +200,26 @@ module t (
     `checkd(b.size(), 0);
   end
 
+  // A queue an array method returns, into a fixed-size type
+  typedef bit [95:0] b96_t;
+  initial begin
+    int mq[$];
+    int j;
+    int unread;
+    longint l;
+    mq = '{5, -1, 7};
+    j = int'(mq.find_first() with (item > 6));
+    `checkd(j, 7);
+    l = longint'(mq.find() with (item > 0));
+    `checkh(l, 64'h0000_0005_0000_0007);
+    j = int'(mq.find_index() with (item == 7));
+    `checkd(j, 2);
+    j = int'(mq.min());
+    `checkd(j, -1);
+    `checkh(b96_t'(mq.map() with (item + 1)), 96'h0000_0006_0000_0000_0000_0008);
+    unread = int'(mq.find_last() with (item < 7));
+  end
+
   initial begin
     for (int i = 0; i < 20; ++i) begin
       crc = {crc[97:0], crc[98] ^ crc[63] ^ crc[2]};

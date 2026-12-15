@@ -9406,6 +9406,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             AstQueueDType* const newp
                 = new AstQueueDType{indexDTypep->fileline(), indexDTypep, nullptr};
+            newp->dtypep(newp);  // The queue itself, not its elements
             v3Global.rootp()->typeTablep()->addTypesp(newp);
             m_queueDTypeIndexed[indexDTypep] = newp;
             return newp;
