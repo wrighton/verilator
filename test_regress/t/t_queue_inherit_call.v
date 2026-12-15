@@ -27,7 +27,9 @@ module t;
 
     virtual function void build();
       foreach (TABLES[i]) TABLES[i] = new;
+      // verilator lint_off NONSTD
       this.configure(TABLES);  // Issue was here
+      // verilator lint_on NONSTD
     endfunction
 
     function void configure(uvm_reg reg_a[]);
