@@ -664,6 +664,37 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
 
+    void visit(AstConsQueue* nodep) override {
+        // As the assignment pattern of its values, or with an array to splice the concatenation
+        // of its items (IEEE 1800-2023 10.9, 10.10)
+        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep()->skipRefp();
+        bool elements = true;
+        for (const AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            const AstNodeDType* const dtp = itemp->valuep()->dtypep()->skipRefp();
+            if ((dtp->isNonPackedArray() || VN_IS(dtp, WildcardArrayDType))
+                && !dtp->similarDType(elemDtp)) {
+                elements = false;
+            }
+        }
+        putfs(nodep, elements ? "'{" : "{");
+        for (AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            if (itemp->keyp()) {
+                iterateConst(itemp->keyp());
+                puts(": ");
+            }
+            iterateConst(itemp->valuep());
+        }
+        if (nodep->defaultp()) {
+            putbs(", ");
+            puts("default: ");
+            iterateConst(nodep->defaultp());
+        }
+        puts("}");
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
