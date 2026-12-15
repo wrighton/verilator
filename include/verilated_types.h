@@ -3698,6 +3698,8 @@ public:
     // METHODS
     // Commit trigger: whether the queue became non-empty (and still is) since the last call
     bool commitTrigger() { return std::exchange(m_commitTrigger, false); }
+    // Number of closures to call at the next commit
+    size_t pending() const { return m_enqueued.size(); }
     // Enqueue the closure until the next commit
     void enqueue(VlClosure<T_Syms>* closurep) {
         if (m_enqueued.empty()) m_commitTrigger = true;
