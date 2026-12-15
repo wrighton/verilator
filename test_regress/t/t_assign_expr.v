@@ -11,6 +11,13 @@
 
 int x = 0;
 
+class Cls;
+  int value;
+  function new(int v);
+    value = v;
+  endfunction
+endclass
+
 module t;
 
   int a;
@@ -121,6 +128,55 @@ module t;
     `checkd(arr[0], 5);
     arr[++i] += 5;
     `checkd(arr[2], 6);
+
+    // In an array method 'with' clause
+    begin
+      int q[$];
+      int fa[3];
+      int da[];
+      int aa[int];
+      int r[$];
+      int n;
+      int s;
+      q = '{3, 1, 2};
+      r = q.min with ((n = item));
+      `checkd(r.size(), 1);
+      `checkd(r[0], 1);
+      `checkd(n inside {1, 2, 3}, 1);
+      s = q.sum with ((n = item) * 2);
+      `checkd(s, 12);
+      `checkd(n inside {1, 2, 3}, 1);
+      n = 1;
+      s = q.sum with ((n += item));
+      `checkd(n, 7);
+      fa = '{4, 5, 6};
+      da = '{7, 8};
+      aa = '{10: 9, 20: 10};
+      n = 0;
+      void'(fa.sum with ((n += item)));
+      void'(da.sum with ((n += item)));
+      void'(aa.sum with ((n += item)));
+      `checkd(n, 49);
+      arr = '{0, 0, 0, 0, 0};
+      r = q.find with ((arr[item] = item + 10) > 11);
+      `checkd(r.size(), 2);
+      `checkd(arr[1] + arr[2] + arr[3], 36);
+    end
+
+    // An array method 'with' clause on the left-hand side is only read
+    begin
+      localparam int KEY = 2;
+      Cls objs[$];
+      Cls obj;
+      obj = new(1);
+      objs.push_back(obj);
+      obj = new(2);
+      objs.push_back(obj);
+      objs.find_first with (int'(item.value) == 1) [0].value = 9;
+      objs.find_first with (item.value == KEY) [0].value = 8;
+      `checkd(objs[0].value, 9);
+      `checkd(objs[1].value, 8);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
