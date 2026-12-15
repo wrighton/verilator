@@ -3497,14 +3497,20 @@ class WidthVisitor final : public VNVisitor {
             //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)"
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
-            AstNodeExpr* const testp = enumTestValid(nodep->fromp(), enumDtp);
+            // The value tested and assigned is the source as assigned to the enum, before it is
+            // truncated to the enum's width
+            AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
+            const int width = std::max(fromp->width(), enumDtp->width());
+            AstNodeExpr* const valuep
+                = new AstCast{fl, fromp, fromp->findLogicDType(width, width, VSigning::UNSIGNED)};
+            AstNodeExpr* const testp = enumTestValid(valuep, enumDtp);
             FileLine* const fl_novalue = new FileLine{fl};
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
                 new AstExprStmt{fl,
                                 new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
-                                              nodep->fromp()->unlinkFrBack()},
+                                              new AstCast{fl, valuep, enumDtp}},
                                 new AstConst{fl, AstConst::Signed32{}, 1}},
                 new AstConst{fl, AstConst::Signed32{}, 0}};
         } else if ((castable.isSameish() || castable.isCompatible())

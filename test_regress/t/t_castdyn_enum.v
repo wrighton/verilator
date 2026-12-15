@@ -4,6 +4,11 @@
 // SPDX-FileCopyrightText: 2020 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
 typedef enum {
   TEN = 10,
   ELEVEN = 11,
@@ -32,6 +37,97 @@ module t (  /*AUTOARG*/
     i_const = $cast(en, 10);
     if (i_const != 1) $stop;
     if (en != TEN) $stop;
+  end
+
+  // Test: a source that is an expression is cast as it would be assigned
+  typedef enum bit [7:0] {
+    B_ONE = 1,
+    B_TEN = 10,
+    B_SIXTEEN = 16
+  } byte_enum_t;
+  typedef enum bit signed [3:0] {
+    S_ONE = 1,
+    S_TWO = 2
+  } signed_enum_t;
+  int i_expr;
+  int i_neg;
+  int i_wrap;
+  int i_narrow;
+  int i_signed;
+  int i_shift;
+  int i_int;
+  enum_t en_expr;
+  enum_t en_neg;
+  enum_t en_wrap;
+  byte_enum_t en_narrow;
+  byte_enum_t en_signed;
+  signed_enum_t en_shift;
+  byte_enum_t en_int;
+  bit [2:0] narrow;
+  bit signed [3:0] snarrow;
+  always @(posedge clk) begin
+    narrow = cyc[2:0];
+    snarrow = cyc[3:0];
+    en_expr = ELEVEN;
+    i_expr = $cast(en_expr, cyc * 2 - 6);
+    en_neg = ELEVEN;
+    i_neg = $cast(en_neg, -cyc + 26);
+    en_wrap = ELEVEN;
+    i_wrap = $cast(en_wrap, cyc + 32'hffff_fffa);
+    en_narrow = B_ONE;
+    i_narrow = $cast(en_narrow, narrow + 3'd7);
+    en_signed = B_ONE;
+    i_signed = $cast(en_signed, snarrow);
+    en_shift = S_TWO;
+    i_shift = $cast(en_shift, (snarrow <<< 2) >>> 2);
+    en_int = B_ONE;
+    i_int = $cast(en_int, cyc);
+    if (cyc == 1) begin
+      `checkd(i_shift, 1);
+      `checkd(en_shift, S_ONE);
+    end
+    else if (cyc == 3) begin
+      `checkd(i_narrow, 1);
+      `checkd(en_narrow, B_TEN);
+    end
+    else if (cyc == 4) begin
+      `checkd(i_narrow, 0);
+      `checkd(en_narrow, B_ONE);
+    end
+    else if (cyc == 6) begin
+      `checkd(i_shift, 0);
+      `checkd(en_shift, S_TWO);
+    end
+    else if (cyc == 8) begin
+      `checkd(i_expr, 1);
+      `checkd(en_expr, TEN);
+      `checkd(i_neg, 0);
+      `checkd(en_neg, ELEVEN);
+    end
+    else if (cyc == 9) begin
+      `checkd(i_expr, 0);
+      `checkd(en_expr, ELEVEN);
+    end
+    else if (cyc == 10) begin
+      `checkd(i_neg, 1);
+      `checkd(en_neg, SIXTEEN);
+      `checkd(i_signed, 0);
+      `checkd(en_signed, B_ONE);
+    end
+    else if (cyc == 11) begin
+      `checkd(i_wrap, 0);
+      `checkd(en_wrap, ELEVEN);
+    end
+    else if (cyc == 16) begin
+      `checkd(i_wrap, 1);
+      `checkd(en_wrap, TEN);
+      `checkd(i_int, 1);
+      `checkd(en_int, B_SIXTEEN);
+    end
+    else if (cyc == 17) begin
+      `checkd(i_int, 0);
+      `checkd(en_int, B_ONE);
+    end
   end
 
   // Test loop
