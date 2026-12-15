@@ -82,7 +82,8 @@ class ClsParam2 #(
     type T1,
     type T2 = bit,
     parameter P3 = 3,
-    parameter int P4 = 4
+    parameter int P4 = 4,
+    parameter [3:0] P5 = 5
 );
   localparam type LT = int;
   T1 a;
