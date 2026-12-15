@@ -650,6 +650,28 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts("]");
     }
 
+    // A conversion, as a cast to its type, which describes it, if not as it was written
+    void emitConversion(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        iterateConst(fromp);
+        puts(")");
+    }
+    void visit(AstCvtArrayToArray* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtArrayToPacked* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstConsQueue* nodep) override {
+        // As the concatenation of its items
+        putfs(nodep, "{");
+        for (AstConsQueueItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsQueueItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            iterateConst(itemp->valuep());
+        }
+        puts("}");
+    }
+
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");
         if (AstConst* const lhsConstp = VN_CAST(nodep->lhsp(), Const)) {
