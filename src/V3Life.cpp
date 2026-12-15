@@ -32,6 +32,7 @@
 #include "V3Const.h"
 #include "V3Stats.h"
 
+#include <unordered_map>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -44,6 +45,8 @@ class LifeState final {
 public:
     VDouble0 m_statAssnDel;  // Statistic tracking
     VDouble0 m_statAssnCon;  // Statistic tracking
+    VDouble0 m_statWithChecks;  // Statistic tracking
+    VDouble0 m_statWithBuckets;  // Statistic tracking
     uint64_t m_lastGeneration = 0;  // Generation of the last LifeBlock made
 
     // CONSTRUCTORS
@@ -51,6 +54,9 @@ public:
     ~LifeState() {
         V3Stats::addStatSum("Optimizations, Lifetime assign deletions", m_statAssnDel);
         V3Stats::addStatSum("Optimizations, Lifetime constant prop", m_statAssnCon);
+        // The work of finding the purity of 'with' clauses, to check it stays linear
+        V3Stats::addStatSum("Lifetime, With purity checks", m_statWithChecks);
+        V3Stats::addStatSum("Lifetime, With purity buckets", m_statWithBuckets);
     }
 };
 
@@ -325,8 +331,22 @@ class LifeVisitor final : public VNVisitor {
     bool m_noopt = false;  // Disable optimization of variables in this block
     bool m_tracingCall = false;  // Iterating into a CCall to a CFunc
     LifeBlock* m_lifep = nullptr;  // Current active lifetime map for current scope
+    // Purity of the 'with' clauses in the outermost one being visited, found before it is edited,
+    // or nullptr outside clauses. It is local to the visit of the outermost clause, so its keys
+    // are only live nodes of that clause tree, gone before any statement-level edit could free a
+    // node or reuse its address
+    std::unordered_map<const AstWith*, bool>* m_withPurep = nullptr;
 
     // METHODS
+    bool withPure(AstWith* nodep) {
+        // Find the purity of a clause and of the clauses in it together, before any edit in them,
+        // as an edit clears every cached purity, so finding it after each edit is quadratic
+        if (!m_withPurep->count(nodep)) {
+            nodep->foreach(
+                [this](AstWith* withp) { m_withPurep->emplace(withp, withp->isPure()); });
+        }
+        return m_withPurep->at(nodep);
+    }
     void setNoopt(const char* reasonp) {
         (void)reasonp;
         // UINFO(9, "setNoopt " << reasonp);
@@ -464,6 +484,35 @@ class LifeVisitor final : public VNVisitor {
         }
         if (m_containsTiming) setNoopt("timing");
     }
+    void visit(AstWith* nodep) override {
+        if (m_withPurep) {
+            visitWith(nodep);
+            return;
+        }
+        std::unordered_map<const AstWith*, bool> withPureMap;
+        VL_RESTORER(m_withPurep);
+        m_withPurep = &withPureMap;
+        visitWith(nodep);
+        m_statep->m_statWithBuckets += withPureMap.bucket_count();
+    }
+    void visitWith(AstWith* nodep) {
+        // A lambda body without side effects is an expression like any other
+        if (withPure(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
+        // The array method may run the lambda body many times, so treat it as AstLoop
+        VL_RESTORER(m_noopt);
+        VL_RESTORER(m_lifep);
+        m_lifep = new LifeBlock{m_lifep, m_statep};
+        // A write in one branch of the clause stops earlier values propagating into later elements
+        m_noopt = true;
+        iterateChildren(nodep);
+        m_lifep->lifeToAbove();
+        VL_DO_DANGLING(delete m_lifep, m_lifep);
+        // Effects of the lambda body are effects of the enclosing assignment
+        m_sideEffect = true;
+    }
     void visit(AstJumpBlock* nodep) override {
         // As with Loop's we can't predict if a JumpGo will kill us or not
         // It's worse though as an IF(..., JUMPGO) may change the control flow.
@@ -583,7 +632,9 @@ void V3Life::lifeAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
         LifeState state;
+        const uint64_t withChecks = AstWith::s_purityChecks;
         LifeTopVisitor{nodep, &state};
+        state.m_statWithChecks += AstWith::s_purityChecks - withChecks;
     }  // Destruct before checking
     VIsCached::clearCacheTree();  // Removing assignments may affect isPure
     V3Global::dumpCheckGlobalTree("life", 0, dumpTreeEitherLevel() >= 3);
