@@ -4382,16 +4382,15 @@ class WidthVisitor final : public VNVisitor {
             //          temporary assigned the source first if it has a side effect
             AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
             UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
-            // The source is tested and assigned, but evaluated once
+            // The value tested and assigned is the source as assigned to the enum, before it is
+            // truncated to the enum's width, and is evaluated once
             AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
+            const int width = std::max(fromp->width(), enumDtp->width());
+            AstNodeDType* const valueDtp = fromp->findLogicDType(width, width, VSigning::UNSIGNED);
+            fromp = new AstCast{fl, fromp, valueDtp};
             AstExprStmt* capturep = nullptr;
             if (!fromp->isPure()) {
-                AstNodeDType* const tempDtp
-                    = fromp->dtypep()->widthSized()
-                          ? fromp->dtypep()
-                          : fromp->findLogicDType(fromp->width(), fromp->width(),
-                                                  fromp->dtypep()->numeric());
-                capturep = newEnumCapture(fromp, tempDtp);
+                capturep = newEnumCapture(fromp, valueDtp);
                 fromp = capturep->resultp()->unlinkFrBack();
             }
             AstNodeExpr* const testp = enumTestValid(fromp, enumDtp);
@@ -4399,7 +4398,9 @@ class WidthVisitor final : public VNVisitor {
             fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
             newp = new AstCond{
                 fl, testp,
-                new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
+                new AstExprStmt{fl,
+                                new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(),
+                                              new AstCast{fl, fromp, enumDtp}},
                                 newCastResultp(fl, true)},
                 newCastResultp(fl, false)};
             if (capturep) {
