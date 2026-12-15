@@ -2766,8 +2766,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'rand_mode()' on queue element"
                                                  << (selp->fromBack() ? " indexed from '$'" : ""));
                 valid = false;
-            } else if (VN_IS(fromp, CMethodHard)) {
-                fromp->v3fatalSrc("Unknown rand_mode() receiver");
+            } else if (fromp && !VN_IS(fromp, VarRef) && !VN_IS(fromp, MemberRef)) {
+                nodep->v3error("Cannot call 'rand_mode()' on an expression that is neither a "
+                               "random variable nor an object handle (IEEE 1800-2023 18.8)");
+                valid = false;
             }
             if (!nodep->argsp() && VN_IS(nodep->backp(), StmtExpr)
                 && !nodep->backp()->fileline()->warnIsOff(V3ErrorCode::IGNOREDRETURN)) {
