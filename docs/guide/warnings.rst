@@ -1724,6 +1724,11 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when a value other than a chandle or ``null``, such as an
+   integral or real value, is assigned to a chandle, which IEEE 1800-2023
+   6.14 does not allow. Verilator converts the value to a pointer, so zero
+   gives a null chandle. Instead assign ``null`` or a chandle.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
