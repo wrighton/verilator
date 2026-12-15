@@ -10821,6 +10821,14 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->exprp()->hasDType()) {
                 nodep->dtypeSetVoid();
             } else {
+                if (VN_IS(nodep->exprp()->dtypep(), StreamDType)) {
+                    AstNode* const exprp = nodep->exprp();
+                    exprp->v3error("Streaming concatenation cannot be used as a 'with' expression"
+                                   " without a cast (IEEE 1800-2023 11.4.14)\n"
+                                   << exprp->warnMore() << "... Suggest use a cast");
+                    exprp->replaceWith(new AstConst{exprp->fileline(), AstConst::BitFalse{}});
+                    VL_DO_DANGLING(pushDeletep(exprp), exprp);
+                }
                 nodep->dtypeFrom(nodep->exprp());
                 iterateCheckAssign(nodep, "'with' return value", nodep->exprp(), FINAL,
                                    nodep->dtypep());
