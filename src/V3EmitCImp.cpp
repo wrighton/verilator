@@ -36,6 +36,87 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Internal EmitC implementation
 
 //######################################################################
+// Savable variables
+
+// What --savable cannot save of a virtual interface or event: it refers to an instance or process
+// of the model saved, which the model restored does not have
+static constexpr const char* UNSAVABLE_IFACE = "a virtual interface";
+static constexpr const char* UNSAVABLE_EVENT = "an event";
+// Why --savable cannot save a value of the type, or nullptr: it holds a virtual interface, an
+// event, a clocking block's skewed samples, or an unpacked structure or union not split into its
+// members, whose C++ types have no save functions
+static const char* unsavableReason(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (VN_IS(dtypep, IfaceRefDType)) return UNSAVABLE_IFACE;
+    if (VN_IS(dtypep, SampleQueueDType)) return "the samples of a clocking block input skew";
+    if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+        return basicp->isEvent() ? UNSAVABLE_EVENT : nullptr;
+    }
+    if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        return sdtypep->packed() ? nullptr : "an unpacked structure or union";
+    }
+    if (const AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
+        if (const char* const reasonp = unsavableReason(adtypep->keyDTypep())) return reasonp;
+    }
+    const AstNodeDType* const subp = dtypep->subDTypep();
+    return subp ? unsavableReason(subp) : nullptr;
+}
+// Whether --savable saves the variable of the module
+static bool isSavedVar(const AstNodeModule* const modp, const AstVar* const varp) {
+    // System C top I/O doesn't need loading, as the lower level subinst code does it.
+    if (varp->isIO() && modp->isTop() && v3Global.opt.systemC()) return false;
+    if (varp->isParam()) return false;
+    if (varp->isIndirect()) return false;  // Set at construction
+    // A temporary's virtual interface or event is used only within an evaluation, or set again as
+    // the model runs
+    if (varp->isTemp()) {
+        const char* const reasonp = unsavableReason(varp->dtypep());
+        if (reasonp == UNSAVABLE_IFACE || reasonp == UNSAVABLE_EVENT) return false;
+    }
+    // An interface instance's reference is set at construction
+    if (const AstIfaceRefDType* const irefp = VN_CAST(varp->dtypeSkipRefp(), IfaceRefDType)) {
+        if (!irefp->isVirtual()) return false;
+    }
+    // Closure pools are not saved, they are simply memory pools
+    if (VN_IS(varp->dtypep(), ClosurePoolDType)) return false;
+    // NBAs enqueued in an eval are committed by its end. Those made by a DPI export called
+    // between evals are pending, so a save drops them
+    if (varp->basicp() && varp->basicp()->isNbaGenericQueue()) return false;
+    return true;
+}
+
+// Report the variables --savable would save and cannot, before the parallel emit, in source order
+// rather than the order the model keeps them in. The variables an array is split into share its
+// declaration, so give the same message, reported only once.
+static void reportUnsavable() {
+    struct Unsavable final {
+        const AstVar* m_varp;  // The variable
+        const char* m_reasonp;  // What it holds that cannot be saved
+    };
+    std::vector<Unsavable> unsavables;
+    for (const AstNode* const nodep : v3Global.rootp()->modulespList()) {
+        const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+        if (modp->isConstPool()) continue;  // Constants are not saved
+        if (VN_IS(modp, Class)) continue;  // Objects are not saved
+        for (const AstNode* const stmtp : modp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !isSavedVar(modp, varp)) continue;
+            if (const char* const reasonp = unsavableReason(varp->dtypep())) {
+                unsavables.push_back({varp, reasonp});
+            }
+        }
+    }
+    std::stable_sort(unsavables.begin(), unsavables.end(),
+                     [](const Unsavable& a, const Unsavable& b) {
+                         return a.m_varp->fileline()->operatorCompare(*b.m_varp->fileline()) < 0;
+                     });
+    for (const Unsavable& item : unsavables) {
+        item.m_varp->v3warn(E_UNSUPPORTED, "Unsupported: --savable with a variable holding "
+                                               << item.m_reasonp << ".");
+    }
+}
+
+//######################################################################
 // Class headers a function uses (see EmitCClassIncludes): those of the classes it references, and
 // of its own class
 
@@ -468,18 +549,7 @@ class EmitCImp final : public EmitCFunc {
                 // Save all members
                 for (AstNode* const nodep : modp->stmtspList()) {
                     if (const AstVar* const varp = VN_CAST(nodep, Var)) {
-                        if (varp->isIO() && modp->isTop() && optSystemC()) {
-                            // System C top I/O doesn't need loading, as the
-                            // lower level subinst code does it.
-                        } else if (varp->isParam()) {
-                        } else if (varp->isIndirect()) {
-                            // Set at construction
-                        } else if (VN_IS(varp->dtypep(), ClosurePoolDType)) {
-                            // Closure pools are not saved, they are simply memory pools
-                        } else if (varp->basicp() && varp->basicp()->isNbaGenericQueue()) {
-                            // NBAs enqueued in an eval are committed by its end. Those made by
-                            // a DPI export called between evals are pending, so a save drops them
-                        } else {
+                        if (isSavedVar(modp, varp)) {
                             int vects = 0;
                             AstNodeDType* elementp = varp->dtypeSkipRefp();
                             for (AstUnpackArrayDType* arrayp = VN_CAST(elementp, UnpackArrayDType);
@@ -658,6 +728,7 @@ static void addToChunk(std::vector<AstNodeModule*>& chunk, AstNodeModule* implp,
 
 void V3EmitC::emitcImp() {
     UINFO(2, __FUNCTION__ << ":");
+    if (v3Global.opt.savable()) reportUnsavable();
     std::list<std::vector<AstCFile*>> cfiles;
     {
         // Make parent module pointers available.
