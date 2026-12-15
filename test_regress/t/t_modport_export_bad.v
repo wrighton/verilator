@@ -44,6 +44,41 @@ module driver3 (
   endtask
 endmodule
 
+interface bus_if_alias;
+  logic [7:0] data;
+
+  modport provider(export task send(input logic [7:0] val));
+  modport other(output.alias_data(data));
+endinterface
+
+// Error 4: 'other' does not export 'send', so its expression ports do not apply
+module driver4 (
+    bus_if_alias.other port
+);
+  task port.send(input logic [7:0] val);
+    port.alias_data = val;
+  endtask
+endmodule
+
+interface bus_if_later;
+  logic [7:0] a;
+
+  modport provider(output.b(a), export task send(input logic [7:0] val));
+endinterface
+
+// Error 5: a reference through the port before a block named like the port is not resolved
+module driver5 (
+    bus_if_later.provider port
+);
+  task port.send(input logic [7:0] val);
+    port.b = val;
+    begin : port
+      logic [7:0] b;
+      b = 8'h11;
+    end
+  endtask
+endmodule
+
 module t;
   bus_if bif ();
   logic clk;
@@ -54,4 +89,8 @@ module t;
   driver2 drv2 (.port(bif.provider));
   bus_if_noexport bif2 ();
   driver3 drv3 (.port(bif2.provider));
+  bus_if_alias bif3 ();
+  driver4 drv4 (.port(bif3.other));
+  bus_if_later bif5 ();
+  driver5 drv5 (.port(bif5.provider));
 endmodule
