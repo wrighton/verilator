@@ -2027,10 +2027,13 @@ public:
         return *this;
     }
 
-    // Template constuctors that construct from containers holding sub-classes
-    template <typename T_Subclass>
+    // Template constructors that construct from containers holding sub-classes, if their handles
+    // convert to the elements; a queue of such queues takes such a container as one element
+    template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
+                                       VlClassRef<T_Subclass>, T_Value>::value>::type>
     inline VlQueue(const VlQueue<VlClassRef<T_Subclass>>&);
-    template <typename T_Subclass>
+    template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
+                                       VlClassRef<T_Subclass>, T_Value>::value>::type>
     inline VlQueue(VlQueue<VlClassRef<T_Subclass>>&&);
 
     // Conversion from a queue of another bound, e.g. a bounded queue pushed into a queue of
@@ -4590,7 +4593,7 @@ inline T VL_NULL_CHECK_OWNED(const T& t, const char* filename, int linenum) {
 //======================================================================
 
 template <typename T_Value, size_t N_MaxSize>
-template <typename T_Subclass>
+template <typename T_Subclass, typename>
 VlQueue<T_Value, N_MaxSize>::VlQueue(const VlQueue<VlClassRef<T_Subclass>>& that)
     : m_deque{that.privateDeque().begin(),  // lintok-begin-on-ref
               that.privateDeque().end(),  // lintok-begin-on-ref
@@ -4600,7 +4603,7 @@ VlQueue<T_Value, N_MaxSize>::VlQueue(const VlQueue<VlClassRef<T_Subclass>>& that
 }
 
 template <typename T_Value, size_t N_MaxSize>
-template <typename T_Subclass>
+template <typename T_Subclass, typename>
 VlQueue<T_Value, N_MaxSize>::VlQueue(VlQueue<VlClassRef<T_Subclass>>&& that)
     : m_deque{std::make_move_iterator(that.privateDeque().begin()),  // lintok-begin-on-ref
               std::make_move_iterator(that.privateDeque().end()),  // lintok-begin-on-ref
