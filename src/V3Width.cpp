@@ -12030,7 +12030,8 @@ class WidthVisitor final : public VNVisitor {
         if (const AstPattern* const patp = VN_CAST(nodep, Pattern)) {
             // Only positional items, as in an assignment_pattern_variable_lvalue (A.8.5)
             for (const AstPatternItem* const itemp : patp->itemspList()) {
-                if (itemp->keyp() || itemp->repp() || !isPinLvalue(itemp->lhssp())) {
+                if (itemp->keyp() || itemp->isDefault() || itemp->repp()
+                    || !isPinLvalue(itemp->lhssp())) {
                     return false;
                 }
             }
@@ -12039,6 +12040,37 @@ class WidthVisitor final : public VNVisitor {
         // A concatenation of one item, e.g. '{a}', is a replication by one
         if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
             return repp->countp()->isOne() && isPinLvalue(repp->srcp());
+        }
+        return false;
+    }
+
+    // True if a conditional expression is where a pin connection is written, as walked by
+    // isPinLvalue, so it has its own error
+    static bool isPinCondDestination(const AstNodeExpr* nodep) {
+        if (VN_IS(nodep, Cond)) return true;
+        if (const AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
+            return isPinCondDestination(selp->fromp());
+        }
+        if (const AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
+            return isPinCondDestination(memberRefp->fromp());
+        }
+        if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+            return isPinCondDestination(streamp->lhsp());
+        }
+        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            return isPinCondDestination(concatp->lhsp()) || isPinCondDestination(concatp->rhsp());
+        }
+        if (const AstPattern* const patp = VN_CAST(nodep, Pattern)) {
+            for (const AstPatternItem* const itemp : patp->itemspList()) {
+                if (!itemp->keyp() && !itemp->isDefault() && !itemp->repp()
+                    && isPinCondDestination(itemp->lhssp())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return repp->countp()->isOne() && isPinCondDestination(repp->srcp());
         }
         return false;
     }
@@ -12310,26 +12342,37 @@ class WidthVisitor final : public VNVisitor {
             const AstReplicate* const repp = VN_CAST(exprp, Replicate);
             if (repp && repp->countp()->isOne()) exprp = repp->srcp();  // A '{...}'
             const AstConcat* const concatp = VN_CAST(exprp, Concat);
-            const bool isShort = VN_IS(exprp, Const) || (concatp && VN_IS(concatp->lhsp(), Const));
-            // Decided before its PRELIM visit, reported after the destination checks below
-            const bool notLvalue
-                = (pinDirection == VDirection::OUTPUT || pinDirection == VDirection::INOUT)
-                  && !isShort && !isPinLvalue(exprp);
+            const bool isOutput = pinDirection == VDirection::OUTPUT;
+            const auto isConst = [isOutput](const AstNodeExpr* np) {
+                return VN_IS(np, Const) || (isOutput && VN_IS(np, EnumItemRef));
+            };
+            const bool isShort = isConst(exprp) || (concatp && isConst(concatp->lhsp()));
+            // Decided before its PRELIM visit, and then its destinations are not checked. One
+            // written to by a conditional expression has that error below.
+            const bool notLvalue = (isOutput || pinDirection == VDirection::INOUT) && !isShort
+                                   && !isPinLvalue(exprp) && !isPinCondDestination(exprp);
+            // A pattern, which its PRELIM visit lowers, is reported as written
+            const bool patternNotLvalue = notLvalue && VN_IS(exprp, Pattern);
+            if (patternNotLvalue) {
+                exprp->v3error(ucfirst(pinDirection.prettyName())
+                               << " port " << nodep->modVarp()->prettyNameQ()
+                               << " is connected to an expression that cannot be"
+                                  " assigned (IEEE 1800-2023 23.3.3)");
+            }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             AstNodeStream* const streamp = VN_CAST(nodep->exprp(), NodeStream);
             if (streamp && !VN_IS(nodep->modVarp()->dtypep()->skipRefp(), UnpackArrayDType)) {
                 addPinStreamCheck(nodep, streamp);
             }
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
-            if (pinDirection.isOutput() || pinDirection.isInout()) {
+            if ((pinDirection.isOutput() || pinDirection.isInout()) && !notLvalue) {
                 if (PortLValueVisitor::apply(nodep)) {
                     AstNode* const exprp = nodep->exprp()->unlinkFrBack();
                     VL_DO_DANGLING(pushDeletep(exprp), exprp);
                     return;
                 }
             }
-            // One error per connection: an invalid destination in it was reported above
-            if (notLvalue) {
+            if (notLvalue && !patternNotLvalue) {
                 nodep->exprp()->v3error(ucfirst(pinDirection.prettyName())
                                         << " port " << nodep->modVarp()->prettyNameQ()
                                         << " is connected to an expression that cannot be"

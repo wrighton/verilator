@@ -5,6 +5,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 typedef struct {logic [1:0] f;} us_t;
+typedef enum logic [1:0] {
+  E0,
+  E1
+} e_t;
 
 interface ifc;
   logic [1:0] s;
@@ -23,12 +27,27 @@ module sub_arr (
   assign y[1] = 2'b10;
 endmodule
 
+module sub_arr2 (
+    output logic [1:0] y[2][2]
+);
+  assign y = '{'{2'b01, 2'b10}, '{2'b11, 2'b00}};
+endmodule
+
 module sub_io (
     inout wire [1:0] y
 );
 endmodule
 
 module t;
+  function automatic us_t get_us();
+    return '{f: 2'b01};
+  endfunction
+  function automatic logic [3:0] twice(logic [1:0] v);
+    return {v, v};
+  endfunction
+  function automatic logic [1:0] pass2(logic [1:0] v);
+    return v;
+  endfunction
   logic [1:0] a, b;
   wire [1:0] c, d;
   sub u_and (.y(a & b));  // <--- Error: not assignable
@@ -42,7 +61,22 @@ module t;
   sub_arr u_pat_bad (.y('{a & b, a}));  // <--- Error: not assignable
   sub_arr u_pat_key (.y('{0: a, 1: b}));  // <--- Error: not assignable
   sub_arr u_pat_rep (.y('{2{a}}));  // <--- Error: not assignable
+  sub_arr u_pat_def (.y('{default: a}));  // <--- Error: not assignable
+  sub u_pat_def_bits (.y('{default: a[0]}));  // <--- Error: not assignable
+  sub u_pat_def_idx (.y('{default: b[a[0]]}));  // <--- Error: not assignable
+  sub_arr2 u_pat_def_nest (.y('{'{default: a}, '{a, b}}));  // <--- Error: not assignable
+  sub_io u_io_pat_def (.y('{default: c[0]}));  // <--- Error: not assignable
   sub u_nest_bad (.y({a[0], {~a[1]}}));  // <--- Error: not assignable
+  sub u_stream_bad (.y({<<{a & b}}));  // <--- Error: not assignable
+  sub u_call_member (.y(get_us().f));  // <--- Error: not assignable
+  sub u_call_sel (.y(twice(a)[1:0]));  // <--- Error: not assignable
+  sub u_and_sel (.y({b[a[0]], b[a[1]]} & a));  // <--- Error: not assignable
+  sub_io u_io_enum (.y(E1));  // <--- Error: not assignable
+  sub_arr u_pat_key_cond (.y('{0: a, 1: b, default: a[0] ? b : a}));  // <--- Error: not assignable
+  sub u_call_cond (.y(pass2(a[0] ? a : b)));  // <--- Error: not assignable
+  sub u_rep_cond (.y({2{a[0] ? b[0] : b[1]}}));  // <--- Error: not assignable
+  sub u_not_cond (.y(~(a[0] ? a : b)));  // <--- Error: not assignable
+  sub u_cat_call_cond (.y({twice(a)[0], a[0] ? b[0] : b[1]}));  // <--- Error: conditional
 
   // Legal connections
   logic [3:0] v;
