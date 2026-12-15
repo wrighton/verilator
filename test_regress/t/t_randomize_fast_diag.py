@@ -14,6 +14,5 @@ if not test.have_solver:
     test.skip('No constraint solver installed')
 test.top_filename = 't/t_randomize_fast_wide.v'
 test.compile(verilator_flags2=['--top-module t_fast_diag'])
-test.execute(run_env='VERILATOR_SOLVER="z3 --in"',
-             expect_filename=test.golden_filename)
+test.execute(run_env='VERILATOR_SOLVER="z3 --in"', expect_filename=test.golden_filename)
 test.passes()

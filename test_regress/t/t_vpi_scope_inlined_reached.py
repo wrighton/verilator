@@ -12,13 +12,12 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.pli_filename = "t/t_vpi_dump.cpp"
 
-test.compile(make_top_shell=False,
-             make_main=False,
-             make_pli=True,
-             verilator_flags2=[
-                 "--exe --vpi --stats --no-l2name", test.pli_filename, "t/TestVpiMain.cpp"
-             ],
-             make_flags=['CPPFLAGS_ADD=-DVL_NO_LEGACY'])
+test.compile(
+    make_top_shell=False,
+    make_main=False,
+    make_pli=True,
+    verilator_flags2=["--exe --vpi --stats --no-l2name", test.pli_filename, "t/TestVpiMain.cpp"],
+    make_flags=['CPPFLAGS_ADD=-DVL_NO_LEGACY'])
 
 # Only the inlined scopes above the public and forceable variables are recorded
 test.file_grep(test.stats, r'Node count, CELLINLINESCOPE\s+(\d+)', 8)

@@ -9,9 +9,11 @@
 import vltest_bootstrap
 
 test.scenarios('vlt_all')
-test.compile(make_top_shell=False, make_main=False,
+test.compile(make_top_shell=False,
+             make_main=False,
              verilator_flags2=['--binary', '--timing', '--assert'],
-             threads=2 if test.vltmt else 1, make_flags=['-j2'])
+             threads=2 if test.vltmt else 1,
+             make_flags=['-j2'])
 test.execute()
 test.execute(all_run_flags=['+GLOBAL'])
 test.passes()

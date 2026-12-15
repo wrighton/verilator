@@ -8,6 +8,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 import vltest_bootstrap
+
 test.scenarios('vlt')
 test.top_filename = "t/t_sched_trigger_gating_sysfunc.v"
 test.pli_filename = "t/t_sched_trigger_gating_sysfunc.cpp"

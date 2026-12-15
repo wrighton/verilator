@@ -59,9 +59,7 @@ def gen(filename):
 
 gen(test.top_filename)
 
-test.compile(verilator_flags2=["--timing", "--stats"],
-             make_main=False,
-             verilator_make_gmake=False)
+test.compile(verilator_flags2=["--timing", "--stats"], make_main=False, verilator_make_gmake=False)
 
 stats = test.file_contents(test.stats)
 total = re.search(r'Stage, Elapsed time \(sec\), TOTAL\s+(\S+)', stats)

@@ -21,8 +21,7 @@ static void run(int argc, char** argv, uint64_t endTime) {
     contextp->commandArgs(argc, argv);
     const std::unique_ptr<VM_PREFIX> topp{new VM_PREFIX{contextp.get()}};
     topp->eval();
-    while (!contextp->gotFinish() && topp->eventsPending()
-           && topp->nextTimeSlot() <= endTime) {
+    while (!contextp->gotFinish() && topp->eventsPending() && topp->nextTimeSlot() <= endTime) {
         contextp->time(topp->nextTimeSlot());
         topp->eval();
     }

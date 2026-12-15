@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = 't/t_assert_ctl_scope_root.v'
 test.compile(verilator_flags2=[
-    '--binary', '--assert', '--stats', '+define+WHOLE_MODEL', '--dumpi-tree-json 3', '--no-json-ids'
-], threads=2 if test.vltmt else 1)
+    '--binary', '--assert', '--stats', '+define+WHOLE_MODEL', '--dumpi-tree-json 3',
+    '--no-json-ids'
+],
+             threads=2 if test.vltmt else 1)
 test.execute()
 # Explicit whole-model selection keeps a shared list through parameterized linking.
 test.file_grep(test.glob_one(test.obj_dir + '/*_linkdotparam.tree.json'),

@@ -16,7 +16,8 @@ common = 16 * n if test.vltmt else n + 1
 test.compile(verilator_flags2=[
     '--binary', '--assert', '--stats', '+define+VIA_PORT+VIA_FORWARD+VIA_COHORTS+VIA_COMMON',
     f'+define+N={n}', f'+define+COMMON_N={common}'
-], threads=2 if test.vltmt else 1)
+],
+             threads=2 if test.vltmt else 1)
 test.execute()
 if test.vltmt:
     # Keep the large common table shared rather than copying it into both unions.

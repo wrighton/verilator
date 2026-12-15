@@ -12,12 +12,11 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = "t/t_assert_pexpr_react_finish_foreach.v"
 
-test.compile(make_top_shell=False,
-             make_main=False,
-             verilator_flags2=[
-                 '--binary', '--timing', '--assert', '--coverage-line', '--coverage-expr'
-             ],
-             make_flags=['-j2'])
+test.compile(
+    make_top_shell=False,
+    make_main=False,
+    verilator_flags2=['--binary', '--timing', '--assert', '--coverage-line', '--coverage-expr'],
+    make_flags=['-j2'])
 
 test.execute(all_run_flags=['+verilator+coverage+file+' + test.coverage_filename])
 

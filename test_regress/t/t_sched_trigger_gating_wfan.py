@@ -9,7 +9,6 @@
 
 import vltest_bootstrap
 
-
 test.scenarios('vlt')
 
 # Many waits call a method with many overrides through the base class: each method called finds

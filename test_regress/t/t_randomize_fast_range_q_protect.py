@@ -11,8 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 test.top_filename = 't/t_randomize_fast_range_queue.v'
-test.compile(verilator_flags2=['--top-module t_range_queue', '--protect-ids',
-                              '--protect-key SECRET_KEY'])
-test.execute(run_env='VERILATOR_SOLVER=/bin/false',
-             all_run_flags=['+verilator+wno+unsatconstr+1'])
+test.compile(
+    verilator_flags2=['--top-module t_range_queue', '--protect-ids', '--protect-key SECRET_KEY'])
+test.execute(run_env='VERILATOR_SOLVER=/bin/false', all_run_flags=['+verilator+wno+unsatconstr+1'])
 test.passes()

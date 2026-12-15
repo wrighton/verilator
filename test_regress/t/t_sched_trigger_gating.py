@@ -30,8 +30,8 @@ test.file_grep(test.stats, r"Scheduling, 'act' ungated sense triggers, real\s+(\
 test.file_grep(test.stats,
                r"Scheduling, 'act' ungated sense triggers, reads a class member\s+(\d+)", 1)
 for node in ['CEXPR', 'CMETHODHARD', 'EXPRSTMT', 'SSCANF']:
-    test.file_grep(test.stats, r"Scheduling, 'act' ungated sense triggers, reads " + node + r"\s+(\d+)",
-                   1)
+    test.file_grep(test.stats,
+                   r"Scheduling, 'act' ungated sense triggers, reads " + node + r"\s+(\d+)", 1)
 test.file_grep(test.stats, r"Scheduling, 'act' gated virtual interface trigger groups\s+(\d+)", 1)
 
 test.passes()

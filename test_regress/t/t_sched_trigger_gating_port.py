@@ -9,13 +9,11 @@
 
 import vltest_bootstrap
 
-
 test.scenarios('vlt')
 test.pli_filename = "t/t_sched_trigger_gating_port.cpp"
 
 # Without --debug-check, as models are normally built
-test.compile(make_main=False,
-             verilator_flags2=['--exe', '--no-debug-check', test.pli_filename])
+test.compile(make_main=False, verilator_flags2=['--exe', '--no-debug-check', test.pli_filename])
 
 test.execute()
 

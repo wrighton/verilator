@@ -27,8 +27,8 @@ members = []
 for filename in test.glob_some(test.obj_dir + '/' + test.vm_prefix + '*.h'):
     with open(filename, 'r', encoding='utf8') as fh:
         members += re.findall(
-            r'^\s+(?:alignas\([^\n]+?\)\s+)?::[^;\n]+\s+(__Vdly_(?:Set|Val)__\w+);$',
-            fh.read(), re.MULTILINE)
+            r'^\s+(?:alignas\([^\n]+?\)\s+)?::[^;\n]+\s+(__Vdly_(?:Set|Val)__\w+);$', fh.read(),
+            re.MULTILINE)
 if len(members) > 100:
     test.error('Too many NBA flag and value members: ' + str(len(members)))
 for instance in ['u_mixed16', 'u_mixed256']:

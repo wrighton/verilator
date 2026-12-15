@@ -15,7 +15,8 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 
 if test.vlt_all:
     test.file_grep(test.stats, r'Optimizations, Depth temporaries\s+(\d+)', 26)
-    test.file_grep(test.stats, r'Optimizations, Depth short-circuit expressions lowered\s+(\d+)', 4)
+    test.file_grep(test.stats, r'Optimizations, Depth short-circuit expressions lowered\s+(\d+)',
+                   4)
 
 test.execute()
 

@@ -4587,7 +4587,7 @@ inline std::string VL_REPLICATEN_NNQ(int rbits, const std::string& lhs, QData re
     std::string result;
     // A result too long to make fails here at once, not as it grows
     result.reserve(VL_UNLIKELY(rep > result.max_size() / lhs.length()) ? result.max_size()
-                                                                        : lhs.length() * rep);
+                                                                       : lhs.length() * rep);
     for (QData times = 0; times < rep; ++times) result += lhs;
     return result;
 }
