@@ -551,6 +551,7 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_streamWarnedNames;  // State of stream checks warning of a width once
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     VDouble0 m_statIfaceMemberSteps;  // Interface items examined, or lookups, for member refs
+    VDouble0 m_statForceSteps;  // Connections and references examined for forces of patterns
     std::unordered_map<const AstModport*, std::unordered_map<string, const AstNode*>>
         m_modportItems;  // Items listed by each modport, by name
     std::unordered_map<const AstClass*, std::unordered_map<string, AstNodeFuncCovItem*>>
@@ -19339,6 +19340,7 @@ public:
         // Variables written otherwise than as a net is, or by two continuous writers
         ProcWritten procWrittenps;
         std::unordered_set<const AstVar*> contWrittenps;  // Variables with a continuous writer
+        std::unordered_set<const AstVar*> forcedps;  // Variables a force writes
         std::vector<AstPin*> netPinps;  // Input connections, driving if their net is driven
         // Variables driven if the bits of the key an entry names are: ports connected to a
         // net, nets connected to an output
@@ -19364,8 +19366,10 @@ public:
                 } else if (VN_IS(np, AssignForce) || VN_IS(np, Release)) {
                     AstNode* const lhsp = VN_IS(np, Release) ? VN_AS(np, Release)->lhsp()
                                                              : VN_AS(np, AssignForce)->lhsp();
-                    lhsp->foreach(
-                        [&](const AstNodeVarRef* refp) { undrivingRefps.emplace(refp); });
+                    lhsp->foreach([&](const AstNodeVarRef* refp) {
+                        undrivingRefps.emplace(refp);
+                        if (VN_IS(np, AssignForce)) forcedps.emplace(refp->varp());
+                    });
                 } else if (const AstAssignW* const assp = VN_CAST(np, AssignW)) {
                     // A z has no strength, so drives nothing (IEEE 1800-2023 28.12)
                     if (isAllZ(assp->rhsp())) {
@@ -19533,7 +19537,88 @@ public:
         const InstancePaths instancePaths{netlistp};
         driveConnections(writtenPinps, DriveContext{std::move(drivenps), std::move(drivenRanges),
                                                     std::move(netPortps), std::move(inPinps),
-                                                    instancePaths, std::move(procWrittenps)});
+                                                    instancePaths, std::move(procWrittenps),
+                                                    forceConnectedVars(pinps, forcedps)});
+        V3Stats::addStat("Width, Typed pattern force steps", m_statForceSteps);
+    }
+    // The variables connected to one a force writes, so a written typed pattern of one of them
+    // stays an input value (see driveConnections). Variables are connected where a port may
+    // collapse with what an instance connects to it into one net (IEEE 1800-2023 23.3.3.7),
+    // not through an assignment conversion. A force of a port writes the nets of its typed
+    // patterns. Decided for the declarations, so for every instance of them.
+    std::unordered_set<const AstVar*>
+    forceConnectedVars(const std::unordered_map<const AstVar*, std::vector<AstPin*>>& pinps,
+                       const std::unordered_set<const AstVar*>& forcedps) {
+        std::unordered_set<const AstVar*> connectedps;
+        if (forcedps.empty()) return connectedps;
+        // Union-find of the connected variables, by the parent of each
+        std::unordered_map<const AstVar*, const AstVar*> parentps;
+        const auto rootOf = [&](const AstVar* varp) {
+            auto it = parentps.emplace(varp, varp).first;
+            while (it->second != it->first) {
+                const auto upIt = parentps.find(it->second);
+                it->second = upIt->second;
+                it = upIt;
+            }
+            return it->first;
+        };
+        const auto join = [&](const AstVar* ap, const AstVar* bp) {
+            const AstVar* const aRootp = rootOf(ap);
+            parentps[aRootp] = rootOf(bp);
+        };
+        // The nets of each typed pattern, with its port
+        std::vector<std::pair<const AstVar*, std::vector<const AstVar*>>> patternNets;
+        for (const auto& it : pinps) {
+            const AstVar* const portp = it.first;
+            for (AstPin* const pinp : it.second) {
+                ++m_statForceSteps;
+                AstNodeExpr* const exprp = VN_CAST(pinp->exprp(), NodeExpr);
+                if (!exprp) continue;
+                if (valuePinCoercible(pinp)) {
+                    std::vector<const AstVar*> netps;
+                    exprp->foreach([&](const AstNodeVarRef* refp) {
+                        netps.push_back(refp->varp());
+                        rootOf(refp->varp());
+                    });
+                    patternNets.emplace_back(portp, std::move(netps));
+                } else if (portp->isInput() ? sourceNetPinMatches(pinp, NetProjection::INSTANCE)
+                                            : portp->isNetOrNetPort()) {
+                    // Through every variable of the connection, as an instance array element
+                    // may select from a concatenation of them
+                    exprp->foreach([&](const AstNodeVarRef* refp) { join(portp, refp->varp()); });
+                }
+            }
+        }
+        for (const AstVar* const varp : forcedps) rootOf(varp);
+        std::unordered_map<const AstVar*, std::vector<const AstVar*>> membersps;  // By root
+        for (const auto& it : parentps) membersps[rootOf(it.first)].push_back(it.first);
+        std::unordered_map<const AstVar*, std::vector<size_t>> rootPatterns;  // By port root
+        for (size_t i = 0; i < patternNets.size(); ++i) {
+            rootPatterns[rootOf(patternNets[i].first)].push_back(i);
+        }
+        // The roots of the variables a force writes
+        std::unordered_set<const AstVar*> writtenRootps;
+        std::vector<const AstVar*> rootTodo;
+        const auto written = [&](const AstVar* varp) {
+            const AstVar* const rootp = rootOf(varp);
+            if (writtenRootps.emplace(rootp).second) rootTodo.push_back(rootp);
+        };
+        for (const AstVar* const varp : forcedps) written(varp);
+        while (!rootTodo.empty()) {
+            const AstVar* const rootp = rootTodo.back();
+            rootTodo.pop_back();
+            for (const AstVar* const varp : membersps[rootp]) {
+                ++m_statForceSteps;
+                connectedps.emplace(varp);
+            }
+            for (const size_t i : rootPatterns[rootp]) {
+                for (const AstVar* const netp : patternNets[i].second) {
+                    ++m_statForceSteps;
+                    written(netp);
+                }
+            }
+        }
+        return connectedps;
     }
     // The instances of each module, by the cells creating them, to tell apart the instances
     // hierarchical references to the module's variables are of (see cellsOf)
@@ -19632,6 +19717,8 @@ public:
         std::unordered_map<const AstVar*, std::vector<std::pair<AstCell*, AstPin*>>> inPinps;
         const InstancePaths& instancePaths;  // To tell apart instances of one module
         ProcWritten procWrittenps;  // Variables written otherwise than as a net is
+        // Variables connected to one a force writes, see forceConnectedVars
+        std::unordered_set<const AstVar*> forcedps;
     };
     // A connection of a port that would drive the net connected to it
     struct DriveConn final {
@@ -19780,6 +19867,14 @@ public:
                 // its nets as a concatenation of them does, where the connection cannot return
                 // the drive itself, as through a net port of the parent
                 if (!valuePinCoercible(pinp)) continue;
+                // One of a net connected to one a force writes stays an input value, so the port
+                // sees the force
+                if (pinp->exists([&](const AstNodeVarRef* refp) {
+                        ++m_statForceSteps;
+                        return ctx.forcedps.count(refp->varp());
+                    })) {
+                    continue;
+                }
                 returnLocally = returnsWrittenInput(pinp);
             } else if (!sourceNetPinMatches(pinp, NetProjection::ANY)) {
                 continue;
