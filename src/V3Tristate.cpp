@@ -66,6 +66,11 @@
 //
 // Another thing done in this phase is signal strength handling.
 //
+// A port whose omitted kind defaults to a net (IEEE 1800-2023 23.2.2.3) is first made a wire, so
+// it is handled as a port declared as a wire, where it or a port connected to it is written with
+// a strength, unless that handling would lose effects of its drivers or is not yet right for them
+// (see TristatePortWireVisitor).
+//
 // The following legacy non-interface route supports strengths in assignments and gates parsed
 // as assignments (see verilog.y) when either case occurs:
 // - it is possible to statically resolve all drivers,
@@ -474,6 +479,119 @@ public:
         iterate(nodep);
     }
     ~TristatePinVisitor() override = default;
+};
+
+//######################################################################
+// Makes wires of the ports whose omitted kind defaults to a net (IEEE 1800-2023 23.2.2.3) that
+// are written with a strength, and of the ports connected whole to them, transitively, so the
+// strengths of their drivers are resolved as for ports declared as wires. A group of ports so
+// connected keeps its ports as they are if one of its ports has a continuous assignment, or a
+// gate, whose value may have an effect or reads a hierarchical reference, or has one and is also
+// written by a connection of an instance of its module, or connects to a net of another type than
+// wire or tri: the handling of a wire would lose the effect, or is not yet right in those cases.
+
+class TristatePortWireVisitor final : public VNVisitorConst {
+    // STATE
+    std::vector<AstVar*> m_portps;  // Ports whose omitted kind defaults to a net
+    std::unordered_map<const AstVar*, size_t> m_indexes;  // Index of each in m_portps
+    std::vector<size_t> m_parents;  // Union-find parent of each, for the groups
+    std::unordered_set<const AstVar*> m_keptps;  // Ports keeping their group as it is
+    std::unordered_set<const AstVar*> m_assignedps;  // Written by a continuous assignment
+    std::unordered_set<const AstVar*> m_pinWrittenps;  // Written by an instance's connection
+
+    size_t find(size_t index) {
+        while (m_parents[index] != index) {
+            m_parents[index] = m_parents[m_parents[index]];
+            index = m_parents[index];
+        }
+        return index;
+    }
+    // A value whose evaluation may have an effect, which removing its assignment as a weaker
+    // driver would lose: also any function call, whose purity misses its writes through
+    // hierarchical references, or that reads a hierarchical reference
+    static bool keepsPort(AstNodeExpr* exprp) {
+        return !exprp->isPure() || exprp->exists([](const AstNode* nodep) {
+            return VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, VarXRef);
+        });
+    }
+
+    // VISITORS
+    void visit(AstVar*) override {}  // Collected first
+    void visit(AstAssignW* nodep) override {
+        const bool kept = keepsPort(nodep->rhsp());
+        nodep->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+            if (!refp->access().isWriteOrRW() || !m_indexes.count(refp->varp())) return;
+            m_assignedps.emplace(refp->varp());
+            if (kept) m_keptps.emplace(refp->varp());
+        });
+    }
+    void visit(AstPin* nodep) override {
+        const AstVar* const portp = nodep->modVarp();
+        if (!portp || !nodep->exprp()) return;
+        // The variables an output or inout connection writes
+        if (portp->direction().isWritable()) {
+            nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                if (m_indexes.count(refp->varp())) m_pinWrittenps.emplace(refp->varp());
+            });
+        }
+        // A port connected to a net of another type than wire or tri keeps its group as it is
+        if (m_indexes.count(portp)) {
+            nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                const VVarType type = refp->varp()->varType();
+                if (type.isNet() && !type.isWireNet() && type != VVarType::TRIWIRE) {
+                    m_keptps.emplace(portp);
+                }
+            });
+        }
+        // Ports connected whole are one group
+        const AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+        const auto formalIt = m_indexes.find(portp);
+        if (refp && formalIt != m_indexes.end()) {
+            const auto actualIt = m_indexes.find(refp->varp());
+            if (actualIt != m_indexes.end()) {
+                m_parents[find(formalIt->second)] = find(actualIt->second);
+            }
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    explicit TristatePortWireVisitor(AstNetlist* netlistp) {
+        // Ports first, as connections may reference ports of modules visited later
+        bool strength = false;  // Whether a port is written with a strength
+        netlistp->foreach([&](AstVar* varp) {
+            if (varp->varType() != VVarType::PORT || !varp->isNetOrNetPort()) return;
+            m_indexes.emplace(varp, m_portps.size());
+            m_parents.push_back(m_portps.size());
+            m_portps.push_back(varp);
+            strength |= varp->hasStrengthAssignment();
+            // A constant continuous assignment of it is by now its initial value (V3Const)
+            if (varp->valuep()) m_assignedps.emplace(varp);
+        });
+        // No group to make wires of, so no need to visit the netlist
+        if (!strength) return;
+        iterateChildrenConst(netlistp);
+        for (const AstVar* const varp : m_assignedps) {
+            if (m_pinWrittenps.count(varp)) m_keptps.emplace(varp);
+        }
+        // Groups with a port written with a strength, and none keeping the group as it is
+        std::unordered_set<size_t> strengthGroups;
+        std::unordered_set<size_t> keptGroups;
+        for (size_t i = 0; i < m_portps.size(); ++i) {
+            if (m_portps[i]->hasStrengthAssignment()) strengthGroups.emplace(find(i));
+            if (m_keptps.count(m_portps[i])) keptGroups.emplace(find(i));
+        }
+        size_t made = 0;
+        for (size_t i = 0; i < m_portps.size(); ++i) {
+            const size_t group = find(i);
+            if (!strengthGroups.count(group) || keptGroups.count(group)) continue;
+            m_portps[i]->varType(VVarType::WIRE);
+            ++made;
+        }
+        V3Stats::addStat("Tristate, Ports made wires for strengths", made);
+    }
+
+public:
+    static void apply(AstNetlist* netlistp) { TristatePortWireVisitor{netlistp}; }
 };
 
 //######################################################################
@@ -9773,6 +9891,7 @@ void V3Tristate::prepareForcePorts(AstNetlist* nodep, V3TristateForcePorts& forc
 
 void V3Tristate::tristateAll(AstNetlist* nodep, const V3TristateForcePorts& forcePorts) {
     UINFO(2, __FUNCTION__ << ":");
+    TristatePortWireVisitor::apply(nodep);
     { TristateVisitor{nodep, forcePorts}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }
