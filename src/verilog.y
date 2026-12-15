@@ -108,6 +108,13 @@ const VBasicDTypeKwd LOGIC_IMPLICIT = VBasicDTypeKwd::LOGIC_IMPLICIT;
         GRAMMARP->setDType(dtypep); \
         GRAMMARP->m_varDeclTyped = true; \
     }
+// Set the data type of a parameter declared without one, so with only ranges or a signing, or
+// neither (IEEE 1800-2023 6.20.2)
+#define VARDTYPE_PARAM_IMPLICIT(dtypep) \
+    { \
+        VARDTYPE(dtypep); \
+        GRAMMARP->m_varNoTypeSpec = (dtypep) != nullptr; \
+    }
 // Set the data type without making a typed declaration, e.g. a range-only port
 #define VARDTYPE_NDECL(dtypep) \
     { \
@@ -1807,7 +1814,7 @@ parameter_declaration<nodep>:   // IEEE: local_ or parameter_declaration and typ
 
 parameter_declarationFront:     // IEEE: local_ or parameter_declaration w/o assignment
         //                      // Front must execute first so VARDTYPE is ready before list of vars
-                varParamReset implicit_typeE            { /*VARRESET-in-varParam*/ VARDTYPE($2); }
+                varParamReset implicit_typeE            { /*VARRESET-in-varParam*/ VARDTYPE_PARAM_IMPLICIT($2); }
         |       varParamReset data_type                 { /*VARRESET-in-varParam*/ VARDTYPE($2); }
         ;
 
@@ -1824,7 +1831,7 @@ parameter_port_declarationFrontE: // IEEE: local_ or parameter_port_declaration 
         //                      // IEEE: parameter_declaration (minus assignment)
         //                      // IEEE: local_parameter_declaration (minus assignment)
         //                      // Front must execute first so VARDTYPE is ready before list of vars
-                varParamReset implicit_typeE            { /*VARRESET-in-varParam*/ VARDTYPE($2); }
+                varParamReset implicit_typeE            { /*VARRESET-in-varParam*/ VARDTYPE_PARAM_IMPLICIT($2); }
         |       varParamReset data_type                 { /*VARRESET-in-varParam*/ VARDTYPE($2); }
         |       implicit_typeE
                         { /*VARRESET-in-varParam*/
