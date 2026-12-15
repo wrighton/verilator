@@ -1757,6 +1757,16 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         iterateConst(nodep->fromp());
         puts("))");
     }
+    // The casts of a string to a queue of bytes and of an array of bytes to a string
+    void visit(AstCvtStringToQueue* nodep) override { emitCvtCast(nodep, nodep->fromp()); }
+    void visit(AstCvtArrayToString* nodep) override { emitCvtCast(nodep, nodep->fromp()); }
+    void emitCvtCast(const AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        puts("(");
+        emitDType(nodep->dtypep());
+        puts("'(");
+        iterateConst(fromp);
+        puts("))");
+    }
     void visit(AstRToIRoundS* nodep) override {
         puts(cvtToStr(nodep->width()) + "'(");
         iterateConst(nodep->lhsp());
