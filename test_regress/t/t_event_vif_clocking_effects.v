@@ -146,7 +146,11 @@ module t;
         nwakes += ws[i].m_log[0].size();
       end
     end
-    `checkd(nwakes, 250);
+    // A setter writes gate only when its clocking event occurs (IEEE 1800-2023 9.4.2.3), not
+    // at each evaluation of the triggers, so gate follows the setters' clocks: some listeners
+    // wake at events they missed, others miss ones they took. These seeds, with the order in
+    // which simultaneous waits are evaluated, give 258 wakes.
+    `checkd(nwakes, 258);
     $write("*-* All Finished *-*\n");
     $finish;
   end

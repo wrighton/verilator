@@ -962,7 +962,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) 
     FileLine* const flp = senItemp->fileline();
     if (m_captureEvents || senItemp->edgeType() != VEdgeType::ET_EVENT) {
         auto term = createTerm(senItemp);
-        term.first = new AstAnd{flp, newIffCondp(senItemp), term.first};
+        term.first = newIffAndp(senItemp, term.first, newIffCondp(senItemp));
         return term;
     }
     AstNodeExpr* termp;
@@ -974,6 +974,16 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) 
         termp = new AstLogAnd{flp, createTerm(senItemp).first, newIffCondp(senItemp)};
     }
     return {new AstLogAnd{flp, newNotFinishp(flp), termp}, false};
+}
+
+AstNodeExpr* SenExprBuilder::newIffAndp(const AstSenItem* senItemp, AstNodeExpr* termp,
+                                       AstNodeExpr* condp) {
+    FileLine* const flp = senItemp->fileline();
+    // The condition is evaluated only when the event occurs (IEEE 1800-2023 9.4.2.3), which only a
+    // condition with effects or random draws can show; another is evaluated with the event, which
+    // is cheaper
+    if (senItemp->condp()->isRepeatable()) return new AstAnd{flp, condp, termp};
+    return new AstLogAnd{flp, termp, condp};
 }
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {
@@ -1001,8 +1011,8 @@ AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
     }
     termp = wrapExprWithNullCheck(flp, termp, senp);
     if (AstNodeExpr* const condp = senItemp->condp()) {
-        termp = new AstAnd{flp, wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp),
-                           termp};
+        termp = newIffAndp(senItemp, termp,
+                           wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp));
     }
     return termp;
 }
