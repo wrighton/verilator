@@ -1,0 +1,18 @@
+%Error: t/t_randomize_mode_receiver_bad.v:28:18: 'rand_mode()' with arguments cannot be called as a function
+                                               : ... note: In instance 't'
+   28 |     get_item(ctl.rand_mode(1)).m_x.rand_mode(0);
+      |                  ^~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_randomize_mode_receiver_bad.v:29:26: 'rand_mode()' with arguments cannot be called as a function
+                                               : ... note: In instance 't'
+   29 |     v = get_item(ctl.m_y.rand_mode(0)).m_x;
+      |                          ^~~~~~~~~
+%Error: t/t_randomize_mode_receiver_bad.v:30:18: 'constraint_mode()' with arguments cannot be called as a function
+                                               : ... note: In instance 't'
+   30 |     get_item(ctl.constraint_mode(1)).c_x.constraint_mode(0);
+      |                  ^~~~~~~~~~~~~~~
+%Error: t/t_randomize_mode_receiver_bad.v:31:26: 'constraint_mode()' with arguments cannot be called as a function
+                                               : ... note: In instance 't'
+   31 |     v = get_item(ctl.c_y.constraint_mode(0)).m_x;
+      |                          ^~~~~~~~~~~~~~~
+%Error: Exiting due to
