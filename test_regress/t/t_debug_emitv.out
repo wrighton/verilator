@@ -1602,6 +1602,34 @@ module t;
             join_none
         end
     end
+    int ev_dn[];
+    int ev_nn;
+    ev_nn = 32'sh2;
+    initial begin
+        begin
+            ev_dn = new[ev_nn](int[]'{64'h0: 32'sh7
+                               , default: 32'sh1});
+            ev_dn = new[(ev_nn + 32'sh1)](int[]'{64'h0: 
+                                          32'sh7, default: 
+                                          32'sh1});
+            ev_dn = int[]'{64'h1: 32'sh7, default: 32'sh1};
+            ev_dn = new[32'sh0](int[]'{default: 32'sh2a});
+            ev_dn = new[32'sh2](int[]'{64'h1: 32'sh7});
+            ev_dn = new[32'bx](int[]'{default: 32'sh2a});
+            ev_dn = new[32'bx](int[]'{64'h0: 32'sh7
+                               , default: 32'sh2a});
+        end
+    end
+    int ev_aa[string];
+    int ev_wd[*];
+    typedef int ev_e2_t[0:1];
+    int ev_w2[*][0:1];
+    initial begin
+        begin
+            ev_aa = int[string]'{default: 32'sh4};
+            ev_wd = int[*]'{"\001": 32'sh5, default: 32'sh6};
+        end
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
@@ -2211,13 +2239,10 @@ package std;
                         disable label14;
                     end
                 end
-                m_queue.push_back(
-                    ???? // CONSSTRUCT
-
-                    ???? // CONSSTRUCTITEM
-                    self()
-                    ???? // CONSSTRUCTITEM
-                    keyCount);
+                m_queue.push_back(struct {
+                        process proc;
+                        int reqKeys;
+                    }'{proc: self(), reqKeys: keyCount});
                 while (((m_queue[32'sh0]).proc != self())) begin
                     begin
                         wait((((m_queue[32'sh0]).proc.status() 
