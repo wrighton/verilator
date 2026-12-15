@@ -671,7 +671,11 @@ class EmitCModel final : public EmitCFunc {
         puts("\nVerilatedSerialize& operator<<(VerilatedSerialize& os, "
              + EmitCUtil::topClassName() + "& rhs) {\n");
         puts(/**/ "Verilated::quiesce();\n");
+        // Counted before, and warned of after, saving, so the warning cannot change what is saved
+        puts(/**/ "const size_t nbasPending = rhs.vlSymsp->" + protect("__VnbasPending")
+             + "();\n");
         puts(/**/ "rhs.vlSymsp->" + protect("__Vserialize") + "(os);\n");
+        puts(/**/ "os.warnNbasPending(rhs.name(), nbasPending);\n");
         puts(/**/ "return os;\n");
         puts("}\n");
 

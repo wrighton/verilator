@@ -90,6 +90,16 @@ void VerilatedSerialize::header() VL_MT_UNSAFE_ONE {
     os.write(VLTSAVE_HEADER_STR, std::strlen(VLTSAVE_HEADER_STR));
 }
 
+void VerilatedSerialize::warnNbasPending(const char* modelNamep,
+                                         size_t count) const VL_MT_UNSAFE_ONE {
+    if (VL_LIKELY(!count)) return;
+    // Their updates are closures, which a save cannot store
+    const std::string msg = "Saving model '"s + modelNamep + "' to " + filename()
+                            + " does not save its " + std::to_string(count)
+                            + " pending nonblocking update(s)";
+    VL_WARN_MT("", 0, "", msg.c_str());
+}
+
 void VerilatedDeserialize::header() VL_MT_UNSAFE_ONE {
     VerilatedDeserialize& os = *this;  // So can cut and paste standard >> code below
     if (VL_UNLIKELY(os.readDiffers(VLTSAVE_HEADER_STR, std::strlen(VLTSAVE_HEADER_STR)))) {
