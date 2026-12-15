@@ -807,6 +807,12 @@ module t (/*AUTOARG*/
     logic [3:0] a;
   } uarr_t[2];
   uarr_t uarr;
+
+  // Events guarded by iff, with and without an edge
+  int ev_iff_n;
+  always @(posedge clk iff in) ev_iff_n <= ev_iff_n + 1;
+  int ev_iff_m;
+  always @(ev_iff_n iff (ev_iff_n > 2)) ev_iff_m = ev_iff_n;
 endmodule
 
 module param_mod #(

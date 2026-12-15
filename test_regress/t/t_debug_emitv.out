@@ -1702,6 +1702,14 @@ module t;
     struct {
         logic [3:0]  a;
     } uarr[0:1];
+    int ev_iff_n;
+    always @(posedge clk iff (in)) begin
+        ev_iff_n <= (ev_iff_n + 32'sh1);
+    end
+    int ev_iff_m;
+    always @( ev_iff_n iff ((ev_iff_n > 32'sh2))) begin
+        ev_iff_m = ev_iff_n;
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
