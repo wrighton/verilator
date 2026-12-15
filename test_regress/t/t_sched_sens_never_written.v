@@ -88,7 +88,7 @@ module t;
   int n_never = 0;
   always @(posedge x_never) n_never++;
 
-  // Never written, with a qualifier with side effects, which each check of the event has
+  // Never written, with a qualifier with side effects, evaluated only when the event occurs
   logic x_draw;
   int n_draw = 0;
   int qualifier = 0;
@@ -194,7 +194,7 @@ module t;
     `checkd(n_never, 0);
     `checkd(n_draw, 0);
     `checkd(n_rand, 0);
-    `checkd(qualifier, 1);
+    `checkd(qualifier, 0);
     `checkd(n_logic, 1);
     `checkd(n_force, 1);
     `checkd(s.n_hier, 1);
