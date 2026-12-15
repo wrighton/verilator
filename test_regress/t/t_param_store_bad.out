@@ -1,5 +1,8 @@
-%Error: t/t_param_store_bad.v:12:29: Storing to parameter variable 'S' in a context that is determined only at runtime
-   12 |     $value$plusargs("S=%s", S);   
+%Error: t/t_param_store_bad.v:14:29: Storing to parameter variable 'S' in a context that is determined only at runtime
+   14 |     $value$plusargs("S=%s", S);   
       |                             ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_param_store_bad.v:16:29: Storing to parameter variable 'S' in a context that is determined only at runtime
+   16 |     void'(q.sum with (int'((S = item) != "")));   
+      |                             ^
 %Error: Exiting due to
