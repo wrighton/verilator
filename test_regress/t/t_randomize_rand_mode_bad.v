@@ -69,4 +69,75 @@ module t;
     m = get_packet().rand_mode();
     $display("%0d", get_packet().rand_mode(0));
   end
+
+  interface class Iface;
+  endclass
+
+  class Impl implements Iface;
+    rand int m_val;
+  endclass
+
+  function automatic Iface get_iface();
+    automatic Impl impl = new;
+    return impl;
+  endfunction
+
+  // An interface class handle has no random variables nor constraints (IEEE 1800-2023 8.26.9)
+  initial begin
+    automatic Impl impl = new;
+    automatic Iface iface = impl;
+    iface.rand_mode(0);
+    get_iface().rand_mode(1);
+    iface.constraint_mode(0);
+  end
+
+  class OneElem;
+    rand int m_arr[1];
+    int m_vals[2];
+    constraint c_arr {m_arr[0] > 0;}
+
+    function void set_sum_mode;
+      m_arr.sum().rand_mode(0);
+    endfunction
+  endclass
+
+  // A reduction is a value, also of an array with one element
+  initial begin
+    automatic OneElem o = new;
+    int m;
+    o.m_arr.product().rand_mode(0);
+    m = o.m_arr.xor().rand_mode();
+  end
+
+  // rand_mode(0) and constraint_mode(0) have no value to call a mode method on
+  initial begin
+    automatic OneElem o = new;
+    int q[$];
+    q.sum().rand_mode(0).rand_mode(0);
+    o.rand_mode(0).constraint_mode(0);
+    o.c_arr.constraint_mode(0).rand_mode(0);
+  end
+
+  // Elements of arrays that are not random are not random variables
+  initial begin
+    int fixed_arr[2];
+    int dyn_arr[];
+    int que[$];
+    int assoc[int];
+    int wild[*];
+    fixed_arr[0].rand_mode(0);
+    dyn_arr[0].rand_mode(0);
+    que[0].rand_mode(0);
+    assoc[0].rand_mode(0);
+    wild[0].rand_mode(0);
+  end
+
+  // Also of a member array, and with a reduction in the index
+  initial begin
+    automatic OneElem o = new;
+    int one[1];
+    int arr[2];
+    o.m_vals[1].rand_mode(0);
+    arr[one.sum()].rand_mode(0);
+  end
 endmodule

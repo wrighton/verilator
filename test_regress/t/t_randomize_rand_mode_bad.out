@@ -77,6 +77,79 @@
                                            : ... note: In instance 't'
    70 |     $display("%0d", get_packet().rand_mode(0));
       |                                  ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:89:11: Cannot call 'rand_mode()' on an interface class handle (IEEE 1800-2023 8.26.9)
+                                           : ... note: In instance 't'
+   89 |     iface.rand_mode(0);
+      |           ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:90:17: Cannot call 'rand_mode()' on an interface class handle (IEEE 1800-2023 8.26.9)
+                                           : ... note: In instance 't'
+   90 |     get_iface().rand_mode(1);
+      |                 ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:91:11: Cannot call 'constraint_mode()' on an interface class handle (IEEE 1800-2023 8.26.9)
+                                           : ... note: In instance 't'
+   91 |     iface.constraint_mode(0);
+      |           ^~~~~~~~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:100:19: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  100 |       m_arr.sum().rand_mode(0);
+      |                   ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:108:23: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  108 |     o.m_arr.product().rand_mode(0);
+      |                       ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:109:23: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  109 |     m = o.m_arr.xor().rand_mode();
+      |                       ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:116:13: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  116 |     q.sum().rand_mode(0).rand_mode(0);
+      |             ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:116:26: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+  116 |     q.sum().rand_mode(0).rand_mode(0);
+      |                          ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:117:7: 'rand_mode()' with arguments cannot be called as a function
+                                           : ... note: In instance 't'
+  117 |     o.rand_mode(0).constraint_mode(0);
+      |       ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:117:20: Cannot call 'constraint_mode()' on a non-class variable
+  117 |     o.rand_mode(0).constraint_mode(0);
+      |                    ^~~~~~~~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:118:13: 'constraint_mode()' with arguments cannot be called as a function
+                                            : ... note: In instance 't'
+  118 |     o.c_arr.constraint_mode(0).rand_mode(0);
+      |             ^~~~~~~~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:118:32: Cannot call 'rand_mode()' on an expression that is neither a random variable nor an object handle (IEEE 1800-2023 18.8)
+  118 |     o.c_arr.constraint_mode(0).rand_mode(0);
+      |                                ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:128:18: Cannot call 'rand_mode()' on element of non-random array 'fixed_arr' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  128 |     fixed_arr[0].rand_mode(0);
+      |                  ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:129:16: Cannot call 'rand_mode()' on element of non-random array 'dyn_arr' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  129 |     dyn_arr[0].rand_mode(0);
+      |                ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:130:12: Cannot call 'rand_mode()' on element of non-random array 'que' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  130 |     que[0].rand_mode(0);
+      |            ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:131:14: Cannot call 'rand_mode()' on element of non-random array 'assoc' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  131 |     assoc[0].rand_mode(0);
+      |              ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:132:13: Cannot call 'rand_mode()' on element of non-random array 'wild' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  132 |     wild[0].rand_mode(0);
+      |             ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:140:17: Cannot call 'rand_mode()' on element of non-random array 'm_vals' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  140 |     o.m_vals[1].rand_mode(0);
+      |                 ^~~~~~~~~
+%Error: t/t_randomize_rand_mode_bad.v:141:20: Cannot call 'rand_mode()' on element of non-random array 'arr' (IEEE 1800-2023 18.8)
+                                            : ... note: In instance 't'
+  141 |     arr[one.sum()].rand_mode(0);
+      |                    ^~~~~~~~~
 %Error: t/t_randomize_rand_mode_bad.v:14:11: Cannot call 'rand_mode()' on non-random, non-class variable
    14 |     m_val.rand_mode(0);
       |           ^~~~~~~~~
