@@ -1066,6 +1066,110 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
         puts("}");
     }
+    // The patterns of a dynamic array, an associative array and an unpacked struct, cast to
+    // their types as the other conversions are (IEEE 1800-2023 10.9). A dynamic array's is keyed
+    // if it has a size, else of positional items that are each an element, as when widthed, and
+    // otherwise the concatenation splicing its arrays (10.10).
+    void visit(AstConsDynArray* nodep) override {
+        const AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
+        // A concatenation if empty or if an item is an array to splice: one not assignable to an
+        // element, of elements that are
+        bool pattern = nodep->sizep() || nodep->itemsp();
+        if (!nodep->sizep()) {
+            for (const AstConsDynArrayItem* itemp = nodep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), ConsDynArrayItem)) {
+                if (isSpliced(elemDtp, itemp->valuep()->dtypep())) pattern = false;
+            }
+        }
+        putfs(nodep, "");
+        // A size other than the one the largest index gives is that of a new[]
+        const bool newSize = nodep->sizep() && !sizeFromKeys(nodep);
+        if (newSize) {
+            puts("new[");
+            iterateConst(nodep->sizep());
+            puts("](");
+        }
+        if (pattern) {
+            emitDType(nodep->dtypep());
+            puts("'{");
+        } else {
+            puts("{");
+        }
+        for (AstConsDynArrayItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsDynArrayItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            if (itemp->keyp()) {
+                iterateConst(itemp->keyp());
+                puts(": ");
+            }
+            iterateConst(itemp->valuep());
+        }
+        emitConsDefault(nodep->defaultp(), nodep->itemsp());
+        puts("}");
+        if (newSize) puts(")");
+    }
+    static bool isSpliced(const AstNodeDType* elemDtp, const AstNodeDType* itemDtp) {
+        if (AstNode::computeCastable(elemDtp, itemDtp, nullptr).isAssignable()) return false;
+        const AstNodeDType* const arrayDtp = itemDtp->skipRefp();
+        if (!VN_IS(arrayDtp, UnpackArrayDType) && !VN_IS(arrayDtp, DynArrayDType)
+            && !VN_IS(arrayDtp, QueueDType)) {
+            return false;
+        }
+        return AstNode::computeCastable(elemDtp, arrayDtp->subDTypep(), nullptr).isAssignable();
+    }
+    // Whether the pattern alone gives the size, its largest index's, and a value for each element
+    static bool sizeFromKeys(const AstConsDynArray* nodep) {
+        const AstConst* const sizep = VN_CAST(nodep->sizep(), Const);
+        if (!sizep || sizep->num().isAnyXZ() || !nodep->itemsp()) return false;
+        uint64_t size = 0;
+        uint64_t nkeys = 0;
+        for (const AstConsDynArrayItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsDynArrayItem)) {
+            if (itemp->keyp()->num().isAnyXZ()) return false;
+            size = std::max(size, itemp->keyp()->num().toUQuad() + 1);
+            ++nkeys;  // The width pass dropped duplicate indices
+        }
+        return sizep->num().toUQuad() == size && (nodep->defaultp() || nkeys == size);
+    }
+    template <typename T_Item>
+    void emitConsKeyed(AstNodeExpr* nodep, T_Item* itemsp, AstNodeExpr* defaultp) {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'{");
+        for (T_Item* itemp = itemsp; itemp; itemp = static_cast<T_Item*>(itemp->nextp())) {
+            if (itemp != itemsp) putbs(", ");
+            iterateConst(itemp->keyp());
+            puts(": ");
+            iterateConst(itemp->valuep());
+        }
+        emitConsDefault(defaultp, itemsp);
+        puts("}");
+    }
+    void emitConsDefault(AstNodeExpr* defaultp, const AstNode* itemsp) {
+        if (!defaultp) return;
+        if (itemsp) putbs(", ");
+        puts("default: ");
+        iterateConst(defaultp);
+    }
+    void visit(AstConsAssoc* nodep) override {
+        emitConsKeyed(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsWildcard* nodep) override {
+        emitConsKeyed(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsStruct* nodep) override {
+        putfs(nodep, "");
+        emitDType(nodep->dtypep());
+        puts("'{");
+        for (AstConsStructItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsStructItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            puts(itemp->memberp()->verilogIdent());
+            puts(": ");
+            iterateConst(itemp->valuep());
+        }
+        puts("}");
+    }
     void visit(AstCond* nodep) override {
         putbs("(");
         iterateAndNextConstNull(nodep->condp());
@@ -1207,7 +1311,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
             VL_RESTORER(m_arrayPost);
             m_arrayPost = false;
             puts("[");
-            iterateConst(nodep->keyDTypep());
+            emitDType(nodep->keyDTypep());
             puts("]");
             m_arrayPost = true;
             iterateConst(nodep->subDTypep());  // For post's key
@@ -1244,6 +1348,14 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         // 'const' is printed by the declaration in visit(AstVar* instead)
         // This visitor cannot guarentee qualifier ordering (e.g, putting protected before const)
         iterateConst(nodep->subDTypep());
+    }
+    void visit(AstWildcardArrayDType* nodep) override {
+        if (!m_arrayPost) {
+            iterateConst(nodep->subDTypep());
+        } else {
+            puts("[*]");
+            iterateConst(nodep->subDTypep());  // For post's key
+        }
     }
     void visit(AstDynArrayDType* nodep) override {
         if (!m_arrayPost) {

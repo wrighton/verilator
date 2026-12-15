@@ -754,6 +754,30 @@ module t (/*AUTOARG*/
       end
     join_none
   end
+
+  // A dynamic array's keyed initializer of new[], sized by new[] or by its largest index
+  int ev_dn[];
+  int ev_nn = 2;
+  initial begin
+    ev_dn = new[ev_nn]('{0: 7, default: 1});
+    ev_dn = new[ev_nn + 1]('{0: 7, default: 1});
+    ev_dn = new[2]('{1: 7, default: 1});
+    ev_dn = new[0]('{default: 42});
+    ev_dn = new[2]('{1: 7});
+    ev_dn = new[32'bx]('{default: 42});
+    ev_dn = new[32'bx]('{0: 7, default: 42});
+  end
+
+  // Associative patterns with only a default and with a key and a default, and a wildcard array
+  // of an unpacked type
+  int ev_aa[string];
+  int ev_wd[*];
+  typedef int ev_e2_t[2];
+  ev_e2_t ev_w2[*];
+  initial begin
+    ev_aa = '{default: 4};
+    ev_wd = '{1: 5, default: 6};
+  end
 endmodule
 
 module param_mod #(
