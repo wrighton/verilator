@@ -38,11 +38,20 @@ if test.vltmt:
                    r'Optimizations, Thread schedule count\s+(\d+)', 2)
     test.file_grep(test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
                    r'Optimizations, Thread schedule total tasks\s+(\d+)', 3)
-    cost = test.file_grep(
-        test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
-        r'MTask graph, final, critical path cost\s+(\d+)')
-    if cost and int(cost[0]) > 6000:
-        test.error("Critical path cost " + cost[0] + " above 6000")
+    cost = int(
+        test.file_grep(
+            test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
+            r'MTask graph, final, critical path cost\s+(\d+)')[0])
+    total_cost = int(
+        test.file_grep(
+            test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt",
+            r'MTask graph, final, total graph cost\s+(\d+)')[0])
+    if cost > 54000:
+        test.error(f"Critical path cost {cost} above 54000")
+    if total_cost < 50000:
+        test.error(f"Total graph cost {total_cost} below 50000")
+    if cost * 5 > total_cost * 2:
+        test.error(f"Critical path cost {cost} exceeds 40% of total graph cost {total_cost}")
 
 test.execute(all_run_flags=[
     "+verilator+prof+exec+start+2",

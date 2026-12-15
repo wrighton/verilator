@@ -28,6 +28,9 @@
 #include "V3Os.h"
 #include "V3Stats.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -744,55 +747,69 @@ using EstimateAndProfiled = std::pair<uint64_t, uint64_t>;  // cost est, cost pr
 using Costs = std::unordered_map<uint32_t, EstimateAndProfiled>;
 
 void normalizeCosts(Costs& costs) {
-    const auto scaleCost = [](uint64_t value, double multiplier) {
-        double scaled = static_cast<double>(value) * multiplier;
-        if (value && scaled < 1) scaled = 1;
-        return static_cast<uint64_t>(scaled);
+    // Scale a cost, keeping nonzero costs nonzero
+    const auto scaleCost = [](double value, double multiplier) {
+        double scaled = value * multiplier;
+        if (value != 0 && scaled < 1) scaled = 1;
+        return scaled;
     };
 
-    // For all costs with a profile, compute sum
+    // For all costs with a profile, compute sum. Use double sums if uint64_t ones would wrap.
     uint64_t sumCostProfiled = 0;  // For data with estimate and profile
     uint64_t sumCostEstimate = 0;  // For data with estimate and profile
+    double sumCostProfiledD = 0;
+    double sumCostEstimateD = 0;
+    bool sumOverflow = false;
     for (const auto& est : costs) {
         if (est.second.second) {
+            constexpr uint64_t maxSum = std::numeric_limits<uint64_t>::max();
+            sumOverflow |= sumCostEstimate > maxSum - est.second.first;
+            sumOverflow |= sumCostProfiled > maxSum - est.second.second;
             sumCostEstimate += est.second.first;
             sumCostProfiled += est.second.second;
+            sumCostEstimateD += static_cast<double>(est.second.first);
+            sumCostProfiledD += static_cast<double>(est.second.second);
         }
     }
 
-    if (sumCostEstimate) {
+    // Estimates on the profiled scale. Rescaling can exceed the uint64_t range, so these stay
+    // double until the final scale-down below brings every cost under scaleDownTo.
+    std::unordered_map<uint32_t, double> estimates;
+    for (const auto& est : costs) estimates[est.first] = static_cast<double>(est.second.first);
+    if (sumCostEstimateD > 0) {
         // For data where we don't have profiled data, compute how much to
         // scale up/down the estimate to make on same relative scale as
         // profiled data.  (Improves results if only a few profiles missing.)
-        const double estToProfile
-            = static_cast<double>(sumCostProfiled) / static_cast<double>(sumCostEstimate);
+        const double estToProfile = sumOverflow ? sumCostProfiledD / sumCostEstimateD
+                                                : static_cast<double>(sumCostProfiled)
+                                                      / static_cast<double>(sumCostEstimate);
         UINFO(5, "Estimated data needs scaling by " << estToProfile
                                                     << ", sumCostProfiled=" << sumCostProfiled
                                                     << " sumCostEstimate=" << sumCostEstimate);
-        for (auto& est : costs) {
-            uint64_t& costEstimate = est.second.first;
-            costEstimate = scaleCost(costEstimate, estToProfile);
-        }
+        for (auto& est : estimates) est.second = std::trunc(scaleCost(est.second, estToProfile));
     }
 
     // COSTS can overflow a uint32.  Using maximum value of costs, scale all down
-    uint64_t maxCost = 0;
-    for (auto& est : costs) {
-        const uint64_t& costEstimate = est.second.first;
-        const uint64_t& costProfiled = est.second.second;
+    double maxCost = 0;
+    for (const auto& est : costs) {
+        const double costEstimate = estimates.at(est.first);
+        const double costProfiled = static_cast<double>(est.second.second);
         if (maxCost < costEstimate) maxCost = costEstimate;
         if (maxCost < costProfiled) maxCost = costProfiled;
-        UINFO(9, "Post uint scale: ce = " << est.second.first << " cp=" << est.second.second);
+        UINFO(9, "Post uint scale: ce = " << costEstimate << " cp=" << est.second.second);
     }
     constexpr uint64_t scaleDownTo = 10000000;  // Extra room for future algorithms to add costs
     if (maxCost > scaleDownTo) {
-        const double scaleup = static_cast<double>(scaleDownTo) / static_cast<double>(maxCost);
+        const double scaleup = static_cast<double>(scaleDownTo) / maxCost;
         UINFO(5, "Scaling data to within 32-bits by multiply by=" << scaleup
                                                                   << ", maxCost=" << maxCost);
         for (auto& est : costs) {
-            est.second.first = scaleCost(est.second.first, scaleup);
-            est.second.second = scaleCost(est.second.second, scaleup);
+            est.second.first = static_cast<uint64_t>(scaleCost(estimates.at(est.first), scaleup));
+            est.second.second = static_cast<uint64_t>(
+                scaleCost(static_cast<double>(est.second.second), scaleup));
         }
+    } else {
+        for (auto& est : costs) est.second.first = static_cast<uint64_t>(estimates.at(est.first));
     }
 }
 
@@ -1213,12 +1230,14 @@ void addTriggerCosts(AstExecGraph* const execGraphp) {
     const uint32_t nTriggers
         = VN_AS(execGraphp->triggerp()->varp()->dtypep(), UnpackArrayDType)->elementsConst()
           * VL_QUADSIZE;
-    std::vector<uint32_t> costs(nTriggers, 0);
+    std::vector<uint64_t> costs(nTriggers, 0);
     for (AstCCall* const callp : execGraphp->callspList()) {
         callp->funcp()->foreach([&](AstIf* ifp) {
             if (const AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered)) {
-                const uint32_t cost = V3InstrCount::count(ifp, false);
-                for (const uint32_t index : trigp->indices()) costs.at(index) += cost;
+                const uint64_t cost = V3InstrCount::count(ifp, false);
+                for (const uint32_t index : trigp->indices()) {
+                    costs.at(index) = V3InstrCount::addCounts(costs.at(index), cost);
+                }
             }
         });
     }
@@ -1229,7 +1248,11 @@ void addTriggerCosts(AstExecGraph* const execGraphp) {
     netlistp->typeTablep()->addTypesp(dtypep);
     AstConsArray* const consp = new AstConsArray{flp, dtypep, new AstConst{flp, 0}};
     for (uint32_t index = 0; index < nTriggers; ++index) {
-        if (costs[index]) consp->valuep(index, new AstConst{flp, costs[index]});
+        if (costs[index]) {
+            const uint32_t clamped = static_cast<uint32_t>(
+                std::min<uint64_t>(costs[index], std::numeric_limits<uint32_t>::max()));
+            consp->valuep(index, new AstConst{flp, clamped});
+        }
     }
     execGraphp->triggerCostsp(V3ConstPool::find(consp));
     VL_DO_DANGLING(consp->deleteTree(), consp);
