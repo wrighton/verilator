@@ -31,4 +31,8 @@
                                                          : ... note: In instance 't'
    43 |     q.pop_front().rand_mode(1);
       |                   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:50:16: Unsupported: 'rand_mode()' on unpacked array element
+                                                         : ... note: In instance 't'
+   50 |     handles[0].rand_mode(0);
+      |                ^~~~~~~~~
 %Error: Exiting due to

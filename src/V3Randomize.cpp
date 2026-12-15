@@ -121,6 +121,15 @@ struct RandModeTarget final {
     }
 };
 
+// Variable of the array of which fromp selects an element, else nullptr
+static const AstVar* randModeElemArrayp(const AstNodeExpr* fromp) {
+    const AstNodeSel* const selp = VN_CAST(fromp, NodeSel);
+    const AstNodeExpr* const arrayp = selp ? selp->fromp() : nullptr;
+    if (const AstVarRef* const refp = VN_CAST(arrayp, VarRef)) return refp->varp();
+    if (const AstMemberRef* const refp = VN_CAST(arrayp, MemberRef)) return refp->varp();
+    return nullptr;
+}
+
 // Check a rand/randc variable's type against IEEE 1800-2023 18.4's
 // allowed list. Purely diagnostic: codegen sites that would otherwise
 // mishandle one of these types guard themselves on V3Error::errorCount()
@@ -602,7 +611,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
             AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
             AstNodeExpr* const fromp = methodCallp ? methodCallp->fromp() : nullptr;
             bool valid = true;
-            if (VN_IS(fromp, ArraySel)) {
+            const AstVar* const elemArrVarp = randModeElemArrayp(fromp);
+            if (elemArrVarp && !elemArrVarp->isRand()
+                && !VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) {
+                nodep->v3error("Cannot call 'rand_mode()' on element of non-random array "
+                               << elemArrVarp->prettyNameQ() << " (IEEE 1800-2023 18.8)");
+                valid = false;
+            } else if (VN_IS(fromp, ArraySel)) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: 'rand_mode()' on unpacked array element");
                 valid = false;
@@ -647,6 +662,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 } else if (!randModeTarget.classp) {
                     nodep->v3error("Cannot call 'rand_mode()' on non-random, non-class variable");
                     valid = false;
+                } else if (randModeTarget.classp->isInterfaceClass()) {
+                    nodep->v3error("Cannot call 'rand_mode()' on an interface class handle "
+                                   "(IEEE 1800-2023 8.26.9)");
+                    valid = false;
                 } else if (nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
                     nodep->v3error("'rand_mode()' with arguments cannot be called as a function");
                     valid = false;
@@ -674,7 +693,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (!nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
                     nodep->replaceWith(new AstConst{nodep->fileline(), 0});
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
-                } else {
+                } else if (m_stmtp->backp()) {  // Unless dropped for a call in fromp
                     m_stmtp->unlinkFrBack();
                 }
             }
@@ -704,6 +723,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 } else if (AstClassRefDType* classRefDtp
                            = VN_CAST(methodCallp->fromp()->dtypep()->skipRefp(), ClassRefDType)) {
                     classp = classRefDtp->classp();
+                    if (classp->isInterfaceClass()) {
+                        nodep->v3error("Cannot call 'constraint_mode()' on an interface class "
+                                       "handle (IEEE 1800-2023 8.26.9)");
+                        valid = false;
+                    }
                 } else {
                     nodep->v3error("Cannot call 'constraint_mode()' on a non-class variable");
                     valid = false;
@@ -727,7 +751,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (!nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
                     nodep->replaceWith(new AstConst{nodep->fileline(), 0});
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
-                } else {
+                } else if (m_stmtp->backp()) {  // Unless dropped for a call in fromp
                     m_stmtp->unlinkFrBack();
                 }
             }

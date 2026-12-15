@@ -42,4 +42,11 @@ module t;
     get_packet(p).rand_mode(0);
     q.pop_front().rand_mode(1);
   end
+
+  // rand_mode() of an object handle element of an array that is not random
+  initial begin
+    automatic Packet p = new;
+    automatic Packet handles[2] = '{p, p};
+    handles[0].rand_mode(0);
+  end
 endmodule
