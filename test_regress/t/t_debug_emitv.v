@@ -190,6 +190,7 @@ module t (/*AUTOARG*/
 
   integer i1;
   int array[3];
+  bit signed [99:0] wide_q[$];  // Ordered by an implicit 'with' clause
   initial array = '{1,2,3};
   logic [63:32] downto_32 = '0;
 
@@ -412,6 +413,7 @@ module t (/*AUTOARG*/
     sum = $urandom(10);
 
     sum = array.sum with (item * 2);
+    wide_q.sort();
 
     if (Pkg::PKG_PARAM != 1) $stop;
     sub.r = 62.0;

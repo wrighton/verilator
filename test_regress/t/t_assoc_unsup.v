@@ -45,6 +45,9 @@ module t;
     qw.rsort() with (item);
     qw.reverse() with (item);
     qw.shuffle() with (item);
+    // A clause by the name of the implicit ordering one is the user's
+    qwv = qw.min(__Vorder) with (__Vorder);
+    qwv = qw.min(\__Vorder ) with (\__Vorder );
 
     $write("*-* All Finished *-*\n");
     $finish;

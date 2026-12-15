@@ -68,4 +68,12 @@
                               : ... note: In instance 't'
    47 |     qw.shuffle() with (item);
       |        ^~~~~~~
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:49:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'min'
+                                           : ... note: In instance 't'
+   49 |     qwv = qw.min(__Vorder) with (__Vorder);
+      |              ^~~
+%Error-UNSUPPORTED: t/t_assoc_unsup.v:50:14: Unsupported: `with` clause on assoc arrays with wide value types and signed index types in method 'min'
+                                           : ... note: In instance 't'
+   50 |     qwv = qw.min(\__Vorder ) with (\__Vorder );
+      |              ^~~
 %Error: Exiting due to

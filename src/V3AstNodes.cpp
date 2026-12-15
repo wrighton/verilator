@@ -5254,6 +5254,7 @@ const char* AstWildcardSel::broken() const {
 }
 void AstWith::dump(std::ostream& str) const {
     Super::dump(str);
+    if (m_implicitOrder) str << " [IMPLICITORDER]";
     if (m_restricted) {
         str << " [RESTRICTED={";
         bool first = true;
@@ -5266,6 +5267,7 @@ void AstWith::dump(std::ostream& str) const {
     }
 }
 void AstWith::dumpJson(std::ostream& str) const {
+    dumpJsonBoolIf(str, "implicitOrder", m_implicitOrder);
     dumpJsonBoolIf(str, "restricted", m_restricted);
     if (m_restricted) {
         std::string joined;

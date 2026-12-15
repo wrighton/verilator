@@ -50,6 +50,7 @@ module t;
     VDer vder;
     integer i1;
     int array[0:2];
+    bit signed [99:0]  wide_q[$];
     initial begin
         array = '{0:32'sh1, 1:32'sh2, 2:32'sh3};
     end
@@ -387,6 +388,7 @@ module t;
             sum = $urandom();
             sum = $urandom(32'sha);
             sum = array.r_sum() with ((item * 32'sh2)) ;
+            wide_q.sort() with ((__Vorder ^ 100'h8000000000000000000000000)) ;
             if ((PKG_PARAM != 32'sh1)) begin
                 $stop;
             end
@@ -395,7 +397,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1a2, SUB_B, 2'h1);
+                               32'sh1a4, SUB_B, 2'h1);
                         $stop;
                     end
                 end
