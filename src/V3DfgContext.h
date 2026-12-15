@@ -217,6 +217,7 @@ public:
     VDouble0 m_usedVarsInlined;  // Number of used variables inlined
     VDouble0 m_unusedRemoved;  // Number of unused vertices remoevd
     VDouble0 m_temporariesIntroduced;  // Number of temporaries introduced for reuse
+    VDouble0 m_temporariesForSelfReads;  // Number of temporaries introduced for self reads
 
 private:
     V3DfgRegularizeContext()
@@ -228,6 +229,7 @@ private:
         addStat("used variables inlined", m_usedVarsInlined);
         addStat("unused vertices removed", m_unusedRemoved);
         addStat("temporaries introduced", m_temporariesIntroduced);
+        addStat("temporaries introduced for self reads", m_temporariesForSelfReads);
     }
 };
 class V3DfgRemoveSelectsContext final : public V3DfgSubContext {
