@@ -466,6 +466,11 @@ class UnknownVisitor final : public VNVisitor {
     // in V3Width.
 
     void visit(AstArraySel* nodep) override {
+        // A constant index with X bits, or Z bits V3Tristate made X, selects no element
+        // (IEEE 1800-2023 7.4.5); its X bits are replaced when iterating
+        const AstConst* const constIndexp = VN_CAST(nodep->bitp(), Const);
+        const bool xIndex = constIndexp && constIndexp->num().isFourState()
+                            && nodep->unknownIndexSelectsNothing();
         iterateChildren(nodep);
         if (!nodep->user1SetOnce()) {
             UINFOTREE(9, nodep, "", "in");
@@ -506,14 +511,21 @@ class UnknownVisitor final : public VNVisitor {
                 = new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->bitp()->width(),
                                static_cast<uint32_t>(declElements - 1)};
             AstNodeExpr* bitp = V3Const::constifyEdit(nodep->bitp()->unlinkFrBack());
-            if (isStaticlyGte(declElementsp, bitp)) {
+            if (!xIndex && isStaticlyGte(declElementsp, bitp)) {
                 // We don't need to add a conditional; we know the existing expression is ok
                 VL_DO_DANGLING(declElementsp->deleteTree(), declElementsp);
                 nodep->bitp(bitp);
                 return;
             }
-            nodep->bitp(newExprStmtOrClone(bitp));
-            AstNodeExpr* condp = new AstGte{nodep->fileline(), declElementsp, bitp};
+            AstNodeExpr* condp;
+            if (xIndex) {
+                VL_DO_DANGLING(declElementsp->deleteTree(), declElementsp);
+                nodep->bitp(bitp);
+                condp = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
+            } else {
+                nodep->bitp(newExprStmtOrClone(bitp));
+                condp = new AstGte{nodep->fileline(), declElementsp, bitp};
+            }
             // Note below has null backp(); the Edit function knows how to deal with that.
             const AstNodeDType* const nodeDtp = nodep->dtypep()->skipRefp();
             if (!lvalue
