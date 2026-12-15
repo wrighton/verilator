@@ -2316,6 +2316,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* forcedPortEnVarp = nullptr;  // Of a forced port, see makeForcedPortEn
         AstVar* renPortp = nullptr;  // Of a __ren, its input port
         bool xrefNetCaseEn = false;  // A net of a module compared through a hierarchical reference
+        bool xrefValueEn = false;  // A net of a module whose value a hierarchical reference drives
         AstVar* xrefReadEnVarp = nullptr;  // Its enable, driven in its module
         // The enable of the value of the only driver of a net, through a hierarchical reference
         // from another module, which that module drives, see visitXrefWriterEn
@@ -4898,7 +4899,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                     UINFO(9, "propagate per-bit pulls to " << outvarp);
                 }
             } else if (invarp->user1p() || m_varAux(invarp).hierCaseEn
-                       || (m_varAux(invarp).xrefNetCaseEn && !writtenElsewhere(invarp))) {
+                       || (m_varAux(invarp).xrefNetCaseEn && !writtenElsewhere(invarp))
+                       || (m_varAux(invarp).xrefValueEn && !writtenElsewhere(invarp))) {
                 envarp = getCreateEnVarp(invarp, false);
             }
         }
@@ -6200,9 +6202,20 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Variables whose value, z included, nodep's value carries, through the expressions whose
     // enables are built (see getEnExprBasedOnOriginalp); false if it also has other operands
-    static bool enabledValueReads(const AstNode* nodep, std::vector<const AstVar*>& varps) {
+    bool isXrefTristateNet(const AstVar* varp) {
+        // Whether a net of another module read through a hierarchical reference is tristate
+        // there, with an enable formed for such references
+        return varp->isNet() && !varp->isIO() && m_varAux(varp).xrefValueEn && varp->user1p();
+    }
+    bool enabledValueReads(const AstNode* nodep, std::vector<const AstVar*>& varps) {
         if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
             varps.push_back(refp->varp());
+            return true;
+        }
+        // A tristate net of another module, whose enable is formed there, see xrefValueEn
+        if (const AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
+            if (!isXrefTristateNet(xrefp->varp())) return false;
+            varps.push_back(xrefp->varp());
             return true;
         }
         if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
@@ -6284,7 +6297,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             Candidate& cand = candidates.back();
             std::unordered_set<const AstVar*> pendingps;
             for (const AstVar* const readp : readps) {
-                if (m_tgraph.isTristate(readp)) {
+                if (m_tgraph.isTristate(readp) || isXrefTristateNet(readp)) {
                     cand.m_tristateRead = true;
                 } else if (readp->isNet() && pendingps.insert(readp).second) {
                     readerIndexes[readp].push_back(index);
@@ -8482,6 +8495,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                     nodep->user1p(newForcedReadEnp(
                         nodep, newReadEnp(nodep, new AstVarRef{fl, enVarp, VAccess::READ})));
                 }
+            } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
+                // A net of another module, whose enable is formed there, feeding a tristate
+                // value here, see markTristateValueAssigns
+                AstVar* const varp = nodep->varp();
+                if (nodep->access().isReadOnly() && !nodep->user1p() && isXrefTristateNet(varp)
+                    && m_tgraph.feedsTri(nodep)) {
+                    nodep->user1p(newVarXRef(nodep->fileline(), VN_AS(varp->user1p(), Var),
+                                             xrefp->dotted(), VAccess::READ,
+                                             xrefp->inlinedDots()));
+                }
             }
         }
     }
@@ -9478,6 +9501,17 @@ public:
             assignp->rhsp()->foreach([this](const AstVarXRef* xrefp) {
                 if (xrefp->varp()->isInout()) m_varAux(xrefp->varp()).xrefRead = true;
             });
+            // A net of another module whose value a continuous assignment drives a net with
+            // has its enable formed there if tristate, see markTristateValueAssigns
+            const AstNode* lhsp = assignp->lhsp();
+            while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+            const AstNodeVarRef* const lhsRefp = VN_CAST(lhsp, NodeVarRef);
+            if (lhsRefp && lhsRefp->varp()->isNet()) {
+                assignp->rhsp()->foreach([this](const AstVarXRef* xrefp) {
+                    AstVar* const varp = xrefp->varp();
+                    if (varp->isNet() && !varp->isIO()) m_varAux(varp).xrefValueEn = true;
+                });
+            }
             // An input port that no instance connects and a continuous assignment of its module
             // writes whole, which V3Width so does not coerce to an inout, takes its value and
             // enable from that driver, as it has no connection
