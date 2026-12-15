@@ -2482,6 +2482,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Wired net, or element of an unpacked array of wired nets, by net and unpacked indices
     using WiredElem = std::pair<AstVar*, std::vector<int>>;
     std::map<WiredElem, Assigns> m_wiredAssigns;  // Continuous drivers of wired elements
+    // Continuous drivers of wired nets through a non-constant select, by net in source order
+    std::vector<std::pair<AstVar*, Assigns>> m_wiredSelAssigns;
+    std::unordered_map<const AstVar*, size_t> m_wiredSelIndex;  // Net's index in m_wiredSelAssigns
     // The values of the whole drivers of each wired net, merged into its one driver
     std::unordered_map<const AstVar*, std::vector<AstNodeExpr*>> m_wiredDriverps;
     AssignEnableMap m_assignEnps;  // Raw enable expression for each procedural assignment
@@ -5917,6 +5920,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (varRefp || !nodep->strengthSpecp()) {
                 m_wiredAssigns[wiredElem(elemp)].push_back(nodep);
             }
+        } else if (AstVar* const varp = wiredSelVarp(nodep->lhsp())) {
+            // Through another select, e.g. a non-constant one, merged with the other drivers of
+            // the same select in mergeWiredNetsAssignments
+            const auto pair = m_wiredSelIndex.emplace(varp, m_wiredSelAssigns.size());
+            if (pair.second) m_wiredSelAssigns.emplace_back(varp, Assigns{});
+            m_wiredSelAssigns[pair.first->second].second.push_back(nodep);
         }
         if (varRefp) {
             if (varRefp->varp()->isNet()) {
@@ -5974,6 +5983,24 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         if (!width) width = elemp->width();
         return lsb + width <= elemp->width() ? elemp : nullptr;
+    }
+    bool mergedValueMayBeZ(const AstNodeExpr* exprp) {
+        // Whether the value may be high impedance: has a z constant, calls a function, or reads
+        // what may be z here or through the design's nets
+        return exprp->exists([](const AstNode* np) {
+            if (const AstConst* const constp = VN_CAST(np, Const)) return constp->num().hasZ();
+            return VN_IS(np, NodeFTaskRef);
+        }) || mayBeZThroughNets(exprp);
+    }
+    static AstVar* wiredSelVarp(AstNodeExpr* lhsp) {
+        // The wired net, of which lhsp writes bits through selects wiredElemp does not resolve,
+        // e.g. a non-constant one, else nullptr. Not an element of an unpacked array, whose
+        // drivers' enables are not forwarded through the element select, so that merging them
+        // could lose a high impedance value.
+        AstNode* nodep = lhsp;
+        while (const AstSel* const selp = VN_CAST(nodep, Sel)) nodep = selp->fromp();
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp && refp->varp()->isWiredNet() ? refp->varp() : nullptr;
     }
     static WiredElem wiredElem(AstNodeExpr* elemp) {
         // Net and unpacked indices of an element wiredElemp returned
@@ -6138,6 +6165,59 @@ class TristateVisitor final : public TristateBaseVisitor {
                     m_wiredDriverps.emplace(varp, std::move(termps));
                 }
             }
+        }
+        // The drivers of a net all through one same select that wiredElemp does not resolve, e.g.
+        // a non-constant one, are merged like those of a whole net, where the last of them is, if
+        // evaluating the select or a value has no effect and no value may be high impedance.
+        // Other drivers through such selects are left as they are: of a net with other drivers,
+        // whose bits they may or may not overlap, or of values with enables.
+        std::unordered_set<const AstVar*> otherDrivenps;  // Nets with drivers wiredElemp resolves
+        for (const auto& elemAssigns : m_wiredAssigns) {
+            otherDrivenps.insert(elemAssigns.first.first);
+        }
+        for (auto& varAssigns : m_wiredSelAssigns) {
+            AstVar* const varp = varAssigns.first;
+            Assigns& assigns = varAssigns.second;
+            if (assigns.size() <= 1 || otherDrivenps.count(varp) || writtenElsewhere(varp)) {
+                continue;
+            }
+            AstNodeExpr* const selp = assigns.front()->lhsp();
+            if (!selp->isPure()) continue;
+            if (std::any_of(assigns.begin(), assigns.end(), [&](AstAssignW* assignp) {
+                    return !assignp->lhsp()->sameTree(selp) || !assignp->rhsp()->isPure()
+                           || mergedValueMayBeZ(assignp->rhsp());
+                })) {
+                continue;
+            }
+            FileLine* const fl = assigns.back()->fileline();
+            // Balanced, so walking the merge recurses only to the log2 of their number
+            std::vector<AstNodeExpr*> termps;
+            for (AstAssignW* const assignp : assigns) {
+                termps.push_back(assignp->rhsp()->cloneTreePure(false));
+            }
+            while (termps.size() > 1) {
+                std::vector<AstNodeExpr*> mergeps;
+                for (size_t i = 0; i + 1 < termps.size(); i += 2) {
+                    mergeps.push_back(varp->isWor() ? static_cast<AstNodeExpr*>(
+                                                          new AstOr{fl, termps[i], termps[i + 1]})
+                                                    : new AstAnd{fl, termps[i], termps[i + 1]});
+                }
+                if (termps.size() % 2) mergeps.push_back(termps.back());
+                termps.swap(mergeps);
+            }
+            AstAssignW* const lastp = assigns.back();
+            AstAssignW* const wAssignp
+                = new AstAssignW{fl, lastp->lhsp()->cloneTreePure(false), termps.front()};
+            lastp->replaceWith(wAssignp);
+            for (AstAssignW* const assignp : assigns) {
+                m_tgraph.deleteVerticesFromSubtreeRecurse(assignp);
+            }
+            VL_DO_DANGLING(pushDeletep(lastp), lastp);
+            assigns.pop_back();
+            for (AstAssignW* const assignp : assigns) {
+                VL_DO_DANGLING(pushDeletep(assignp->unlinkFrBack()), assignp);
+            }
+            graphWiredAssign(wAssignp);
         }
     }
 
@@ -8579,6 +8659,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_valueReaders);
         VL_RESTORER_CLEAR(m_inoutReadEnps);
         VL_RESTORER_CLEAR(m_wiredAssigns);
+        VL_RESTORER_CLEAR(m_wiredSelAssigns);
+        VL_RESTORER_CLEAR(m_wiredSelIndex);
         VL_RESTORER_CLEAR(m_wiredDriverps);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
