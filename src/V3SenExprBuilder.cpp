@@ -335,7 +335,19 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
 std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) {
     auto term = createTerm(senItemp);
     if (AstNodeExpr* const condp = senItemp->condp()) {
-        term.first = new AstAnd{senItemp->fileline(), condp->cloneTreePure(false), term.first};
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* const copyp = condp->cloneTreePure(false);
+        // The condition is evaluated only when the event occurs (IEEE 1800-2023 9.4.2.3), which
+        // only a condition with effects or random draws can show; another is evaluated with the
+        // event, which is cheaper
+        const bool repeatable = condp->isPure() && !condp->exists([](const AstNode* np) {
+            return VN_IS(np, Rand) || VN_IS(np, RandRNG);
+        });
+        if (repeatable) {
+            term.first = new AstAnd{flp, copyp, term.first};
+        } else {
+            term.first = new AstLogAnd{flp, term.first, copyp};
+        }
     }
     return term;
 }
