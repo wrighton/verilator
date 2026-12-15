@@ -77,7 +77,8 @@ class ActiveTopVisitor final : public VNVisitor {
     static bool neverChanges(const AstSenItem* senItemp) {
         const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef);
         if (!refp) return false;
-        // A qualifier with side effects is evaluated with each evaluation of the triggers
+        // The edge kept for --x-initial-edge would evaluate a qualifier with side effects before
+        // testing that edge (see keepInitialEdgeOnly)
         if (senItemp->condp() && !senItemp->condp()->isPure()) return false;
         const AstVarScope* const vscp = refp->varScopep();
         const AstVar* const varp = vscp->varp();
