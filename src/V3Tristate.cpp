@@ -6025,14 +6025,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                || (strength1 <= strength && assignmentOfValueOnAllBits(assignp, 1));
     }
 
-    AstNodeExpr* newMergeExpr(AstNodeExpr* const lhsp, AstNodeExpr* const rhsp, FileLine* const fl,
-                              bool isWor) {
-        AstNodeExpr* exprp = nullptr;
-        if (isWor)
-            exprp = new AstOr{fl, lhsp, rhsp};
-        else
-            exprp = new AstAnd{fl, lhsp, rhsp};
-        return exprp;
+    // The merge of the drivers' terms, by '|' for a wor, else '&', as a balanced tree, so that
+    // walking it recurses only to the log2 of the drivers' number
+    static AstNodeExpr* newMergeExpr(std::vector<AstNodeExpr*> termps, FileLine* fl, bool isWor) {
+        while (termps.size() > 1) {
+            std::vector<AstNodeExpr*> mergeps;
+            for (size_t i = 0; i + 1 < termps.size(); i += 2) {
+                AstNodeExpr* const mergep
+                    = isWor ? static_cast<AstNodeExpr*>(new AstOr{fl, termps[i], termps[i + 1]})
+                            : new AstAnd{fl, termps[i], termps[i + 1]};
+                mergep->user2Or(U2_WIRED_MERGE);
+                mergeps.push_back(mergep);
+            }
+            if (termps.size() % 2) mergeps.push_back(termps.back());
+            termps.swap(mergeps);
+        }
+        return termps.front();
     }
 
     void graphWiredAssign(AstAssignW* nodep) {
@@ -6090,7 +6098,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             const int width = elemp->width();
             FileLine* const fl = assigns[0]->fileline();
             V3Number driven{fl, width, 0};  // Bits with any driver
-            AstNodeExpr* wExp = nullptr;
+            std::vector<AstNodeExpr*> mergeps;  // Terms of the drivers
             std::vector<AstNodeExpr*> termps;  // Values of whole drivers
             for (AstAssignW* const assignp : assigns) {
                 AstNodeExpr* termp = assignp->rhsp()->cloneTreePure(false);
@@ -6109,13 +6117,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                     }
                     termp->user2Or(U2_WIRED_PART);
                 }
-                if (wExp) {
-                    wExp = newMergeExpr(wExp, termp, fl, varp->isWor());
-                    wExp->user2Or(U2_WIRED_MERGE);
-                } else {
-                    wExp = termp;
-                }
+                mergeps.push_back(termp);
             }
+            AstNodeExpr* wExp = newMergeExpr(mergeps, fl, varp->isWor());
             // Undriven bits of an and are not driven to 1
             if (!varp->isWor() && !driven.isEqAllOnes()) {
                 wExp = new AstAnd{fl, wExp, new AstConst{fl, driven}};
@@ -6910,6 +6914,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                      VN_AS(shiftp->rhsp(), Const)->toSInt());
         return new AstConst{nodep->fileline(), mask};
     }
+    // The bits a driver of a part with no z, or a merge of only such drivers, drives, or nullptr
+    // if it is neither
+    static AstConst* newWiredPartsMaskp(AstNodeExpr* nodep) {
+        if (nodep->user2() & U2_WIRED_PART) return newWiredPartMaskp(nodep);
+        if (!(nodep->user2() & U2_WIRED_MERGE) || nodep->user1p()) return nullptr;
+        AstNodeBiop* const mergep = VN_AS(nodep, NodeBiop);
+        AstConst* const lhsMaskp = newWiredPartsMaskp(mergep->lhsp());
+        if (!lhsMaskp) return nullptr;
+        AstConst* const rhsMaskp = newWiredPartsMaskp(mergep->rhsp());
+        if (!rhsMaskp) {
+            VL_DO_DANGLING(lhsMaskp->deleteTree(), lhsMaskp);
+            return nullptr;
+        }
+        lhsMaskp->num().opOr(V3Number{lhsMaskp->num()}, rhsMaskp->num());
+        VL_DO_DANGLING(rhsMaskp->deleteTree(), rhsMaskp);
+        return lhsMaskp;
+    }
     bool visitWiredPart(AstNodeExpr* nodep) {
         if (m_graphing || !(nodep->user2() & U2_WIRED_PART)) return false;
         FileLine* const fl = nodep->fileline();
@@ -6974,10 +6995,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             m_tgraph.didProcess(nodep);
             if (nodep->user2() & U2_WIRED_MERGE) {
-                // A driver of a part with no z drives its bits alone
+                // A driver of a part with no z, or a merge of only such drivers, drives its bits
+                // alone
                 for (AstNodeExpr* const exprp : {expr1p, expr2p}) {
-                    if (!exprp->user1p() && (exprp->user2() & U2_WIRED_PART)) {
-                        exprp->user1p(newWiredPartMaskp(exprp));
+                    if (!exprp->user1p()) {
+                        if (AstConst* const maskp = newWiredPartsMaskp(exprp)) {
+                            exprp->user1p(maskp);
+                        }
                     }
                 }
                 // A port read keeps its enable here, as its z takes no part in the merge
