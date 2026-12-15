@@ -3,4 +3,8 @@
    12 |     e1.bad_method();
       |        ^~~~~~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_event_method_bad.v:18:12: Unknown built-in event method 'bad_value_method'
+                                    : ... note: In instance 't'
+   18 |     r = e1.bad_value_method();
+      |            ^~~~~~~~~~~~~~~~
 %Error: Exiting due to
