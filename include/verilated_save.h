@@ -370,17 +370,58 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 
+template <std::size_t N_Words>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlWide<N_Words>& rhs) {
+    return os.write(rhs.data(), N_Words * sizeof(EData));
+}
+template <std::size_t N_Words>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlWide<N_Words>& rhs) {
+    return os.read(rhs.data(), N_Words * sizeof(EData));
+}
+
+template <typename T_Value, size_t N_MaxSize>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.save(os);
+    return os;
+}
+template <typename T_Value, size_t N_MaxSize>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlQueue<T_Value, N_MaxSize>& rhs) {
+    rhs.restore(os);
+    return os;
+}
+
+// A class handle is null, as --savable rejects 'new', so nothing is saved
+template <typename T_Class>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlClassRef<T_Class>&) {
+    return os;
+}
+template <typename T_Class>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlClassRef<T_Class>&) {
+    return os;
+}
+
+// A fixed array held in a queue or associative array, with its size, which the model checksum,
+// of the variables alone, does not cover
+template <typename T_Value, std::size_t N_Depth>
+VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlUnpacked<T_Value, N_Depth>& rhs) {
+    os << static_cast<uint64_t>(N_Depth);
+    for (std::size_t i = 0; i < N_Depth; ++i) os << rhs[i];
+    return os;
+}
+template <typename T_Value, std::size_t N_Depth>
+VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlUnpacked<T_Value, N_Depth>& rhs) {
+    os.readAssert(static_cast<uint64_t>(N_Depth));
+    for (std::size_t i = 0; i < N_Depth; ++i) os >> rhs[i];
+    return os;
+}
+
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 VerilatedSerialize& operator<<(VerilatedSerialize& os,
-                               VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
+                               const VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
     rhs.saveDefaults(os);
     const uint32_t len = rhs.size();
     os << len;
-    for (const auto& i : rhs) {
-        const T_Key index = i.first;  // Copy to get around const_iterator
-        const T_Value value = i.second;
-        os << index << value;
-    }
+    for (const auto& i : rhs) os << i.first << i.second;
     return os;
 }
 template <typename T_Key, typename T_Value, typename T_KeyLess>

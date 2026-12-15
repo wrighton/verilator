@@ -1,0 +1,3 @@
+Restoring model from 'obj_vlt/t_savable_queue_model_bad/saved.vltsv'
+%Error: obj_vlt/t_savable_queue_model_bad/saved.vltsv:0: Can't deserialize save-restore file as was made from different model: obj_vlt/t_savable_queue_model_bad/saved.vltsv
+Aborting...
