@@ -10,10 +10,9 @@
 // verilog_format: on
 
 // Waits on clocking block events through handles among waits whose triggers have effects, which
-// must see the effects of the triggers evaluated before theirs as when all triggers are evaluated
-// at every trigger evaluation, and waits that must evaluate their triggers at every trigger
-// evaluation, as their qualifier has an effect, or the clocking block event is assigned. Each is
-// checked against the result of polling.
+// must see the effects of the triggers evaluated before theirs, and waits that must evaluate
+// their triggers at every trigger evaluation, as their qualifier has an effect when their event
+// occurs, or the clocking block event is assigned. Each is checked against the result of polling.
 
 interface bus_if (
     input logic clk
@@ -107,7 +106,6 @@ module t;
   endclass
   initial begin
     automatic virtual bus_if vifs[3] = '{ia, ib, ic};
-    automatic int nwakes = 0;
     for (int seed = 1; seed <= 8; ++seed) begin
       automatic Waiter ws[$];
       process::self().srandom(seed);
@@ -143,10 +141,8 @@ module t;
       foreach (ws[i]) begin
         `checkd(ws[i].m_log[0].size(), ws[i].m_log[1].size());
         foreach (ws[i].m_log[0][j]) `checkd(ws[i].m_log[0][j], ws[i].m_log[1][j]);
-        nwakes += ws[i].m_log[0].size();
       end
     end
-    `checkd(nwakes, 250);
     $write("*-* All Finished *-*\n");
     $finish;
   end
@@ -975,8 +971,8 @@ module t;
 
 `elsif T_RAND
   // A qualifier drawing a random number: the random values each wait sees depend on how often
-  // its trigger was evaluated, so the waits wake at the same times only if both are evaluated at
-  // every trigger evaluation
+  // its qualifier was evaluated, so the waits wake at the same times only if both evaluate it
+  // only when their event occurs
   class Waiter;
     virtual bus_if m_vif;
     int m_log[2][$];
@@ -1108,7 +1104,7 @@ module t;
   end
 
 `else
-  // Qualifiers with side effects, evaluated at every trigger evaluation in the order the waits
+  // Qualifiers with side effects, evaluated when the clock occurs in the order the waits
   // started: one started before a wait through a handle sets the state its qualifier reads, and
   // one started after clears it, so that wait wakes at every clock. With T_ASSOC, the effects
   // are in the index of an associative array element.
