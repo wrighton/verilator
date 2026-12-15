@@ -407,9 +407,11 @@ class LinkLValueVisitor final : public VNVisitor {
             nodep->access(VAccess::READ);
         }
         VL_RESTORER(m_handleRefp);
-        // Only the variable holding the handle is exempt, not e.g. one in an index
+        // Only the variable holding the handle is exempt, not e.g. one in an index. A type not
+        // known before V3Width, e.g. a type reference, may be a handle's.
         const AstNodeDType* const fromDtypep = addressDTypep(nodep->fromp());
-        if (fromDtypep && VN_IS(fromDtypep->skipRefOrNullp(), ClassRefDType)) {
+        const AstNodeDType* const skippedp = fromDtypep ? fromDtypep->skipRefOrNullp() : nullptr;
+        if (!skippedp || VN_IS(skippedp, ClassRefDType)) {
             m_handleRefp = addressRootp(nodep->fromp());
         }
         iterateChildren(nodep);
@@ -471,14 +473,17 @@ class LinkLValueVisitor final : public VNVisitor {
                 = VN_CAST(m_memberMapp->findMember(sdtypep, selp->name()), MemberDType);
             return memberp ? memberp->subDTypep() : nullptr;
         }
-        // Element of an unpacked, dynamic, associative array or queue; typed selects have a dtype
+        // Element of a packed, unpacked, dynamic, associative array or queue, or of an array
+        // declared with one bracketed expression, whose kind V3Width decides; typed selects have
+        // a dtype
         const AstSelBit* const selp = VN_CAST(exprp, SelBit);
         const AstNodeDType* const fromDtypep = selp ? addressDTypep(selp->fromp()) : nullptr;
         // Typedefs may not be linked yet
         const AstNodeDType* const arrayp = fromDtypep ? fromDtypep->skipRefOrNullp() : nullptr;
-        if (VN_IS(arrayp, UnpackArrayDType) || VN_IS(arrayp, DynArrayDType)
-            || VN_IS(arrayp, AssocArrayDType) || VN_IS(arrayp, WildcardArrayDType)
-            || VN_IS(arrayp, QueueDType)) {
+        if (VN_IS(arrayp, PackArrayDType) || VN_IS(arrayp, UnpackArrayDType)
+            || VN_IS(arrayp, DynArrayDType) || VN_IS(arrayp, AssocArrayDType)
+            || VN_IS(arrayp, WildcardArrayDType) || VN_IS(arrayp, QueueDType)
+            || VN_IS(arrayp, BracketArrayDType)) {
             return arrayp->subDTypep();
         }
         return nullptr;
