@@ -240,6 +240,9 @@ class GateBuildVisitor final : public VNVisitorConst {
     // METHODS
     void checkNode(AstNode* nodep) {
         if (nodep->isOutputter()) m_logicVertexp->setConsumed("outputter");
+        if (const AstCvtQueueToUnpack* const cvtp = VN_CAST(nodep, CvtQueueToUnpack)) {
+            if (cvtp->sizeChecked()) m_logicVertexp->setConsumed("size check");
+        }
         if (nodep->isTimingControl()) {
             m_logicVertexp->clearReducibleAndDedupable("TimingControl");
             m_logicVertexp->setConsumed("TimingControl");
