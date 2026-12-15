@@ -1220,10 +1220,65 @@ bind force_pattern_sink force_pattern_driver driver (
 );
 
 // A pattern of a net port of the parent and a local net drives both nets through the collapse
-// of the port with them, so the port does not see a force of either net
+// of the port with them
 module force_mixed_wrap (
     input wire parent_p,
     input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// Such a pattern of a net that is forced stays an input value, so the port sees the force but
+// drives neither net
+module force_mixed_forced_wrap (
+    input wire parent_p,
+    input wire en,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, n}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// Likewise where the force is of the net an input port of the pattern is connected to
+module force_outer_wrap (
+    input wire parent_in,
+    input wire en,
+    output wire parent_p,
+    output wire [1:0] seen
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  force_pattern_sink sink (
+      .p(ab_t'{parent_p, parent_in}),
+      .en(en),
+      .seen(seen)
+  );
+endmodule
+
+// A release with no force leaves the pattern collapsed, driving both nets
+module force_release_wrap (
+    input wire en,
+    output wire parent_p,
     output wire [1:0] seen
 );
   typedef struct packed {
@@ -1273,15 +1328,45 @@ module force_cases(output bit done);
       .en(en),
       .seen(mixed_seen)
   );
+  wire forced_parent;
+  wire [1:0] forced_seen;
+  force_mixed_forced_wrap mixed_forced (
+      .parent_p(forced_parent),
+      .en(en),
+      .seen(forced_seen)
+  );
+  logic outer_en = 0;
+  wire outer_in, outer_parent;
+  wire [1:0] outer_seen;
+  force_outer_wrap outer (
+      .parent_in(outer_in),
+      .en(outer_en),
+      .parent_p(outer_parent),
+      .seen(outer_seen)
+  );
+  wire release_parent;
+  wire [1:0] release_seen;
+  force_release_wrap released (
+      .en(en),
+      .parent_p(release_parent),
+      .seen(release_seen)
+  );
   initial begin
     #1;
     `checkh({mixed_parent, mixed.n}, 2'b10);
     `checkh(mixed_seen, 2'b10);
-    force mixed.n = 1'b1;
+    `checkh(forced_seen, 2'b10);
+    `checkh({release_parent, released.n}, 2'b10);
+    force mixed_forced.n = 1'b1;
+    force outer_in = 1'b1;
+    release released.n;
     #1;
-    `checkh({mixed_parent, mixed.n}, 2'b11);
-    `checkh(mixed_seen, 2'b10);
-    release mixed.n;
+    `checkh(forced_seen, 2'b11);
+    `checkh(outer_seen, 2'b01);
+    `checkh({release_parent, released.n}, 2'b10);
+    `checkh(release_seen, 2'b10);
+    release mixed_forced.n;
+    release outer_in;
   end
   initial begin
     #1;
@@ -1368,6 +1453,43 @@ module overlap_pattern_wrap (
   );
 endmodule
 
+// The same with no force of the shared net
+module overlap_unforced_wrap (
+    input wire parent_p,
+    input bit en_a,
+    input bit en_b,
+    input wire [1:0] value_a,
+    input wire [1:0] value_b,
+    output wire [1:0] seen_a,
+    output wire [1:0] seen_b
+);
+  typedef struct packed {
+    logic a;
+    logic b;
+  } ab_t;
+  wire n, out_b;
+  wire [1:0] value_seen;
+  overlap_pattern_sink x (
+      .p(ab_t'{parent_p, n}),
+      .value(value_a),
+      .en(en_a),
+      .seen(seen_a)
+  );
+  overlap_pattern_sink y (
+      .p(ab_t'{out_b, n}),
+      .value(value_b),
+      .en(en_b),
+      .seen(seen_b)
+  );
+  // A value connection keeps the port an input
+  overlap_pattern_sink value_only (
+      .p(2'b00),
+      .value(2'b00),
+      .en(1'b0),
+      .seen(value_seen)
+  );
+endmodule
+
 module overlap_cases(output bit done);
   wire parent_p;
   wire [1:0] seen_a, seen_b;
@@ -1402,6 +1524,29 @@ module overlap_cases(output bit done);
     `checkh(parent_p, 1'b0);
     `checkh(wrap.n, 1'b0);
     done = 1;
+  end
+  wire unforced_parent;
+  wire [1:0] unforced_a, unforced_b;
+  bit unforced_en_a = 0, unforced_en_b = 1;
+  overlap_unforced_wrap unforced (
+      .parent_p(unforced_parent),
+      .en_a(unforced_en_a),
+      .en_b(unforced_en_b),
+      .value_a(value_a),
+      .value_b(value_b),
+      .seen_a(unforced_a),
+      .seen_b(unforced_b)
+  );
+  initial begin
+    #1;
+    `checkh(unforced_a, 2'b00);
+    `checkh(unforced_b, 2'b10);
+    unforced_en_a = 1;
+    unforced_en_b = 0;
+    #1;
+    `checkh(unforced_a, 2'b11);
+    `checkh(unforced_parent, 1'b0);
+    `checkh(unforced.n, 1'b0);
   end
 endmodule
 
