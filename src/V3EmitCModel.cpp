@@ -653,6 +653,8 @@ class EmitCModel final : public EmitCFunc {
         puts("\nVerilatedSerialize& operator<<(VerilatedSerialize& os, "
              + EmitCUtil::topClassName() + "& rhs) {\n");
         puts(/**/ "Verilated::quiesce();\n");
+        puts(/**/ "os.warnNbasPending(rhs.name(), rhs.vlSymsp->" + protect("__VnbasPending")
+             + "());\n");
         puts(/**/ "rhs.vlSymsp->" + protect("__Vserialize") + "(os);\n");
         puts(/**/ "return os;\n");
         puts("}\n");

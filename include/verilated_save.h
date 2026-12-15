@@ -92,6 +92,10 @@ public:
         return *this;  // For function chaining
     }
 
+    // Internal use:
+    // Warn that a model saving has nonblocking updates pending, which are not saved
+    void warnNbasPending(const char* modelNamep, size_t count) const VL_MT_UNSAFE_ONE;
+
 private:
     VerilatedSerialize& bufferCheck() VL_MT_UNSAFE_ONE {
         // Flush the write buffer if there's not enough space left for new information
