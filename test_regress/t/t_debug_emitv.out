@@ -196,11 +196,7 @@ module t;
     int assoc[string];
     int assocassoc[string][real];
     logic [7:0]  assoc4[string];
-
-    ???? // WILDCARDARRAYDTYPE
-     wild4
-    ???? // WILDCARDARRAYDTYPE
-    ;
+    logic [7:0]  wild4[*];
     int dyn[];
     typedef struct packed {
         logic nn1;
@@ -2620,13 +2616,10 @@ package std;
                         disable label22;
                     end
                 end
-                m_queue.push_back(
-                    ???? // CONSSTRUCT
-
-                    ???? // CONSSTRUCTITEM
-                    self()
-                    ???? // CONSSTRUCTITEM
-                    keyCount);
+                m_queue.push_back(struct {
+                        process proc;
+                        int reqKeys;
+                    }'{proc: self(), reqKeys: keyCount});
                 if (m_waitQueue.polled()) begin
                     begin
                         while (((m_queue[32'sh0]).proc 
