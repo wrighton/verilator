@@ -190,6 +190,74 @@ module sumcfg_b;
   defparam $root.t.geq[0].u_leaf.P = 2 + 3;
 endmodule
 
+// A defparam selecting a generate loop iteration, and defparams not selecting of the same
+// instance from different modules, by its module name, before or after them in the source text
+module selmid_a;
+  leaf8 x ();
+  selwrap_a w ();
+  sellate_a l ();
+endmodule
+
+module selmid_b;
+  leaf8 x ();
+  selwrap_b w ();
+  sellate_b l ();
+endmodule
+
+module seldeep_b;
+  defparam selmid_b.x.P = 2;
+endmodule
+
+module selwrap_b;
+  seldeep_b d ();
+endmodule
+
+// A defparam selecting a generate loop iteration, from a generate block built in one loop
+// iteration and of the same name as one not built in the other, and one under its scope
+module leakm;
+  for (genvar i = 0; i < 1; ++i) begin : g
+    leaf8 x ();
+    defparam x.P = 1;
+  end
+endmodule
+
+module leakcfg;
+  defparam m.g[0].x.P = 2;
+endmodule
+
+// A defparam selecting a generate loop iteration, one of an instance under its scope later in
+// the source text, and one not under its scope by the same path
+module undercfg;
+  defparam t.gunder[0].a.x.P = 2;
+endmodule
+
+module underside;
+  defparam underhost.x.P = 2;
+endmodule
+
+module underhost;
+  leaf8 x ();
+  underside s ();
+  defparam x.P = 1;
+endmodule
+
+// In a module under an element of an instance array, a defparam selecting that element and a
+// later one by the module name of the same value, and an earlier one under it
+module arrdeep;
+  defparam arrhost.x.P = 1;
+endmodule
+
+module arrside;
+  arrdeep d ();
+  defparam t.aarr[0].x.P = 2;
+  defparam arrhost.x.P = 2;
+endmodule
+
+module arrhost;
+  leaf8 x ();
+  arrside s ();
+endmodule
+
 module t;
   int in = 0;
   // Values not identical once folded, though giving the parameter's type the same value:
@@ -315,4 +383,42 @@ module t;
   // Likewise, the path starting with the module name (IEEE 1800-2023 23.8)
   namehost nh0 ();
   namehost nh1 ();
+  // Defparams not selecting, after the one selecting, or one before and one after it
+  for (genvar i = 0; i < 1; ++i) begin : gsela
+    selmid_a m ();
+  end
+  defparam gsela[0].m.x.P = 2;
+  for (genvar i = 0; i < 1; ++i) begin : gselb
+    selmid_b m ();
+  end
+  defparam gselb[0].m.x.P = 1;
+  arrhost aarr[0:0] ();
+  undercfg uc ();
+  for (genvar i = 0; i < 1; ++i) begin : gunder
+    underhost a ();
+  end
+  for (genvar j = 0; j < 2; ++j) begin : gleak
+    if (j == 1) begin : h
+      leakm m ();
+      leakcfg c ();
+    end else begin : h
+      leakm m ();
+    end
+  end
+endmodule
+
+module seldeep_a;
+  defparam selmid_a.x.P = 1;
+endmodule
+
+module selwrap_a;
+  seldeep_a d ();
+endmodule
+
+module sellate_a;
+  defparam selmid_a.x.P = 2;
+endmodule
+
+module sellate_b;
+  defparam selmid_b.x.P = 1;
 endmodule

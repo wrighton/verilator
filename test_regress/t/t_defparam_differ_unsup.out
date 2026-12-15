@@ -60,6 +60,26 @@
                                                      : ... note: In instance 't'
    26 |   defparam $root.t.gdead[0].u_leaf.P = 7;
       |                                      ^
+%Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:411:25: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
+                                                      : ... note: In instance 't.gsela[0].m'
+  411 |   defparam selmid_a.x.P = 1;
+      |                         ^
+%Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:208:25: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
+                                                      : ... note: In instance 't.gselb[0].m'
+  208 |   defparam selmid_b.x.P = 2;
+      |                         ^
+%Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:247:24: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
+                                                      : ... note: In instance 't.aarr[0]'
+  247 |   defparam arrhost.x.P = 1;
+      |                        ^
+%Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:241:16: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
+                                                      : ... note: In instance 't.gunder[0].a'
+  241 |   defparam x.P = 1;
+      |                ^
+%Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:225:23: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
+                                                      : ... note: In instance 't.gleak[0].h.m'
+  225 |   defparam m.g[0].x.P = 2;
+      |                       ^
 %Error-UNSUPPORTED: t/t_defparam_differ_unsup.v:62:43: Unsupported: defparam with instance select to a parameter that another defparam sets to a different value
    62 |   defparam $root.t.glocal[0].alt.u_leaf.P = 5;
       |                                           ^

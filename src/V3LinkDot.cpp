@@ -3816,9 +3816,16 @@ class LinkDotParamVisitor final : public VNVisitor {
         const VSymEnt* defSymp;  // Symbol of the scope of that defparam
         AstDefParam* ownValuep;  // Else that defparam, kept in case a later one drops it
         std::vector<AstPin*> altPinps;  // Copies of the pin for other generate alternatives
+        bool keepLater;  // Whether to keep that pin for a defparam visited later, see prevLater
+        bool lastInSource;  // Whether that defparam is the last in the source text visited
+    };
+    struct DefParamPins final {
+        DefParamPin last;  // For the defparam visited last
+        DefParamPin kept;  // For one visited before, kept as later in the source text
+        FileLine* lastInSourcep = nullptr;  // Of the defparams visited, the last in source text
     };
     // Defparam pins made, by cell, parameter and recorded path
-    std::map<std::tuple<const AstCell*, std::string, const AstVar*, std::string>, DefParamPin>
+    std::map<std::tuple<const AstCell*, std::string, const AstVar*, std::string>, DefParamPins>
         m_defParamPins;
     std::vector<AstDefParam*> m_ownValueDefParams;  // Defparams kept as ownValuep
     std::unordered_map<const VSymEnt*, int> m_defParamScopeIds;  // Scopes of defparams, IDs
@@ -4309,6 +4316,21 @@ class LinkDotParamVisitor final : public VNVisitor {
         }
         return namedBuilt.size() != given.size();
     }
+    // Delete a defparam's pin, keeping the defparam for V3Param to check its value is constant
+    void dropDefParamPin(DefParamPin& pinr) {
+        VL_DO_DANGLING(pushDeletep(pinr.pinp->unlinkFrBack()), pinr.pinp);
+        for (AstPin* const altPinp : pinr.altPinps) {
+            VL_DO_DANGLING(pushDeletep(altPinp->unlinkFrBack()), altPinp);
+        }
+        AstDefParam* const checkp = pinr.ownValuep ? pinr.ownValuep : pinr.defParamp;
+        if (checkp && VN_IS(checkp->rhsp(), NodeExpr)) {
+            checkp->checkTarget(false);
+            checkp->valueCheck(true);
+        } else if (pinr.defParamp) {
+            VL_DO_DANGLING(pushDeletep(pinr.defParamp->unlinkFrBack()), pinr.defParamp);
+        }
+        pinr = DefParamPin{};
+    }
     void visit(AstDefParam* nodep) override {  // ParamVisitor::
         if (!m_statep->forPrimary()) {
             checkDefParamPath(nodep);
@@ -4420,8 +4442,9 @@ class LinkDotParamVisitor final : public VNVisitor {
                            << " is outside that generate block (IEEE 1800-2023 23.10.1)");
         } else {
             const string anchoredPath = defParamAnchoredPath(nodep, cellPath);
-            DefParamPin& prevr
+            DefParamPins& pinsr
                 = m_defParamPins[std::make_tuple(cellp, nodep->name(), scopedVarp, anchoredPath)];
+            DefParamPin& prevr = pinsr.last;
             if (prevr.pinp && prevr.cellSymp != cellSymp) {
                 // The same instance through generate blocks of the same name, e.g. one in each
                 // branch of a generate if, of which only one is elaborated
@@ -4460,25 +4483,23 @@ class LinkDotParamVisitor final : public VNVisitor {
                 // iterations from different scopes are both kept, for V3Param to check that
                 // they agree. So are one of an instance under its scope, whose value V3Param
                 // registers, and one of an instance not under its scope from another scope, for
-                // V3Param to keep the one last in the source text.
+                // V3Param to keep the one last in the source text. So is one later in the source
+                // text than this one, as modules are not visited in source order.
                 const bool bothSelect
                     = checkTarget && prevr.defParamp && prevr.defParamp->checkTarget();
                 const bool prevBelow = prevr.defParamp && !prevr.defParamp->checkTarget();
                 const bool oneBelow = below != prevBelow && prevr.defSymp != defSymp;
+                // Only if it is the last in the source text of those visited, else dropping a
+                // later one could leave it the value
+                const bool prevLater
+                    = prevr.pinp && prevr.keepLater && prevr.lastInSource
+                      && prevr.pinp->fileline()->laterInSource(*nodep->fileline());
                 if (prevr.pinp && !oneBelow && (!bothSelect || prevr.defSymp == defSymp)) {
-                    VL_DO_DANGLING(pushDeletep(prevr.pinp->unlinkFrBack()), prevr.pinp);
-                    for (AstPin* const altPinp : prevr.altPinps) {
-                        VL_DO_DANGLING(pushDeletep(altPinp->unlinkFrBack()), altPinp);
-                    }
-                    // Its value must still be constant, which V3Param checks; not its target
-                    AstDefParam* const checkp
-                        = prevr.ownValuep ? prevr.ownValuep : prevr.defParamp;
-                    if (checkp && VN_IS(checkp->rhsp(), NodeExpr)) {
-                        checkp->checkTarget(false);
-                        checkp->valueCheck(true);
-                    } else if (prevr.defParamp) {
-                        VL_DO_DANGLING(pushDeletep(prevr.defParamp->unlinkFrBack()),
-                                       prevr.defParamp);
+                    if (prevLater) {
+                        UASSERT_OBJ(!pinsr.kept.pinp, nodep, "Kept defparam pin not last");
+                        pinsr.kept = prevr;
+                    } else {
+                        dropDefParamPin(prevr);
                     }
                 }
                 // Path to the instance from that scope: the last components of the path, which,
@@ -4517,12 +4538,37 @@ class LinkDotParamVisitor final : public VNVisitor {
                         .first->second);
                 pinp->modVarp(scopedVarp);
                 cellp->addParamsp(pinp);
+                // Only with a literal value, which is supported (see defParamModuleRefp), for
+                // one instance, not selecting a generate loop iteration, and with the instance
+                // and every instance of the defparam outside any generate block, so built;
+                // V3Param would still give the value of one not built
+                const auto outsideGenBlocks = [](const VSymEnt* symp) {
+                    for (; symp; symp = symp->parentp()) {
+                        if (VN_IS(symp->nodep(), GenBlock)) return false;
+                    }
+                    return true;
+                };
+                const bool keepLater
+                    = VN_IS(exprp, Const) && altCellps.empty() && !checkTarget
+                      && outsideGenBlocks(cellSymp) && !instScopes.empty()
+                      && std::all_of(instScopes.begin(), instScopes.end(), outsideGenBlocks);
+                // The last in the source text so far, in the file of the first: a pin kept as
+                // later is superseded
+                const bool lastInSource
+                    = !pinsr.lastInSourcep
+                      || nodep->fileline()->laterInSource(*pinsr.lastInSourcep);
+                if (lastInSource) {
+                    pinsr.lastInSourcep = nodep->fileline();
+                    if (pinsr.kept.pinp) dropDefParamPin(pinsr.kept);
+                }
                 prevr = DefParamPin{pinp,
                                     cellSymp,
                                     exprp && !checkTarget ? nullptr : nodep,
                                     defSymp,
                                     exprp && !checkTarget ? nodep : nullptr,
-                                    {}};
+                                    {},
+                                    keepLater,
+                                    lastInSource};
                 for (AstCell* const altCellp : altCellps) {
                     AstPin* const altPinp = pinp->cloneTree(false);
                     altCellp->addParamsp(altPinp);
@@ -4683,6 +4729,21 @@ public:
         : m_statep{statep} {
         UINFO(4, __FUNCTION__ << ": ");
         iterate(rootp);
+        // A defparam without a hierarchical path sets the parameter's value, not a pin, so
+        // its place in the source text is not compared with those of the pins; keep only the
+        // pin of the defparam visited last
+        for (auto& pair : m_defParamPins) {
+            DefParamPin& keptr = pair.second.kept;
+            if (!keptr.pinp) continue;
+            const AstCell* const cellp = std::get<0>(pair.first);
+            const AstVar* varp = std::get<2>(pair.first);
+            if (!varp && cellp->modp()) {
+                const VSymEnt* const symp
+                    = m_statep->getNodeSym(cellp->modp())->findIdFlat(std::get<1>(pair.first));
+                varp = symp ? VN_CAST(symp->nodep(), Var) : nullptr;
+            }
+            if (!varp || m_statep->ownDefparamVar(varp)) dropDefParamPin(keptr);
+        }
         for (AstDefParam* const nodep : m_ownValueDefParams) {
             if (!nodep->valueCheck()) VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
         }
