@@ -90,6 +90,16 @@ void VerilatedSerialize::header() VL_MT_UNSAFE_ONE {
     os.write(VLTSAVE_HEADER_STR, std::strlen(VLTSAVE_HEADER_STR));
 }
 
+void VerilatedSerialize::reportNbasDropped() VL_MT_UNSAFE_ONE {
+    if (VL_LIKELY(!m_nbasDropped)) return;
+    // Their updates are closures, which a save cannot store
+    const std::string msg = "Saving to "s + filename() + " drops " + std::to_string(m_nbasDropped)
+                            + " nonblocking assignment(s) pending since the last evaluation,"
+                              " as made by a DPI export; they are not saved";
+    VL_WARN_MT("", 0, "", msg.c_str());
+    m_nbasDropped = 0;
+}
+
 void VerilatedDeserialize::header() VL_MT_UNSAFE_ONE {
     VerilatedDeserialize& os = *this;  // So can cut and paste standard >> code below
     if (VL_UNLIKELY(os.readDiffers(VLTSAVE_HEADER_STR, std::strlen(VLTSAVE_HEADER_STR)))) {

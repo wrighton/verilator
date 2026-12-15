@@ -654,6 +654,7 @@ class EmitCModel final : public EmitCFunc {
              + EmitCUtil::topClassName() + "& rhs) {\n");
         puts(/**/ "Verilated::quiesce();\n");
         puts(/**/ "rhs.vlSymsp->" + protect("__Vserialize") + "(os);\n");
+        puts(/**/ "os.reportNbasDropped();\n");
         puts(/**/ "return os;\n");
         puts("}\n");
 
