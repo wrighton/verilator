@@ -13061,6 +13061,16 @@ class WidthVisitor final : public VNVisitor {
             const bool notLvalue
                 = (pinDirection == VDirection::OUTPUT || pinDirection == VDirection::INOUT)
                   && !isShort && !isPinLvalue(exprp);
+            // A pattern is not the variable a ref port requires (IEEE 1800-2023 23.3.3.2)
+            if (pinDirection.isRef() && VN_IS(nodep->exprp(), Pattern)) {
+                nodep->exprp()->v3error("Ref port " << nodep->modVarp()->prettyNameQ()
+                                                    << " is connected to an expression, but must"
+                                                       " be connected to a variable"
+                                                       " (IEEE 1800-2023 23.3.3.2)");
+                AstNode* const patp = nodep->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(patp), patp);
+                return;
+            }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             AstNodeStream* const streamp = VN_CAST(nodep->exprp(), NodeStream);
             if (streamp && !VN_IS(nodep->modVarp()->dtypep()->skipRefp(), UnpackArrayDType)) {
