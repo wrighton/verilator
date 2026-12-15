@@ -55,7 +55,7 @@ class InstrCountVisitor final : public VNVisitorConst {
     using FoundFuncs = std::vector<std::pair<AstCFunc*, bool>>;
 
     // MEMBERS
-    uint32_t m_instrCount = 0;  // Running count of instructions
+    uint64_t m_instrCount = 0;  // Running count of instructions
     const AstNode* const m_startNodep;  // Start node of count
     bool m_finding = false;  // Only finding the functions reached, see 'findFuncs'
     FoundFuncs* m_foundp = nullptr;  // In 'finding' mode, the functions reached
@@ -66,14 +66,14 @@ class InstrCountVisitor final : public VNVisitorConst {
     size_t m_statUnlikely = 0;  // Statistic tracking
     const bool m_assertNoDups;  // Check for duplicates
     const std::ostream* const m_osp;  // Dump file
-    std::unordered_map<const AstCFunc*, uint32_t> m_funcCosts;  // Cost of each function
+    std::unordered_map<const AstCFunc*, uint64_t> m_funcCosts;  // Cost of each function
     // Functions counted where first reached directly from a netlist, rather than called
     std::unordered_set<const AstCFunc*> m_directFirst;
 
     // Little class to cleanly call startVisitBase/endVisitBase
     class VisitBase final {
         // MEMBERS
-        uint32_t m_savedCount;  // Count before visit applied
+        uint64_t m_savedCount;  // Count before visit applied
         AstNode* const m_nodep;  // Node helper is visiting
         InstrCountVisitor* const m_visitorp;  // Visitor whose start/endVisitBase are called
 
@@ -104,7 +104,7 @@ public:
     }
 
     // METHODS
-    uint32_t instrCount() const { return m_instrCount; }
+    uint64_t instrCount() const { return m_instrCount; }
 
 private:
     void reset() {
@@ -183,7 +183,7 @@ private:
     void dontDump(AstNode* nodep) {
         if (nodep && !m_finding) nodep->user2(0);
     }
-    uint32_t startVisitBase(AstNode* nodep) {
+    uint64_t startVisitBase(AstNode* nodep) {
         UASSERT_OBJ(!m_ignoreRemaining, nodep, "Should not reach here if ignoring");
         if (nodep->isUnlikely()) ++m_unlikely;
         if (m_assertNoDups && !m_inCFunc && !m_finding) {
@@ -207,16 +207,16 @@ private:
         // Save the count, and add it back in during ~VisitBase This allows
         // debug prints to show local cost of each subtree, so we can see a
         // hierarchical view of the cost when in debug mode.
-        const uint32_t savedCount = m_instrCount;
+        const uint64_t savedCount = m_instrCount;
         m_instrCount = nodep->instrCount();
         return savedCount;
     }
-    void endVisitBase(uint32_t savedCount, AstNode* nodep) {
+    void endVisitBase(uint64_t savedCount, AstNode* nodep) {
         if (!m_finding) {
             UINFO(8, "cost " << std::setw(6) << std::left << m_instrCount << "  " << nodep);
         }
         markCost(nodep);
-        if (!m_ignoreRemaining) m_instrCount += savedCount;
+        if (!m_ignoreRemaining) m_instrCount = V3InstrCount::addCounts(m_instrCount, savedCount);
     }
     void markCost(AstNode* nodep) {
         // Else don't mark to avoid writeback
@@ -271,20 +271,20 @@ private:
         // Unlikely statements below count only for the branch they are in
         VL_RESTORER(m_unlikely);
         iterateAndNextConstNull(nodep->condp());
-        const uint32_t savedCount = m_instrCount;
+        const uint64_t savedCount = m_instrCount;
 
         UINFO(8, "thensp:");
         reset();
         m_unlikely = 0;
         iterateAndNextConstNull(nodep->thensp());
-        uint32_t ifCount = m_instrCount;
+        uint64_t ifCount = m_instrCount;
         const int thenUnlikely = m_unlikely;
 
         UINFO(8, "elsesp:");
         reset();
         m_unlikely = 0;
         iterateAndNextConstNull(nodep->elsesp());
-        uint32_t elseCount = m_instrCount;
+        uint64_t elseCount = m_instrCount;
         const int elseUnlikely = m_unlikely;
 
         if (nodep->branchPred().unknown() && !m_finding) {
@@ -301,10 +301,10 @@ private:
 
         reset();
         if (ifCount >= elseCount) {
-            m_instrCount = savedCount + ifCount;
+            m_instrCount = V3InstrCount::addCounts(savedCount, ifCount);
             dontDump(nodep->elsesp());
         } else {
-            m_instrCount = savedCount + elseCount;
+            m_instrCount = V3InstrCount::addCounts(savedCount, elseCount);
             dontDump(nodep->thensp());
         }
     }
@@ -314,24 +314,24 @@ private:
         // one of the two expressions, so only count the max.
         const VisitBase vb{this, nodep};
         iterateAndNextConstNull(nodep->condp());
-        const uint32_t savedCount = m_instrCount;
+        const uint64_t savedCount = m_instrCount;
 
         UINFO(8, "?");
         reset();
         iterateAndNextConstNull(nodep->thenp());
-        const uint32_t ifCount = m_instrCount;
+        const uint64_t ifCount = m_instrCount;
 
         UINFO(8, ":");
         reset();
         iterateAndNextConstNull(nodep->elsep());
-        const uint32_t elseCount = m_instrCount;
+        const uint64_t elseCount = m_instrCount;
 
         reset();
         if (ifCount >= elseCount) {
-            m_instrCount = savedCount + ifCount;
+            m_instrCount = V3InstrCount::addCounts(savedCount, ifCount);
             dontDump(nodep->elsep());
         } else {
-            m_instrCount = savedCount + elseCount;
+            m_instrCount = V3InstrCount::addCounts(savedCount, elseCount);
             dontDump(nodep->thenp());
         }
     }
@@ -345,12 +345,12 @@ private:
         if (m_ignoreRemaining) return;
         const VisitBase vb{this, nodep};
         iterateAndNextConstNull(nodep->stmtsp());
-        uint32_t totalCount = m_instrCount;
+        uint64_t totalCount = m_instrCount;
         // Sum counts in each statement until the first await
         for (AstNode* const stmtp : nodep->forkspList()) {
             reset();
             iterateConst(stmtp);
-            totalCount += m_instrCount;
+            totalCount = V3InstrCount::addCounts(totalCount, m_instrCount);
         }
         m_instrCount = totalCount;
         m_ignoreRemaining = false;
@@ -381,7 +381,23 @@ private:
         }
         // The function is counted already, or is being counted and costs zero on this recursive
         // call
-        m_instrCount += m_funcCosts.at(nodep->funcp());
+        m_instrCount = V3InstrCount::addCounts(m_instrCount, m_funcCosts.at(nodep->funcp()));
+    }
+    void visit(AstCFuncHard* nodep) override {
+        if (m_ignoreRemaining) return;
+        const VisitBase vb{this, nodep};
+        iterateChildrenConst(nodep);
+        if (m_finding) return;
+        if (nodep->function() == VCFunction::CALL_IMPORT_FUNCTION
+            || nodep->function() == VCFunction::CALL_IMPORT_TASK
+            || nodep->function() == VCFunction::AWAIT_IMPORT_TASK) {
+            const AstAddrOfCFunc* addrp = nullptr;
+            for (const AstNodeExpr* const pinp : nodep->pinspList()) {
+                if ((addrp = VN_CAST(pinp, AddrOfCFunc))) break;
+            }
+            UASSERT_OBJ(addrp, nodep, "DPI import call missing AstAddrOfCFunc");
+            m_instrCount = V3InstrCount::addCounts(m_instrCount, addrp->funcp()->cost());
+        }
     }
     void visit(AstCFunc* nodep) override {
         // Only reached directly from a netlist, as the start node and called functions are
@@ -394,7 +410,7 @@ private:
         }
         if (!m_directFirst.count(nodep)) return;
         UASSERT_OBJ(!m_ignoreRemaining, nodep, "Should not be ignoring at the start of a CFunc");
-        m_instrCount += m_funcCosts.at(nodep);
+        m_instrCount = V3InstrCount::addCounts(m_instrCount, m_funcCosts.at(nodep));
     }
     void visit(AstNodeCons* nodep) override {
         if (m_ignoreRemaining) return;
@@ -414,7 +430,7 @@ private:
 // Iterate the graph printing the critical path marked by previous visitation
 class InstrCountDumpVisitor final : public VNVisitorConst {
     // NODE STATE
-    //  AstNode::user2()        -> int.  Path cost, 0 means don't dump
+    //  AstNode::user2()        -> uint64_t.  Path cost + 1, 0 means don't dump
 
     // MEMBERS
     std::ostream* const m_osp;  // Dump file
@@ -435,7 +451,7 @@ private:
     string indent() const { return string(m_depth, ':') + " "; }
     void visit(AstNode* nodep) override {
         ++m_depth;
-        if (const unsigned costPlus1 = nodep->user2()) {
+        if (const uint64_t costPlus1 = nodep->user2()) {  // LCOV_EXCL_LINE
             *m_osp << "  " << indent() << "cost " << std::setw(6) << std::left << (costPlus1 - 1)
                    << "  " << nodep << '\n';
             iterateChildrenConst(nodep);
@@ -446,7 +462,7 @@ private:
     VL_UNCOPYABLE(InstrCountDumpVisitor);
 };
 
-uint32_t V3InstrCount::count(AstNode* nodep, bool assertNoDups, std::ostream* osp) {
+uint64_t V3InstrCount::count(AstNode* nodep, bool assertNoDups, std::ostream* osp) {
     const InstrCountVisitor visitor{nodep, assertNoDups, osp};
     if (osp) const InstrCountDumpVisitor dumper{nodep, osp};
     return visitor.instrCount();
