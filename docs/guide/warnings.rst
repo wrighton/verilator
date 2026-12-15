@@ -1724,6 +1724,10 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when an unpacked array of a derived class is assigned to an
+   unpacked array of its base class, as accepted by other simulators, though
+   IEEE 1800-2023 7.6 requires equivalent element types.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
