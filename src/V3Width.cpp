@@ -8165,6 +8165,23 @@ class WidthVisitor final : public VNVisitor {
         }
         return withp;
     }
+    // Return the 'with' clause of a find method, a Boolean value, of which an event is true
+    // unless null (IEEE 1800-2023 7.12.1, 15.5.5.3)
+    AstWith* methodFindWithClause(AstMethodCall* nodep, AstNodeDType* indexDtp,
+                                  AstNodeDType* valueDtp) {
+        AstWith* const withp
+            = methodWithClause(nodep, true, false, nodep->findBitDType(), indexDtp, valueDtp);
+        if (!withp || !withp->dtypep()->skipRefp()->isEvent()) return withp;
+        FileLine* const flp = withp->fileline();
+        AstCMethodHard* const nullp = new AstCMethodHard{
+            flp, VN_AS(withp->exprp(), NodeExpr)->unlinkFrBack(), VCMethod::EVENT_IS_NULL};
+        nullp->dtypeSetBit();
+        AstLogNot* const notp = new AstLogNot{flp, nullp};
+        notp->dtypeSetBit();
+        withp->addExprp(notp);
+        withp->dtypeFrom(notp);
+        return withp;
+    }
     void methodOkArguments(AstNodeFTaskRef* nodep, int minArg, int maxArg) {
         if (AstWith* const withp = nodep->withp()) {
             withp->v3error("'with' not legal on this method");
@@ -8371,8 +8388,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
             AstWith* const withp
-                = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                   adtypep->findStringDType(), adtypep->subDTypep());
+                = methodFindWithClause(nodep, adtypep->findStringDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8513,8 +8529,8 @@ class WidthVisitor final : public VNVisitor {
             }
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8523,8 +8539,8 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    adtypep->keyDTypep(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, adtypep->keyDTypep(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8679,8 +8695,8 @@ class WidthVisitor final : public VNVisitor {
             }
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
                    || nodep->name() == "find_last") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
@@ -8689,8 +8705,8 @@ class WidthVisitor final : public VNVisitor {
             newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
         } else if (nodep->name() == "find_index" || nodep->name() == "find_first_index"
                    || nodep->name() == "find_last_index") {
-            AstWith* const withp = methodWithClause(nodep, true, false, nodep->findBitDType(),
-                                                    nodep->findIntDType(), adtypep->subDTypep());
+            AstWith* const withp
+                = methodFindWithClause(nodep, nodep->findIntDType(), adtypep->subDTypep());
             methodOkArguments(nodep, 0, 0);
             methodCallLValueRecurse(nodep, nodep->fromp(), VAccess::READ);
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
