@@ -491,12 +491,19 @@ class LifeVisitor final : public VNVisitor {
         if (m_containsTiming) setNoopt("timing");
     }
     void visit(AstWith* nodep) override {
+        // A lambda body without side effects is an expression like any other
+        if (nodep->isPure()) {
+            iterateChildren(nodep);
+            return;
+        }
         // The array method runs the lambda body once per element, so treat it as AstLoop
         VL_RESTORER(m_containsTiming);
         {
             VL_RESTORER(m_noopt);
             VL_RESTORER(m_lifep);
             m_lifep = new LifeBlock{m_lifep, m_statep};
+            // A write in one branch of the clause stops earlier values propagating into later
+            // elements
             m_noopt = true;
             iterateChildren(nodep);
             m_lifep->lifeToAbove();
@@ -504,7 +511,7 @@ class LifeVisitor final : public VNVisitor {
         }
         if (m_containsTiming) setNoopt("timing");
         // Effects of the lambda body are effects of the enclosing assignment
-        if (!nodep->isPure()) m_sideEffect = true;
+        m_sideEffect = true;
     }
     void visit(AstJumpBlock* nodep) override {
         // As with Loop's we can't predict if a JumpGo will kill us or not
