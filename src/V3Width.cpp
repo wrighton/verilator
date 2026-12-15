@@ -19522,6 +19522,7 @@ public:
         // Variables written otherwise than as a net is, or by two continuous writers
         ProcWritten procWrittenps;
         std::unordered_set<const AstVar*> contWrittenps;  // Variables with a continuous writer
+        std::unordered_set<const AstVar*> forcedps;  // Variables a force writes
         std::vector<AstPin*> netPinps;  // Input connections, driving if their net is driven
         // Variables driven if the bits of the key an entry names are: ports connected to a
         // net, nets connected to an output
@@ -19547,8 +19548,10 @@ public:
                 } else if (VN_IS(np, AssignForce) || VN_IS(np, Release)) {
                     AstNode* const lhsp = VN_IS(np, Release) ? VN_AS(np, Release)->lhsp()
                                                              : VN_AS(np, AssignForce)->lhsp();
-                    lhsp->foreach(
-                        [&](const AstNodeVarRef* refp) { undrivingRefps.emplace(refp); });
+                    lhsp->foreach([&](const AstNodeVarRef* refp) {
+                        undrivingRefps.emplace(refp);
+                        if (VN_IS(np, AssignForce)) forcedps.emplace(refp->varp());
+                    });
                 } else if (const AstAssignW* const assp = VN_CAST(np, AssignW)) {
                     // A z has no strength, so drives nothing (IEEE 1800-2023 28.12)
                     if (isAllZ(assp->rhsp())) {
@@ -19714,9 +19717,10 @@ public:
             }
         }  // LCOV_EXCL_LINE
         const InstancePaths instancePaths{netlistp};
-        driveConnections(writtenPinps, DriveContext{std::move(drivenps), std::move(drivenRanges),
-                                                    std::move(netPortps), std::move(inPinps),
-                                                    instancePaths, std::move(procWrittenps)});
+        driveConnections(writtenPinps,
+                         DriveContext{std::move(drivenps), std::move(drivenRanges),
+                                      std::move(netPortps), std::move(inPinps), instancePaths,
+                                      std::move(procWrittenps), std::move(forcedps)});
     }
     // The instances of each module, by the cells creating them, to tell apart the instances
     // hierarchical references to the module's variables are of (see cellsOf)
@@ -19815,6 +19819,7 @@ public:
         std::unordered_map<const AstVar*, std::vector<std::pair<AstCell*, AstPin*>>> inPinps;
         const InstancePaths& instancePaths;  // To tell apart instances of one module
         ProcWritten procWrittenps;  // Variables written otherwise than as a net is
+        std::unordered_set<const AstVar*> forcedps;  // Variables a force writes
     };
     // A connection of a port that would drive the net connected to it
     struct DriveConn final {
@@ -19838,6 +19843,9 @@ public:
         size_t writeri;  // The connection of the written port whose drive reaches it
         bool keep;  // Keeps driving the port, of the chain's root
         bool shared = false;  // Its net is also driven by another written port, see decide
+        // Of a pattern, which as an input value observes a force of the nets of its chain,
+        // unlike a collapsed port
+        bool valuePattern = false;
     };
     static size_t driveChain(std::vector<DriveConn>& conns, size_t i) {
         while (conns[i].chain != i) {
@@ -19950,6 +19958,7 @@ public:
             if (pinp->modVarp()->direction() != VDirection::INPUT) continue;  // Coerced
             // A variable that may be a net is connected as one (see netLikeVar)
             bool returnLocally = false;
+            bool valuePattern = false;
             if (m_valueSyntaxPinps.count(pinp)
                 && !(m_varSyntaxPinps.count(pinp)
                      && netLikeConn(VN_CAST(pinp->exprp(), NodeExpr), ctx.procWrittenps))) {
@@ -19964,6 +19973,7 @@ public:
                 // the drive itself, as through a net port of the parent
                 if (!valuePinCoercible(pinp)) continue;
                 returnLocally = returnsWrittenInput(pinp);
+                valuePattern = true;
             } else if (!sourceNetPinMatches(pinp, NetProjection::ANY)) {
                 continue;
             }
@@ -19983,6 +19993,7 @@ public:
                 conn.fromi = fromi;
                 conn.writeri = fromi == SIZE_MAX ? i : conns[fromi].writeri;
                 conn.keep |= returnLocally;
+                conn.valuePattern = valuePattern;
                 conn.instanceps = ctx.instancePaths.chainsOf(conn.netp, netPath(conn.exprp));
                 // Reached from a port driving bits of this one, only the bits of the net those
                 // drive are, where the connection maps the bits
@@ -20011,6 +20022,16 @@ public:
                 && (conn.exprp != conn.pinp->exprp() || conn.driveLo != 0
                     || conn.driveHi != conn.exprp->width() - 1)) {
                 conn.keep = true;
+            }
+        }
+        // A chain of a pattern with a forced net stays as connected, so the port sees the force
+        std::unordered_set<size_t> patternChains;
+        for (size_t i = 0; i < conns.size(); ++i) {
+            if (conns[i].valuePattern) patternChains.emplace(driveChain(conns, i));
+        }
+        for (size_t i = 0; i < conns.size(); ++i) {
+            if (ctx.forcedps.count(conns[i].netp) && patternChains.count(driveChain(conns, i))) {
+                conns[i].keep = true;
             }
         }
         for (size_t i = 0; i < conns.size(); ++i) {

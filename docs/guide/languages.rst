@@ -451,8 +451,10 @@ no other driver, as the port and the net collapse into one net
 (IEEE 1800-2023 23.3.3.7). A port so collapsed with the nets of a
 concatenation, or of a supported pattern that connects a net port of the
 instantiating module, drives them but does not observe a force of any of
-them. A port written only by continuous assignments of a constant z is not
-so written, and a variable never written, other than by a declaration
+them, so such a pattern stays an input value where a force in any instance
+writes one of its nets, or a net connected to one through input ports. A
+port written only by continuous assignments of a constant z is not so
+written, and a variable never written, other than by a declaration
 initializer of all z bits, is that constant z as a whole continuous
 assignment value or port connection. The connection may be a hierarchical
 reference, and a constant bit, part, or element select of the net. This
