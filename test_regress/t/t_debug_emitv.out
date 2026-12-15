@@ -1288,13 +1288,7 @@ module t;
     } __Vcg_illegal_defaults__option;
     endcovergroup
     int cg_set_values[$];
-    cg_set_values = 
-    ???? // CONSQUEUE
-
-    ???? // CONSQUEUEITEM
-    32'sh1
-    ???? // CONSQUEUEITEM
-    32'sh2;
+    cg_set_values = int[$]'{32'sh1, 32'sh2};
     covergroup cg_forms;
     bit [3:0]  value;
     function new();
