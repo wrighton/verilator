@@ -5530,8 +5530,7 @@ class WidthVisitor final : public VNVisitor {
             const AstAssocArrayDType* const adtypep
                 = callp ? VN_CAST(callp->fromp()->dtypep()->skipRefp(), AssocArrayDType) : nullptr;
             // Not the clause methodOrderWithClause adds to order signed wide elements by value
-            if (adtypep && adtypep->subDTypep()->isWide()
-                && withp->valueArgRefp()->name() != "__Vorder"
+            if (adtypep && adtypep->subDTypep()->isWide() && !withp->implicitOrder()
                 && (nodep->name() == "map" || adtypep->keyDTypep()->isSigned())) {
                 if (nodep->name() == "map") {
                     nodep->v3warn(E_UNSUPPORTED, "Unsupported: `with` clause of method 'map' on"
@@ -5590,9 +5589,12 @@ class WidthVisitor final : public VNVisitor {
         if (!nodep->withp() && elemDtp->isIntegralOrPacked() && elemDtp->isSigned()
             && elemDtp->isWide()) {
             FileLine* const flp = nodep->fileline();
-            nodep->withp(new AstWith{flp, new AstLambdaArgRef{flp, "__Vorder__DOT__index", true},
-                                     new AstLambdaArgRef{flp, "__Vorder", false},
-                                     new AstLambdaArgRef{flp, "__Vorder", false}});
+            AstWith* const implicitp
+                = new AstWith{flp, new AstLambdaArgRef{flp, "__Vorder__DOT__index", true},
+                              new AstLambdaArgRef{flp, "__Vorder", false},
+                              new AstLambdaArgRef{flp, "__Vorder", false}};
+            implicitp->implicitOrder(true);
+            nodep->withp(implicitp);
         }
         AstWith* const withp
             = methodWithClause(nodep, false, true, nullptr, indexDtp, valueDtp, readsIndexp);
