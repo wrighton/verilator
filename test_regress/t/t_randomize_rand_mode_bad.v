@@ -41,4 +41,32 @@ module t;
     p.m_val = p.m_handles[0].rand_mode(0);
   end
   int arr[];
+
+  function automatic Packet get_packet();
+    return p;
+  endfunction
+
+  // A function or method call result is not a random variable, and is not
+  // an object unless the call returns an object handle
+  initial begin
+    typedef enum {
+      E_A,
+      E_B
+    } e_t;
+    int q[$];
+    int fa[2];
+    string s;
+    e_t e;
+    int m;
+    m = q.find() with (item > 0).rand_mode();
+    q.find() with (item > 0).rand_mode(0);
+    q.sum().rand_mode(0);
+    fa.sum().rand_mode(0);
+    s.len().rand_mode(0);
+    e.name().rand_mode(0);
+    m = p.get_rand_mode().rand_mode();
+    p.get_rand_mode().rand_mode(1);
+    m = get_packet().rand_mode();
+    $display("%0d", get_packet().rand_mode(0));
+  end
 endmodule
