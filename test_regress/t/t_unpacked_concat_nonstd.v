@@ -821,6 +821,125 @@ module t;
         `checkd(fqb[1][0], 5);
       end
     end
+    // An element beside an array as operands of a conditional item is one element of that
+    // array, as by its standard equivalent, an assignment pattern of the array's type
+    begin
+      localparam bit P = 1'b0;
+      bit s2;
+      int xe;
+      logic [1:0] v;
+      int rq[$];
+      int qone[$];
+      shortint sqe[$];
+      int dye[];
+      int rds[];
+      int fe2[2];
+      int bqe[$:1];
+      int rbq[$:3];
+      for (int k = 0; k < 2; ++k) begin
+        sel = 1'($urandom_range(k, k));
+        s2 = !sel;
+        q = '{7, 8};
+        qone = '{6};
+        xe = 31;
+        v = 2'b10;
+        rq = {sel ? q : xe + 1};
+        `checkd(rq.size(), sel ? 2 : 1);
+        `checkd(rq[0], sel ? 7 : 32);
+        rq = {sel ? xe + 1 : q, 9};
+        `checkd(rq.size(), sel ? 2 : 3);
+        `checkd(rq[0], sel ? 32 : 7);
+        `checkd(rq[rq.size()-1], 9);
+        // verilator lint_off WIDTHEXPAND
+        rq = {sel ? q : $signed(v)};
+        `checkd(rq[0], sel ? 7 : -2);
+        rq = {sel ? q : v};
+        `checkd(rq[0], sel ? 7 : 2);
+        // Assigned to an element, so of its width
+        rq = {sel ? q : v + 2'd2};
+        `checkd(rq[0], sel ? 7 : 4);
+        // verilator lint_on WIDTHEXPAND
+        rq = {sel ? q : (s2 ? int'(xe) : qone)};
+        `checkd(rq.size(), sel ? 2 : 1);
+        `checkd(rq[0], sel ? 7 : 31);
+        rq = {P ? q : xe};
+        `checkd(rq.size(), 1);
+        `checkd(rq[0], 31);
+        sqe = '{-3};
+        // The element is converted to the array's elements, which are narrower
+        // verilator lint_off WIDTHTRUNC
+        // verilator lint_off WIDTHEXPAND
+        rq = {sel ? sqe : xe - 35};
+        // verilator lint_on WIDTHEXPAND
+        // verilator lint_on WIDTHTRUNC
+        `checkd(rq.size(), 1);
+        `checkd(rq[0], sel ? -3 : -4);
+        dye = '{5};
+        rds = {sel ? dye : xe + 1};
+        `checkd(rds.size(), 1);
+        `checkd(rds[0], sel ? 5 : 32);
+        fe2 = {sel ? qone : xe + 1, 9};
+        `checkd(fe2[0], sel ? 6 : 32);
+        `checkd(fe2[1], 9);
+        // Beside a bounded queue, or for a bounded queue target
+        bqe = '{4};
+        rq = {sel ? bqe : xe + 1};
+        `checkd(rq.size(), 1);
+        `checkd(rq[0], sel ? 4 : 32);
+        rds = {sel ? bqe : xe + 1};
+        `checkd(rds[0], sel ? 4 : 32);
+        fe2 = {sel ? bqe : xe + 1, 9};
+        `checkd(fe2[0], sel ? 4 : 32);
+        rbq = {sel ? qone : xe + 1};
+        `checkd(rbq.size(), 1);
+        `checkd(rbq[0], sel ? 6 : 32);
+        rbq = {sel ? dye : xe + 1};
+        `checkd(rbq.size(), 1);
+        `checkd(rbq[0], sel ? 5 : 32);
+        rbq = {sel ? dye : '{default: 1'b1}};
+        `checkd(rbq[0], sel ? 5 : -1);
+        // Beside an array of another kind than the target
+        rq = {sel ? dye : xe + 1};
+        `checkd(rq.size(), 1);
+        `checkd(rq[0], sel ? 5 : 32);
+        rds = {sel ? qone : xe + 1};
+        `checkd(rds[0], sel ? 6 : 32);
+        fe2 = {sel ? dye : xe + 1, 9};
+        `checkd(fe2[0], sel ? 5 : 32);
+      end
+      // Also with a condition known at compile time
+      begin
+        bit cs;
+        logic [1:0] cv;
+        int cq[$];
+        int cd[];
+        int cf[2];
+        cs = 1'b0;
+        cv = 2'b10;
+        // verilator lint_off WIDTHEXPAND
+        cq = {cs ? iq_t'{1} : $signed(cv)};
+        `checkd(cq.size(), 1);
+        `checkd(cq[0], -2);
+        cq = {cs ? iq_t'{1} : cv + 2'd2};
+        `checkd(cq[0], 4);
+        // Beside an array of another kind than the target
+        cd = '{6};
+        cq = {cs ? cd : cv + 2'd2};
+        `checkd(cq[0], 4);
+        cf = {cs ? cd : cv + 2'd2, 9};
+        `checkd(cf[0], 4);
+        for (int k = 0; k < 2; ++k) begin
+          cs = 1'b0;
+          cq = {cs ? cd : cv + 2'd2};
+          `checkd(cq[0], 4);
+          cq = {cs ? cd : '{default: 1'b1}};
+          `checkd(cq[0], -1);
+          cf = {cs ? cd : cv + 2'd2, 9};
+          `checkd(cf[0], 4);
+        end
+        // verilator lint_on WIDTHEXPAND
+      end
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

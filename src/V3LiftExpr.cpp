@@ -266,6 +266,13 @@ class LiftExprVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->stmtsp());
     }
+    // The values of an aggregate constructed are expressions as others are, except in a force,
+    // where calls in them are given temporaries later (V3Task)
+    void visit(AstNodeConsItem* nodep) override {
+        VL_RESTORER(m_lift);
+        if (m_forceRhs) m_lift = false;
+        iterateChildren(nodep);
+    }
     void visit(AstCell* nodep) override {
         // No need to fix up port connections, V3Tristate called pinReconnectSimple,
         // so all writes are to simple AstVars, assuming it did it right ...
