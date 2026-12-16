@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:28:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares
+   28 |   scope_pkg::Item #(3) item;
+      |   ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
