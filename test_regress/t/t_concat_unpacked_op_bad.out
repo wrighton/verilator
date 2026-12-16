@@ -1,0 +1,76 @@
+%Error: t/t_concat_unpacked_op_bad.v:23:12: Operator CONCAT expects a numeric LHS operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   23 |     x = {iq, 32'd1};
+      |            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:23:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 33 bits.
+                                                       : ... note: In instance 't'
+   23 |     x = {iq, 32'd1};
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_concat_unpacked_op_bad.v:24:12: Operator CONCAT expects a numeric LHS operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   24 |     x = {fa, fa};
+      |            ^
+%Error: t/t_concat_unpacked_op_bad.v:24:12: Operator CONCAT expects a numeric RHS operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   24 |     x = {fa, fa};
+      |            ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:24:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 2 bits.
+                                                       : ... note: In instance 't'
+   24 |     x = {fa, fa};
+      |       ^
+%Error: t/t_concat_unpacked_op_bad.v:25:9: Operator REPLICATE expects a numeric LHS operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   25 |     x = {fa};
+      |         ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:25:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 1 bits.
+                                                       : ... note: In instance 't'
+   25 |     x = {fa};
+      |       ^
+%Error: t/t_concat_unpacked_op_bad.v:26:11: Operator REPLICATE expects a numeric LHS operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   26 |     x = {2{fa}};
+      |           ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:26:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 2 bits.
+                                                       : ... note: In instance 't'
+   26 |     x = {2{fa}};
+      |       ^
+%Error: t/t_concat_unpacked_op_bad.v:27:18: Operator CONCAT expects a numeric LHS operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   27 |     x = sel ? {iq, iq} : 64'd7;
+      |                  ^
+%Error: t/t_concat_unpacked_op_bad.v:27:18: Operator CONCAT expects a numeric RHS operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   27 |     x = sel ? {iq, iq} : 64'd7;
+      |                  ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:27:13: Operator COND expects 64 bits on the Conditional True, but Conditional True's REPLICATE generates 2 bits.
+                                                        : ... note: In instance 't'
+   27 |     x = sel ? {iq, iq} : 64'd7;
+      |             ^
+%Error: t/t_concat_unpacked_op_bad.v:28:11: Operator CONCAT expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   28 |     x = {c, 1'b1};
+      |           ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:28:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 2 bits.
+                                                       : ... note: In instance 't'
+   28 |     x = {c, 1'b1};
+      |       ^
+%Error: t/t_concat_unpacked_op_bad.v:29:9: Operator REPLICATE expects a numeric LHS operand, but it has data type 'chandle' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   29 |     x = {h};
+      |         ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:29:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 1 bits.
+                                                       : ... note: In instance 't'
+   29 |     x = {h};
+      |       ^
+%Error: t/t_concat_unpacked_op_bad.v:30:12: Operator CONCAT expects a numeric LHS operand, but it has data type 'struct t.us_t' (IEEE 1800-2023 11.3)
+                                          : ... note: In instance 't'
+   30 |     x = {us, 32'd1};
+      |            ^
+%Warning-WIDTHEXPAND: t/t_concat_unpacked_op_bad.v:30:7: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's REPLICATE generates 33 bits.
+                                                       : ... note: In instance 't'
+   30 |     x = {us, 32'd1};
+      |       ^
+%Error: Exiting due to
