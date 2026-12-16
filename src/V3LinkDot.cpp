@@ -1097,6 +1097,30 @@ public:
         }
         return false;
     }
+    // Whether a class extended by 'classp', directly or indirectly, declares a class scope
+    // 'name'. A base not yet known as a class, e.g. a type parameter, is not searched.
+    static bool baseDeclaresScope(const AstClass* const classp, const string& name) {
+        std::set<const AstClass*> visited;
+        std::vector<const AstClass*> todo{classp};
+        while (!todo.empty()) {
+            const AstClass* const clsp = todo.back();
+            todo.pop_back();
+            if (!visited.insert(clsp).second) continue;
+            for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
+                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                if (extendsp->isImplements()) continue;
+                // The names a class template declares do not depend on its parameters
+                const AstNodeDType* const dtypep
+                    = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
+                const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
+                if (!refp) continue;
+                const VSymEnt* const foundp = getNodeSym(refp->classp())->findIdFlat(name);
+                if (foundp && checkIfClassOrPackage(foundp)) return true;
+                todo.push_back(refp->classp());
+            }
+        }
+        return false;
+    }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
 
@@ -1139,7 +1163,8 @@ public:
     VSymEnt* resolveClassOrPackage(VSymEnt* lookSymp, AstClassOrPackageRef* nodep, bool fallback,
                                    bool classOnly, const string& forWhat,
                                    bool deferIfUnresolved = false,
-                                   const std::set<AstClass*>* deferOuterClassesp = nullptr) {
+                                   const std::set<AstClass*>* deferOuterClassesp = nullptr,
+                                   bool specialization = false) {
         if (nodep->classOrPackageSkipp()) return getNodeSym(nodep->classOrPackageSkipp());
         VSymEnt* foundp;
         const AstVar* varp = nullptr;
@@ -1156,8 +1181,11 @@ public:
                 if (!foundp && deferOuterClassesp) {
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
                     // An inherited typedef may shadow a name in the next lexical scope.
+                    // V3Param needs the qualifier of a specialization, so defer that only
+                    // if a base known now declares the name.
                     if (classp && nodep->name() != classp->name()
-                        && deferOuterClassesp->count(classp)) {
+                        && deferOuterClassesp->count(classp)
+                        && (!specialization || baseDeclaresScope(classp, nodep->name()))) {
                         return nullptr;
                     }
                 }
@@ -5596,11 +5624,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
             && nodep->name() != "local::") {
             const bool defer
                 = m_statep->forPrimary() && (m_ds.m_unresolvedClass || m_insideClassExtParam);
-            const bool deferOuter
-                = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
+            const AstRefDType* const refDTypep = VN_CAST(nodep->backp(), RefDType);
+            const bool deferOuter = m_statep->forPrimary() && !nodep->paramsp() && refDTypep;
             const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
                 m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
+                deferOuter ? &m_extendsParam : nullptr, refDTypep && refDTypep->paramsp());
             if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
         }
         AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
