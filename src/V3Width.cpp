@@ -725,6 +725,21 @@ class WidthVisitor final : public VNVisitor {
                                              << nodep->dtypep()->prettyDTypeNameQ());
         }
     }
+    // Report class handles among the values a stream concatenates, returning if any. One streams
+    // the members of its object, or nothing if null (IEEE 1800-2023 11.4.14.1), so a width known
+    // only at run time
+    static bool streamClassOperandsUnsup(const AstNodeExpr* const nodep) {
+        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            const bool lhsFound = streamClassOperandsUnsup(concatp->lhsp());
+            return streamClassOperandsUnsup(concatp->rhsp()) || lhsFound;
+        }
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (!VN_IS(dtypep, ClassRefDType)) return false;
+        nodep->v3warn(E_UNSUPPORTED,
+                      "Unsupported: Streaming a class handle among other operands, of type "
+                          << dtypep->prettyDTypeNameQ() << ".");
+        return true;
+    }
     static void packIfUnpacked(AstNodeExpr* const nodep) {
         AstUnpackArrayDType* const unpackDTypep
             = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
@@ -1698,6 +1713,11 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(oldp), oldp);
             }
             iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, FINAL);
+            if (VN_IS(nodep->lhsp(), Concat) && streamClassOperandsUnsup(nodep->lhsp())) {
+                AstNodeExpr* const lhsp = nodep->lhsp();
+                lhsp->replaceWith(new AstConst{lhsp->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
+            }
             if (VN_IS(nodep->lhsp(), NodeStream) && VN_IS(nodep->lhsp()->dtypep(), StreamDType)) {
                 // A stream of unknown width is a queue of its bits (IEEE 1800-2023 11.4.14)
                 AstNodeExpr* const streamp = nodep->lhsp()->unlinkFrBack();

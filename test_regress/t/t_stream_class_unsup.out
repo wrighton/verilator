@@ -1,0 +1,74 @@
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:25:16: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   25 |     r = {>>{a, h}};
+      |                ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:25:7: Operator ASSIGN expects 15 bits on the Assign RHS, but Assign RHS's STREAMR generates 1 bits.
+                                                   : ... note: In instance 't'
+   25 |     r = {>>{a, h}};
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:26:13: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   26 |     r = {<<{h, a}};
+      |             ^
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:26:7: Operator ASSIGN expects 15 bits on the Assign RHS, but Assign RHS's STREAML generates 1 bits.
+                                                   : ... note: In instance 't'
+   26 |     r = {<<{h, a}};
+      |       ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:27:16: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   27 |     w = {>>{a, n, a}};
+      |                ^
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:27:7: Operator ASSIGN expects 21 bits on the Assign RHS, but Assign RHS's STREAMR generates 1 bits.
+                                                   : ... note: In instance 't'
+   27 |     w = {>>{a, n, a}};
+      |       ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:28:23: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   28 |     w = {>>{a, {<<{a, h}}}};
+      |                       ^
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:28:7: Operator ASSIGN expects 21 bits on the Assign RHS, but Assign RHS's STREAMR generates 8 bits.
+                                                   : ... note: In instance 't'
+   28 |     w = {>>{a, {<<{a, h}}}};
+      |       ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:29:13: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   29 |     r = {>>{h, n}};
+      |             ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:29:16: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   29 |     r = {>>{h, n}};
+      |                ^
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:29:7: Operator ASSIGN expects 15 bits on the Assign RHS, but Assign RHS's STREAMR generates 1 bits.
+                                                   : ... note: In instance 't'
+   29 |     r = {>>{h, n}};
+      |       ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:30:13: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   30 |     w = {>>{t, a}};
+      |             ^
+%Warning-WIDTHEXPAND: t/t_stream_class_unsup.v:30:7: Operator ASSIGN expects 21 bits on the Assign RHS, but Assign RHS's STREAMR generates 1 bits.
+                                                   : ... note: In instance 't'
+   30 |     w = {>>{t, a}};
+      |       ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:31:21: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   31 |     r = r_t'({>>{a, h}});
+      |                     ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:32:20: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   32 |     r = 15'({>>{a, h}});
+      |                    ^
+%Error-UNSUPPORTED: t/t_stream_class_unsup.v:33:12: Unsupported: Streaming a class handle among other operands, of type 'class C'.
+                                                  : ... note: In instance 't'
+   33 |     {>>{a, h}} = r;
+      |            ^
+%Warning-WIDTHTRUNC: t/t_stream_class_unsup.v:33:16: Operator ASSIGN expects 1 bits on the Assign RHS, but Assign RHS's VARREF 'r' generates 15 bits.
+                                                   : ... note: In instance 't'
+   33 |     {>>{a, h}} = r;
+      |                ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: Exiting due to
