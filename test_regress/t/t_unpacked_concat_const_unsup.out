@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_unpacked_concat_const_unsup.v:11:32: Unsupported: constant concatenation of reversed unpacked rows
+   11 |   localparam int LR[$][1:0] = {PR};
+      |                                ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
