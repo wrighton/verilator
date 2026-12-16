@@ -57,6 +57,13 @@ module t (
     `checks(str, hello);
     str = string'(q);
     `checks(str, hello);
+    // Braces with them are a string concatenation, as if assigned (IEEE 1800-2023 6.24.1)
+    str = string'({q, dyn});
+    `checks(str, {hello, hello});
+    str = string'({2{q}});
+    `checks(str, {hello, hello});
+    str = string'({q, packed_byte});
+    `checks(str, {hello, "C"});
     dyn = ubytes_dyn_t'(string'(""));
     `checkd(dyn.size(), 0);
     dyn = ubytes_dyn_t'("literal");

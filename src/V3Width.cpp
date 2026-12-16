@@ -4587,6 +4587,15 @@ class WidthVisitor final : public VNVisitor {
                                        WidthVP{fromDtp, PRELIM, STREAM_USE_CAST}.p());
                 }
             }
+            // Braces cast to a string with a queue or dynamic array of bytes among their operands
+            // are a string concatenation of them, as if assigned (IEEE 1800-2023 6.24.1)
+            if (nodep->dtypep()->skipRefp()->isString()
+                && (VN_IS(nodep->fromp(), Replicate) || VN_IS(nodep->fromp(), Concat))
+                && bracesHaveArray(nodep->fromp())) {
+                AstNodeExpr* const newp = stringBraces(nodep->fromp()->unlinkFrBack());
+                nodep->fromp(newp);
+                userIterate(newp, WidthVP{nodep->findStringDType(), BOTH}.p());
+            }
             UINFOTREE(9, nodep, "", "CastDit");
             AstNodeDType* const toDtp = nodep->dtypep()->skipRefToEnump();
             AstNodeDType* fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
@@ -5010,6 +5019,42 @@ class WidthVisitor final : public VNVisitor {
                                                  << " is not a whole number of its " << elementBits
                                                  << "-bit elements (IEEE 1800-2023 6.24.3).");
         }
+    }
+    // Whether an operand of braces, nested in concatenations and replications, is an array
+    static bool bracesHaveArray(const AstNodeExpr* nodep) {
+        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return bracesHaveArray(repp->srcp());
+        }
+        if (const AstConcat* const catp = VN_CAST(nodep, Concat)) {
+            return bracesHaveArray(catp->lhsp()) || bracesHaveArray(catp->rhsp());
+        }
+        return nodep->dtypep() && nodep->dtypep()->skipRefp()->isNonPackedArray();
+    }
+    // Braces as a string concatenation, of each operand converted to a string. An array other
+    // than a queue or dynamic array of bytes is not a string's operand.
+    AstNodeExpr* stringBraces(AstNodeExpr* nodep) {
+        FileLine* const flp = nodep->fileline();
+        if (AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            AstNodeExpr* const newp = new AstReplicateN{
+                flp, stringBraces(repp->srcp()->unlinkFrBack()), repp->countp()->unlinkFrBack()};
+            VL_DO_DANGLING(pushDeletep(repp), repp);
+            return newp;
+        }
+        if (AstConcat* const catp = VN_CAST(nodep, Concat)) {
+            AstNodeExpr* const newp
+                = new AstConcatN{flp, stringBraces(catp->lhsp()->unlinkFrBack()),
+                                 stringBraces(catp->rhsp()->unlinkFrBack())};
+            VL_DO_DANGLING(pushDeletep(catp), catp);
+            return newp;
+        }
+        if (nodep->dtypep()->skipRefp()->isNonPackedArray()
+            && !isByteArrayDType(nodep->dtypep(), false)) {
+            nodep->v3error("Illegal operand of a concatenation cast to a string: an array other "
+                           "than a queue or dynamic array of bytes (IEEE 1800-2023 11.4.12)"
+                           << warnDTypes(nodep, nodep->findStringDType(), nodep->dtypep(), "Cast",
+                                         "Operand"));
+        }
+        return new AstCvtPackString{flp, nodep};
     }
     // A dynamic array or queue, or if 'fixed' an unpacked array, of byte sized integral elements
     static bool isByteArrayDType(const AstNodeDType* const dtypep, const bool fixed) {

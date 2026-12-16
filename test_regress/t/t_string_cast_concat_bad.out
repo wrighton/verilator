@@ -1,0 +1,12 @@
+%Error: t/t_string_cast_concat_bad.v:14:18: Illegal operand of a concatenation cast to a string: an array other than a queue or dynamic array of bytes (IEEE 1800-2023 11.4.12)
+                                          : ... Cast data type: 'string'
+                                          : ... Operand data type: 'int$[$]'
+   14 |     s = string'({iq, iq});
+      |                  ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_string_cast_concat_bad.v:14:22: Illegal operand of a concatenation cast to a string: an array other than a queue or dynamic array of bytes (IEEE 1800-2023 11.4.12)
+                                          : ... Cast data type: 'string'
+                                          : ... Operand data type: 'int$[$]'
+   14 |     s = string'({iq, iq});
+      |                      ^~
+%Error: Exiting due to
