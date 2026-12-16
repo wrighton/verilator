@@ -9029,6 +9029,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     m_fastDisabled = true;  // The merged constraints are solved, not sampled
     // Its variables that may follow others (see definedVars), by their storage, as here
     m_defined.insert(m_defined.end(), from.m_defined.begin(), from.m_defined.end());
+    m_held.insert(m_held.end(), from.m_held.begin(), from.m_held.end());
     m_opaque.insert(m_opaque.end(), from.m_opaque.begin(), from.m_opaque.end());
     m_definedValid = false;
     auto& nested = m_nested[path];
@@ -9556,6 +9557,7 @@ void VlRandomizerState::clearConstraints() {
     m_spreadConstraints.clear();
     m_spreadAliases.clear();
     m_defined.clear();
+    m_held.clear();
     m_opaque.clear();
     m_definedValid = false;
     m_spreadGuards.clear();
@@ -10375,13 +10377,42 @@ bool VlRandomizerState::sampleWorthwhile(const std::vector<std::string>& phaseVa
     return true;
 }
 
+std::vector<std::string>
+VlRandomizerState::phaseHeldBits(const std::vector<std::string>& phaseVars) {
+    std::vector<std::string> bitsr(phaseVars.size());
+    std::unordered_map<const void*, size_t> index;  // Of each scalar of the phase, by storage
+    for (size_t v = 0; v < phaseVars.size(); ++v) {
+        const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
+        bitsr[v].assign(varp->width(), 'x');
+        if (varp->dimension() == 0) index.emplace(varp->VlRandomVar::datap(0), v);
+    }
+    for (const Held& held : m_held) {
+        const auto it = index.find(held.varp);
+        if (it == index.end()) continue;
+        std::string& bits = bitsr[it->second];
+        const int width = static_cast<int>(bits.size());
+        // The variable whole, not a segment of it
+        if (held.varWidth != width || held.lsb < 0 || held.lsb + held.width > width) continue;
+        for (int b = 0; b < held.width; ++b) {
+            const size_t word = b / VL_IDATASIZE;
+            const bool set
+                = word < held.words.size() && ((held.words[word] >> (b % VL_IDATASIZE)) & 1);
+            bits[width - 1 - (held.lsb + b)] = set ? '1' : '0';
+        }
+    }
+    return bitsr;
+}
+
 // Sample a phase's scalars from the kept base, in scopes that leave the base unchanged.
 // A solver started fresh for each phase varies its model with the pins, but a kept solver
 // returns models near its last one, so the variation must come from the constraints sent.
 // Up to phaseSampleTries uniformly random assignments of the variables are tried, each value
 // of the ranges of its variable spreading would tie it to (fastTargets), a superset of the
 // values it may take; given that one is satisfiable, the first such is uniform over the
-// feasible assignments (rejection sampling). An intermediate phase takes the assignment into
+// feasible assignments (rejection sampling). The bits of a variable an unconditional hard
+// constraint holds equal to a value (see held) take it, their only one, as any other would make
+// the trial unsatisfiable, which leaves the distribution of the others as it was, and of the
+// variables' other bits. An intermediate phase takes the assignment into
 // valuesp; the final phase writes the model to the variables. Returns SAT when an assignment was
 // taken, UNSAT or UNKNOWN when none was, and FAIL when a reply was unusable.
 VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr,
@@ -10392,6 +10423,13 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
     PhaseSampleStats& stats = m_phaseSampleStats[phaseVars.front()];
     std::unordered_map<const void*, FastTarget> targets;
     fastTargets(targets, true, nullptr);
+    const std::vector<std::string> heldBits = phaseHeldBits(phaseVars);
+    // A variable held whole is not pinned, as the constraint holding it is asserted, but takes
+    // the value it is held to
+    std::vector<bool> heldWhole(phaseVars.size());
+    for (size_t v = 0; v < phaseVars.size(); ++v) {
+        heldWhole[v] = heldBits[v].find('x') == std::string::npos;
+    }
     std::vector<std::string> trial(phaseVars.size());
     std::vector<IData> words;
     for (int i = 0; i < phaseSampleTries; ++i) {
@@ -10414,9 +10452,12 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
             literal.reserve(width + 2);
             literal = "#b";
             for (int b = width - 1; b >= 0; --b) {
-                literal += VL_BITISSET_I(words[VL_BITWORD_I(b)], b) ? '1' : '0';
+                const char heldBit = heldBits[v][width - 1 - b];
+                literal += heldBit != 'x'                             ? heldBit
+                           : VL_BITISSET_I(words[VL_BITWORD_I(b)], b) ? '1'
+                                                                      : '0';
             }
-            os << "(assert (= " << varp->name() << ' ' << literal << "))\n";
+            if (!heldWhole[v]) os << "(assert (= " << varp->name() << ' ' << literal << "))\n";
         }
         os << "(check-sat)\n";
         VlSolverStatus status = sess.readStatus();
