@@ -1805,8 +1805,8 @@ public:
     }
     // Whether a class 'classp' extends may declare a member 'name': the class template it extends,
     // or one that one extends, declares one (the names a template declares do not depend on its
-    // parameters), or a class it extends is not known yet, e.g. a type parameter
-    static bool baseMayDeclare(const AstClass* classp, const string& name) {
+    // parameters). 'unknownBase' is the answer for a base not known yet, e.g. a type parameter.
+    static bool baseMayDeclare(const AstClass* classp, const string& name, bool unknownBase) {
         std::set<const AstClass*> visited;
         std::vector<const AstClass*> todo{classp};
         while (!todo.empty()) {
@@ -1820,7 +1820,11 @@ public:
                 const AstNodeDType* const dtypep
                     = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
                 const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
-                if (!refp || getNodeSym(refp->classp())->findIdFlat(name)) return true;
+                if (!refp) {
+                    if (unknownBase) return true;
+                    continue;
+                }
+                if (getNodeSym(refp->classp())->findIdFlat(name)) return true;
                 todo.push_back(refp->classp());
             }
         }
@@ -1868,7 +1872,8 @@ public:
     VSymEnt* resolveClassOrPackage(VSymEnt* lookSymp, AstClassOrPackageRef* nodep, bool fallback,
                                    bool classOnly, const string& forWhat,
                                    bool deferIfUnresolved = false,
-                                   const std::set<AstClass*>* deferOuterClassesp = nullptr) {
+                                   const std::set<AstClass*>* deferOuterClassesp = nullptr,
+                                   bool specialization = false) {
         if (nodep->classOrPackageSkipp()) return getNodeSym(nodep->classOrPackageSkipp());
         VSymEnt* foundp;
         const AstVar* varp = nullptr;
@@ -1886,10 +1891,16 @@ public:
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
                     // An inherited typedef may shadow a name in the next lexical scope, if a
                     // class it extends may declare one (else resolved now, as deferring it past
-                    // V3Param leaves the class it may name unspecialized)
+                    // V3Param leaves the class it may name unspecialized). V3Param needs the
+                    // qualifier of a specialization, so that is not deferred.
                     if (classp && nodep->name() != classp->name()
                         && deferOuterClassesp->count(classp)
-                        && baseMayDeclare(classp, nodep->name())) {
+                        && baseMayDeclare(classp, nodep->name(), !specialization)) {
+                        if (!specialization) return nullptr;
+                        nodep->v3warn(E_UNSUPPORTED,
+                                      "Unsupported: Parameterized class qualified by "
+                                          << nodep->prettyNameQ()
+                                          << ", which a base class also declares");
                         return nullptr;
                     }
                 }
@@ -8264,11 +8275,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
             && nodep->name() != "local::") {
             const bool defer
                 = m_statep->forPrimary() && (m_ds.m_unresolvedClass || m_insideClassExtParam);
-            const bool deferOuter
-                = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
+            const AstRefDType* const refDTypep = VN_CAST(nodep->backp(), RefDType);
+            const bool deferOuter = m_statep->forPrimary() && !nodep->paramsp() && refDTypep;
             const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
                 m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
+                deferOuter ? &m_extendsParam : nullptr, refDTypep && refDTypep->paramsp());
             if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
         }
         AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
