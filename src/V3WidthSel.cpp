@@ -1163,7 +1163,7 @@ class WidthSelVisitor final : public VNVisitor {
                 } else {
                     // lsb - width + 1, of a width evaluated twice, once for the slice
                     FileLine* const flp = lsbp->fileline();
-                    if (!widthp->isPure()) {
+                    if (!widthp->isPureWithoutDispatch()) {
                         widthp->v3warn(E_UNSUPPORTED, "Unsupported: with[] stream expression"
                                                       " '-:' width with side effects.");
                     }
