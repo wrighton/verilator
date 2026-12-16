@@ -2686,6 +2686,7 @@ class AstVar final : public AstNode {
     bool m_isWrittenBySuspendable : 1;  // This variable can be written by a suspendable process
     bool m_ignorePostRead : 1;  // Ignore reads in 'Post' blocks during ordering
     bool m_ignorePostWrite : 1;  // Ignore writes in 'Post' blocks during ordering
+    bool m_blkAndNba : 1;  // Blocking writes in clocked logic, and NBAs, may update it
     bool m_ignoreSchedWrite : 1;  // Ignore writes in scheduling (for special optimizations)
     bool m_ignoreSchedRead : 1;  // Ignore reads in ordering, its readers' regions order them
     bool m_isAssertActionPending : 1;  // Counts pending concurrent assertion actions (V3Assert)
@@ -2772,6 +2773,7 @@ class AstVar final : public AstNode {
         m_isWrittenBySuspendable = false;
         m_ignorePostRead = false;
         m_ignorePostWrite = false;
+        m_blkAndNba = false;
         m_ignoreSchedWrite = false;
         m_ignoreSchedRead = false;
         m_isAssertActionPending = false;
@@ -3013,6 +3015,8 @@ public:
     void setIgnorePostRead() { m_ignorePostRead = true; }
     bool ignorePostWrite() const { return m_ignorePostWrite; }
     void setIgnorePostWrite() { m_ignorePostWrite = true; }
+    bool blkAndNba() const { return m_blkAndNba; }
+    void setBlkAndNba() { m_blkAndNba = true; }
     bool ignoreSchedWrite() const { return m_ignoreSchedWrite; }
     void setIgnoreSchedWrite() { m_ignoreSchedWrite = true; }
     bool ignoreSchedRead() const { return m_ignoreSchedRead; }
@@ -3931,6 +3935,9 @@ class AstAlways final : public AstNodeProcedure {
     VAlwaysKwd m_keyword;
     bool m_userComb = false;  // A user's always_comb, not sensitive to what it writes
     bool m_comboStar = false;  // Was 'always @*' or 'always @(*)', see V3WidthCommit
+    // Kept under its event control, though otherwise combinational, as its blocking writes
+    // overlap what a nonblocking assignment writes (V3Active)
+    bool m_keptForNba = false;
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3950,9 +3957,12 @@ public:
     void userComb(bool flag) { m_userComb = flag; }
     bool comboStar() const { return m_comboStar; }
     void comboStar(bool flag) { m_comboStar = flag; }
+    bool keptForNba() const { return m_keptForNba; }
+    void keptForNba(bool flag) { m_keptForNba = flag; }
     bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
         const AstAlways* const asamep = VN_DBG_AS(samep, Always);
-        return m_userComb == asamep->m_userComb && m_comboStar == asamep->m_comboStar;
+        return m_userComb == asamep->m_userComb && m_comboStar == asamep->m_comboStar
+               && m_keptForNba == asamep->m_keptForNba;
     }  // LCOV_EXCL_STOP
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
