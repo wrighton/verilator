@@ -168,6 +168,16 @@ module t;
     if (s3b[3] != s1b[2]) $stop;
     if (s3b[2] != s1b[1]) $stop;
 
+    begin  // Rows in the same direction, of other bounds, are spliced as they are
+      int d[][0:1];
+      int q[$][1:2];
+      d = new[1];
+      d[0] = '{1, 2};
+      q = {d, d};
+      `checkd(q[1][1], 1);
+      `checkd(q[1][2], 2);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

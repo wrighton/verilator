@@ -15,4 +15,9 @@ test.compile()
 
 test.execute()
 
+# No element is converted on its own
+if test.vlt_all:
+    for filename in test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*.cpp"):
+        test.file_grep_not(filename, r'\.map\(')
+
 test.passes()
