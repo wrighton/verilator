@@ -1,0 +1,5 @@
+%Error: t/t_class_inherited_typedef_base_unsup.v:21:3: Unsupported: Specialization through inherited class scope 'scope_name' not resolved during parameter elaboration.
+   21 |   scope_name::Item #(3) item;
+      |   ^~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
