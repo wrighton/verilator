@@ -178,6 +178,12 @@ public:
 
     // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none
     AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Whether an 'iff' condition may be evaluated more often than its event occurs unseen: no
+    // node in it has side effects or draws a random value
+    static bool isRepeatableCond(AstNodeExpr* condp) VL_MT_DISABLED;
+    // 'termp' qualified by 'condp', a copy of the 'iff' condition of 'senItemp'
+    static AstNodeExpr* newIffAndp(const AstSenItem* senItemp, AstNodeExpr* termp,
+                                   AstNodeExpr* condp) VL_MT_DISABLED;
 
     // Like above, but for a whole SenTree
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) VL_MT_DISABLED;
