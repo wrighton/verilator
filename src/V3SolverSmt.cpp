@@ -1532,8 +1532,8 @@ class FastConstraintBuilder final {
     int m_viewLsb = 0;
     int m_viewWidth = 0;
     bool m_viewSigned = false;
-    // The target is wider than 64 bits, so described only by its low 64 bits, under an upper
-    // bound holding the others zero (see newStateRangep)
+    // The target is wider than 64 bits, so described by its low 64 bits under bounds holding the
+    // others zero, and otherwise by the interval of its whole width (see newStateRangep)
     bool m_wideTarget = false;
     bool m_supported = true;
     // The target is a member through class handles, which may be null or shared, so it is not
@@ -1621,8 +1621,7 @@ class FastConstraintBuilder final {
             }
             const AstNodeDType* const dtp = varp->dtypep()->skipRefToEnump();
             if ((!VN_IS(dtp, BasicDType) && !VN_IS(dtp, EnumDType)) || !dtp->isIntegralOrPacked()
-                || (varp->width() > VL_QUADSIZE
-                    && (!VN_IS(dtp, BasicDType) || varp->isSigned() || spreadOnly))
+                || (varp->width() > VL_QUADSIZE && (!VN_IS(dtp, BasicDType) || spreadOnly))
                 || varp->width() < 1 || varp->rand().isRandC()) {
                 m_supported = false;
                 return;
@@ -2176,6 +2175,11 @@ private:
         AstNodeExpr* validp;
         // Of a wide target, whether the bounds are within its low 64 bits, else nullptr
         AstNodeExpr* fitsp = nullptr;
+        // Of a wide target, its edges at its whole width, for bounds past its low 64 bits, and
+        // whether they hold any value
+        AstNodeExpr* wideLop = nullptr;
+        AstNodeExpr* wideHip = nullptr;
+        AstNodeExpr* wideValidp = nullptr;
         bool hasLower = false;
         bool hasUpper = false;
     };
@@ -2197,14 +2201,15 @@ private:
         return fitsp;
     }
     // Of a wide target, the bound boundp, of its width, unsigned, into interval: within the low
-    // 64 bits it is an edge of their values; past them, the target is solved (see
-    // newStateRangep)
+    // 64 bits it is an edge of their values; past them, it is an edge of the interval of the
+    // target's whole width (see wideEdge, newStateRangep)
     bool wideInterval(AstNodeExpr* boundp, bool lower, bool inclusive, StateInterval& interval) {
         FileLine* const fl = boundp->fileline();
         if (lower ? interval.hasLower : interval.hasUpper) return false;
         (lower ? interval.hasLower : interval.hasUpper) = true;
         AstNodeExpr* const fitsp = newFitsp(boundp, lower, inclusive);
         interval.fitsp = interval.fitsp ? new AstLogAnd{fl, interval.fitsp, fitsp} : fitsp;
+        wideEdge(boundp, lower, inclusive, interval);
         AstNodeExpr* edgep = newBoundKeyp(boundp);
         if (lower) {
             if (!inclusive) {
@@ -2226,6 +2231,85 @@ private:
             interval.hip = edgep;
         }
         return true;
+    }
+    // Of a wide target, the bound boundp as an edge of interval at the target's width, in its
+    // order as unsigned, so a signed one's with its sign bit flipped. An exclusive bound moves by
+    // one, holding no value at the end of the comparison's values; a bound compared wider than
+    // the target clamps to the target's values, holding none if a lower one is past them.
+    void wideEdge(AstNodeExpr* boundp, bool lower, bool inclusive, StateInterval& interval) {
+        FileLine* const fl = boundp->fileline();
+        const int width = m_varp->width();
+        const int boundWidth = boundp->width();
+        UASSERT_OBJ(boundWidth >= width, boundp, "Bound narrower than its comparison");
+        const VSigning signing = m_viewSigned ? VSigning::SIGNED : VSigning::UNSIGNED;
+        const auto addValidp = [&](AstNodeExpr* validp) {
+            validp->dtypeSetBit();
+            interval.wideValidp
+                = interval.wideValidp ? new AstLogAnd{fl, interval.wideValidp, validp} : validp;
+        };
+        // Of the comparison's width, the value of bit pattern 'low' below the target's width,
+        // extended as the target is
+        const auto extendedConstp = [&](const V3Number& low) {
+            V3Number num{fl, boundWidth, 0};
+            for (int bit = 0; bit < boundWidth; ++bit) {
+                num.setBit(
+                    bit,
+                    low.bitIs1(std::min(bit, width - 1)) && (bit < width || m_viewSigned) ? 1 : 0);
+            }
+            AstConst* const constp = new AstConst{fl, num};
+            constp->dtypeSetLogicSized(boundWidth, signing);
+            return constp;
+        };
+        AstNodeExpr* edgep = boundp->cloneTreePure(false);
+        if (!inclusive) {
+            V3Number end{fl, boundWidth, 0};
+            if (lower) end.setAllBits1();
+            if (m_viewSigned) end.setBit(boundWidth - 1, lower ? 0 : 1);
+            addValidp(new AstNeq{fl, edgep->cloneTreePure(false), new AstConst{fl, end}});
+            V3Number one{fl, boundWidth, 1};
+            edgep = lower ? static_cast<AstNodeExpr*>(new AstAdd{fl, edgep, new AstConst{fl, one}})
+                          : new AstSub{fl, edgep, new AstConst{fl, one}};
+            edgep->dtypeSetLogicSized(boundWidth, signing);
+        }
+        if (boundWidth > width) {
+            V3Number maxLow{fl, width, 0};
+            maxLow.setAllBits1();
+            if (m_viewSigned) maxLow.setBit(width - 1, 0);
+            AstNodeExpr* const pastMaxp
+                = m_viewSigned
+                      ? static_cast<AstNodeExpr*>(
+                            new AstGtS{fl, edgep->cloneTreePure(false), extendedConstp(maxLow)})
+                      : new AstGt{fl, edgep->cloneTreePure(false), extendedConstp(maxLow)};
+            pastMaxp->dtypeSetBit();
+            AstNodeExpr* pastMinp = nullptr;
+            V3Number minLow{fl, width, 0};
+            if (m_viewSigned) {
+                minLow.setBit(width - 1, 1);
+                pastMinp = new AstLtS{fl, edgep->cloneTreePure(false), extendedConstp(minLow)};
+                pastMinp->dtypeSetBit();
+            }
+            if (lower) {
+                addValidp(new AstLogNot{fl, pastMaxp});
+                if (pastMinp) {
+                    edgep = new AstCond{fl, pastMinp, extendedConstp(minLow), edgep};
+                    edgep->dtypeSetLogicSized(boundWidth, signing);
+                }
+            } else {
+                if (pastMinp) addValidp(new AstLogNot{fl, pastMinp});
+                edgep = new AstCond{fl, pastMaxp, extendedConstp(maxLow), edgep};
+                edgep->dtypeSetLogicSized(boundWidth, signing);
+            }
+            edgep = new AstSel{fl, edgep, 0, width};
+        }
+        if (m_viewSigned) {
+            V3Number sign{fl, width, 0};
+            sign.setBit(width - 1, 1);
+            edgep = new AstXor{fl, edgep, new AstConst{fl, sign}};
+            edgep->dtypeSetLogicSized(width, VSigning::UNSIGNED);
+        }
+        AstNodeExpr*& edgepr = lower ? interval.wideLop : interval.wideHip;
+        if (edgepr) VL_DO_DANGLING(edgepr->deleteTree(), edgepr);
+        edgepr = edgep;
     }
     // The lowered inside {[lo:hi]} is a conjunction of one lower and one upper
     // comparison. Clamp in the comparison's type before narrowing to SV storage.
@@ -2313,17 +2397,48 @@ private:
         StateInterval interval{new AstConst{fl, AstConst::Unsized64{}, 0},
                                new AstConst{fl, AstConst::Unsized64{}, mask()},
                                new AstConst{fl, AstConst::BitTrue{}}};
-        // A wide target needs an upper bound to hold its high bits zero
-        if (!stateInterval(exprp->exprp(), interval, blockp)
-            || (m_wideTarget && !interval.hasUpper)) {
+        const auto deleteInterval = [&]() {
             VL_DO_DANGLING(interval.lop->deleteTree(), interval.lop);
             VL_DO_DANGLING(interval.hip->deleteTree(), interval.hip);
             VL_DO_DANGLING(interval.validp->deleteTree(), interval.validp);
             if (interval.fitsp) VL_DO_DANGLING(interval.fitsp->deleteTree(), interval.fitsp);
+        };
+        if (!stateInterval(exprp->exprp(), interval, blockp)) {
+            deleteInterval();
+            if (interval.wideLop) VL_DO_DANGLING(interval.wideLop->deleteTree(), interval.wideLop);
+            if (interval.wideHip) VL_DO_DANGLING(interval.wideHip->deleteTree(), interval.wideHip);
+            if (interval.wideValidp) {
+                VL_DO_DANGLING(interval.wideValidp->deleteTree(), interval.wideValidp);
+            }
             VL_DO_DANGLING(blockp->deleteTree(), blockp);
             return nullptr;
         }
         blockp->addStmtsp(newDomainp(fl, {}, exprp->isSoft(), nullptr));
+        AstNodeStmt* widep = nullptr;
+        if (m_wideTarget) {
+            // Past the low 64 bits, an interval of the whole width (IEEE 1800-2023 18.5.9)
+            const int width = m_varp->width();
+            if (!interval.wideLop) interval.wideLop = new AstConst{fl, V3Number{fl, width, 0}};
+            if (!interval.wideHip) {
+                V3Number all{fl, width, 0};
+                all.setAllBits1();
+                interval.wideHip = new AstConst{fl, all};
+            }
+            AstCMethodHard* const widecallp = newCallp(fl, VCMethod::RANDOMIZER_FAST_WIDE_RANGE);
+            widecallp->addPinsp(interval.wideLop);
+            widecallp->addPinsp(interval.wideHip);
+            widep = interval.wideValidp ? static_cast<AstNodeStmt*>(new AstIf{
+                                              fl, interval.wideValidp, widecallp->makeStmt()})
+                                        : widecallp->makeStmt();
+            V3Stats::addStatSum("Optimizations, Randomize wide structured domains", 1);
+        }
+        // Without an upper bound, a wide target's high bits are free, as are a signed one's when
+        // negative, so only the whole width describes it
+        if (m_wideTarget && (!interval.hasUpper || m_viewSigned)) {
+            deleteInterval();
+            blockp->addStmtsp(widep);
+            return blockp;
+        }
         AstCMethodHard* const rangep = newCallp(fl, VCMethod::RANDOMIZER_FAST_RANGE);
         rangep->addPinsp(interval.lop);
         rangep->addPinsp(interval.hip);
@@ -2331,12 +2446,10 @@ private:
         rangep->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 1});
         AstNodeStmt* const ifp = new AstIf{fl, interval.validp, rangep->makeStmt()};
         if (interval.fitsp) {
-            // Past the low 64 bits, the target is solved
-            blockp->addStmtsp(
-                new AstIf{fl, interval.fitsp, ifp,
-                          newCallp(fl, VCMethod::RANDOMIZER_FAST_DISABLE)->makeStmt()});
-            V3Stats::addStatSum("Optimizations, Randomize wide structured domains", 1);
+            // Within the low 64 bits, an interval of them; past them, of the whole width
+            blockp->addStmtsp(new AstIf{fl, interval.fitsp, ifp, widep});
         } else {
+            UASSERT_OBJ(!widep, exprp, "Wide target with an upper bound but no fitting test");
             blockp->addStmtsp(ifp);
         }
         return blockp;
@@ -3391,7 +3504,7 @@ private:
         AstNodeStmt* stmtp = nullptr;
         AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
         if (m_wideTarget) {
-            // Only a hard upper bound, which leaves the high bits zero, at most with a lower one
+            // Only hard bounds, at most one lower and one upper
             if (m_supported && !exprp->isDisableSoft() && !exprp->isSoft() && !distp) {
                 stmtp = newStateRangep(exprp);
             }

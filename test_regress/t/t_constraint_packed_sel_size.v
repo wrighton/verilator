@@ -21,12 +21,13 @@ class Elems;
   constraint c {foreach (arr[i]) arr[i].a == 0;}
 endclass
 
-// Values wider than 64 bits compared with constants
+// Values wider than 64 bits compared with constants, solved for the select of a bit
 class WideConst;
   rand bit [1022:0] x;
   constraint c {
     x > 1023'h1_0000_0000_0000_0000_0000;
     x < 1023'h2_0000_0000_0000_0000_0000;
+    x[0] == 1'b1;
   }
 endclass
 
@@ -42,6 +43,7 @@ module t;
     `checkd(randomize_result, 1);
     `checkd(w.x > 1023'h1_0000_0000_0000_0000_0000, 1);
     `checkd(w.x < 1023'h2_0000_0000_0000_0000_0000, 1);
+    `checkd(w.x[0], 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end
