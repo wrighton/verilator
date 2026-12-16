@@ -1,0 +1,6 @@
+%Error: t/t_unpacked_concat_const_bad.v:11:32: Expecting expression to be constant, but can't convert a 'map' to constant.
+                                             : ... note: In instance 't'
+   11 |   localparam int LR[$][1:0] = {PR};
+      |                                ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

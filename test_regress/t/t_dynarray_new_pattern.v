@@ -373,6 +373,134 @@ module t;
       end
     end
 
+    begin  // Rows of another range are assigned by position (IEEE 1800-2023 7.6, 10.10)
+      typedef int up_t[0:1];
+      typedef int down_t[1:0];
+      typedef int up12_t[1:2];
+      int d[][0:1];
+      int q[$][0:1];
+      int f[2][0:1];
+      int fd[1:0][0:1];
+      up_t td[];
+      int tq[$][1:0];
+      int td2[][1:0];
+      down_t tt[$];
+      up12_t tb[$];
+      d = new[2];
+      foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+      tq = {d};
+      `checkh(tq[0][1], 0);
+      `checkh(tq[0][0], 1);
+      `checkh(tq[1][1], 10);
+      q = d;
+      td2 = {q, d};
+      `checkh(td2.size, 4);
+      `checkh(td2[2][1], 0);
+      `checkh(td2[3][0], 11);
+      f[0] = '{20, 21};
+      f[1] = '{22, 23};
+      tq = {f};
+      `checkh(tq[0][1], 20);
+      `checkh(tq[1][0], 23);
+      fd[1] = '{30, 31};
+      fd[0] = '{32, 33};
+      tq = {fd};
+      `checkh(tq[0][1], 30);
+      `checkh(tq[1][0], 33);
+      tt = {d};
+      `checkh(tt[0][1], 0);
+      td = {d};
+      tq = {td};
+      `checkh(tq[1][1], 10);
+      tb = {d};
+      `checkh(tb[0][1], 0);
+      `checkh(tb[1][2], 11);
+    end
+
+    begin  // Rows of an equivalent element type of another name (IEEE 1800-2023 6.22.2)
+      typedef struct packed signed {
+        bit [3:0] hi;
+        bit [3:0] lo;
+      } ps_t;
+      byte b[][0:1];
+      bit signed [7:0] z[$][1:0];
+      ps_t ps[$][1:0];
+      int i[][0:1];
+      bit signed [31:0] bi[$][1:0];
+      integer g[][0:1];
+      logic signed [31:0] lg[$][1:0];
+      b = new[1];
+      b[0][0] = 8'sd13 + 8'($urandom_range(0, 0));
+      b[0][1] = 8'sd29;
+      z = {b};
+      `checkh(z[0][1], 8'sd13);
+      `checkh(z[0][0], 8'sd29);
+      ps = {b};
+      `checkh(ps[0][1], 8'sd13);
+      `checkh(ps[0][0], 8'sd29);
+      i = new[1];
+      i[0][0] = 31 + $urandom_range(0, 0);
+      i[0][1] = 37;
+      bi = {i};
+      `checkh(bi[0][1], 31);
+      `checkh(bi[0][0], 37);
+      g = new[1];
+      g[0][0] = 41 + $urandom_range(0, 0);
+      g[0][1] = 43;
+      lg = {g};
+      `checkh(lg[0][1], 41);
+      `checkh(lg[0][0], 43);
+    end
+
+    begin  // Rows of an enum element type
+      typedef enum {
+        A,
+        B,
+        C
+      } e_t;
+      e_t v[][0:1];
+      e_t t[$][1:0];
+      v = new[1];
+      v[0][0] = e_t'(1 + $urandom_range(0, 0));
+      v[0][1] = C;
+      t = {v};
+      `checkh(t[0][1], B);
+      `checkh(t[0][0], C);
+    end
+
+    begin  // Rows of two dimensions, reversed in both or only in the inner one
+      int d2[][0:1][0:1];
+      int qb[$][1:0][1:0];
+      int qi[$][0:1][1:0];
+      d2 = new[1];
+      foreach (d2[i, j, k]) d2[i][j][k] = j * 2 + k + 1 + $urandom_range(0, 0);
+      qb = {d2};
+      `checkh(qb[0][1][1], 1);
+      `checkh(qb[0][0][0], 4);
+      qi = {d2};
+      `checkh(qi[0][0][1], 1);
+      `checkh(qi[0][1][0], 4);
+    end
+
+    begin  // A parameter as an item
+      localparam int PR[$][0:1] = '{'{1, 2}, '{3, 4}};
+      int tr[$][1:0];
+      tr = {PR};
+      `checkh(tr[0][1], 1);
+      `checkh(tr[1][0], 4);
+    end
+
+    begin  // Items whose elements are of another type are copied as before
+      localparam bit signed [7:0] PS[$] = '{8'shfe};
+      localparam bit [7:0] QS[$] = {PS};
+      bit [3:0] a[$];
+      bit [7:0] q[$];
+      `checkh(QS[0], 8'hfe);
+      a = '{4'he};
+      q = {a};
+      `checkh(q[0], 8'h0e);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
