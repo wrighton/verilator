@@ -380,6 +380,91 @@ interface ifc_own_mem #(
   assign n = v;
 endinterface
 
+// An inout port of an interface, driven through interface ports of other modules, and read in
+// the interface
+interface ifc_xp #(
+    parameter W = 7
+) (
+    inout [W-1:0] d
+);
+  wire is_z = d === {W{1'bz}};
+  wire is_zero = d === '0;
+  modport m(inout d);
+endinterface
+
+module drv_xp #(
+    parameter W = 7
+) (
+    ifc_xp i,
+    input en,
+    input [W-1:0] v,
+    output [W-1:0] seen
+);
+  assign i.d = en ? v : 'z;
+  assign seen = i.d;
+endmodule
+
+module drv_xp_m #(
+    parameter W = 7
+) (
+    ifc_xp.m i,
+    input en,
+    input [W-1:0] v
+);
+  assign i.d = en ? v : 'z;
+endmodule
+
+// The interface also drives its port
+interface ifc_xp_own (
+    inout [6:0] d,
+    input oe,
+    input [6:0] v
+);
+  assign d = oe ? v : 'z;
+endinterface
+
+module drv_xp_own (
+    ifc_xp_own i,
+    input en,
+    input [6:0] v
+);
+  assign i.d = en ? v : 'z;
+endmodule
+
+// The port's net has a delay
+interface ifc_xp_dly (
+    d
+);
+  inout [6:0] d;
+  wire [6:0] #4 d;
+endinterface
+
+module drv_xp_dly (
+    ifc_xp_dly i,
+    input en,
+    input [6:0] v
+);
+  assign i.d = en ? v : 'z;
+endmodule
+
+// Several ports
+interface ifc_xp3 (
+    inout [6:0] a,
+    inout [32:0] b,
+    inout c
+);
+endinterface
+
+module drv_xp3 (
+    ifc_xp3 i,
+    input [2:0] en,
+    input [40:0] v
+);
+  assign i.a = en[0] ? v[6:0] : 'z;
+  assign i.b = en[1] ? v[39:7] : 'z;
+  assign i.c = en[2] ? v[40] : 'z;
+endmodule
+
 class mem_t;
   logic [3:0] f;
 endclass
@@ -692,6 +777,255 @@ module t;
     `checkh(i_fx_dly.v[3], u_fx.d[3]);
     `checkh(i_fx_port.v[3], u_fx.o[3]);
     `checkh(i_fx_sel.v[1], u_fx.s[1]);
+    --pending;
+  end
+
+  // Test: an inout port of an interface driven through an interface port of another module, read
+  // in the interface, in that module and from the parent: one driver, of widths 7 and 33
+  wire [6:0] xa_bus7;
+  wire [6:0] xa_seen7;
+  logic xa_en7 = 0;
+  logic [6:0] xa_v7 = 0;
+  ifc_xp #(7) i_xa7 (xa_bus7);
+  drv_xp #(7) u_xa7 (
+      i_xa7,
+      xa_en7,
+      xa_v7,
+      xa_seen7
+  );
+  wire [32:0] xa_bus33;
+  wire [32:0] xa_seen33;
+  logic xa_en33 = 0;
+  logic [32:0] xa_v33 = 0;
+  ifc_xp #(33) i_xa33 (xa_bus33);
+  drv_xp #(33) u_xa33 (
+      i_xa33,
+      xa_en33,
+      xa_v33,
+      xa_seen33
+  );
+  initial begin
+    logic xa_case7;
+    ++pending;
+    repeat (16) begin
+      xa_en7 = 1'($random);
+      xa_v7 = ($random % 3 == 0) ? '0 : 7'($random);
+      xa_en33 = 1'($random);
+      xa_v33 = ($random % 3 == 0) ? '0 : 33'({$random, $random});
+      #1;
+      `checkh(xa_bus7 === 7'bz, !xa_en7);
+      `checkh(xa_bus7 !== 7'h00, !xa_en7 || xa_v7 != 0);
+      `checkh(i_xa7.is_z, !xa_en7);
+      `checkh(i_xa7.is_zero, xa_en7 && xa_v7 == 0);
+      `checkh(i_xa7.d === 7'bz, !xa_en7);
+      case (xa_bus7)
+        7'h00: xa_case7 = 1;
+        default: xa_case7 = 0;
+      endcase
+      `checkh(xa_case7, xa_en7 && xa_v7 == 0);
+      if (xa_en7) `checkh(xa_bus7, xa_v7);
+      if (xa_en7) `checkh(xa_seen7, xa_v7);
+      `checkh(xa_bus33 === 33'bz, !xa_en33);
+      `checkh(xa_bus33 === 33'h0, xa_en33 && xa_v33 == 0);
+      `checkh(i_xa33.is_z, !xa_en33);
+      `checkh(i_xa33.is_zero, xa_en33 && xa_v33 == 0);
+      if (xa_en33) `checkh(xa_bus33, xa_v33);
+      if (xa_en33) `checkh(xa_seen33, xa_v33);
+    end
+    --pending;
+  end
+
+  // Test: the same port also driven by the parent, through a modport, and by the interface
+  wire [6:0] xb_bus;
+  wire [6:0] xb_seen;
+  logic xb_en = 0;
+  logic xb_pen = 0;
+  logic [6:0] xb_v = 0;
+  logic [6:0] xb_pv = 0;
+  ifc_xp #(7) i_xb (xb_bus);
+  drv_xp #(7) u_xb (
+      i_xb,
+      xb_en,
+      xb_v,
+      xb_seen
+  );
+  assign xb_bus = xb_pen ? xb_pv : 'z;
+  wire [32:0] xc_bus;
+  logic xc_en = 0;
+  logic [32:0] xc_v = 0;
+  ifc_xp #(33) i_xc (xc_bus);
+  drv_xp_m #(33) u_xc (
+      i_xc.m,
+      xc_en,
+      xc_v
+  );
+  wire [6:0] xd_bus;
+  logic xd_oe = 0;
+  logic xd_en = 0;
+  logic [6:0] xd_ov = 0;
+  logic [6:0] xd_v = 0;
+  ifc_xp_own i_xd (
+      xd_bus,
+      xd_oe,
+      xd_ov
+  );
+  drv_xp_own u_xd (
+      i_xd,
+      xd_en,
+      xd_v
+  );
+  initial begin
+    ++pending;
+    repeat (16) begin
+      // At most one of each net's drivers is enabled
+      xb_en = 1'($random);
+      xb_pen = !xb_en && 1'($random);
+      xb_v = 7'($random);
+      xb_pv = ($random % 2 == 0) ? '0 : 7'($random);
+      xc_en = 1'($random);
+      xc_v = ($random % 3 == 0) ? '0 : 33'({$random, $random});
+      xd_en = 1'($random);
+      xd_oe = !xd_en && 1'($random);
+      xd_v = 7'($random);
+      xd_ov = 7'($random);
+      #1;
+      `checkh(xb_bus === 7'bz, !xb_en && !xb_pen);
+      `checkh(i_xb.is_z, !xb_en && !xb_pen);
+      `checkh(i_xb.is_zero, xb_en ? xb_v == 0 : xb_pen && xb_pv == 0);
+      if (xb_en) `checkh(xb_bus, xb_v);
+      if (xb_pen) `checkh(xb_bus, xb_pv);
+      if (xb_en || xb_pen) `checkh(xb_seen, xb_bus);
+      `checkh(xc_bus === 33'bz, !xc_en);
+      `checkh(i_xc.is_z, !xc_en);
+      `checkh(i_xc.is_zero, xc_en && xc_v == 0);
+      if (xc_en) `checkh(xc_bus, xc_v);
+      `checkh(xd_bus === 7'bz, !xd_en && !xd_oe);
+      `checkh(xd_bus !== 7'h00, xd_en ? xd_v != 0 : !xd_oe || xd_ov != 0);
+      if (xd_en) `checkh(xd_bus, xd_v);
+      if (xd_oe) `checkh(xd_bus, xd_ov);
+    end
+    --pending;
+  end
+
+  // Test: the same port on a pulled up net and on a tri0 net, and with nothing connected (also
+  // right before external drivers of an interface's port were resolved with its connection)
+  wire [32:0] xe_bus;
+  pullup (xe_bus);
+  logic xe_en = 0;
+  logic [32:0] xe_v = 0;
+  wire [32:0] xe_seen;
+  ifc_xp #(33) i_xe (xe_bus);
+  drv_xp #(33) u_xe (
+      i_xe,
+      xe_en,
+      xe_v,
+      xe_seen
+  );
+  tri0 [6:0] xf_bus;
+  logic xf_en = 0;
+  logic [6:0] xf_v = 0;
+  wire [6:0] xf_seen;
+  ifc_xp #(7) i_xf (xf_bus);
+  drv_xp #(7) u_xf (
+      i_xf,
+      xf_en,
+      xf_v,
+      xf_seen
+  );
+  logic xu_en = 0;
+  logic [6:0] xu_v = 0;
+  wire [6:0] xu_seen;
+  ifc_xp #(7) i_xu (.d());
+  drv_xp #(7) u_xu (
+      i_xu,
+      xu_en,
+      xu_v,
+      xu_seen
+  );
+  initial begin
+    ++pending;
+    repeat (16) begin
+      xe_en = 1'($random);
+      xe_v = 33'({$random, $random});
+      xf_en = 1'($random);
+      xf_v = ($random % 3 == 0) ? '0 : 7'($random);
+      xu_en = 1'($random);
+      xu_v = 7'($random);
+      #1;
+      `checkh(xe_bus, xe_en ? xe_v : '1);
+      `checkh(xe_seen, xe_bus);
+      `checkh(xe_bus === 33'h1_ffff_ffff, !xe_en || xe_v == '1);
+      `checkh(i_xe.is_z, 1'b0);
+      `checkh(xf_bus, xf_en ? xf_v : '0);
+      `checkh(xf_seen, xf_bus);
+      `checkh(i_xf.is_z, 1'b0);
+      `checkh(i_xf.is_zero, !xf_en || xf_v == 0);
+      `checkh(i_xu.d === 7'bz, !xu_en);
+      `checkh(i_xu.is_z, !xu_en);
+      if (xu_en) `checkh(xu_seen, xu_v);
+    end
+    --pending;
+  end
+
+  // Test: the port's net delay delays its drivers across hierarchy too
+  wire [6:0] xg_bus;
+  logic xg_en = 0;
+  logic [6:0] xg_v = 7'h5d;
+  ifc_xp_dly i_xg (xg_bus);
+  drv_xp_dly u_xg (
+      i_xg,
+      xg_en,
+      xg_v
+  );
+  initial begin
+    ++pending;
+    repeat (3) begin
+      #10;
+      `checkh(xg_bus, 7'bz);
+      xg_en = 1;
+      #2;
+      `checkh(xg_bus, 7'bz);
+      #4;
+      `checkh(xg_bus, xg_v);
+      xg_en = 0;
+      #2;
+      `checkh(xg_bus, xg_v);
+      #4;
+      `checkh(xg_bus, 7'bz);
+      xg_v = 7'($random);
+    end
+    --pending;
+  end
+
+  // Test: several ports of one interface, each driven through the interface port
+  wire [6:0] xh_a;
+  wire [32:0] xh_b;
+  wire xh_c;
+  logic [2:0] xh_en = 0;
+  logic [40:0] xh_v = 0;
+  ifc_xp3 i_xh (
+      xh_a,
+      xh_b,
+      xh_c
+  );
+  drv_xp3 u_xh (
+      i_xh,
+      xh_en,
+      xh_v
+  );
+  initial begin
+    ++pending;
+    repeat (16) begin
+      xh_en = 3'($random);
+      xh_v = 41'({$random, $random});
+      #1;
+      `checkh(xh_a === 7'bz, !xh_en[0]);
+      `checkh(xh_b === 33'bz, !xh_en[1]);
+      `checkh(xh_c === 1'bz, !xh_en[2]);
+      if (xh_en[0]) `checkh(xh_a, xh_v[6:0]);
+      if (xh_en[1]) `checkh(xh_b, xh_v[39:7]);
+      if (xh_en[2]) `checkh(xh_c, xh_v[40]);
+    end
     --pending;
   end
 
