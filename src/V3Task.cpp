@@ -3108,7 +3108,7 @@ class TaskVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (m_inSensesp && !nodep->isPure()) {
+        if (m_inSensesp && !nodep->isPureForRejects()) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Impure function calls in sensitivity lists");
             nodep->taskp(nullptr);  // So V3Broken doesn't complain
@@ -3342,7 +3342,7 @@ class TaskVisitor final : public VNVisitor {
         // an operand changes, so only a call with neither side effects nor random draws may
         // have one
         for (AstNodeFTaskRef* const refp : refs) {
-            if (refp->isPure() && !drawsRandom(refp)) continue;
+            if (refp->isPureForRejects() && !drawsRandom(refp)) continue;
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
                                          "with function calls.");
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);

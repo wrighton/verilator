@@ -993,8 +993,10 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+int AstNode::s_purityForRejects = 0;
+
 void AstNode::purityCheck() {
-    if (VL_UNLIKELY(!isPure())) {
+    if (VL_UNLIKELY(!isPureForRejects())) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"
                          << this->warnMore()

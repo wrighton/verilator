@@ -4175,7 +4175,18 @@ bool AstNodeFTask::getPurityRecurse() const {
             }
             if (!itemp->isPure()) return false;
             if (itemp->exists([](AstNode* const nodep) {
-                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+                    // A class member is never a function local, so writing one through any
+                    // handle, even an argument or a local, updates an object outside the
+                    // function, as does a write through a hierarchical reference (IEEE
+                    // 1800-2023 11.3.5). Checks rejecting impure code do not count these,
+                    // which only keep calls from being optimized away.
+                    const bool forRejects = AstNode::s_purityForRejects;
+                    if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                        if (!forRejects && refp->access().isWriteOrRW()) return true;
+                    }
+                    AstNodeVarRef* const varrefp
+                        = forRejects ? VN_CAST(nodep, VarRef) : VN_CAST(nodep, NodeVarRef);
+                    if (varrefp) {
                         return (!varrefp->varp()->isFuncLocal()
                                 || varrefp->varp()->lifetime().isStatic())
                                && varrefp->access().isWriteOrRW();
@@ -4190,6 +4201,20 @@ bool AstNodeFTask::getPurityRecurse() const {
 bool AstNodeFTask::isPure() {
     if (!m_purity.isCached()) m_purity.set(getPurityRecurse());
     return m_purity.get();
+}
+VPurityForRejects::VPurityForRejects() {
+    ++AstNode::s_purityForRejects;
+    VIsCached::clearCacheTree();
+}
+VPurityForRejects::~VPurityForRejects() {
+    --AstNode::s_purityForRejects;
+    VIsCached::clearCacheTree();
+}
+bool AstNode::isPureForRejects() {
+    // The side effects these checks do not count only add impurity
+    if (isPure()) return true;
+    const VPurityForRejects forRejects;
+    return isPure();
 }
 const char* AstNodeFTaskRef::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
