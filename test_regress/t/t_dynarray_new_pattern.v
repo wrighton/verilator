@@ -373,6 +373,192 @@ module t;
       end
     end
 
+    begin  // Elements of a variable of another element type are converted (IEEE 1800-2023 10.10)
+      // verilator lint_off WIDTHEXPAND
+      // verilator lint_off WIDTHTRUNC
+      bit [3:0] q4[$];
+      bit [7:0] q8[$];
+      byte qb[$];
+      int qi[$];
+      bit [5:0] d6[];
+      q8 = '{8'hff, 8'h12};
+      q4 = {q8};
+      `checkh(q4.size, 2);
+      `checkh(q4[0], 4'hf);
+      `checkh(q4[1], 4'h2);
+      qb = '{-8'sd1, 8'sd5};
+      qi = {qb, q4};
+      `checkh(qi.size, 4);
+      `checkh(qi[0], -1);
+      `checkh(qi[3], 2);
+      d6 = {qb, q8};
+      `checkh(d6.size, 4);
+      `checkh(d6[0], 6'h3f);
+      `checkh(d6[3], 6'h12);
+      begin
+        bit [7:0] d8[];
+        bit [7:0] f8[2];
+        d8 = '{8'h3c};
+        f8 = '{8'h5a, 8'ha5};
+        q4 = {d8, f8};
+        `checkh(q4.size, 3);
+        `checkh(q4[0], 4'hc);
+        `checkh(q4[1], 4'ha);
+        `checkh(q4[2], 4'h5);
+      end
+      // verilator lint_on WIDTHTRUNC
+      // verilator lint_on WIDTHEXPAND
+    end
+    begin  // Each converted element is extended by its own signedness (IEEE 1800-2023 10.7)
+      // verilator lint_off WIDTHEXPAND
+      byte qb[$];
+      byte db[];
+      byte fb[2];
+      bit [31:0] qu[$];
+      bit [31:0] du[];
+      bit signed [3:0] q4s[$];
+      bit [7:0] q8[$];
+      int qi[$];
+      qb = '{-8'sd3, 8'sd5};
+      db = '{-8'sd1};
+      fb = '{-8'sd2, 8'sd7};
+      qu = {qb, db, fb};
+      `checkh(qu.size, 5);
+      `checkh(qu[0], 32'hfffffffd);
+      `checkh(qu[1], 32'h5);
+      `checkh(qu[2], 32'hffffffff);
+      `checkh(qu[3], 32'hfffffffe);
+      `checkh(qu[4], 32'h7);
+      du = {qb};
+      `checkh(du[0], 32'hfffffffd);
+      q4s = '{-4'sd2};
+      q8 = {q4s};
+      `checkh(q8[0], 8'hfe);
+      q8 = '{8'hfd};
+      qi = {q8};
+      `checkh(qi[0], 'hfd);
+      // verilator lint_on WIDTHEXPAND
+    end
+    begin  // An array is one element of a queue or dynamic array of arrays of a typedef type
+      typedef int iq_t[$];
+      typedef Base bq_t[$];
+      iq_t qq[$];
+      iq_t dq[];
+      bq_t bqq[$];
+      int qqn[$][$];
+      Base bqqn[$][$];
+      int fa[2];
+      int d[];
+      Base bfa[2];
+      fa = '{4, 5};
+      d = '{6, 7};
+      bfa[0] = new(21);
+      qq = {fa};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h5);
+      qq = {fa, fa};
+      `checkh(qq.size, 2);
+      `checkh(qq[1].size, 2);
+      `checkh(qq[1][0], 'h4);
+      dq = {fa};
+      `checkh(dq.size, 1);
+      `checkh(dq[0].size, 2);
+      `checkh(dq[0][0], 'h4);
+      qq = {d};
+      `checkh(qq.size, 1);
+      `checkh(qq[0].size, 2);
+      `checkh(qq[0][1], 'h7);
+      bqq = {bfa};
+      `checkh(bqq.size, 1);
+      `checkh(bqq[0].size, 2);
+      `checkh(bqq[0][0].v, 21);
+      qqn = {fa};
+      `checkh(qqn.size, 1);
+      `checkh(qqn[0].size, 2);
+      `checkh(qqn[0][1], 'h5);
+      bqqn = {bfa};
+      `checkh(bqqn.size, 1);
+      `checkh(bqqn[0].size, 2);
+      `checkh(bqqn[0][0].v, 21);
+    end
+
+    begin  // Rows of another range are assigned by position (IEEE 1800-2023 7.6, 10.10)
+      typedef int up_t[0:1];
+      typedef int down_t[1:0];
+      typedef int up12_t[1:2];
+      int d[][0:1];
+      int q[$][0:1];
+      int f[2][0:1];
+      int fd[1:0][0:1];
+      int aa[int][0:1];
+      int w[*] [0:1];
+      int sa[string][0:1];
+      up_t td[];
+      int tq[$][1:0];
+      int td2[][1:0];
+      down_t tt[$];
+      up12_t tb[$];
+      d = new[2];
+      foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+      tq = {d};
+      `checkh(tq[0][1], 0);
+      `checkh(tq[0][0], 1);
+      `checkh(tq[1][1], 10);
+      q = d;
+      td2 = {q, d};
+      `checkh(td2.size, 4);
+      `checkh(td2[2][1], 0);
+      `checkh(td2[3][0], 11);
+      f[0] = '{20, 21};
+      f[1] = '{22, 23};
+      tq = {f};
+      `checkh(tq[0][1], 20);
+      `checkh(tq[1][0], 23);
+      fd[1] = '{30, 31};
+      fd[0] = '{32, 33};
+      tq = {fd};
+      `checkh(tq[0][1], 30);
+      `checkh(tq[1][0], 33);
+      aa[5][0] = 40;
+      aa[5][1] = 41;
+      aa[2][0] = 42;
+      aa[2][1] = 43;
+      tq = {aa};
+      `checkh(tq[0][1], 42);
+      `checkh(tq[1][0], 41);
+      w["b"][0] = 50;
+      w["b"][1] = 51;
+      w["a"][0] = 52;
+      w["a"][1] = 53;
+      tq = {w};
+      `checkh(tq[0][1], 52);
+      `checkh(tq[1][0], 51);
+      sa["y"][0] = 60;
+      sa["y"][1] = 61;
+      sa["x"][0] = 62;
+      sa["x"][1] = 63;
+      tq = {sa};
+      `checkh(tq[0][1], 62);
+      `checkh(tq[1][0], 61);
+      tt = {d};
+      `checkh(tt[0][1], 0);
+      td = {d};
+      tq = {td};
+      `checkh(tq[1][1], 10);
+      tb = {d};
+      `checkh(tb[0][1], 0);
+      `checkh(tb[1][2], 11);
+    end
+
+    begin  // A parameter as an item
+      localparam int PR[$][0:1] = '{'{1, 2}, '{3, 4}};
+      int tr[$][1:0];
+      tr = {PR};
+      `checkh(tr[0][1], 1);
+      `checkh(tr[1][0], 4);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -7437,6 +7437,7 @@ class WidthVisitor final : public VNVisitor {
                 return;
             }
         }
+        if (!isElement) valuep = newElementsConverted(valuep, elemDtp);
         T_Item* const itemp = new T_Item{valuep->fileline(), valuep};
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
@@ -7445,6 +7446,64 @@ class WidthVisitor final : public VNVisitor {
         } else {
             userIterateAndNext(valuep, WidthVP{arrayDtp, FINAL}.p());
         }
+    }
+    // Return array 'valuep' with its elements converted to 'elemDtp'
+    AstNodeExpr* newElementsConverted(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
+        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); elements that
+        // are arrays are converted only where a dimension is reversed, as they are assigned by
+        // position (IEEE 1800-2023 7.6)
+        AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
+        if (!subDtp || subDtp->similarDType(elemDtp)) return valuep;
+        // A handle of a derived class is a handle of its base class, with no conversion
+        if (VN_IS(subDtp->skipRefp(), ClassRefDType)
+            && AstNode::computeCastable(elemDtp, subDtp, nullptr) == VCastable::COMPATIBLE) {
+            return valuep;
+        }
+        if (elemDtp->skipRefp()->isNonPackedArray()) {
+            const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
+            if (!rowp || !rowp->isReverseOf(subDtp)) return valuep;
+        }
+        FileLine* const fl = valuep->fileline();
+        // The elements are mapped in index order, so those of a fixed-size array whose range
+        // descends are first reversed, to keep their left-to-right order (IEEE 1800-2023 7.6)
+        if (const AstUnpackArrayDType* const fromArrayp
+            = VN_CAST(valuep->dtypep()->skipRefp(), UnpackArrayDType)) {
+            const VNumRange ascending{0, fromArrayp->elementsConst() - 1};
+            AstUnpackArrayDType*& ascendingp = m_unpackedConversionDTypes[{subDtp, ascending}];
+            if (!ascendingp) {
+                ascendingp = new AstUnpackArrayDType{fl, subDtp, new AstRange{fl, ascending}};
+                v3Global.rootp()->typeTablep()->addTypesp(ascendingp);
+            }
+            if (ascendingp->isReverseOf(fromArrayp)) {
+                valuep = new AstCvtUnpackToUnpack{fl, valuep, ascendingp};
+                valuep->didWidth(true);
+            }
+        }
+        AstLambdaArgRef* const indexArgp = new AstLambdaArgRef{fl, "item__DOT__index", true};
+        // An associative array item, spliced in index order, is mapped by its keys
+        const AstNodeDType* const fromDtp = valuep->dtypep()->skipRefp();
+        if (const AstAssocArrayDType* const adtypep = VN_CAST(fromDtp, AssocArrayDType)) {
+            indexArgp->dtypep(adtypep->keyDTypep());
+        } else if (VN_IS(fromDtp, WildcardArrayDType)) {
+            indexArgp->dtypep(indexArgp->findStringDType());
+        } else {
+            indexArgp->dtypeSetUInt32();
+        }
+        AstLambdaArgRef* const valueArgp = new AstLambdaArgRef{fl, "item", false};
+        valueArgp->dtypep(subDtp);
+        AstWith* const withp = new AstWith{fl, indexArgp, valueArgp, valueArgp->cloneTree(false)};
+        withp->dtypep(elemDtp);
+        {
+            VL_RESTORER(m_withp);
+            m_withp = withp;
+            // Extend each item element as assigned, by its own signedness (IEEE 1800-2023 10.7)
+            iterateCheckAssign(withp, "element", withp->exprp(), FINAL, elemDtp);
+        }
+        AstCMethodHard* const mapp = new AstCMethodHard{fl, valuep, VCMethod::ARRAY_MAP};
+        mapp->withp(withp);
+        mapp->dtypep(queueDTypeIndexedBy(elemDtp));
+        mapp->didWidth(true);
+        return mapp;
     }
     void addConsItem(AstNodeExpr* consp, AstNodeExpr* valuep) {
         if (AstConsDynArray* const dynp = VN_CAST(consp, ConsDynArray)) {
