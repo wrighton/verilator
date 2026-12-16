@@ -200,11 +200,11 @@ module t;
     int dyn[];
     int qfixed[0:1];
     initial begin
-        qfixed = int[0:1]'({q});
+        qfixed = {q};
     end
     int qfixed2[0:1];
     initial begin
-        qfixed2 = int[0:1]'(q);
+        qfixed2 = q;
     end
     typedef struct packed {
         logic nn1;
@@ -1906,6 +1906,34 @@ module t;
                                                       q)));
         end
     end
+    typedef int ev_q_t[$];
+    int ev_rb[1:0];
+    initial begin
+        wait((int[$]'($_CVTARRAY(ev_rb)) == q));
+    end
+    int ev_ua[0:1];
+    initial begin
+        ev_ua = ev_rb;
+    end
+    struct {
+        logic signed [2:0]  a;
+        logic [1:0]  b;
+    } ev_uk;
+    int ev_ra[0:3];
+    initial begin
+        begin
+            ev_uk = struct {
+                logic signed [2:0]  a;
+                logic [1:0]  b;
+            }'{a: 3'h1, b: 2'h0};
+            ev_uk = struct {
+                logic signed [2:0]  a;
+                logic [1:0]  b;
+            }'{a: 3'h3, b: 2'h2};
+            ev_ra = '{default: 32'sh7};
+            ev_ra = '{0:32'sh5, 1:32'sh6, 2:32'sh5, 3:32'sh6};
+        end
+    end
     int ev_dn[];
     int ev_nn;
     ev_nn = 32'sh2;
@@ -2256,7 +2284,7 @@ class ClsForkLocal;
 endclass
 process __VprocessQueue_named__0[$];
 package __Vconstpool;
-    const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE"};
+    const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE", default: ""};
 endpackage
 module seq_event;
     input logic clk;
