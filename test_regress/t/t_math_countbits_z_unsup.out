@@ -1,0 +1,23 @@
+%Warning-SIDEEFFECT: t/t_math_countbits_z_unsup.v:32:36: Expression side effect may be mishandled
+                                                       : ... Suggest use a temporary variable in place of this expression
+   32 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                                    ^~~
+                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
+                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:12:32: Unsupported: $countbits of 'z' of an output partly written: 'y'
+                                                      : ... note: In instance 't.rop'
+   12 |   wire [6:0] m = 7'($countbits(y, 1'bz));
+      |                                ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:32:16: Unsupported: $countbits of 'z' with a control that has side effects
+                                                      : ... note: In instance 't'
+   32 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:45:33: Unsupported: $countbits of 'z' of a variable whose drivers are not followed: 'x'
+                                                      : ... note: In instance 't'
+   45 |   wire [6:0] cx = 7'($countbits(x, 1'bz));
+      |                                 ^
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:38:33: Unsupported: $countbits of 'z' of a net driven by an instance output passing on its input: 'v'
+   38 |   wire [6:0] cv = 7'($countbits(v, 1'bz));
+      |                                 ^
+%Error: Exiting due to

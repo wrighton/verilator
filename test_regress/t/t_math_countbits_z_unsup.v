@@ -1,0 +1,48 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+module r_outp (
+    output wire [2:0] y
+);
+  logic q = 1'b1;
+  assign y[0] = q;
+  wire [6:0] m = 7'($countbits(y, 1'bz));
+endmodule
+
+module r_pass (
+    input wire [6:0] i,
+    output wire [6:0] o
+);
+  assign o = i;
+endmodule
+
+module t (
+    input logic en
+);
+  wire [6:0] b = en ? 7'h05 : 'z;
+  int calls = 0;
+  function automatic logic ctl();
+    ++calls;
+    return en;
+  endfunction
+  int cn;
+  initial cn = $countbits(b, 1'bz, ctl());
+  logic [6:0] v;
+  r_pass rpv (
+      b,
+      v
+  );
+  wire [6:0] cv = 7'($countbits(v, 1'bz));
+  wire [9:0] x;
+  r_pass rpx (
+      b,
+      x[6:0]
+  );
+  assign x[9:7] = 3'b101;
+  wire [6:0] cx = 7'($countbits(x, 1'bz));
+  wire [2:0] yp;
+  r_outp rop (yp);
+endmodule
