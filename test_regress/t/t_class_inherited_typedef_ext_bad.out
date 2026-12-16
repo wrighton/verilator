@@ -1,0 +1,23 @@
+%Error: t/t_class_inherited_typedef_ext_bad.v:16:14: Attempting to extend using non-class
+   16 |     type T = int
+      |              ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_inherited_typedef_ext_bad.v:25:11: Attempting to extend class 'CycleA#(1)' from 'CycleB#(1)', which circularly inherits from it
+   25 | ) extends CycleB #(1);
+      |           ^~~~~~
+%Error: t/t_class_inherited_typedef_ext_bad.v:30:11: Attempting to extend class 'CycleB#(1)' from 'CycleA#(1)', which circularly inherits from it
+   30 | ) extends CycleA #(1);
+      |           ^~~~~~
+%Error: t/t_class_inherited_typedef_ext_bad.v:34:3: Package/class for ':: reference' not found: 'absent_pkg'
+   34 |   absent_pkg::Item #(3) item;
+      |   ^~~~~~~~~~
+%Error: t/t_class_inherited_typedef_ext_bad.v:34:3: Package/class for 'class/package reference' not found: 'absent_pkg'
+   34 |   absent_pkg::Item #(3) item;
+      |   ^~~~~~~~~~
+%Error: t/t_class_inherited_typedef_ext_bad.v:339:11: Package/class for ':: reference' not found: 'absent_lattice_pkg'
+  339 |   typedef absent_lattice_pkg::Item#(3) item_t;
+      |           ^~~~~~~~~~~~~~~~~~
+%Error: t/t_class_inherited_typedef_ext_bad.v:339:11: Package/class for 'class/package reference' not found: 'absent_lattice_pkg'
+  339 |   typedef absent_lattice_pkg::Item#(3) item_t;
+      |           ^~~~~~~~~~~~~~~~~~
+%Error: Exiting due to

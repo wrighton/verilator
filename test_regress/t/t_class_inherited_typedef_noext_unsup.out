@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_noext_unsup.v:36:15: Unsupported: Parameterized class qualified by 'X', which a base class also declares.
+   36 |       int V = X::C#(5)::N
+      |               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_noext_unsup.v:38:24: Unsupported: Parameterized class qualified by 'X', which a base class also declares.
+   38 |     localparam int W = X::C#(6)::N;
+      |                        ^
+%Error: Exiting due to

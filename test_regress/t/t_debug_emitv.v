@@ -1156,9 +1156,23 @@ package p;
     logic [ident(2)-1:0] v;
     return $bits(v);
   endfunction
+  class PCls #(
+      int N = 1
+  );
+  endclass
 endpackage
 
 class ClsParamExt extends ClsParam #(bit, 2);
+endclass
+
+class ClsLocalBase #(
+    int N = 1
+);
+  local int p;
+endclass
+
+class ClsLocalUser extends ClsLocalBase #(2);
+  p::PCls #(3) pcls;
 endclass
 
 function int rand_reduce(Cls obj);

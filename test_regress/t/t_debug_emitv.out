@@ -2203,11 +2203,22 @@ class ClsParamExt extends ClsParam__Tz7d09f080_P2;
         new();
     endfunction
 endclass
+class ClsLocalUser extends ClsLocalBase__N2;
+    PCls__N3 pcls;
+    function new();
+        new();
+    endfunction
+endclass
 class \Cls.c__Tzc7cce3e0_P2 ;
     byte \m.m ;
     task \t.k (input int \a.a );
         \m.m  = $unsigned(8'((\a.a  + \P.p )));
     endtask
+    function new();
+    endfunction
+endclass
+class ClsLocalBase__N2;
+    local int p;
     function new();
     endfunction
 endclass
@@ -2465,6 +2476,10 @@ package p;
             disable label17;
         end
     endfunction
+    class PCls__N3;
+        function new();
+        endfunction
+    endclass
 endpackage
 module dump_value_input;
     input logic p;

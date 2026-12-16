@@ -1,0 +1,80 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:38:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   38 |   scope_pkg::Item #(3) item;
+      |   ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:45:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   45 |   scope_pkg::Item #(6) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:50:5: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   50 |     scope_pkg::Item #(7) item;
+      |     ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:64:12: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   64 |   ArgBox #(scope_pkg::Item #(8)) box;
+      |            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:79:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   79 |   scope_pkg::Item #(9) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:90:5: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   90 |     scope_pkg::Item #(11) item;
+      |     ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:95:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+   95 |   scope_pkg::Item #(12)::t value;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:100:12: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  100 |     return scope_pkg::Item#(13)::N;
+      |            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:106:16: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  106 |       type X = scope_pkg::Item#(14)
+      |                ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:113:28: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  113 |   localparam type item_t = scope_pkg::Item#(15);
+      |                            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:142:12: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  142 |     return scope_pkg::Item#(17)::N;
+      |            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:153:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  153 |   scope_pkg::Item #(18) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:161:28: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  161 |   localparam type item_t = scope_pkg::Item#(19);
+      |                            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:172:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  172 |   scope_pkg::Item #(20) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:182:11: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  182 |   typedef scope_pkg::Item#(21)::t item_t;
+      |           ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:194:18: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  194 |     return $bits(scope_pkg::Item#(22)::t);
+      |                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:209:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  209 |   scope_pkg::Item #(4) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:236:14: Unsupported: Parameterized class qualified by 'wrap_t', which a base class also declares.
+  236 |       return wrap_t::Item#(25)::W;
+      |              ^~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:257:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  257 |   scope_pkg::Item #(34) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:265:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  265 |   scope_pkg::Item #(37) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:269:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  269 |   scope_pkg::Item #(35) item;
+      |   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:284:12: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  284 |     return scope_pkg::Sub::Item#(38)::W;
+      |            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:291:16: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  291 |       type T = scope_pkg::Item#(40)
+      |                ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:294:5: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  294 |     scope_pkg::Item #(41) body_item;
+      |     ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:128:5: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares.
+  128 |     scope_pkg::Item #(16) item;
+      |     ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:278:3: Unsupported: Parameterized class qualified by 'scope_pkg', which a nearer declaration also declares.
+  278 |   scope_pkg::Item #(K) item;
+      |   ^~~~~~~~~
+%Error: Exiting due to
