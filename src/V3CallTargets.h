@@ -55,6 +55,10 @@ public:
     const std::vector<AstCFunc*>& getTargets(const AstNodeCCall* callp) const;
     // As above, for a call of 'funcp', a super call if 'superReference'
     const std::vector<AstCFunc*>& getTargets(AstCFunc* funcp, bool superReference) const;
+    // Returns the functions directly overriding 'funcp', in any derived class, whose own
+    // overriders, recursively, make up the rest of what a dynamically dispatched call of
+    // 'funcp' may call, without building that list
+    const std::vector<AstCFunc*>& getOverriders(const AstCFunc* funcp) const;
 };
 
 #endif  // Guard

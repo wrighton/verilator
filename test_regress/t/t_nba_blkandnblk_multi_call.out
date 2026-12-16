@@ -1,0 +1,29 @@
+%Warning-MULTIDRIVEN: t/t_nba_blkandnblk_multi_call.v:17:15: Bit [0] of signal 't.u_star.v' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_nba_blkandnblk_multi_call.v:24:10: ... Location of offending driver
+   24 |     v[0] = x ^ 1'h0 ^ h[0:0];
+      |          ^
+                      t/t_nba_blkandnblk_multi_call.v:27:7: ... Location of offending driver
+   27 |     v = x ^ 8'h99;
+      |       ^
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_call.v:134:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 't.u_hidden.v'
+  134 |   logic [7:0] v = 8'h3a;
+      |               ^
+                   t/t_nba_blkandnblk_multi_call.v:146:12: ... Location of blocking assignment (bits [3:2])
+  146 |     v[3:2] = x ^ 2'h3;
+      |            ^
+                   t/t_nba_blkandnblk_multi_call.v:158:5: ... Location of nonblocking assignment (bits [3:3])
+  158 |     v[3] <= x ^ 1'h0;
+      |     ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_call.v:17:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 't.u_star.v'
+   17 |   logic [7:0] v = 8'h42;
+      |               ^
+                   t/t_nba_blkandnblk_multi_call.v:27:5: ... Location of blocking assignment (bits [7:0])
+   27 |     v = x ^ 8'h99;
+      |     ^
+                   t/t_nba_blkandnblk_multi_call.v:30:5: ... Location of nonblocking assignment (bits [4:4])
+   30 |     v[4] <= x ^ 1'h1;
+      |     ^
+%Error: Exiting due to

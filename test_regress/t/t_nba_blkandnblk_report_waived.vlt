@@ -1,0 +1,16 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+`verilator_config
+
+// Each matching the whole report of a variable, as it was before
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'q1'*t/t_nba_blkandnblk_report.v:41:21: ... Location of blocking assignment (bits [1:0])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'q2'*t/t_nba_blkandnblk_report.v:46:15: ... Location of blocking assignment (bits [0:0])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'q3'*t/t_nba_blkandnblk_report.v:52:23: ... Location of blocking assignment (bits [7:0])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'y'*t/t_nba_blkandnblk_report.v:18:9: ... Location of blocking assignment (bits [3:3])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'x'*t/t_nba_blkandnblk_report.v:70:19: ... Location of blocking assignment (bits [7:0])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'s'*t/t_nba_blkandnblk_report.v:77:29: ... Location of blocking assignment (bits [3:0])*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_report.v" -match "*'q7'*t/t_nba_blkandnblk_report.v:89:23: ... Location of blocking assignment (bits [3:0])*"
