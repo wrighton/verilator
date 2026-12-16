@@ -2411,6 +2411,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength outStrength1 = VStrength::STRONG;  // Its strength for 1s, if unequal
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
+        // Weakest and strongest strengths of a port's drivers where they differ, so its
+        // connections drive as strong (see commonStrength); high impedance otherwise
+        VStrength outWeakest = VStrength::HIGHZ;
+        VStrength outStrongest = VStrength::HIGHZ;
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         bool hasLocalInoutDriver = false;  // INOUT has a driver before adding a floating default
         std::vector<bool> selBits;  // Bits written by constant selects
@@ -2551,6 +2555,20 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_set<const AstVar*> m_modPinTempps;
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
+    // Port connections whose ports' drivers drive with differing strengths (see commonStrength)
+    // Their reconnecting assignments or pins, to the weakest and strongest strengths of their
+    // drivers
+    std::unordered_map<const AstNode*, std::pair<VStrength, VStrength>> m_mixedPinps;
+    // A driver of a strength of constant bits of a packed net, see mergeStrengthSelects
+    struct StrengthSel final {
+        AstAssignW* assignp;  // The driver
+        const AstVar* varp;  // The net
+        int lsb;  // Its first bit driven
+        int msbP1;  // One past its last bit driven
+    };
+    std::vector<StrengthSel> m_strengthSels;  // Those of the module, in order
+    // Drivers merged from them, to the bits [lsb, msb + 1) each drives
+    std::unordered_map<const AstNode*, std::vector<std::pair<int, int>>> m_mergedBitsps;
     VarToAssignsMap m_assigns;  // Assigns in current module
     // Variables the assignments in current module forward each variable's value to
     std::unordered_map<const AstVar*, std::vector<AstVar*>> m_valueReaders;
@@ -2663,6 +2681,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
+    VDouble0 m_statStrengthSelsMerged;  // Strength select drivers merged into another
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
     VDouble0 m_statFormedPorts;  // Stat: forced ports given their connections' enables
@@ -4918,10 +4937,32 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return strength;
     }
-    // Drive the net a port connects to with the strength of the port's drivers
+    // The weakest and strongest strengths of drivers that drive with differing strengths, so
+    // their connection drives as strong (see commonStrength); high impedance otherwise
+    static std::pair<VStrength, VStrength> mixedStrengths(const RefStrengthVec& refs) {
+        bool differ = false;
+        VStrength weakest = VStrength::SUPPLY;
+        VStrength strongest = VStrength::HIGHZ;
+        for (const RefStrength& ref : refs) {
+            if (ref.m_strength0 != refs.front().m_strength0
+                || ref.m_strength1 != refs.front().m_strength1) {
+                differ = true;
+            }
+            weakest = std::min({weakest, ref.m_strength0, ref.m_strength1});
+            strongest = std::max({strongest, ref.m_strength0, ref.m_strength1});
+        }
+        if (differ) return {weakest, strongest};
+        return {VStrength::HIGHZ, VStrength::HIGHZ};
+    }
+    // Drive the net, or constant bits of it, a port connects to with the strength of the port's
+    // drivers (see widenStrengthSelect)
     static void addPortStrength(AstAssignW* reconnectp, VStrength strength) {
-        if (!reconnectp || !VN_IS(reconnectp->lhsp(), VarRef) || strength == VStrength::STRONG)
+        if (!reconnectp || strength == VStrength::STRONG) return;
+        const AstSel* const selp = VN_CAST(reconnectp->lhsp(), Sel);
+        if (!VN_IS(reconnectp->lhsp(), VarRef)
+            && !(selp && VN_IS(selp->fromp(), VarRef) && VN_IS(selp->lsbp(), Const))) {
             return;
+        }
         reconnectp->strengthSpecp(new AstStrengthSpec{reconnectp->fileline(), strength, strength});
     }
     // Aggregate each continuous driver of unequal strengths in [beginp, endp) alone, and return
@@ -4954,6 +4995,88 @@ class TristateVisitor final : public TristateBaseVisitor {
                          });
         return terms;
     }
+    // The bits [lsb, msb + 1) of its net a driver, an assignment or a port connection, drives
+    std::vector<std::pair<int, int>> driverBits(const AstNode* driverp, int width) const {
+        const auto it = m_mergedBitsps.find(driverp);
+        if (it != m_mergedBitsps.end()) return it->second;
+        const AstNodeAssign* const assignp = VN_CAST(driverp, NodeAssign);
+        const AstPin* const pinp = VN_CAST(driverp, Pin);
+        const AstSel* const selp = VN_CAST(assignp ? assignp->lhsp()
+                                           : pinp  ? pinp->exprp()
+                                                   : nullptr,
+                                           Sel);
+        int64_t pos = 0;
+        if (selp && VN_IS(selp->lsbp(), Const) && constSelPosition(selp, pos)) {
+            return {{static_cast<int>(pos), static_cast<int>(pos) + selp->widthConst()}};
+        }
+        return {{0, width}};
+    }
+    // A connection of a port whose drivers drive with differing strengths drives the net as
+    // strong, so a driver of the port, of any other strength, wins or loses wrongly against
+    // another driver, or a pull, of the same bits of the net stronger than it up to strong, or,
+    // a supply one, against a strong one, unless a constant driver of those bits decides them
+    void tellMixedPortConnections(AstVar* invarp, const RefStrengthVec& refs) {
+        const int width = invarp->width();
+        const AuxAstVar& aux = m_varAux(invarp);
+        // A driver that is a port connection itself has no assignment
+        const auto driverOf = [](const RefStrength& ref) -> const AstNode* {
+            return ref.m_assignp ? static_cast<AstNode*>(ref.m_assignp) : ref.m_varrefp->backp();
+        };
+        for (const RefStrength& ref : refs) {
+            const auto it = m_mixedPinps.find(driverOf(ref));
+            if (it == m_mixedPinps.end()) continue;
+            const uint8_t weakest = it->second.first;
+            const uint8_t strongest = it->second.second;
+            const auto overturns = [&](uint8_t strength) {
+                return strength <= VStrength::STRONG
+                       && (strength > weakest
+                           || (strength == VStrength::STRONG && strongest > VStrength::STRONG));
+            };
+            const std::vector<std::pair<int, int>> bits = driverBits(driverOf(ref), width);
+            const auto overlaps = [&](const std::vector<std::pair<int, int>>& otherBits) {
+                for (const std::pair<int, int>& range : bits) {
+                    for (const std::pair<int, int>& otherRange : otherBits) {
+                        if (range.first < otherRange.second && otherRange.first < range.second) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            bool contended = false;
+            if (overturns(VStrength::PULL)) {
+                contended = aux.pullp != nullptr;
+                for (const auto& bitPull : aux.bitPulls) {
+                    if (overlaps({{bitPull.first, bitPull.first + 1}})) contended = true;
+                }
+            }
+            bool decided = false;
+            for (const RefStrength& otherRef : refs) {
+                if (&otherRef == &ref) continue;
+                const std::vector<std::pair<int, int>> otherBits
+                    = driverBits(driverOf(otherRef), width);
+                if (!overlaps(otherBits)) continue;
+                if (overturns(otherRef.m_strength0) || overturns(otherRef.m_strength1)) {
+                    contended = true;
+                }
+                // Not stronger than it, the port's connection is then removed (see
+                // removeAssignmentsNotStrongerThanUniformConstant)
+                if (otherRef.m_assignp && VN_IS(otherRef.m_assignp->rhsp(), Const)
+                    && !m_tgraph.isTristate(otherRef.m_assignp)
+                    && std::min(otherRef.m_strength0, otherRef.m_strength1)
+                           >= std::max(strongest, uint8_t{VStrength::STRONG})
+                    && otherBits == std::vector<std::pair<int, int>>{{0, width}}) {
+                    decided = true;
+                }
+            }
+            if (!contended || decided) continue;
+            ref.m_varrefp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Port connection whose drivers have differing"
+                                  " strengths, to a net with other drivers: "
+                                      << invarp->prettyNameQ());
+            return;
+        }
+    }
 
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
     // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
@@ -4964,6 +5087,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                AstModport* ifaceModportp) {
         UINFO(8, "  TRISTATE EXPANDING:" << invarp);
         ++m_statTriSigs;
+        tellMixedPortConnections(invarp, *refsp);
         m_varAux(invarp).resolvedTristate = true;
         m_tgraph.didProcess(invarp);
         AstDelay* const netDelayp = invarp->delayp();
@@ -5008,6 +5132,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                     = m_varAux(invarp).bitPulls;  // Per-bit pull propagation
                 m_varAux(outvarp).pullStrength = m_varAux(invarp).pullStrength;
                 m_varAux(invarp).outStrength = commonStrength(*refsp);
+                std::tie(m_varAux(invarp).outWeakest, m_varAux(invarp).outStrongest)
+                    = mixedStrengths(*refsp);
                 if (!m_varAux(invarp).pullp && !hasPerBitPulls(invarp) && packedNet(invarp)) {
                     noteUnequalStrengths(m_varAux(invarp), *refsp);
                 }
@@ -6596,10 +6722,48 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const varp = VN_CAST(stmtp, Var);
             if (!varp || !varp->isIO() || !varp->direction().isWritable()) continue;
             AuxAstVar& aux = m_varAux(varp);
+            // The strengths of the cells' ports are not known here
+            aux.outWeakest = aux.cellStrengthMixed ? VStrength{VStrength::SMALL}
+                                                   : VStrength{VStrength::HIGHZ};
+            aux.outStrongest = aux.cellStrengthMixed ? VStrength{VStrength::SUPPLY}
+                                                     : VStrength{VStrength::HIGHZ};
             if (aux.selBitCount || aux.cellStrengthMixed) continue;
             VStrength strength = aux.cellOutput ? aux.cellStrength : VStrength{VStrength::HIGHZ};
             const auto it = m_assigns.find(varp);
             if (it != m_assigns.end()) {
+                const AstAssignW* const frontp = it->second.front();
+                bool strongDecides = !aux.cellOutput || aux.cellStrength <= VStrength::STRONG;
+                bool decided = false;
+                bool differ = false;
+                VStrength weakest
+                    = aux.cellOutput ? aux.cellStrength : VStrength{VStrength::SUPPLY};
+                VStrength strongest
+                    = aux.cellOutput ? aux.cellStrength : VStrength{VStrength::HIGHZ};
+                for (const AstAssignW* const assignp : it->second) {
+                    if (getStrength(assignp, 0) != getStrength(frontp, 0)
+                        || getStrength(assignp, 1) != getStrength(frontp, 1)
+                        || (aux.cellOutput && getStrength(assignp, 0) != aux.cellStrength)) {
+                        differ = true;
+                    }
+                    weakest = std::min({weakest, VStrength{getStrength(assignp, 0)},
+                                        VStrength{getStrength(assignp, 1)}});
+                    strongest = std::max({strongest, VStrength{getStrength(assignp, 0)},
+                                          VStrength{getStrength(assignp, 1)}});
+                    if (getStrength(assignp, 0) > VStrength::STRONG
+                        || getStrength(assignp, 1) > VStrength::STRONG) {
+                        strongDecides = false;
+                    }
+                    if (getStrength(assignp, 0) == VStrength::STRONG
+                        && getStrength(assignp, 1) == VStrength::STRONG
+                        && !m_tgraph.isTristate(assignp)) {
+                        decided = true;
+                    }
+                }
+                // A strong driver never high impedance decides the value
+                if (differ && !(strongDecides && decided)) {
+                    aux.outWeakest = weakest;
+                    aux.outStrongest = strongest;
+                }
                 for (const AstAssignW* const assignp : it->second) {
                     const VStrength strength0{getStrength(assignp, 0)};
                     const VStrength strength1{getStrength(assignp, 1)};
@@ -7199,9 +7363,117 @@ class TristateVisitor final : public TristateBaseVisitor {
         selp->replaceWith(new AstSel{flp, fromp, static_cast<int>(first), bits});
         VL_DO_DANGLING(selp->deleteTree(), selp);
     }
+    static AstConst* newAllZ(FileLine* flp, int width) {
+        V3Number numz{flp, width, 0};
+        numz.setAllBitsZ();
+        return new AstConst{flp, numz};
+    }
+    bool collectStrengthSelect(AstAssignW* nodep) {
+        // A driver of a strength of constant bits of a packed net, see mergeStrengthSelects
+        if (!nodep->strengthSpecp()) return false;
+        AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
+        if (!selp || !VN_IS(selp->lsbp(), Const)) return false;
+        const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+        if (!refp || !refp->varp()->isNet() || refp->varp()->isWiredNet()
+            || !refp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return false;
+        }
+        int64_t pos = 0;
+        if (!constSelPosition(selp, pos)) return false;
+        const int lsb = static_cast<int>(pos);
+        const int msbP1 = lsb + selp->widthConst();
+        if (lsb < 0 || msbP1 > refp->width())
+            return false;  // Clipped first, see clipPartialDriver
+        m_strengthSels.push_back({nodep, refp->varp(), lsb, msbP1});
+        return true;
+    }
+    void mergeStrengthSelects() {
+        // A driver of a strength of constant bits of a packed net drives its other bits with
+        // high impedance, so it is resolved with the net's other drivers of strengths. Those of
+        // one net and strengths on disjoint bits, and not delayed, are merged into one such
+        // driver, so their resolution grows with the net's width, not with their count.
+        std::unordered_map<const AstVar*, size_t> netOrders;  // Net to its first driver's index
+        for (const StrengthSel& sel : m_strengthSels)
+            netOrders.emplace(sel.varp, netOrders.size());
+        const auto keyOf = [&](const StrengthSel& sel) {
+            AstStrengthSpec* const specp = sel.assignp->strengthSpecp();
+            // A delayed driver is its own group
+            const size_t delayed = sel.assignp->timingControlp() ? sel.lsb + 1 : 0;
+            return std::make_tuple(netOrders.at(sel.varp), static_cast<int>(specp->strength0()),
+                                   static_cast<int>(specp->strength1()), delayed);
+        };
+        std::stable_sort(m_strengthSels.begin(), m_strengthSels.end(),
+                         [&](const StrengthSel& a, const StrengthSel& b) {
+                             return std::make_tuple(keyOf(a), a.lsb)
+                                    < std::make_tuple(keyOf(b), b.lsb);
+                         });
+        for (size_t first = 0; first < m_strengthSels.size();) {
+            size_t last = first;
+            while (last < m_strengthSels.size()
+                   && keyOf(m_strengthSels[last]) == keyOf(m_strengthSels[first])) {
+                ++last;
+            }
+            // Ordered by first bit, each goes to the merged driver whose bits end first, if
+            // they end before it, else starts another
+            std::vector<std::vector<const StrengthSel*>> mergedps;
+            std::priority_queue<std::pair<int, size_t>, std::vector<std::pair<int, size_t>>,
+                                std::greater<std::pair<int, size_t>>>
+                endsQueue;  // One past the last bit, and index of each merged driver
+            for (size_t i = first; i < last; ++i) {
+                const StrengthSel& sel = m_strengthSels[i];
+                size_t index = mergedps.size();
+                if (!endsQueue.empty() && endsQueue.top().first <= sel.lsb) {
+                    index = endsQueue.top().second;
+                    endsQueue.pop();
+                } else {
+                    mergedps.emplace_back();
+                }
+                mergedps[index].push_back(&sel);
+                endsQueue.emplace(sel.msbP1, index);
+            }
+            for (const std::vector<const StrengthSel*>& selps : mergedps)
+                mergeStrengthDrivers(selps);
+            first = last;
+        }
+        m_strengthSels.clear();
+    }
+    void mergeStrengthDrivers(const std::vector<const StrengthSel*>& selps) {
+        // Into the first, driving the whole net, with high impedance in bits none drives
+        AstAssignW* const assignp = selps.front()->assignp;
+        AstSel* const selp = VN_AS(assignp->lhsp(), Sel);
+        FileLine* const flp = selp->fileline();
+        const int width = selp->fromp()->width();
+        std::vector<std::pair<int, int>>& bits = m_mergedBitsps[assignp];
+        AstNodeExpr* valuep = nullptr;
+        int nextBit = 0;
+        const auto addBits = [&](AstNodeExpr* bitsp) {
+            valuep = valuep ? new AstConcat{flp, bitsp, valuep} : bitsp;
+        };
+        for (const StrengthSel* const partp : selps) {
+            if (partp->lsb > nextBit) addBits(newAllZ(flp, partp->lsb - nextBit));
+            addBits(partp->assignp->rhsp()->unlinkFrBack());
+            bits.emplace_back(partp->lsb, partp->msbP1);
+            nextBit = partp->msbP1;
+            if (partp->assignp != assignp) {
+                VL_DO_DANGLING(pushDeletep(partp->assignp->unlinkFrBack()), partp->assignp);
+                ++m_statStrengthSelsMerged;
+            }
+        }
+        if (nextBit < width) addBits(newAllZ(flp, width - nextBit));
+        assignp->rhsp(valuep);
+        AstVarRef* const refp = VN_AS(selp->fromp()->unlinkFrBack(), VarRef);
+        selp->replaceWith(refp);
+        VL_DO_DANGLING(pushDeletep(selp), selp);
+        // Resolved with the other drivers of the net, also where it drives every bit
+        m_tgraph.setTristate(refp->varp());
+        iterate(assignp);
+    }
     void visitAssign(AstNodeAssign* nodep) {
         if (AstAssignW* const assignWp = VN_CAST(nodep, AssignW)) {
-            if (m_graphing) clipPartialDriver(assignWp);
+            if (m_graphing) {
+                clipPartialDriver(assignWp);
+                if (collectStrengthSelect(assignWp)) return;
+            }
         }
         VL_RESTORER(m_alhs);
         VL_RESTORER(m_assignp);
@@ -8037,7 +8309,13 @@ class TristateVisitor final : public TristateBaseVisitor {
                 const bool toWiredNet
                     = nodep->modVarp()->isWritable() && wiredElemp(nodep->exprp(), lsb, width);
                 const VStrength outStrength = m_varAux(nodep->modVarp()).outStrength;
-                addPortStrength(reconnectPin(nodep, false, toWiredNet), outStrength);
+                AstAssignW* const reconnectp = reconnectPin(nodep, false, toWiredNet);
+                addPortStrength(reconnectp, outStrength);
+                const AuxAstVar& portAux = m_varAux(nodep->modVarp());
+                if (portAux.outWeakest != VStrength::HIGHZ) {
+                    m_mixedPinps.emplace(reconnectp ? static_cast<AstNode*>(reconnectp) : nodep,
+                                         std::make_pair(portAux.outWeakest, portAux.outStrongest));
+                }
                 addRenPin(nodep, origExprp, nullptr);
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
@@ -8175,6 +8453,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AstAssignW* const reconnectp = V3Inst::pinReconnectSimple(
                     outpinp, m_cellp, true);  // Note may change outpinp->exprp()
                 addPortStrength(reconnectp, outStrength);
+                const AuxAstVar& portAux = m_varAux(nodep->modVarp());
+                if (portAux.outWeakest != VStrength::HIGHZ) {
+                    m_mixedPinps.emplace(reconnectp ? static_cast<AstNode*>(reconnectp) : outpinp,
+                                         std::make_pair(portAux.outWeakest, portAux.outStrongest));
+                }
                 outAssignp = reconnectp;
                 // A port connection is no continuous assignment the own drivers of an
                 // interface net could disconnect (IfaceOwn::fixedContrib)
@@ -8722,6 +9005,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_inoutReadEnps);
         VL_RESTORER_CLEAR(m_wiredAssigns);
         VL_RESTORER_CLEAR(m_wiredDriverps);
+        VL_RESTORER_CLEAR(m_mixedPinps);
+        VL_RESTORER_CLEAR(m_strengthSels);
+        VL_RESTORER_CLEAR(m_mergedBitsps);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         VL_RESTORER_CLEAR(m_modVarps);
@@ -8758,6 +9044,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_graphing = true;
         UINFO(9, dbgState() << "graphing mod " << nodep);
         iterateChildren(nodep);
+        mergeStrengthSelects();
         m_graphing = false;
         UINFO(9, dbgState() << "processing mod " << nodep);
 
@@ -9858,6 +10145,7 @@ public:
     ~TristateVisitor() override {
         UASSERT(m_renPins.empty(), "__ren pin left without its enable");
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
+        V3Stats::addStat("Tristate, Strength select drivers merged", m_statStrengthSelsMerged);
         V3Stats::addStat("Tristate, Assignments of tristate variables", m_statValueAssigns);
         V3Stats::addStat("Tristate, Read enables through net drivers", m_statDrivenNetEns);
         V3Stats::addStat("Tristate, Forced ports with connection enables", m_statFormedPorts);
