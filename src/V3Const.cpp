@@ -3866,6 +3866,7 @@ class ConstVisitor final : public VNVisitor {
                 streamp->dtypeSetBitOrLogicUnsized(packedp->width(), packedp->widthMin(),
                                                    VSigning::UNSIGNED,
                                                    packedp->isFourstateOrNoDtype());
+                leftJustifyStream(nodep, streamp, dstDTypep);
             } else if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType)
                         || VN_IS(srcDTypep, UnpackArrayDType))) {
                 const bool dynamicDst
@@ -3896,9 +3897,14 @@ class ConstVisitor final : public VNVisitor {
                     nodep->rhsp(srcp);
                     VL_DO_DANGLING(pushDeletep(streamp), streamp);
                 } else {
+                    // Pack at the width of the stream, unless the target is narrower
+                    const int width = std::min(srcDTypep->widthStream(), dstDTypep->width());
+                    AstNodeDType* const packedDTypep = srcp->findBitOrLogicDType(
+                        width, width, VSigning::UNSIGNED, srcDTypep->isFourstate());
                     streamp->lhsp(new AstCvtArrayToPacked{srcp->fileline(), srcp->unlinkFrBack(),
-                                                          dstDTypep});
-                    streamp->dtypeFrom(dstDTypep);
+                                                          packedDTypep});
+                    streamp->dtypeFrom(packedDTypep);
+                    leftJustifyStream(nodep, streamp, dstDTypep);
                 }
             }
         } else if (m_doV && replaceAssignMultiSel(nodep)) {
@@ -3907,6 +3913,24 @@ class ConstVisitor final : public VNVisitor {
             return true;
         }
         return false;
+    }
+
+    // Fill a stream narrower than its packed target with zero bits on the right
+    // (IEEE 1800-2023 11.4.14)
+    void leftJustifyStream(AstNodeAssign* const nodep, AstStreamL* const streamp,
+                           const AstNodeDType* const dstDTypep) {
+        const int dWidth = dstDTypep->width();
+        const int sWidth = streamp->width();
+        if (sWidth >= dWidth) return;
+        FileLine* const flp = streamp->fileline();
+        // The run-time streams take a 32-bit slice
+        AstConst* const slicep = VN_AS(streamp->rhsp(), Const);
+        streamp->rhsp(new AstConst{flp, slicep->unlinkFrBack()->toUInt()});
+        VL_DO_DANGLING(pushDeletep(slicep), slicep);
+        streamp->unlinkFrBack();
+        nodep->rhsp(new AstShiftL{flp, new AstExtend{flp, streamp, dWidth},
+                                  new AstConst{flp, static_cast<uint32_t>(dWidth - sWidth)},
+                                  dWidth});
     }
 
     bool operandZeroExtWidth1(const AstNodeExpr* nodep) {
