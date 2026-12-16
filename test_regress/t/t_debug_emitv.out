@@ -1906,6 +1906,14 @@ module t;
             disable label8;
         end
     endfunction
+    int ev_iff_n;
+    always @(posedge clk iff (in)) begin
+        ev_iff_n <= (ev_iff_n + 32'sh1);
+    end
+    int ev_iff_m;
+    always @( ev_iff_n iff ((ev_iff_n > 32'sh2))) begin
+        ev_iff_m = ev_iff_n;
+    end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_288__0;
