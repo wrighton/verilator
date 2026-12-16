@@ -1,0 +1,57 @@
+%Error: t/t_unpacked_concat_cond_elem_bad.v:15:30: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'int'
+                                                 : ... Conditional data type: 'shortint$[$]'
+   15 |     q = {s ? sq : '{default: 1'b1}};
+      |                              ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_cond_elem_bad.v:16:23: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'int'
+                                                 : ... Conditional data type: 'shortint$[$]'
+   16 |     q = {s ? sq : (s2 ? '{default: 1'b1} : '{0: 1'b1, default: 1'b0})};
+      |                       ^
+%Error: t/t_unpacked_concat_cond_elem_bad.v:23:39: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'logic[7:0]'
+                                                 : ... Conditional data type: 'logic[6:0]$[$]'
+   23 |     r = {s ? q7 : '{7: 1'b1, default: 1'b0}};
+      |                                       ^~~~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:24:22: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'logic[7:0]'
+                                                 : ... Conditional data type: 'logic[6:0]$[$]'
+   24 |     r = {s ? q7 : (s ? '{7: 1'b1, default: 1'b0} : 8'h40)};
+      |                      ^
+%Error: t/t_unpacked_concat_cond_elem_bad.v:33:30: Assignment pattern without a type in an operand of a conditional unpacked array concatenation item is an element of the target, but the other operand is an array of elements of another type (IEEE 1800-2023 11.4.11)
+                                                 : ... note: In instance 't'
+                                                 : ... Element data type: 'logic[0:0]'
+                                                 : ... Conditional data type: 'enum t.e_t$[]'
+   33 |     r = {s ? eq : '{default: 1'b1}};
+      |                              ^~~~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:46:19: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... Suggest use a cast
+   46 |     r = {s ? q : {<<8{v}}};
+      |                   ^~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:47:19: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... Suggest use a cast
+   47 |     r = {s ? q : {>>{v}}};
+      |                   ^~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:48:20: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... Suggest use a cast
+   48 |     rd = {s ? d : {<<8{v}}};
+      |                    ^~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:49:20: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... note: In instance 't'
+                                                 : ... Suggest use a cast
+   49 |     rf = {s ? q : {<<8{v}}, 16'h9};
+      |                    ^~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:50:19: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... Suggest use a cast
+   50 |     r = {s ? q : {<<8{p}}};
+      |                   ^~
+%Error: t/t_unpacked_concat_cond_elem_bad.v:51:15: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                                 : ... Suggest use a cast
+   51 |     r = {s ? {>>{p}} : q};
+      |               ^~
+%Error: Exiting due to
