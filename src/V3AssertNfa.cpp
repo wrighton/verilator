@@ -10048,7 +10048,8 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
     // that is a property or an operand of a property operator, as such a property is decided
     // by its first match; elsewhere with a sequence of only that end, or reported unsupported.
     // A cycle delay range of one count is first made that delay, which the lowering takes as
-    // of one length.
+    // of one length. A first_match of a repetition after a prefix of one length is first made
+    // the prefix followed by the first_match of the repetition (see rewriteSpinep).
 
     // NODE STATE
     //  AstNode::user1()  -> bool.  Visited; an operand put in place of a first_match is not
@@ -10077,6 +10078,30 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
         return VN_IS(nodep, LogNot) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
                || VN_IS(nodep, Until) || VN_IS(nodep, Eventually) || VN_IS(nodep, PropAlways)
                || VN_IS(nodep, AbortOn) || VN_IS(nodep, SStrength);
+    }
+    // The last concatenation of a chain of them whose prefixes have one length, over delays
+    // that are not a range, ending in a repetition, or nullptr. Of a repetition, as the
+    // first_match of a ranged delay of several starts can end on one tick, where a cover
+    // sequence counts the matches of the tick once (known limit); not of a prefix with an 'or',
+    // whose operands can end one attempt on one tick twice
+    AstSExpr* rewriteSpinep(AstNodeExpr* nodep) {
+        AstSExpr* lastp = nullptr;
+        while (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            AstNodeExpr* const prep = sexprp->preExprp();
+            if (!delayp || delayp->isRangeDelay()) return nullptr;
+            if (prep
+                && (!SvaNfaBuilder::hasOneLength(prep, &m_lengths)
+                    || prep->exists([](const AstSOr*) { return true; }))) {
+                return nullptr;
+            }
+            lastp = sexprp;
+            nodep = sexprp->exprp();
+        }
+        if (VN_IS(nodep, SConsRep) || VN_IS(nodep, SGotoRep) || VN_IS(nodep, SNonConsRep)) {
+            return lastp;
+        }
+        return nullptr;
     }
     // Iterate nodep and its next siblings, with the given context
     void iterateWith(AstNode* nodep, bool endsProperty, bool followed) {
@@ -10228,6 +10253,19 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
         while (AstSFirstMatch* const innerp = VN_CAST(nodep->exprp(), SFirstMatch)) {
             innerp->replaceWith(innerp->exprp()->unlinkFrBack());
             VL_DO_DANGLING(pushDeletep(innerp), innerp);
+        }
+        // first_match(r ##n s) is r ##n first_match(s) where r has one length, so ends once
+        // for each attempt (16.9.8), also down a chain such as 'a ##1 b ##1 c[*1:3]'
+        if (AstSExpr* const lastp = rewriteSpinep(nodep->exprp())) {
+            if (!m_followed) {
+                AstNodeExpr* const tailp = lastp->exprp()->unlinkFrBack();
+                lastp->exprp(new AstSFirstMatch{nodep->fileline(), tailp});
+                AstNodeExpr* const exprp = nodep->exprp()->unlinkFrBack();
+                nodep->replaceWith(exprp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                iterateWith(exprp, m_endsProperty, m_followed);
+                return;
+            }
         }
         // Inner ones first, where the operand is: its end is that of nodep
         const bool endsProperty = m_endsProperty;
