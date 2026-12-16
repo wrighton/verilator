@@ -219,4 +219,26 @@ module t (
     end
   end
 
+  // Leading white space is not a digit, so the conversion stops there and gives zero
+  // (IEEE 1800-2023 6.16.9)
+  function automatic int wsAtoi(byte c, bit underscore);
+    string s;
+    s = $sformatf("%s%c1", underscore ? "_" : "", c);
+    return s.atoi() + s.atohex() + s.atooct() + s.atobin();
+  endfunction
+  localparam int WS_ATOI_A = wsAtoi(" ", 0) + wsAtoi("\t", 0) + wsAtoi("\n", 0);
+  localparam int WS_ATOI_B = wsAtoi(8'd11, 0) + wsAtoi(8'd12, 0) + wsAtoi(8'd13, 1);
+  initial begin
+    byte ws[6];
+    string sp;
+    ws = '{" ", "\t", "\n", 8'd11, 8'd12, 8'd13};
+    `checkh(WS_ATOI_A, 0);
+    `checkh(WS_ATOI_B, 0);
+    foreach (ws[i]) begin
+      `checkh(wsAtoi(ws[$urandom_range(i, i)], 1'(i)), 0);
+    end
+    sp = $sformatf("5%c3", ws[$urandom_range(0, 0)]);
+    `checkh(sp.atoi(), 5);
+  end
+
 endmodule

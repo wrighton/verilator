@@ -1934,6 +1934,10 @@ V3Number& V3Number::opAtoN(const V3Number& lhs, int base) {
 
     if (base == AstAtoN::ATOREAL) return setDouble(std::atof(str.c_str()));
 
+    // Only digits are scanned, so a leading space, or any character below it, gives zero
+    // (strtol would skip leading white space)
+    if (static_cast<unsigned char>(str[0]) <= ' ') return setLongS(0);
+
     errno = 0;
     auto v = std::strtol(str.c_str(), nullptr, base);
     if (errno != 0) v = 0;
