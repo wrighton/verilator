@@ -1050,6 +1050,11 @@ public:
     virtual bool isPredictOptimizable() const { return !isTimingControl(); }
     // Else a $display, etc, that must be ordered with other displays
     virtual bool isPure() { return true; }
+    // Purity as checks rejecting impure code see it: without the side effects of writes
+    // through class handles and hierarchical references, which only keep calls from being
+    // optimized away
+    bool isPureForRejects();
+    static int s_purityForRejects;  // Purity is as isPureForRejects() sees it while above 0
     // Iff isPure on current node and any nextp()
     bool isPureAndNext() { return isPure() && (!nextp() || nextp()->isPure()); }
     // An event control, delay, wait, etc.
