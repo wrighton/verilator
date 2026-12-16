@@ -3414,6 +3414,17 @@ class AstClass final : public AstNodeModule {
     bool m_covergroup = false;  // Is covergroup (TODO perhaps make a new Ast node type for CG?)
     bool m_extended = false;  // Is extension or extended by other classes
     bool m_implChecksDeferred = false;  // V3LinkDot checks implementations after V3Param
+public:
+    struct HidableScope final {  // A use of a qualifier V3LinkDot checks after V3Param
+        FileLine* m_flp;  // Location of the use
+        int m_level;  // Number of enclosing classes it resolved past
+        bool m_isType;  // Qualifying a type, which is not resolved otherwise
+    };
+
+private:
+    // Qualifiers of specializations in the class, resolved before a base class declaring the
+    // name is known
+    std::map<std::string, HidableScope> m_hidableScopes;
     bool m_interfaceClass = false;  // Interface class
     bool m_needRNG = false;  // Need RNG, uses srandom/randomize
     bool m_useVirtualPublic = false;  // Subclasses need virtual public as uses interface class
@@ -3452,6 +3463,11 @@ public:
     void isExtended(bool flag) { m_extended = flag; }
     bool implChecksDeferred() const { return m_implChecksDeferred; }
     void implChecksDeferred(bool flag) { m_implChecksDeferred = flag; }
+    const std::map<std::string, HidableScope>& hidableScopes() const { return m_hidableScopes; }
+    void addHidableScope(const string& name, const HidableScope& scope) {
+        const auto pair = m_hidableScopes.emplace(name, scope);
+        if (scope.m_isType) pair.first->second = scope;
+    }
     bool isInterfaceClass() const { return m_interfaceClass; }
     void isInterfaceClass(bool flag) { m_interfaceClass = flag; }
     bool isVirtual() const { return m_virtual; }
