@@ -14525,6 +14525,20 @@ class WidthVisitor final : public VNVisitor {
                 if (!pinp) continue;  // Argument error we'll find later
                 // Change data types based on above accept completion
                 if (nodep->taskp()->dpiImport()) checkUnpackedArrayArgs(portp, pinp);
+                // An output or inout argument assigns the formal's value to the actual. Unlike
+                // other formals, a string or real one is not checked by iterateCheck, and its
+                // actual is converted to its type, so check a chandle actual here.
+                const AstCvtPackString* const cvtp = VN_CAST(pinp, CvtPackString);
+                const AstNodeExpr* const actualp = cvtp ? cvtp->lhsp() : pinp;
+                const AstBasicDType* const portBasicp
+                    = VN_CAST(portp->dtypep()->skipRefp(), BasicDType);
+                const AstBasicDType* const actualBasicp
+                    = VN_CAST(actualp->dtypep()->skipRefp(), BasicDType);
+                if (portp->isWritable() && !portp->isRef() && portBasicp && actualBasicp
+                    && actualBasicp->isCHandle()
+                    && (portBasicp->isString() || portBasicp->isDouble())) {
+                    chandleAssignCheck(nodep, "Function Argument", portp->dtypep());
+                }
                 // Not to a DPI open array, which takes the type of its actual, nor to a ref,
                 // which must match it
                 if (portp->isDouble() && !portp->isDpiOpenArray() && !portp->isRef()
@@ -17275,6 +17289,19 @@ class WidthVisitor final : public VNVisitor {
         }
         return dtypep->isDynamicallySized() && !dtypep->isString();
     }
+    // Report a value other than a chandle or null assigned to a chandle (IEEE 1800-2023 6.14):
+    // an integral or real value is converted to a pointer, a string value is not
+    static void chandleAssignCheck(AstNode* nodep, const char* side, const AstNodeDType* fromDtp) {
+        const std::string msg = ucfirst(side) + " has data type " + fromDtp->prettyDTypeNameQ()
+                                + ", but a chandle may only be assigned a chandle or null (IEEE "
+                                  "1800-2023 6.14)\n"
+                                + nodep->warnMore() + "... Suggest use 'null' or a chandle";
+        if (fromDtp->isString()) {
+            nodep->v3error(msg);
+        } else {
+            nodep->v3warn(NONSTD, msg);
+        }
+    }
     AstNode* iterateCheck(AstNode* parentp, const char* side, AstNode* underp, Determ determ,
                           Stage stage, AstNodeDType* expDTypep, ExtendRule extendRule,
                           bool warnOn = true, StreamUse streamUse = STREAM_USE_NONE,
@@ -17323,13 +17350,7 @@ class WidthVisitor final : public VNVisitor {
         if (determ == ASSIGN && fromDtp && !VN_IS(underp, NodeDType)
             && (fromDtp->skipRefp()->isIntegralOrPacked() || fromDtp->isDouble())) {
             // A parameter's value may come from an instance's override
-            AstNode* const warnp = VN_IS(parentp, Var) ? underp : parentp;
-            warnp->v3warn(NONSTD, ucfirst(side)
-                                      << " has data type " << fromDtp->prettyDTypeNameQ()
-                                      << ", but a chandle may only be assigned a chandle or "
-                                         "null (IEEE 1800-2023 6.14)\n"
-                                      << warnp->warnMore()
-                                      << "... Suggest use 'null' or a chandle");
+            chandleAssignCheck(VN_IS(parentp, Var) ? underp : parentp, side, fromDtp);
             chandleWarned = true;  // Replaces the width warning of this conversion
         }
         if (VN_IS(underp, NodeDType)) {  // Note the node itself, not node's data type
