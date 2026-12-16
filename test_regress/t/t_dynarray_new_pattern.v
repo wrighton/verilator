@@ -501,6 +501,75 @@ module t;
       `checkh(q[0], 8'h0e);
     end
 
+    begin  // Rows of another range below another dynamic dimension or a fixed-size one
+      typedef int up_t[0:1];
+      typedef int down_t[1:0];
+      typedef up_t ups_t[];
+      typedef down_t downs_t[];
+      int nest[][][0:1];
+      int tnest[$][][1:0];
+      ups_t cells[][0:1];
+      downs_t tcells[$][1:0];
+      nest = new[1];
+      nest[0] = new[2];
+      foreach (nest[0][j]) nest[0][j] = '{j * 10 + 1, j * 10 + 2};
+      tnest = {nest};
+      `checkh(tnest[0][1][1], 11);
+      `checkh(tnest[0][1][0], 12);
+      cells = new[1];
+      cells[0][0] = new[1];
+      cells[0][1] = new[1];
+      cells[0][0][0] = '{31, 42};
+      cells[0][1][0] = '{55, 76};
+      tcells = {cells};
+      `checkh(tcells[0][1][0][1], 31);
+      `checkh(tcells[0][1][0][0], 42);
+      `checkh(tcells[0][0][0][1], 55);
+      `checkh(tcells[0][0][0][0], 76);
+    end
+    // Also those of an element, or of item rows that are fixed-size arrays or queues
+    begin
+      int nest[][][0:1];
+      int e[][0:1];
+      int tn[$][][1:0];
+      int m[][0:1][][0:2];
+      int n2[$][0:1][][2:0];
+      int qr[][$][0:1];
+      int tqr[$][$][1:0];
+      nest = new[2];
+      foreach (nest[i]) begin
+        nest[i] = new[1];
+        nest[i][0] = '{i * 100 + 1, i * 100 + 2};
+      end
+      e = nest[1];
+      tn = {e};
+      `checkh(tn[0][0][1], 101);
+      tn = {nest[1], nest[0]};
+      `checkh(tn[0][0][1], 101);
+      `checkh(tn[1][0][0], 2);
+      m = new[1];
+      foreach (m[0][j]) begin
+        m[0][j] = new[1];
+        m[0][j][0] = '{j * 10 + 1, j * 10 + 2, j * 10 + 3};
+      end
+      n2 = {m};
+      `checkh(n2[0][1][0][2], 11);
+      `checkh(n2[0][1][0][0], 13);
+      qr = new[1];
+      qr[0].push_back('{21, 22});
+      tqr = {qr};
+      `checkh(tqr[0][0][1], 21);
+    end
+    // Not yet rows below a bounded queue that is an element
+    begin
+      int ba[][$:2][0:1];
+      int bq[$][$:2][1:0];
+      ba = new[1];
+      ba[0] = '{'{11, 12}};
+      bq = {ba};
+      `checkh(bq[0].size(), 1);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

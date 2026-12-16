@@ -7406,7 +7406,11 @@ class WidthVisitor final : public VNVisitor {
         const AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
         // An element if assignable to the element type, else an array of such elements
         // (IEEE 1800-2023 10.10)
-        const bool isElement = AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+        // An array of rows reversed below a dynamic array or queue is one too, as assigned by
+        // position (IEEE 1800-2023 7.6)
+        const bool isElement = AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable()
+                               || (isReversedBelowDynamic(valueDtp, elemDtp, false)
+                                   && isEquivalentInnermostDType(valueDtp, elemDtp));
         if (!isElement && isNeverAssignable(elemDtp, valueDtp)
             && (!valueDtp->isNonPackedArray()
                 || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
@@ -7447,18 +7451,17 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(valuep, WidthVP{arrayDtp, FINAL}.p());
         }
     }
-    // Whether the innermost element types of fixed-size array types 'ap' and 'bp' are
-    // equivalent (IEEE 1800-2023 6.22.2), an enum only to itself and a type that is not integral
-    // only to the same type
+    // Whether the innermost element types of array types 'ap' and 'bp', below their fixed-size
+    // array, dynamic array and queue dimensions, are equivalent (IEEE 1800-2023 6.22.2), an enum
+    // only to itself and a type that is not integral only to the same type
     bool isEquivalentInnermostDType(const AstNodeDType* ap, const AstNodeDType* bp) {
-        while (const AstUnpackArrayDType* const arrayp
-               = VN_CAST(ap->skipRefp(), UnpackArrayDType)) {
-            ap = arrayp->subDTypep();
-        }
-        while (const AstUnpackArrayDType* const arrayp
-               = VN_CAST(bp->skipRefp(), UnpackArrayDType)) {
-            bp = arrayp->subDTypep();
-        }
+        const auto isArray = [](const AstNodeDType* dtypep) {
+            dtypep = dtypep->skipRefp();
+            return VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
+                   || VN_IS(dtypep, QueueDType);
+        };
+        while (isArray(ap)) ap = ap->skipRefp()->subDTypep();
+        while (isArray(bp)) bp = bp->skipRefp()->subDTypep();
         ap = ap->skipRefToEnump();
         bp = bp->skipRefToEnump();
         if (VN_IS(ap, EnumDType) || VN_IS(bp, EnumDType) || !ap->isIntegralOrPacked()
@@ -7468,19 +7471,27 @@ class WidthVisitor final : public VNVisitor {
         return isEquivalentDType(ap, bp);
     }
     // Return array 'valuep' with its elements converted to 'elemDtp' where they are rows with a
-    // dimension reversed, else 'valuep'
+    // dimension reversed, also below a dynamic array or queue, else 'valuep'
     AstNodeExpr* newElementsConverted(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
         // Each element is assigned to the constructed array (IEEE 1800-2023 10.10), and rows of
         // equivalent element types by position (IEEE 1800-2023 7.6), so where a dimension is
         // reversed they are converted; an associative array item is not
         const AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
         AstNodeDType* const subDtp = valueDtp->subDTypep();
-        const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-        if (!subDtp || !rowp || !rowp->isReverseOf(subDtp)
-            || !isEquivalentInnermostDType(subDtp, rowp) || VN_IS(valueDtp, AssocArrayDType)
-            || VN_IS(valueDtp, WildcardArrayDType)) {
+        if (!subDtp || VN_IS(valueDtp, AssocArrayDType) || VN_IS(valueDtp, WildcardArrayDType)) {
             return valuep;
         }
+        const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
+        const bool reversedRows
+            = rowp && rowp->isReverseOf(subDtp) && isEquivalentInnermostDType(subDtp, rowp);
+        if (!reversedRows
+            && !(isReversedBelowDynamic(subDtp, elemDtp, false)
+                 && isEquivalentInnermostDType(subDtp, elemDtp))) {
+            return valuep;
+        }
+        // Not yet elements of a bounded queue type, which a conversion would need to truncate
+        const AstQueueDType* const boundedp = VN_CAST(elemDtp->skipRefp(), QueueDType);
+        if (boundedp && boundedp->boundp()) return valuep;
         FileLine* const fl = valuep->fileline();
         // The elements are mapped in index order, so those of a fixed-size array whose range
         // descends are first reversed, to keep their left-to-right order (IEEE 1800-2023 7.6)
@@ -9303,6 +9314,12 @@ class WidthVisitor final : public VNVisitor {
                     pinp = checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
                                             portp->direction() == VDirection::OUTPUT);
                     userIterate(pinp, WidthVP{portDTypep, FINAL, STREAM_USE_ASSIGN}.p());
+                    // An input is converted as when assigned (IEEE 1800-2023 13.5), here where a
+                    // dimension is reversed below a dynamic array or queue
+                    if (portp->isInput()
+                        && isReversedBelowDynamic(argp->exprp()->dtypep(), portDTypep, false)) {
+                        convertUnpackedOrder(argp->exprp(), portDTypep);
+                    }
                 } else {
                     iterateCheckAssign(nodep, "Function Argument", pinp, FINAL, portDTypep,
                                        portp->direction().pinAccess());
@@ -9980,8 +9997,12 @@ class WidthVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     return;
                 }
-                // Elements are compared by their left-to-right order, as when assigned (7.4.6)
-                convertUnpackedOrder(nodep->rhsp(), nodep->lhsp()->dtypep());
+                // Elements are compared by their left-to-right order, as when assigned (7.4.6),
+                // though not yet where a dimension is reversed below a dynamic array or queue
+                if (!isReversedBelowDynamic(nodep->rhsp()->dtypep(), nodep->lhsp()->dtypep(),
+                                            false)) {
+                    convertUnpackedOrder(nodep->rhsp(), nodep->lhsp()->dtypep());
+                }
             } else if (nodep->lhsp()->isDouble() || nodep->rhsp()->isDouble()) {
                 if (cmpType == ComparisonType::WILD) {
                     nodep->v3error("Real is non-integer operand to '" + nodep->verilogKwd()
@@ -11033,7 +11054,12 @@ class WidthVisitor final : public VNVisitor {
         }
         // We iterate and size the RHS based on the result of RHS evaluation
         // A datatype RHS is diagnosed by iterateCheck below
-        if (AstNodeExpr* const exprp = VN_CAST(rhsp, NodeExpr)) {
+        if (AstNodeExpr* exprp = VN_CAST(rhsp, NodeExpr)) {
+            // Converted before a fixed-size array is taken as a queue, or a queue as one
+            if (rhsAccess.isReadOnly() && exprp->dtypep()
+                && isReversedBelowDynamic(exprp->dtypep(), lhsDTypep, false)) {
+                exprp = convertUnpackedOrder(exprp, lhsDTypep);
+            }
             rhsp = checkClassAssign(parentp, side, exprp, lhsDTypep);
         }
         const bool lhsStream = (VN_IS(parentp, NodeAssign)
@@ -11043,9 +11069,51 @@ class WidthVisitor final : public VNVisitor {
         // UINFOTREE(1, parentp, "", "checkout");
         (void)rhsp;  // cppcheck
     }
+    // Whether arrays of these types, matching level by level, have a dimension reversed below a
+    // dynamic array or queue level, which only converting each element reaches; only the slowest
+    // dimension may be a fixed-size array in one and not in the other (IEEE 1800-2023 7.6)
+    static bool isReversedBelowDynamic(const AstNodeDType* fromDtp, const AstNodeDType* toDtp,
+                                       bool belowDynamic, bool slowest = true) {
+        fromDtp = fromDtp->skipRefp();
+        toDtp = toDtp->skipRefp();
+        const AstUnpackArrayDType* const fromArrayp = VN_CAST(fromDtp, UnpackArrayDType);
+        const AstUnpackArrayDType* const toArrayp = VN_CAST(toDtp, UnpackArrayDType);
+        if (fromArrayp && toArrayp) {
+            if (fromArrayp->elementsConst() != toArrayp->elementsConst()) return false;
+            if (belowDynamic
+                && fromArrayp->declRange().ascending() != toArrayp->declRange().ascending()) {
+                return true;
+            }
+            return isReversedBelowDynamic(fromArrayp->subDTypep(), toArrayp->subDTypep(),
+                                          belowDynamic, false);
+        }
+        const auto isDynamic = [](const AstNodeDType* dtypep) {
+            return VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType);
+        };
+        const bool fromDynamic = isDynamic(fromDtp);
+        const bool toDynamic = isDynamic(toDtp);
+        if (!(fromDynamic || (slowest && fromArrayp)) || !(toDynamic || (slowest && toArrayp))) {
+            return false;
+        }
+        return isReversedBelowDynamic(fromDtp->subDTypep(), toDtp->subDTypep(),
+                                      fromDynamic && toDynamic, false);
+    }
     // Convert an unpacked array value to an equivalent type with some dimension reversed,
     // keeping elements in left-to-right order (IEEE 1800-2023 7.6)
     AstNodeExpr* convertUnpackedOrder(AstNodeExpr* exprp, AstNodeDType* dtypep) {
+        // A dimension reversed below a dynamic array or queue is reached by converting each
+        // element, into a queue in left-to-right order
+        if (isReversedBelowDynamic(exprp->dtypep(), dtypep, false)
+            && isEquivalentInnermostDType(exprp->dtypep(), dtypep)) {
+            VNRelinker relinker;
+            exprp->unlinkFrBack(&relinker);
+            AstNodeExpr* newp = newElementsConverted(exprp, dtypep->skipRefp()->subDTypep());
+            if (VN_IS(dtypep->skipRefp(), UnpackArrayDType)) {
+                newp = new AstCvtQueueToUnpack{newp->fileline(), newp, dtypep};
+            }
+            relinker.relink(newp);
+            return newp;
+        }
         const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
         if (!arrayp || !arrayp->isReverseOf(exprp->dtypep())) return exprp;
         VNRelinker relinker;

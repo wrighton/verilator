@@ -112,4 +112,10 @@
                                                 : ... Right-hand data type: 'logic$[0:1][0:1]'
    58 |   assign rows3 = rows2;
       |                ^
+%Error: t/t_assignment_compatibility_bad.v:63:8: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
+                                               : ... note: In instance 't'
+                                               : ... Left-hand data type: 'int$[1:0]$[]$[0:1]'
+                                               : ... Right-hand data type: 'int$[0:1]$[]$[0:2]'
+   63 |     fb = fa;
+      |        ^
 %Error: Exiting due to
