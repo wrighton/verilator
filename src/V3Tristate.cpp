@@ -9354,6 +9354,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 netp = portNets.at(invarp);
                 addPortConnection(ifaceModp, invarp, contribs);
             }
+            // Where the resolved value goes: the net, or the __out of an interface port
+            AstVar* lhsVarp = netp;
+            if (AstVar* const portOutVarp = addIfacePortOwnContrib(ifaceModp, invarp, contribs)) {
+                lhsVarp = portOutVarp;
+            }
 
             UINFO(8, "  IFACE COMBINE " << contribs.size() << " contribs for " << invarp);
             // Resolve packed bits at the highest active rank (IEEE 1800-2023 28.12.1).
@@ -9406,10 +9411,53 @@ class TristateVisitor final : public TristateBaseVisitor {
             undrivenp = new AstAnd{fl, undrivenp, newAllZerosOrOnes(invarp, pull1)};
             orp = new AstOr{fl, orp, undrivenp};
 
-            // Assign combined enable and final value to invarp
-            addResolvedAssigns(ifaceModp, invarp, envarp, enp, netp, orp);
+            // Assign combined enable and final value to invarp, or to its __out
+            addResolvedAssigns(ifaceModp, invarp, envarp, enp, lhsVarp, orp);
         }
         compareIfaceCaseEnables();
+    }
+    // An inout port of an interface that its interface lowered as a port drives its
+    // connection through __out and __en (insertTristatesSignal), and reads it back. Its drivers
+    // across hierarchy drive the connection the same way: the port's own drivers become one
+    // more contribution, and the resolved value and enable go to __out and __en, so these have
+    // one driver each and the port is not driven but by its connection. Returns __out, or
+    // nullptr for another net.
+    AstVar* addIfacePortOwnContrib(AstNodeModule* ifaceModp, AstVar* invarp,
+                                   std::vector<IfaceContribution>& contribs) {
+        AstVar* const outVarp = m_varAux(invarp).outVarp;
+        AstVar* const enVarp = VN_CAST(invarp->user1p(), Var);
+        if (!VN_IS(ifaceModp, Iface) || !invarp->isIO() || !outVarp || !enVarp) return nullptr;
+        // The assignments the port's own lowering made to __out and __en
+        AstVarRef* outRefp = nullptr;
+        AstVarRef* enRefp = nullptr;
+        for (AstNode* stmtp = ifaceModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
+            const AstAssignW* const assignp
+                = alwaysp ? VN_CAST(alwaysp->stmtsp(), AssignW) : nullptr;
+            AstVarRef* const refp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+            if (!refp) continue;
+            if (refp->varp() == outVarp) {
+                if (outRefp) return nullptr;  // LCOV_EXCL_LINE
+                outRefp = refp;
+            } else if (refp->varp() == enVarp) {
+                if (enRefp) return nullptr;  // LCOV_EXCL_LINE
+                enRefp = refp;
+            }
+        }
+        if (!outRefp || !enRefp) return nullptr;  // LCOV_EXCL_LINE
+        FileLine* const fl = invarp->fileline();
+        AstVar* const ownOutVarp
+            = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__VtriOwn__out", outVarp};
+        AstVar* const ownEnVarp
+            = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__VtriOwn__en", enVarp};
+        ownOutVarp->setDfgTriLowered();
+        ownEnVarp->setDfgTriLowered();
+        ifaceModp->addStmtsp(ownOutVarp);
+        ifaceModp->addStmtsp(ownEnVarp);
+        outRefp->varp(ownOutVarp);
+        enRefp->varp(ownEnVarp);
+        contribs.push_back({m_varAux(invarp).outStrength, ownEnVarp, ownOutVarp});
+        return outVarp;
     }
     // An input port driven across hierarchy, driven by its connection, is a strong driver of
     // the net it resolves to, enabled where the connection's enable is, if it has one (see
