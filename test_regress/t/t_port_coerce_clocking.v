@@ -1,0 +1,262 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+// verilog_format: off
+`define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+// A clocking block output, or inout, or a continuous assignment, driving an input net port
+// connected to whole nets coerces the port to inout (IEEE 1800-2023 23.3.3.1), so the drive
+// reaches the nets, with no ASSIGNIN
+
+typedef struct packed {
+  logic [3:0] hi;
+  logic [3:0] lo;
+} pkt_t;
+typedef enum logic [7:0] {
+  E00 = 8'h00,
+  E5A = 8'h5a
+} e_t;
+
+interface ifc (
+    input logic clk,
+    input logic [7:0] data
+);
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+  modport tx(clocking cb);
+endinterface
+
+interface ifc_wire (
+    input logic clk,
+    input wire logic [7:0] data
+);
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+interface ifc_pkt (
+    input logic clk,
+    input pkt_t data
+);
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+interface ifc_enum (
+    input logic clk,
+    input e_t data
+);
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+interface ifc_io (
+    input logic clk,
+    input logic [7:0] data
+);
+  clocking cb @(posedge clk);
+    inout data;
+  endclocking
+endinterface
+
+// Referenced only by a virtual interface type, with no instance
+interface ifc_none (
+    input logic clk,
+    input logic [7:0] data
+);
+  clocking cb @(posedge clk);
+    output data;
+  endclocking
+endinterface
+
+class holder;
+  virtual ifc_none vif;
+endclass
+
+// A continuous assignment of no strength driving an input net port no instance connects
+module sub_open (
+    input wire p,
+    input logic d,
+    output logic r
+);
+  assign p = d;
+  assign r = p;
+endmodule
+
+// The same in an interface referenced only by a virtual interface type
+interface ifc_assign_none (
+    input wire sig
+);
+  logic d = 1'b1;
+  assign sig = d;
+endinterface
+
+// A gate primitive of no strength driving an input net port
+module sub_gate (
+    input wire p,
+    input logic d
+);
+  buf g (p, d);
+endmodule
+
+// A continuous assignment driving an input port declared as a tri net
+module sub_tri (
+    input tri [7:0] p,
+    input logic [7:0] d
+);
+  assign p = d;
+endmodule
+
+// A pull, the only driver of an input net port
+module sub_pull (
+    input wire p,
+    output logic r
+);
+  pulldown (p);
+  assign r = p;
+endmodule
+
+module t;
+  logic clk = 1'b0;
+  always #5 clk = ~clk;
+
+  // Test: a whole net
+  wire [7:0] n_net;
+  ifc u_net (
+      .clk(clk),
+      .data(n_net)
+  );
+  // Test: a port declared as a wire
+  wire [7:0] n_wire;
+  ifc_wire u_wire (
+      .clk(clk),
+      .data(n_wire)
+  );
+  // Test: a packed structure
+  wire pkt_t n_pkt;
+  ifc_pkt u_pkt (
+      .clk(clk),
+      .data(n_pkt)
+  );
+  // Test: an enumeration
+  wire e_t n_enum;
+  ifc_enum u_enum (
+      .clk(clk),
+      .data(n_enum)
+  );
+  // Test: an inout clocking item
+  wire [7:0] n_io;
+  ifc_io u_io (
+      .clk(clk),
+      .data(n_io)
+  );
+  // Test: a net with another driver, high impedance
+  wire [7:0] n_z;
+  logic z_en = 1'b0;
+  assign n_z = z_en ? 8'h33 : 'z;
+  ifc u_z (
+      .clk(clk),
+      .data(n_z)
+  );
+  // Test: a net two interfaces connect to, one driving
+  wire [7:0] n_two;
+  ifc u_two_a (
+      .clk(clk),
+      .data(n_two)
+  );
+  ifc u_two_b (
+      .clk(clk),
+      .data(n_two)
+  );
+  // Test: no connection
+  ifc u_open (
+      .clk(clk),
+      .data()
+  );
+  // Test: driven through a virtual interface of a modport naming the clocking block
+  wire [7:0] n_vif;
+  ifc u_vif (
+      .clk(clk),
+      .data(n_vif)
+  );
+  virtual ifc.tx vif;
+  // Test: an interface with no instance, referenced only by a virtual interface type
+  holder h;
+
+  initial begin
+    h = new;
+    vif = u_vif;
+    @(u_net.cb);
+    u_net.cb.data <= 8'h5a;
+    u_wire.cb.data <= 8'h5a;
+    u_pkt.cb.data <= pkt_t'(8'h5a);
+    u_enum.cb.data <= E5A;
+    u_io.cb.data <= 8'h5a;
+    u_z.cb.data <= 8'h5a;
+    u_two_a.cb.data <= 8'h5a;
+    u_open.cb.data <= 8'h5a;
+    vif.cb.data <= 8'h5a;
+    @(u_net.cb);
+    #1;
+    `checkh(n_net, 8'h5a);
+    `checkh(n_wire, 8'h5a);
+    `checkh(n_pkt, 8'h5a);
+    `checkh(n_enum, E5A);
+    `checkh(n_io, 8'h5a);
+    `checkh(n_z, 8'h5a);
+    `checkh(n_two, 8'h5a);
+    `checkh(u_two_b.data, 8'h5a);
+    `checkh(u_open.data, 8'h5a);
+    `checkh(n_vif, 8'h5a);
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+
+  // Test: a continuous assignment driving an input port no instance connects, or of an interface
+  // with no instance, a gate primitive, a tri port, and a pull alone, with no ASSIGNIN
+  logic d_open = 1'b1;
+  logic r_open, r_pull;
+  wire n_pull;
+  virtual ifc_assign_none vif_assign;
+  sub_open u_sub_open (
+      .p(),
+      .d(d_open),
+      .r(r_open)
+  );
+  wire n_gate;
+  sub_gate u_sub_gate (
+      .p(n_gate),
+      .d(d_open)
+  );
+  logic [7:0] d_tri = 8'h5a;
+  wire [7:0] n_tri;
+  sub_tri u_sub_tri (
+      .p(n_tri),
+      .d(d_tri)
+  );
+  sub_pull u_sub_pull (
+      .p(n_pull),
+      .r(r_pull)
+  );
+  initial begin
+    #1;
+    `checkh(r_open, 1'b1);
+    `checkh(n_gate, 1'b1);
+    `checkh(n_tri, 8'h5a);
+    `checkh(r_pull, 1'b0);
+    `checkh(n_pull, 1'b0);
+    d_open = 1'b0;
+    #1;
+    `checkh(r_open, 1'b0);
+    `checkh(n_gate, 1'b0);
+  end
+endmodule
