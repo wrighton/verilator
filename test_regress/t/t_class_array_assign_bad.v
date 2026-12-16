@@ -34,6 +34,12 @@ module t;
   end
 
   initial begin
+    Base brows[][1:0];
+    Derived drows[][0:1];
+    brows = drows;
+  end
+
+  initial begin
     typedef Base base_q_t[$];
     typedef Derived derived_q_t[$];
     base_q_t bq;

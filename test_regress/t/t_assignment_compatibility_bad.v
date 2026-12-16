@@ -56,6 +56,12 @@ module t;
   row3_t rows3[2];
   row2_t rows2[2];
   assign rows3 = rows2;
+  // Also of arrays whose rows below a dynamic array are reversed
+  initial begin
+    int fa[0:2][][0:1];
+    int fb[0:1][][1:0];
+    fb = fa;
+  end
 
   int assocIntA[int];
   int assocStrA[string];
