@@ -11276,11 +11276,14 @@ class WidthVisitor final : public VNVisitor {
     }
     // Return array 'valuep' with its elements converted to 'elemDtp'
     AstNodeExpr* newElementsConverted(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
-        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); arrays of
-        // arrays are not converted
+        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); elements that
+        // are arrays are converted only where a dimension is reversed, as they are assigned by
+        // position (IEEE 1800-2023 7.6)
         AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
-        if (!subDtp || subDtp->similarDType(elemDtp) || elemDtp->isNonPackedArray()) {
-            return valuep;
+        if (!subDtp || subDtp->similarDType(elemDtp)) return valuep;
+        if (elemDtp->isNonPackedArray()) {
+            const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
+            if (!rowp || !rowp->isReverseOf(subDtp)) return valuep;
         }
         FileLine* const fl = valuep->fileline();
         // The elements are mapped in index order, so those of a fixed-size array whose range
