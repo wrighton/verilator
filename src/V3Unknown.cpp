@@ -929,11 +929,12 @@ class UnknownVisitor final : public VNVisitor {
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     void visit(AstCountBits* nodep) override {
-        // Ahh, we're two state, so this is easy
+        // Ahh, we're two state, so this is easy: a control whose lowest bit is x or z matches no
+        // bit (V3Tristate counted the z bits of a variable it resolves)
         std::array<bool, 3> dropop;
-        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyX();
-        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().isAnyX();
-        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().isAnyX();
+        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().bitIsXZ(0);
+        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().bitIsXZ(0);
+        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().bitIsXZ(0);
         UINFO(4, " COUNTBITS(" << dropop[0] << dropop[1] << dropop[2] << " " << nodep);
 
         AstNodeExpr* nonXp = nullptr;
@@ -945,7 +946,8 @@ class UnknownVisitor final : public VNVisitor {
             nonXp = nodep->fhsp();
         } else {  // Was all X-s
             UINFO(4, " COUNTBITS('x)->0 " << nodep);
-            AstConst* const newp = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
+            AstConst* const newp
+                = new AstConst{nodep->fileline(), AstConst::DTyped{}, nodep->dtypep()};
             nodep->replaceWith(newp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;

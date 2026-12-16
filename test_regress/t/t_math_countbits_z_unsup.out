@@ -1,0 +1,31 @@
+%Warning-SIDEEFFECT: t/t_math_countbits_z_unsup.v:45:36: Expression side effect may be mishandled
+                                                       : ... Suggest use a temporary variable in place of this expression
+   45 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                                    ^~~
+                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
+                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:12:32: Unsupported: $countbits of 'z' of a variable whose drivers are not followed: 'y'
+                                                      : ... note: In instance 't.rop'
+   12 |   wire [6:0] m = 7'($countbits(y, 1'bz));
+      |                                ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:69:16: Unsupported: $countbits of 'z' of an input whose connection's drivers are not followed: 'd'
+                                                      : ... note: In instance 't'
+   69 |   r_count rcy (yc);
+      |                ^~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:45:16: Unsupported: $countbits of 'z' with a control that has side effects
+                                                      : ... note: In instance 't'
+   45 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:58:33: Unsupported: $countbits of 'z' of a variable whose drivers are not followed: 'x'
+                                                      : ... note: In instance 't'
+   58 |   wire [6:0] cx = 7'($countbits(x, 1'bz));
+      |                                 ^
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:63:34: Unsupported: $countbits of 'z' of a variable whose drivers are not followed: 'vc'
+                                                      : ... note: In instance 't'
+   63 |   wire [6:0] cvc = 7'($countbits(vc, 1'bz));
+      |                                  ^~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:51:33: Unsupported: $countbits of 'z' of a net driven by an instance output passing on its input: 'v'
+   51 |   wire [6:0] cv = 7'($countbits(v, 1'bz));
+      |                                 ^
+%Error: Exiting due to
