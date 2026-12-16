@@ -13,6 +13,10 @@
 
 typedef chandle ch_t;
 
+task automatic set_real(output real o, input int v);
+  o = v;
+endtask
+
 class Cls;
   chandle m;
   function new(int v);
@@ -29,6 +33,7 @@ module t;
   int cyc = 0;
   chandle h;
   chandle hn;
+  chandle hr;
   ch_t hc;
   Cls o;
   always @(posedge clk) begin
@@ -36,12 +41,14 @@ module t;
     // verilator lint_off NONSTD
     h = cyc[1:0];
     hn <= {cyc[2:0], 61'h0};
+    set_real(hr, cyc % 3);
     // verilator lint_on NONSTD
     hc = ch_t'(cyc % 3);
     `checkd(h == null, cyc[1:0] == 0);
     o = new(cyc % 2);
     `checkd(o.m == null, cyc % 2 == 0);
     `checkd(hc == null, cyc % 3 == 0);
+    `checkd(hr == null, cyc % 3 == 0);
     if (cyc > 0) `checkd(hn == null, (cyc - 1) % 8 == 0);
     if (cyc == 9) begin
       $write("*-* All Finished *-*\n");
