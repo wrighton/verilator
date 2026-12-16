@@ -472,6 +472,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // assign be recognised as a tristate contributor even
                                      // though that module's own graph has no Z on the net.
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
+        std::vector<bool> pulledBits;  // Bits a pull drives, found while graphing
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -2118,9 +2119,9 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     void visit(AstCountBits* nodep) override {
         std::array<bool, 3> dropop;
-        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyZ();
-        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().isAnyZ();
-        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().isAnyZ();
+        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().bitIsZ(0);
+        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().bitIsZ(0);
+        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().bitIsZ(0);
         UINFO(4, " COUNTBITS(" << dropop[0] << dropop[1] << dropop[2] << " " << nodep);
         if (m_graphing) {
             iterateAndNextNull(nodep->lhsp());
@@ -2128,13 +2129,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!dropop[1]) iterateAndNextNull(nodep->thsp());
             if (!dropop[2]) iterateAndNextNull(nodep->fhsp());
         } else {
+            // The control the dropped ones are replaced with, without a side effect if one is
             AstNodeExpr* nonXp = nullptr;
-            if (!dropop[0]) {
-                nonXp = nodep->rhsp();
-            } else if (!dropop[1]) {
-                nonXp = nodep->thsp();
-            } else if (!dropop[2]) {
-                nonXp = nodep->fhsp();
+            int i = 0;
+            for (AstNodeExpr* const ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+                if (!dropop[i++] && (!nonXp || (!nonXp->isPure() && ctrlp->isPure()))) {
+                    nonXp = ctrlp;
+                }
             }
             // Replace 'z with non-Z
             if (dropop[0] || dropop[1] || dropop[2]) {
@@ -2148,12 +2149,75 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                      << nodep->prettyTypeNameQ());
                     return;
                 }
-                // If any drops, we need to add in the count of Zs (from __en)
+                AstVar* const varp = varrefp->varp();
+                const bool fourState = varp->dtypep()->isFourstate();
+                const bool tristate = m_tgraph.isTristate(varp);
+                // A port below the top has the z bits of what drives its connection, not known
+                // here
+                if (fourState && varp->isIO() && m_modp->level() > 2) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: $countbits of 'z' of a port: "
+                                                     << varp->prettyNameQ());
+                    return;
+                }
+                // Only a four-state tristate variable may be z; another, such as a top-level
+                // port, is taken as driven (an undriven net is not detected)
+                const bool mayBeZ = fourState && tristate;
+                // Z bits read as zero, so a constant zero control counts them already
+                bool zeroCtrl = false;
+                bool oneCtrl = false;
+                for (const AstNode* const ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+                    const AstConst* const constp = VN_CAST(ctrlp, Const);
+                    zeroCtrl |= constp && constp->num().bitIs0(0);
+                    oneCtrl |= constp && constp->num().bitIs1(0);
+                }
+                // If any drops, we need to add in the count of Zs, the bits not enabled
                 UINFO(4, " COUNTBITS('z)-> " << nodep);
-                AstNodeExpr* const enp = newEnVarRefp(varrefp);
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* newp = new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+                if (mayBeZ && !zeroCtrl) {
+                    AstNodeExpr* enp = newEnVarRefp(varrefp);
+                    // Pulled bits, pulled here or through a port, are never z
+                    const AuxAstVar& aux = m_varAux(varp);
+                    V3Number num{varp, varp->width(), 0};
+                    if (aux.pullp) num.setAllBits1();
+                    for (const auto& pair : aux.bitPulls) num.setBit(pair.first, 1);
+                    for (size_t i = 0; i < aux.pulledBits.size(); ++i) {
+                        if (aux.pulledBits[i]) num.setBit(static_cast<int>(i), 1);
+                    }
+                    if (!num.isEqZero()) enp = new AstOr{fl, enp, new AstConst{fl, num}};
+                    if (oneCtrl) {
+                        // Read as one, a constant one control counts them
+                        AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
+                        nodep->lhsp(new AstOr{fl, lhsp, new AstNot{fl, enp}});
+                    } else {
+                        // So does a varying control whose lowest bit is zero
+                        AstNodeExpr* zeroCondp = nullptr;
+                        for (AstNodeExpr* const ctrlp :
+                             {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+                            if (VN_IS(ctrlp, Const)) continue;
+                            if (!ctrlp->isPure()) {
+                                VL_DO_DANGLING(enp->deleteTree(), enp);
+                                if (zeroCondp) VL_DO_DANGLING(zeroCondp->deleteTree(), zeroCondp);
+                                VL_DO_DANGLING(newp->deleteTree(), newp);
+                                nodep->v3warn(E_UNSUPPORTED, "Unsupported: $countbits of 'z' with"
+                                                             " a control that has side effects");
+                                return;
+                            }
+                            AstNodeExpr* const isZerop = new AstNot{
+                                fl, new AstSel{fl, ctrlp->cloneTreePure(false), 0, 1}};
+                            zeroCondp = zeroCondp ? new AstOr{fl, zeroCondp, isZerop} : isZerop;
+                        }
+                        AstNodeExpr* const countp = new AstCountOnes{fl, new AstNot{fl, enp}};
+                        if (zeroCondp) {
+                            newp = new AstCond{fl, zeroCondp, newp, countp};
+                        } else {
+                            VL_DO_DANGLING(newp->deleteTree(), newp);
+                            newp = countp;
+                        }
+                    }
+                }
                 VNRelinker relinkHandle;
                 nodep->unlinkFrBack(&relinkHandle);
-                AstNodeExpr* newp = new AstCountOnes{nodep->fileline(), enp};
                 if (nonXp) {  // Need to still count '0 or '1 or 'x's
                     if (dropop[0]) {
                         nodep->rhsp()->unlinkFrBack()->deleteTree();
@@ -2167,7 +2231,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                         nodep->fhsp()->unlinkFrBack()->deleteTree();
                         nodep->fhsp(nonXp->cloneTreePure(true));
                     }
-                    newp = new AstAdd{nodep->fileline(), nodep, newp};
+                    newp = new AstAdd{fl, nodep, newp};
                 } else {
                     pushDeletep(nodep);  // TODO: looks dubious that we still iterate this below...
                 }
@@ -2196,6 +2260,18 @@ class TristateVisitor final : public TristateBaseVisitor {
                 varrefp->access(VAccess::WRITE);
                 m_tgraph.setTristate(nodep);
                 associateLogic(nodep, varrefp->varp());
+                std::vector<bool>& pulledBits = m_varAux(varrefp->varp()).pulledBits;
+                pulledBits.resize(varrefp->width());
+                const AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
+                const AstConst* const lsbp = selp ? VN_CAST(selp->lsbp(), Const) : nullptr;
+                if (lsbp) {
+                    const int lsb = lsbp->toSInt();
+                    for (int i = lsb; i < lsb + selp->widthConst() && i < varrefp->width(); ++i) {
+                        pulledBits[i] = true;
+                    }
+                } else {
+                    pulledBits.assign(pulledBits.size(), true);
+                }
             } else {
                 // Replace any pullup/pulldowns with assignw logic and set the
                 // direction of the pull in the var aux data.  A pull on a
