@@ -921,6 +921,25 @@ module t (/*AUTOARG*/
     ev_pw = ev_w_t'(q);
   end
 
+  // Conversion of a fixed-size array of a descending range to a queue, in a wait condition
+  typedef int eq_t[$];
+  int ev_rb[1:0];
+  initial wait (eq_t'(ev_rb) == q);
+  // ... and to one of an ascending range, as assigned by position
+  int ev_ua[0:1];
+  initial ev_ua = ev_rb;
+
+  // Assignment patterns keyed by member names, by a type, and replicated, printed as written
+  // before width
+  us_t ev_uk;
+  int ev_ra[4];
+  initial begin
+    ev_uk = '{a: 1, default: 0};
+    ev_uk = us_t'{b: 2, default: 3};
+    ev_ra = '{int: 7};
+    ev_ra = '{2{5, 6}};
+  end
+
   // A dynamic array's keyed initializer of new[], sized by new[] or by its largest index
   int ev_dn[];
   int ev_nn = 2;

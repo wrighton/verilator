@@ -41,6 +41,10 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     bool m_prefixed = true;  // Whether constants need to be prefixed
     std::deque<AstNodeArrayDType*> m_packedps;  // Packed arrays to print with BasicDType
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for JumpBlocks
+    // Of a type, the scope and the first typedef naming it (see namingTypedef)
+    std::unordered_map<const AstNodeDType*, std::pair<const AstNodeModule*, const AstTypedef*>>
+        m_typedefNames;
+    bool m_typedefNamesFound = false;  // Whether m_typedefNames is filled
     AstClass* m_activeClassp = nullptr;  // Current active class
     // METHODS
     virtual void puts(const string& str) = 0;
@@ -657,9 +661,52 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts("]");
     }
 
-    // A conversion, as a cast to its type, which describes it, if not as it was written
+    // Of the type, the first typedef naming it, with the package or class declaring it, if any
+    const std::pair<const AstNodeModule*, const AstTypedef*>*
+    namingTypedef(const AstNodeDType* dtypep) {
+        if (!m_typedefNamesFound) {
+            m_typedefNamesFound = true;
+            v3Global.rootp()->foreach([this](const AstTypedef* typedefp) {
+                if (!typedefp->dtypep()) return;
+                const AstNode* scopep = typedefp->backp();
+                while (scopep && !VN_IS(scopep, NodeModule)) scopep = scopep->backp();
+                m_typedefNames.emplace(typedefp->dtypep()->skipRefp(),
+                                       std::make_pair(VN_CAST(scopep, NodeModule), typedefp));
+            });
+        }
+        const auto it = m_typedefNames.find(dtypep->skipRefp());
+        return it == m_typedefNames.end() ? nullptr : &it->second;
+    }
+    // A conversion, as a cast to its type. A conversion to an unpacked array type, whose cast
+    // names a typedef, is printed as a cast to a typedef naming that type, if any; else as its
+    // source where its context converts it so, as the value of an assignment, a pin or an
+    // argument; else as a cast to that type, which is not Verilog.
     void emitConversion(AstNodeExpr* nodep, AstNodeExpr* fromp) {
         putfs(nodep, "");
+        if (nodep->dtypep()->skipRefp()->isNonPackedArray()) {
+            const AstNode* const abovep = nodep->backp();
+            const AstNodeAssign* const assignp = VN_CAST(abovep, NodeAssign);
+            const auto* const namingp = namingTypedef(nodep->dtypep());
+            const AstPackage* const pkgp = namingp ? VN_CAST(namingp->first, Package) : nullptr;
+            const bool scoped
+                = (pkgp && !pkgp->isDollarUnit()) || (namingp && VN_IS(namingp->first, Class));
+            // A typedef of a module only within it
+            const AstNode* modp = nodep;
+            while (modp && !VN_IS(modp, NodeModule)) modp = modp->backp();
+            if (namingp && (scoped || pkgp || namingp->first == modp)) {
+                if (scoped) puts(namingp->first->verilogIdent() + "::");
+                puts(namingp->second->verilogIdent());
+                puts("'(");
+                iterateConst(fromp);
+                puts(")");
+                return;
+            }
+            if ((assignp && assignp->rhsp() == nodep) || VN_IS(abovep, Pin)
+                || VN_IS(abovep, Arg)) {
+                iterateConst(fromp);
+                return;
+            }
+        }
         emitDType(nodep->dtypep());
         puts("'(");
         iterateConst(fromp);
@@ -694,6 +741,8 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
     void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtUnpackToQueue* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtUnpackToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
     void visit(AstConsQueue* nodep) override {
         // A pattern cast to the queue's type, as the other conversions are, which shows its
         // bound; keyed if it has a size, else of positional items that are each an element, as
@@ -1225,6 +1274,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
             puts(":");
             iterateConst(itemp->valuep());
         }
+        emitConsDefault(nodep->defaultp(), nodep->itemsp());
         puts("}");
     }
     // The patterns of a dynamic array, an associative array and an unpacked struct, cast to
@@ -1311,6 +1361,42 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         if (itemsp) putbs(", ");
         puts("default: ");
         iterateConst(defaultp);
+    }
+    // An assignment pattern as written, before width replaces it (IEEE 1800-2023 10.9)
+    void visit(AstPattern* nodep) override {
+        putfs(nodep, "");
+        if (nodep->childDTypep()) emitDType(nodep->childDTypep());
+        puts("'{");
+        for (AstPatternItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), PatternItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            iterateConst(itemp);
+        }
+        puts("}");
+    }
+    void visit(AstPatternItem* nodep) override {
+        // A key is a member's name, a type, or an index expression
+        if (nodep->isDefault()) {
+            puts("default: ");
+        } else if (const AstText* const textp = VN_CAST(nodep->keyp(), Text)) {
+            puts(AstNode::verilogIdent(textp->text()));
+            puts(": ");
+        } else if (AstNodeDType* const keyDtp = VN_CAST(nodep->keyp(), NodeDType)) {
+            emitDType(keyDtp);
+            puts(": ");
+        } else if (nodep->keyp()) {
+            iterateConst(nodep->keyp());
+            puts(": ");
+        }
+        if (nodep->repp()) {
+            iterateConst(nodep->repp());
+            puts("{");
+        }
+        for (AstNodeExpr* exprp = nodep->lhssp(); exprp; exprp = VN_AS(exprp->nextp(), NodeExpr)) {
+            if (exprp != nodep->lhssp()) putbs(", ");
+            iterateConst(exprp);
+        }
+        if (nodep->repp()) puts("}");
     }
     void visit(AstConsAssoc* nodep) override {
         emitConsKeyed(nodep, nodep->itemsp(), nodep->defaultp());
@@ -1667,14 +1753,29 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
         puts(AstNode::verilogIdent(nodep->ifaceName()));
     }
+    // A type's name, with the package or class that declares it, if any, which a reference
+    // from elsewhere names: the same name may be declared where it is printed
+    void emitTypeScope(AstRefDType* nodep) {
+        if (AstNodeExpr* const scopep = nodep->classOrPackageOpp()) {
+            iterateConst(scopep);
+            puts("::");
+        } else if (const AstNodeModule* const modp = nodep->classOrPackagep()) {
+            const AstPackage* const pkgp = VN_CAST(modp, Package);
+            if (!pkgp || !pkgp->isDollarUnit()) puts(modp->verilogIdent() + "::");
+        }
+    }
     void visit(AstRefDType* nodep) override {
+        // Any dimensions belong to the typedef, not to what references it
         if (!nodep->subDTypep()) {
-            puts("\n???? // "s + nodep->prettyTypeNameQ() + " -> UNLINKED\n");
+            // Not yet linked, as before the types are resolved
+            if (m_arrayPost) return;
+            emitTypeScope(nodep);
+            puts(AstNode::verilogIdent(nodep->name()));
             return;
         }
         if (const AstTypedef* const tdefp = nodep->typedefp()) {
-            // Any dimensions belong to the typedef, not to what references it
             if (m_arrayPost) return;
+            emitTypeScope(nodep);
             puts(tdefp->verilogIdent());
             return;
         }

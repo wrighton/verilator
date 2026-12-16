@@ -131,5 +131,10 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_cons
                    r"ev_ud = bit \[3:0\] \[\]'\(\$_CVTARRAY\(q, reverse, block 3, unpack\)\);")
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_const.tree.v"),
                    r"ev_pw = logic \[63:0\] '\(\$_CVTARRAY\(__VlemExpr_\d+\)\);")
+# Assignment patterns as written, before width: keyed by a member's name and by a type, and
+# replicated
+for pattern in (r"ev_uk = '\{a: 'sh1, default: 'sh0\};", r"ev_ra = '\{int: 'sh7\};",
+                r"ev_ra = '\{'sh2\{'sh5, 'sh6\}\};"):
+    test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*.tree.v"), pattern)
 
 test.passes()
