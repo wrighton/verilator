@@ -3868,14 +3868,14 @@ class WidthVisitor final : public VNVisitor {
                                                  << otherDtp->prettyDTypeNameQ() << ".");
             }
         } else if (bitstream) {
-            const bool toBitstream = isBitstreamDType(toDtp, false);
-            if (!toBitstream || !isBitstreamDType(fromDtp, false)) {
+            const bool toBitstream = toDtp->isBitstream(false);
+            if (!toBitstream || !fromDtp->isBitstream(false)) {
                 nodep->v3error("Bit-stream cast to "
                                << toDtp->prettyDTypeNameQ() << " from "
                                << fromDtp->prettyDTypeNameQ() << ", but "
                                << (toBitstream ? fromDtp : toDtp)->prettyDTypeNameQ()
                                << " is not a bit-stream type (IEEE 1800-2023 6.24.3).");
-            } else if (!isBitstreamDType(toDtp, true)) {
+            } else if (!toDtp->isBitstream(true)) {
                 nodep->v3error("Bit-stream cast to "
                                << toDtp->prettyDTypeNameQ() << " from "
                                << fromDtp->prettyDTypeNameQ()
@@ -3929,31 +3929,6 @@ class WidthVisitor final : public VNVisitor {
     // An unpacked array, struct or union, which has a fixed size
     static bool isUnpackedArrayOrUOrStruct(const AstNodeDType* const dtypep) {
         return dtypep->isAggregateType() && !dtypep->isDynamicallySized();
-    }
-    // True if a bit-stream type (IEEE 1800-2023 6.24.3), assuming a class is one, and if 'dest',
-    // one without an associative array or class, as these are illegal in a destination type
-    static bool isBitstreamDType(const AstNodeDType* const dtypep, const bool dest) {
-        std::unordered_set<const AstStructDType*> checked;
-        return isBitstreamDTypeRecurse(dtypep, dest, checked);
-    }
-    // A struct type can be shared by many members, so each is checked once. A struct seen again
-    // passed its first check, as any failure ends the whole check.
-    static bool isBitstreamDTypeRecurse(const AstNodeDType* dtypep, const bool dest,
-                                        std::unordered_set<const AstStructDType*>& checked) {
-        dtypep = dtypep->skipRefp();
-        if (const AstStructDType* const sdtypep = VN_CAST(dtypep, StructDType)) {
-            if (!checked.emplace(sdtypep).second) return true;
-            for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
-                if (!isBitstreamDTypeRecurse(memberp->subDTypep(), dest, checked)) return false;
-            }
-            return true;
-        }
-        const bool assoc = VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
-        if (dtypep->isNonPackedArray() || assoc) {
-            return !(dest && assoc) && isBitstreamDTypeRecurse(dtypep->subDTypep(), dest, checked);
-        }
-        return dtypep->isIntegralOrPacked() || dtypep->isString()
-               || (!dest && VN_IS(dtypep, ClassRefDType));
     }
     // The bits of a bit-stream value, as terms leftmost first, and the next bits to take
     struct Bitstream final {
@@ -12521,8 +12496,8 @@ public:
         // Check width of stream and wrap if needed
         if (AstNodeStream* const streamp = VN_CAST(nodep->rhsp(), NodeStream)) {
             AstNodeDType* const lhsDTypeSkippedRefp = lhsDTypep->skipRefp();
-            const bool bitstream = isBitstreamDType(lhsDTypeSkippedRefp, false);
-            if (!bitstream || !isBitstreamDType(lhsDTypeSkippedRefp, true)) {
+            const bool bitstream = lhsDTypeSkippedRefp->isBitstream(false);
+            if (!bitstream || !lhsDTypeSkippedRefp->isBitstream(true)) {
                 if (!bitstream) {
                     nodep->v3error("Streaming concatenation assigned to "
                                    << lhsDTypeSkippedRefp->prettyDTypeNameQ() << ", but "

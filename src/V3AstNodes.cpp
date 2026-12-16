@@ -2985,6 +2985,29 @@ bool AstNodeDType::isNonPackedArray() const {
     return VN_IS(this, UnpackArrayDType) || VN_IS(this, DynArrayDType) || VN_IS(this, QueueDType)
            || VN_IS(this, AssocArrayDType) || VN_IS(this, WildcardArrayDType);
 }
+// A struct type can be shared by many members, so each is checked once. A struct seen again
+// passed its first check, as any failure ends the whole check.
+static bool isBitstreamRecurse(const AstNodeDType* dtypep, const bool dest,
+                               std::unordered_set<const AstStructDType*>& checked) {
+    dtypep = dtypep->skipRefp();
+    if (const AstStructDType* const sdtypep = VN_CAST(dtypep, StructDType)) {
+        if (!checked.emplace(sdtypep).second) return true;
+        for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
+            if (!isBitstreamRecurse(memberp->subDTypep(), dest, checked)) return false;
+        }
+        return true;
+    }
+    const bool assoc = VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
+    if (dtypep->isNonPackedArray() || assoc) {
+        return !(dest && assoc) && isBitstreamRecurse(dtypep->subDTypep(), dest, checked);
+    }
+    return dtypep->isIntegralOrPacked() || dtypep->isString()
+           || (!dest && VN_IS(dtypep, ClassRefDType));
+}
+bool AstNodeDType::isBitstream(bool dest) const {
+    std::unordered_set<const AstStructDType*> checked;
+    return isBitstreamRecurse(this, dest, checked);
+}
 bool AstNodeDType::isStreamableFixedAggregate() const {
     const AstNodeDType* const dtypep = skipRefp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {

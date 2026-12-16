@@ -1,0 +1,26 @@
+%Error: t/t_cast_string_queue_bad.v:25:38: Incompatible types to static cast to 'real$[$]' from 'string'
+                                         : ... note: In instance 't'
+   25 |     automatic reals_t reals = reals_t'(s);
+      |                                      ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_cast_string_queue_bad.v:26:47: Incompatible types to static cast to 'chandle$[]' from 'string'
+                                         : ... note: In instance 't'
+   26 |     automatic chandles_t chandles = chandles_t'(s);
+      |                                               ^
+%Error: t/t_cast_string_queue_bad.v:27:41: Incompatible types to static cast to 'event$[$]' from 'string'
+                                         : ... note: In instance 't'
+   27 |     automatic events_t events = events_t'(s);
+      |                                         ^
+%Error: t/t_cast_string_queue_bad.v:28:35: Incompatible types to static cast to 'class Cls$[]' from 'string'
+                                         : ... note: In instance 't'
+   28 |     automatic objs_t objs = objs_t'(s);
+      |                                   ^
+%Error: t/t_cast_string_queue_bad.v:29:35: Incompatible types to static cast to 'union t.uni_t$[$]' from 'string'
+                                         : ... note: In instance 't'
+   29 |     automatic unis_t unis = unis_t'(s);
+      |                                   ^
+%Error: t/t_cast_string_queue_bad.v:30:41: Incompatible types to static cast to 'int$[int]$[]' from 'string'
+                                         : ... note: In instance 't'
+   30 |     automatic assocs_t assocs = assocs_t'(s);
+      |                                         ^
+%Error: Exiting due to

@@ -749,6 +749,15 @@ public:
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
+            if (castp->fromp()->isString()) {
+                // A string's bytes regrouped into other elements (IEEE 1800-2023 6.24.3) are not
+                // supported, reported where code is generated for the cast
+                castp->v3warn(E_UNSUPPORTED,
+                              "Unsupported: cast to "
+                                  << castp->dtypep()->prettyDTypeNameQ(true) << " from "
+                                  << castp->fromp()->dtypep()->prettyDTypeNameQ(true));
+                return;
+            }
             putns(castp, "VL_UNPACK_");
             emitRU(nodep);
             emitIQW(nodep->dtypep()->subDTypep());

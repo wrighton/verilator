@@ -216,6 +216,9 @@ public:
     uint64_t grains() const;
     // Fixed aggregate streaming properties
     bool isStreamableFixedAggregate() const;
+    // True if a bit-stream type (IEEE 1800-2023 6.24.3), assuming a class is one, and if 'dest',
+    // one without an associative array or class, as these are illegal in a destination type
+    bool isBitstream(bool dest) const;
     // Whether is a string, or an unpacked array or structure containing one
     bool containsString() const;
     bool containsUnpackedStruct() const;

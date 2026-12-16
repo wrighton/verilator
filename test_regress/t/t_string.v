@@ -291,4 +291,53 @@ module t (
     end
   end
 
+  // A bit-stream cast of a string whose value is not needed, used only as a type or in a branch
+  // never taken, builds
+  typedef shortint shorts_t[$];
+  string shortsStr = "AB";
+  shorts_t shorts;
+  var type (shorts_t'(shortsStr)) shortsTyped;
+  initial begin
+    shorts = '{16'habcd};
+    shortsTyped = '{16'h4142};
+    `checks($typename(shorts_t'(shortsStr)), $typename(shorts));
+    if (1'b0) shorts = shorts_t'(shortsStr);
+    `checkd(shorts.size(), 1);
+    `checkh(shorts[0], 16'habcd);
+    `checkh(shortsTyped[0], 16'h4142);
+  end
+
+  // A string casts to a queue or dynamic array of any byte-sized element type
+  typedef bit [7:0] b8_t;
+  typedef enum bit [7:0] {
+    EA = 8'h41,
+    EB = 8'h42
+  } e8_t;
+  typedef struct packed {
+    bit [3:0] hi;
+    bit [3:0] lo;
+  } s8_t;
+  typedef b8_t b8s_t[$];
+  typedef logic [7:0] l8s_t[];
+  typedef e8_t e8s_t[$];
+  typedef s8_t s8s_t[];
+  typedef byte signed sbs_t[$];
+  initial begin
+    automatic string s = "AB";
+    automatic b8s_t b8s = b8s_t'(s);
+    automatic l8s_t l8s = l8s_t'(s);
+    automatic e8s_t e8s = e8s_t'(s);
+    automatic s8s_t s8s = s8s_t'(s);
+    automatic sbs_t sbs = sbs_t'(s);
+    automatic b8s_t castB8s;
+    `checkh(b8s[1], 8'h42);
+    `checkh(l8s[0], 8'h41);
+    `checkh(e8s[1], EB);
+    `checkh(s8s[0].hi, 4'h4);
+    `checkh(sbs[1], 8'h42);
+    // verilator lint_off CASTCONST
+    `checkd($cast(castB8s, s), 1);
+    // verilator lint_on CASTCONST
+    `checkh(castB8s[0], 8'h41);
+  end
 endmodule

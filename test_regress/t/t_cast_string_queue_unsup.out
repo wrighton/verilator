@@ -1,0 +1,26 @@
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:29:38: Unsupported: cast to 'shortint$[$]' from 'string'
+   29 |     automatic words_t words = words_t'(s);
+      |                                      ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:30:41: Unsupported: cast to 'struct t.ppair_t$[$]' from 'string'
+   30 |     automatic ppairs_t ppairs = ppairs_t'(s);
+      |                                         ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:31:38: Unsupported: cast to 'enum t.code_t$[$]' from 'string'
+   31 |     automatic codes_t codes = codes_t'(s);
+      |                                      ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:32:38: Unsupported: cast to 'struct t.pair_t$[$]' from 'string'
+   32 |     automatic pairs_t pairs = pairs_t'(s);
+      |                                      ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:33:32: Unsupported: cast to 'byte$[0:1]$[$]' from 'string'
+   33 |     automatic b2s_t b2s = b2s_t'(s);
+      |                                ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:34:35: Unsupported: cast to 'string$[$]' from 'string'
+   34 |     automatic strs_t strs = strs_t'(s);
+      |                                   ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:35:32: Unsupported: cast to 'byte$[$]$[$]' from 'string'
+   35 |     automatic bqs_t bqs = bqs_t'(s);
+      |                                ^
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:38:11: Unsupported: cast to 'shortint$[$]' from 'string'
+   38 |     void'($cast(dwords, s));
+      |           ^~~~~
+%Error: Exiting due to
