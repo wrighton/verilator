@@ -452,6 +452,7 @@ public:
         VNUser1Allocator<AstNode, TargetInfo> targetInfo;  // See TargetInfo
         std::vector<AstVarScope*> nbaVscps;  // Variables updated by NBAs
         std::vector<AstVar*> nbaVarps;  // Members updated by NBAs via a handle, in any instance
+        std::unordered_set<const AstNodeExpr*> ffNbaRefps;  // NBA write references in always_ff
         // Variables of each member of an interface, in all instances
         std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
         std::vector<NBA> nbas;  // NBAs to lower
@@ -491,6 +492,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     AstScope* m_scopep = nullptr;  // Current scope
     AstActive* m_activep = nullptr;  // Current activate
     CodeVertex* m_vtxp = nullptr;  // Vertex of the current process or function
+    const AstNodeProcedure* m_procp = nullptr;  // Current process, nullptr in a function
     bool m_inLoop = false;  // True in loops
     bool m_inTarget = false;  // True under the target of an NBA or event trigger
 
@@ -615,6 +617,10 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
 
         // Record write reference
         targetInfo.m_nbaRefps.push_back(nbaRefp);
+        const AstAlways* const alwaysp = VN_CAST(m_procp, Always);
+        if (alwaysp && alwaysp->keyword() == VAlwaysKwd::ALWAYS_FF) {
+            m_state.ffNbaRefps.insert(nbaRefp);
+        }
     }
 
     // Visit the target of an NBA or event trigger, for calls V3LiftExpr did not lift, those in a
@@ -646,11 +652,15 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
 
     void visit(AstNodeProcedure* nodep) override {
         VL_RESTORER(m_vtxp);
+        VL_RESTORER(m_procp);
         m_vtxp = new ProcVertex{&m_state.graph, m_activep->sentreep(), nodep};
+        m_procp = nodep;
         iterateChildrenConst(nodep);
     }
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_vtxp);
+        VL_RESTORER(m_procp);
+        m_procp = nullptr;
         FuncVertex* const vtxp = funcVtxp(nodep);
         // Context imports may call any export. Their wrappers invoke the import prototypes
         // indirectly through runtime helpers, so record the callback edge at the wrapper.
@@ -901,6 +911,10 @@ class DelayedAnalysis final : public DelayedBase {
         const AstNodeVarRef* const vrefp = VN_CAST(refp, NodeVarRef);
         if (vrefp && vrefp->releaseWrite()) return;
         if (vtxp->m_comb) targetInfop->m_combBlkRefps.push_back(refp);
+        // V3Order must order a blocking write in clocked logic before the NBA commit
+        if (vtxp->m_clocked) {
+            if (AstVarRef* const wrefp = VN_CAST(refp, VarRef)) wrefp->varp()->setBlkAndNba();
+        }
     }
 
     // Note the targets of NBAs also written by blocking assignments in combinational, clocked or
@@ -948,6 +962,25 @@ class DelayedAnalysis final : public DelayedBase {
         }
     }
 
+    // Report the blocking write 'blkRefp' to 'targetp', which the NBA 'nbaRefp' may also update,
+    // if that NBA is in an 'always_ff'. No other process may write what it writes (IEEE
+    // 1800-2023 9.2.2.4). Returns whether that is the case. Waived as the BLKANDNBLK it replaces.
+    bool reportAlwaysFfWrite(const AstNode* targetp, const AstVar* varp,
+                             const AstNodeExpr* blkRefp, const AstNodeExpr* nbaRefp) const {
+        if (!m_state.ffNbaRefps.count(nbaRefp)) return false;
+        if (targetp->fileline()->warnIsOff(V3ErrorCode::BLKANDNBLK)) return true;
+        targetp->v3error("Variable written by always_ff cannot be written by any other process "
+                         "(IEEE 1800-2023 9.2.2.4): "
+                         << varp->prettyNameQ() << '\n'
+                         << targetp->warnContextPrimary() << '\n'
+                         << blkRefp->warnOther() << "... Location of blocking assignment\n"
+                         << blkRefp->warnContextSecondary() << '\n'
+                         << nbaRefp->warnOther()
+                         << "... Location of nonblocking assignment in always_ff\n"
+                         << nbaRefp->warnContextSecondary());
+        return true;
+    }
+
     // Issue BLKANDNBLK error if it cannot be proven statically that the racy mixed blocking and
     // non-blocking assignments to a variable are to independent parts, as this cannot be
     // implemented safely.
@@ -970,7 +1003,11 @@ class DelayedAnalysis final : public DelayedBase {
         // If not a packed variable or unpacked array, warn here as we can't prove independence
         if (!dtypep->isIntegralOrPacked() && !arrayp) {
             const AstNodeExpr* const blkRefp = targetInfo.m_combBlkRefps.front();
-            const AstNodeExpr* const nbaRefp = targetInfo.m_nbaRefps.front();
+            const AstNodeExpr* nbaRefp = targetInfo.m_nbaRefps.front();
+            for (const AstNodeExpr* const refp : targetInfo.m_nbaRefps) {
+                if (m_state.ffNbaRefps.count(refp)) nbaRefp = refp;
+            }
+            if (reportAlwaysFfWrite(targetp, varp, blkRefp, nbaRefp)) return;
             targetp->v3warn(
                 BLKANDNBLK,
                 "Unsupported: Blocking and non-blocking assignments to same non-packed variable: "
@@ -1045,6 +1082,7 @@ class DelayedAnalysis final : public DelayedBase {
         if (bIt != blkRefs.end() && nIt != nbaRefs.end()) {
             const Ref& blkRef = *bIt;
             const Ref& nbaRef = *nIt;
+            if (reportAlwaysFfWrite(targetp, varp, blkRef.m_refp, nbaRef.m_refp)) return;
             const char* const partsp = arrayp ? "elements" : "bits";
             const char* const objectp = arrayp ? "unpacked array" : "packed variable";
             targetp->v3warn(BLKANDNBLK, "Unsupported: Blocking and non-blocking assignments to "

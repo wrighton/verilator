@@ -36,6 +36,7 @@
 #include "V3StaticPrefix.h"
 #include "V3Stats.h"
 
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -534,10 +535,21 @@ class ActiveVisitor final : public VNVisitor {
     // STATE
     ActiveNamer m_namer;  // Tracking of active names
     VDouble0 m_statComb;  // Number of always procedures made combinational
+    VDouble0 m_statNbaTarget;  // Number of always procedures kept, as writing NBA targets
     // The blocks writing each variable, until mayChange adds their writes to m_written
     std::unordered_map<AstVarScope*, std::vector<AstNode*>> m_writerps;
     // Grains of each variable the analysed blocks might write
     std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_written;
+    // Parts of a variable a write updates (see writeRange)
+    struct WriteRange final {
+        int m_lo;  // Lowest bit or element updated
+        int m_hi;  // Highest bit or element updated
+        bool m_alwaysFf = false;  // Written by a nonblocking assignment in an 'always_ff'
+    };
+    // Parts of variables written by nonblocking assignments via a variable reference
+    std::unordered_map<const AstVarScope*, std::vector<WriteRange>> m_nbaVscpRanges;
+    // Parts of members written by nonblocking assignments via a handle, in any instance
+    std::unordered_map<const AstVar*, std::vector<WriteRange>> m_nbaHandleRanges;
 
     // METHODS
     // Whether the given grains of the variable might change during simulation
@@ -568,6 +580,70 @@ class ActiveVisitor final : public VNVisitor {
         return !(grains.minus(m_written[vscp]) == grains);
     }
 
+    // The parts of variable 'varp' the write 'refp' updates, as V3Delayed's BLKANDNBLK check
+    // computes them: bits of a packed variable, or elements of an unpacked array, all of them
+    // unless selected by a constant. Anything else is updated whole.
+    static WriteRange writeRange(const AstNodeExpr* refp, const AstVar* varp) {
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            if (const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel)) {
+                if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
+                    const int idx = idxp->toSInt();
+                    return {idx, idx};
+                }
+            }
+            const int size = arrayp->elementsConst();
+            return {0, size - 1};
+        }
+        if (!dtypep->isIntegralOrPacked()) return {0, std::numeric_limits<int>::max()};
+        if (const AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
+            if (VN_IS(selp->lsbp(), Const)) {
+                const int lsb = selp->lsbConst();
+                const int msb = selp->msbConst();
+                return {lsb, msb};
+            }
+        }
+        return {0, varp->width() - 1};
+    }
+    // Note in 'overlap' if 'range' overlaps any of 'ranges', and in 'alwaysFf' if that is one
+    // written in an 'always_ff'
+    static void noteOverlaps(const WriteRange& range, const std::vector<WriteRange>& ranges,
+                             bool& overlap, bool& alwaysFf) {
+        for (const WriteRange& other : ranges) {
+            if (range.m_lo > other.m_hi || other.m_lo > range.m_hi) continue;
+            overlap = true;
+            alwaysFf |= other.m_alwaysFf;
+        }
+    }
+
+    // Whether the procedure has a blocking write V3Delayed would report as BLKANDNBLK if the
+    // procedure were combinational: one to parts of a variable a nonblocking assignment may
+    // also update. Such a procedure must run only when its event control triggers: a
+    // combinational process may run again with no change of its inputs, and overwrite the
+    // update of the nonblocking assignment (IEEE 1800-2023 4.9.3, 4.9.4). Disjoint parts are
+    // not affected.
+    bool writesNbaTarget(AstNode* nodep) const {
+        if (m_nbaVscpRanges.empty() && m_nbaHandleRanges.empty()) return false;
+        // Blocking writes via a handle are not ordered against the commit by V3Order, so those
+        // stay combinational, and are reported by V3Delayed. So do writes of what an
+        // 'always_ff' writes, which no other process may write (IEEE 1800-2023 9.2.2.4).
+        bool overlap = false;
+        bool alwaysFf = false;
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isReadOnly()) return;
+            const WriteRange range = writeRange(refp, refp->varp());
+            const auto vscpIt = m_nbaVscpRanges.find(refp->varScopep());
+            if (vscpIt != m_nbaVscpRanges.end()) {
+                noteOverlaps(range, vscpIt->second, overlap, alwaysFf);
+            }
+            const auto varIt = m_nbaHandleRanges.find(refp->varp());
+            if (varIt != m_nbaHandleRanges.end()) {
+                noteOverlaps(range, varIt->second, overlap, alwaysFf);
+            }
+        });
+        return overlap && !alwaysFf;
+    }
+
     // Whether an 'always' procedure can be turned into a combinational process
     bool canBeComb(AstAlways* nodep) {
         const VNUser1InUse user1InUse;
@@ -582,6 +658,10 @@ class ActiveVisitor final : public VNVisitor {
         }
         const ActiveCanBeCombVisitor contents{nodep};
         if (!contents.canBeComb()) return false;
+        if (writesNbaTarget(nodep)) {
+            ++m_statNbaTarget;
+            return false;
+        }
         // The variables the process might read before writing them must be in its sensitivity
         // list, unless the grains read never change. Only then does a combinational process run
         // on every change that matters.
@@ -731,6 +811,38 @@ public:
                 });
             }
         };
+        // Record the targets of nonblocking assignments, except of those combinational logic
+        // turns into blocking assignments (see ActiveDlyVisitor)
+        const auto recordNbas = [&](AstNode* blockp, bool alwaysFf) {
+            blockp->foreach([&](const AstAssignDly* assignp) {
+                assignp->lhsp()->foreach([&](const AstNodeExpr* exprp) {
+                    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                        if (refp->access().isReadOnly()) return;
+                        WriteRange range = writeRange(refp, refp->varp());
+                        range.m_alwaysFf = alwaysFf;
+                        m_nbaVscpRanges[refp->varScopep()].push_back(range);
+                    } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                        if (refp->access().isReadOnly()) return;
+                        WriteRange range = writeRange(refp, refp->varp());
+                        range.m_alwaysFf = alwaysFf;
+                        m_nbaHandleRanges[refp->varp()].push_back(range);
+                    }
+                });
+            });
+        };
+        nodep->foreach([&](AstNodeProcedure* procp) {
+            if (VN_IS(procp, Final)) return;
+            if (const AstAlways* const alwaysp = VN_CAST(procp, Always)) {
+                const VAlwaysKwd kwd = alwaysp->keyword();
+                if (kwd == VAlwaysKwd::ALWAYS_COMB || kwd == VAlwaysKwd::ALWAYS_LATCH
+                    || kwd == VAlwaysKwd::ALWAYS_STAR || kwd == VAlwaysKwd::CONT_ASSIGN) {
+                    return;
+                }
+            }
+            const AstAlways* const alwaysp = VN_CAST(procp, Always);
+            recordNbas(procp, alwaysp && alwaysp->keyword() == VAlwaysKwd::ALWAYS_FF);
+        });
+        nodep->foreach([&](AstCFunc* funcp) { recordNbas(funcp, false); });
         // The top scope is under the AstTopScope, the others are under their modules
         addWriters(nodep->topScopep()->scopep());
         for (AstNodeModule* const modp : nodep->modulespList()) {
@@ -742,6 +854,7 @@ public:
     }
     ~ActiveVisitor() override {
         V3Stats::addStat("Optimizations, Active, always made combinational", m_statComb);
+        V3Stats::addStat("Active, always not combinational, writes NBA target", m_statNbaTarget);
     }
 };
 

@@ -1,0 +1,30 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_bad.v:18:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 't.tmp'
+   18 |   logic [7:0] tmp;
+      |               ^~~
+                   t/t_nba_blkandnblk_bad.v:20:5: ... Location of blocking assignment (bits [7:0])
+   20 |     tmp = a + 8'd1;
+      |     ^~~
+                   t/t_nba_blkandnblk_bad.v:23:25: ... Location of nonblocking assignment (bits [7:0])
+   23 |   always @(posedge clk) tmp <= 8'h80;
+      |                         ^~~
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_bad.v:12:18: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'v'
+   12 |     output logic v,
+      |                  ^
+                   t/t_nba_blkandnblk_bad.v:26:15: ... Location of blocking assignment (bits [0:0])
+   26 |   always @* v = ~b;
+      |               ^
+                   t/t_nba_blkandnblk_bad.v:27:25: ... Location of nonblocking assignment (bits [0:0])
+   27 |   always @(posedge clk) v <= a[0];
+      |                         ^
+%Error: t/t_nba_blkandnblk_bad.v:13:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'f'
+   13 |     output logic f
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:31:17: ... Location of blocking assignment
+   31 |   always @(b) f = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:30:28: ... Location of nonblocking assignment in always_ff
+   30 |   always_ff @(posedge clk) f <= a[1];
+      |                            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
