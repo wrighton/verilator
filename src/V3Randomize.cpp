@@ -4495,9 +4495,10 @@ class RandomizeVisitor final : public VNVisitor {
         //   CASEITEM expr1 : stmt1
         //   CASEITEM expr2 : stmt2
         // ->
+        //   w1 = expr1; w2 = expr2   // Unless constant
         //   tmp = URandomRange{0, num} + 1   // + 1 so weight 0 means never
-        //   if (tmp < expr1) stmt1;
-        //   else if (tmp < (expr2 + expr1)) stmt1;
+        //   if (tmp <= w1) stmt1;
+        //   else if (tmp <= (w2 + w1)) stmt2;
         //   else warning
         // Note this code assumes that the expressions after V3Const are fast to compute
         // Optimize: we would be better with a binary search tree to reduce ifs that execute
@@ -4514,11 +4515,28 @@ class RandomizeVisitor final : public VNVisitor {
         AstIf* const firstIfsp
             = new AstIf{fl, new AstConst{fl, AstConst::BitFalse{}}, nullptr, nullptr};
         AstIf* ifsp = firstIfsp;
+        // Assignments of non-constant weights to temporaries, as each weight is evaluated at
+        // most once (IEEE 1800-2023 18.16), but the partial sums below repeat it
+        AstNode* weightStmtsp = nullptr;
+        int weightNum = 0;
 
         for (AstCaseItem* const itemp : nodep->itemspList()) {
             AstNodeExpr* const condp = itemp->condsp()->unlinkFrBack();
-            sump
-                = new AstAdd{condp->fileline(), sump, new AstExtend{itemp->fileline(), condp, 64}};
+            AstNodeExpr* weightp = new AstExtend{itemp->fileline(), condp, 64};
+            if (!VN_IS(condp, Const)) {
+                AstVar* const weightVarp
+                    = new AstVar{fl, VVarType::BLOCKTEMP,
+                                 name + "__Vweight" + std::to_string(weightNum++), sumDTypep};
+                weightVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                addTempVarsp(weightVarp);
+                weightStmtsp = AstNode::addNextNull(
+                    weightStmtsp,
+                    new AstAssign{condp->fileline(),
+                                  new AstVarRef{condp->fileline(), weightVarp, VAccess::WRITE},
+                                  weightp});
+                weightp = new AstVarRef{condp->fileline(), weightVarp, VAccess::READ};
+            }
+            sump = new AstAdd{condp->fileline(), sump, weightp};
             AstNodeStmt* const stmtsp
                 = itemp->stmtsp() ? itemp->stmtsp()->unlinkFrBackWithNext() : nullptr;
             AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::WRITE};
@@ -4539,11 +4557,12 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
         randp->dtypeSetUInt64();
         AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::WRITE};
-        AstNode* const newp
+        AstNode* const drawp
             = new AstAssign{fl, randVarRefp,
                             new AstAdd{fl, new AstConst{fl, AstConst::Unsized64{}, 1},
                                        new AstModDiv{fl, randp, sump}}};
-        newp->addNext(firstIfsp);
+        drawp->addNext(firstIfsp);
+        AstNode* const newp = AstNode::addNextNull(weightStmtsp, drawp);
         if (debug() >= 9) newp->dumpTreeAndNext(cout, "-  rcnew: ");
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
