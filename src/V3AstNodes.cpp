@@ -3499,7 +3499,14 @@ AstNodeDType::CTypeRecursed AstNodeDType::cTypeRecurse(bool compound, bool packe
         const CTypeRecursed sub = adtypep->subDTypep()->cTypeRecurse(true, false);
         info.m_type = "::VlQueue<" + sub.m_type;
         // + 1 below as VlQueue uses 0 to mean unlimited, 1 to mean size() max is 1
-        if (adtypep->boundp()) info.m_type += ", " + cvtToStr(adtypep->boundConst() + 1);
+        if (adtypep->boundp()) {
+            const int64_t bound = adtypep->boundConst();
+            // A bound of UINT32_MAX keeps the unbounded type, as assignments between queues of
+            // queues need the same element type
+            if (bound != std::numeric_limits<uint32_t>::max()) {
+                info.m_type += ", " + std::to_string(bound + 1);
+            }
+        }
         info.m_type += ">";
     } else if (const auto* const adtypep = VN_CAST(dtypep, CoverCrossDType)) {
         UASSERT_OBJ(!packed, this, "Unsupported type for packed struct or union");
