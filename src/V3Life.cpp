@@ -342,6 +342,9 @@ class LifeVisitor final : public VNVisitor {
     bool m_noopt = false;  // Disable optimization of variables in this block
     bool m_tracingCall = false;  // Iterating into a CCall to a CFunc
     bool m_inSampled = false;  // Under AstSampled
+    // Whether in a branch of '?:', evaluated only under its condition, whose assignments may not
+    // take effect
+    bool m_inCondOperand = false;
     LifeBlock* m_lifep = nullptr;  // Current active lifetime map for current scope
     // Purity of the 'with' clauses in the outermost one being visited, found before it is edited,
     // or nullptr outside clauses. It is local to the visit of the outermost clause, so its keys
@@ -380,7 +383,7 @@ class LifeVisitor final : public VNVisitor {
             VL_DANGLING(rhsp);  // rhsp may change
         }
         // Has to be direct assignment without any EXTRACTing.
-        if (VN_IS(lhsp, VarRef) && !m_sideEffect && !m_noopt) {
+        if (VN_IS(lhsp, VarRef) && !m_sideEffect && !m_noopt && !m_inCondOperand) {
             AstVarScope* const vscp = VN_AS(lhsp, VarRef)->varScopep();
             UASSERT_OBJ(vscp, nodep, "Scope lost on variable");
             m_lifep->simpleAssign(vscp, nodep);
@@ -486,6 +489,14 @@ class LifeVisitor final : public VNVisitor {
         VL_DO_DANGLING(delete ifLifep, ifLifep);
         VL_DO_DANGLING(delete elseLifep, elseLifep);
         UINFO(4, "   if-done " << nodep);
+    }
+    // An assignment in a branch of '?:' is not known to take effect
+    void visit(AstCond* nodep) override {
+        iterateAndNextNull(nodep->condp());
+        VL_RESTORER(m_inCondOperand);
+        m_inCondOperand = true;
+        iterateAndNextNull(nodep->thenp());
+        iterateAndNextNull(nodep->elsep());
     }
     void visit(AstLoop* nodep) override {
         // Similar problem to AstJumpBlock, don't optimize loop bodies - most are unrolled
