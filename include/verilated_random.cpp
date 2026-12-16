@@ -2820,7 +2820,8 @@ bool VlRandomizerState::fastPinned(const FastConstraint& constraint) {
 }
 
 bool VlRandomizerState::fastView(FastDomain& domain) {
-    // Of a variable wider than 64 bits, its low 64 bits, the others zero (see fastDomains)
+    // Of a variable wider than 64 bits, its low 64 bits, the others zero; one described past
+    // them takes the interval of its whole width instead (see fastDomains)
     const int width = std::min(domain.varp->width(), VL_QUADSIZE);
     const QData physicalMask = VL_MASK_Q(width);
     if (!domain.viewWidth) {
@@ -2852,6 +2853,54 @@ bool VlRandomizerState::fastView(FastDomain& domain) {
     return true;
 }
 
+// Of words least significant first, of one count, whether a is less than b
+static bool fastWideLess(const std::vector<EData>& a, const std::vector<EData>& b) {
+    for (size_t i = a.size(); i-- > 0;) {
+        if (a[i] != b[i]) return a[i] < b[i];
+    }
+    return false;
+}
+
+// A value uniform from lo to hi, as words least significant first: lo and a draw of the bits of
+// hi - lo, drawn again while past it (IEEE 1800-2023 18.5.9)
+static std::vector<EData> fastWideSample(VlRNG& rngr, const std::vector<EData>& lo,
+                                         const std::vector<EData>& hi) {
+    const size_t words = lo.size();
+    std::vector<EData> span(words);
+    EData borrow = 0;
+    for (size_t i = 0; i < words; ++i) {
+        const QData diff = static_cast<QData>(hi[i]) - lo[i] - borrow;
+        span[i] = static_cast<EData>(diff);
+        borrow = (diff >> VL_EDATASIZE) ? 1 : 0;
+    }
+    size_t top = words;
+    while (top && !span[top - 1]) --top;
+    std::vector<EData> value(words, 0);
+    if (top) {
+        EData topMask = span[top - 1];  // Its bits up to the most significant set
+        for (int shift = 1; shift < VL_EDATASIZE; shift <<= 1) topMask |= topMask >> shift;
+        do {
+            for (size_t i = 0; i < top; ++i) value[i] = VL_RANDOM_RNG_I(rngr);
+            value[top - 1] &= topMask;
+            bool past = false;
+            for (size_t i = top; i-- > 0;) {
+                if (value[i] != span[i]) {
+                    past = value[i] > span[i];
+                    break;
+                }
+            }
+            if (!past) break;
+        } while (true);
+    }
+    EData carry = 0;
+    for (size_t i = 0; i < words; ++i) {
+        const QData sum = static_cast<QData>(value[i]) + lo[i] + carry;
+        value[i] = static_cast<EData>(sum);
+        carry = static_cast<EData>(sum >> VL_EDATASIZE);
+    }
+    return value;
+}
+
 bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
                                     std::unordered_map<void*, size_t>& indices) {
     std::unordered_set<void*> enumNeeded;
@@ -2873,8 +2922,8 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
             || constraint.viewLsb < 0
             || constraint.viewLsb > constraint.width - constraint.viewWidth)
             return false;
-        // Of a variable wider than 64 bits, only its low 64 bits, under an upper bound holding
-        // the others zero, as the compiler describes it, never otherwise
+        // Of a variable wider than 64 bits, only its low 64 bits, as the compiler describes it,
+        // and past them the interval of its whole width (see fast_wide_range), never otherwise
         if (VL_UNCOVERABLE(constraint.width > VL_QUADSIZE
                            && (constraint.viewLsb || constraint.viewWidth != VL_QUADSIZE))) {
             return false;  // LCOV_EXCL_LINE
@@ -2906,9 +2955,56 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
     for (FastDomain& domain : domains) {
         if (!domain.covered || !fastView(domain)) return false;
     }
+    // A variable wider than 64 bits described past its low 64 bits takes the interval of its
+    // whole width its constraints, each one interval, leave it
     for (const FastConstraint& constraint : m_fastConstraints) {
-        if (constraint.isSoft || fastPinned(constraint)) continue;
+        if (!constraint.wide) continue;
         FastDomain& domain = domains[indices[constraint.datap]];
+        if (domain.wide) continue;
+        const int width = domain.varp->width();
+        domain.wide = true;
+        domain.wideLo.assign(VL_WORDS_I(width), 0);
+        domain.wideHi.assign(VL_WORDS_I(width), ~EData{0});
+        domain.wideHi.back() &= VL_MASK_E(width);
+    }
+    for (const FastConstraint& constraint : m_fastConstraints) {
+        FastDomain& domain = domains[indices[constraint.datap]];
+        if (domain.wide) {
+            // The compiler describes only hard bounds of a wide variable (see newStateRangep)
+            if (VL_UNCOVERABLE(constraint.isSoft || constraint.isDist || constraint.isEnum)) {
+                return false;  // LCOV_EXCL_LINE
+            }
+            // A single value within the low 64 bits beside a bound past them is solved
+            if (fastPinned(constraint)) return false;
+            std::vector<EData> lo(domain.wideLo.size(), 0);
+            std::vector<EData> hi(domain.wideLo.size(), 0);
+            if (constraint.wide) {
+                if (VL_UNCOVERABLE(constraint.wideLo.size() != lo.size())) {
+                    return false;  // LCOV_EXCL_LINE
+                }
+                lo = constraint.wideLo;
+                hi = constraint.wideHi;
+            } else {
+                // Within the low 64 bits, one interval of them, of an unsigned variable, else
+                // none (see newStateRangep)
+                const FastRanges ranges = fastUnion(constraint.ranges);
+                if (VL_UNCOVERABLE(ranges.size() > 1 || (domain.isSigned && !ranges.empty()))) {
+                    return false;  // LCOV_EXCL_LINE
+                }
+                if (ranges.empty()) {
+                    lo[0] = 1;  // Above hi, so no value
+                } else {
+                    lo[0] = static_cast<EData>(ranges[0].lo);
+                    lo[1] = static_cast<EData>(ranges[0].lo >> VL_EDATASIZE);
+                    hi[0] = static_cast<EData>(ranges[0].hi);
+                    hi[1] = static_cast<EData>(ranges[0].hi >> VL_EDATASIZE);
+                }
+            }
+            if (fastWideLess(domain.wideLo, lo)) domain.wideLo = std::move(lo);
+            if (fastWideLess(hi, domain.wideHi)) domain.wideHi = std::move(hi);
+            continue;
+        }
+        if (constraint.isSoft || fastPinned(constraint)) continue;
         domain.ranges = fastIntersect(domain.ranges, fastUnion(constraint.ranges));
         if (constraint.isDist) {
             if (domain.distp) return false;  // Multiple retained distributions need the solver
@@ -3102,7 +3198,8 @@ bool VlRandomizerState::fastHolds(const FastConstraint& constraint, const VlRand
     } else if (width <= VL_QUADSIZE) {
         bits = *static_cast<const QData*>(var.datap(0));
     } else {
-        // Described by its low 64 bits only, under a bound holding the others zero
+        // Described by its low 64 bits, under a bound holding the others zero; a constraint
+        // described past them has no ranges, so holds no value here (see fast_wide_range)
         const EData* const wordsp = static_cast<const EData*>(var.datap(0));
         for (int word = VL_WQ_WORDS_E; word < VL_WORDS_I(width); ++word) {
             if (wordsp[word]) return false;
@@ -3143,7 +3240,7 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
         }
     }
     for (const FastDomain& domain : domains) {
-        if (domain.ranges.empty()) {
+        if (domain.ranges.empty() || (domain.wide && fastWideLess(domain.wideHi, domain.wideLo))) {
             // Default-on diagnostics retain the existing solver/source-core path.
             return Verilated::threadContextp()->warnUnsatConstr() ? -1 : 0;
         }
@@ -3173,6 +3270,7 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
     // falls back without advancing the caller's RNG or changing SV storage.
     VlRNG trialRng = rngr;
     std::vector<QData> values;
+    std::vector<std::vector<EData>> wideValues(domains.size());
     for (size_t i = 0; i < domains.size(); ++i) {
         // A variable of rand_mode off keeps its value, written nowhere
         if (frozen[i]) {
@@ -3180,11 +3278,20 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
             continue;
         }
         const FastDomain& domain = domains[i];
+        if (domain.wide) {
+            const int width = domain.varp->width();
+            wideValues[i] = fastWideSample(trialRng, domain.wideLo, domain.wideHi);
+            // A signed variable's interval is in its order as unsigned, its sign bit flipped
+            if (domain.isSigned) {
+                wideValues[i][VL_BITWORD_E(width - 1)] ^= EData{1} << VL_BITBIT_E(width - 1);
+            }
+            values.push_back(0);
+            continue;
+        }
         QData value = domain.ranges[0].lo;
         const bool pinned = domain.ranges.size() == 1 && value == domain.ranges[0].hi;
-        // The full low 64 bits of a wide variable, under a bound of 2^64: the one domain
-        // fastSample does not number (a 64-bit variable's falls back to the solver)
-        const bool full = domain.varp->width() > VL_QUADSIZE && !domain.distp
+        // All 64 bits of a view, the one domain fastSample does not number
+        const bool full = domain.viewWidth == VL_QUADSIZE && !domain.distp
                           && domain.ranges.size() == 1 && !value
                           && domain.ranges[0].hi == std::numeric_limits<QData>::max();
         if (full) {
@@ -3210,7 +3317,14 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
         } else {
             const WDataOutP owp = WDataOutP::external(static_cast<EData*>(varp->datap(0)));
             VL_ZERO_W(varp->width(), owp);
-            VL_SET_WQ(owp, values[i]);
+            if (domains[i].wide) {
+                EData* const wordsp = static_cast<EData*>(varp->datap(0));
+                for (size_t word = 0; word < wideValues[i].size(); ++word) {
+                    wordsp[word] = wideValues[i][word];
+                }
+            } else {
+                VL_SET_WQ(owp, values[i]);
+            }
         }
     }
     rngr = trialRng;
