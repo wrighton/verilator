@@ -20,6 +20,12 @@ module t;
   int seq;
   int counts[8];
 
+  int weightCalls;
+  function int weightfunc(int w);
+    ++weightCalls;
+    return w;
+  endfunction
+
   function automatic int sfunc();
     int fv;
     fv = 2;
@@ -122,6 +128,16 @@ module t;
     end
     `checkd(wgt, 0);
     `checkd(x, 1010);
+
+    x = 0;
+    weightCalls = 0;
+    randsequence()
+      main : first := (weightfunc(1)) | second := (weightfunc(0));
+      first : { x += 1; };
+      second : { x += 10; };
+    endsequence
+    `checkd(weightCalls, 2);
+    `checkd(x, 1);
 
     x = 0;
     randsequence(main)
