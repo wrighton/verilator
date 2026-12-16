@@ -1548,6 +1548,7 @@ void AstClass::dump(std::ostream& str) const {
     if (isDynScope()) str << " [DYNSCOPE]";
     if (isExtended()) str << " [EXT]";
     if (implChecksDeferred()) str << " [IMPLDEFER]";
+    for (const auto& itr : hidableScopes()) str << " [HIDABLE " << itr.first << "]";
     if (isInterfaceClass()) str << " [IFCCLS]";
     if (isPrintedFrom()) str << " [PRINTED]";
     if (isVirtual()) str << " [VIRT]";
@@ -1566,6 +1567,7 @@ void AstClass::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDynScope);
     dumpJsonBoolFuncIf(str, isExtended);
     dumpJsonBoolFuncIf(str, implChecksDeferred);
+    for (const auto& itr : hidableScopes()) dumpJsonStr(str, "hidableScope", itr.first);
     dumpJsonBoolFuncIf(str, isInterfaceClass);
     dumpJsonBoolFuncIf(str, isPrintedFrom);
     dumpJsonBoolFuncIf(str, isVirtual);
