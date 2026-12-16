@@ -12,6 +12,10 @@
                                                             : ... note: In instance 't.u_var'
    42 | bind var_target out_if oif (.o(i));   
       |                                ^
+%Error-ASSIGNIN: t/t_interface_input_port_assign_bad.v:62:14: Assigning to input/const variable: 'clk'
+                                                            : ... note: In instance 't'
+   62 |   assign vif.clk = sig;   
+      |              ^~~
 %Error-ASSIGNIN: t/t_interface_input_port_assign_bad.v:33:18: Assigning to input/const variable: 'i'
                                                             : ... note: In instance 't.u_own'
    33 |   out_if oif (.o(i));   
@@ -20,8 +24,4 @@
                                                             : ... note: In instance 't.iif'
    20 |   assign clk = 1'b0;   
       |          ^~~
-%Error-ASSIGNIN: t/t_interface_input_port_assign_bad.v:62:14: Assigning to input/const variable: 'clk'
-                                                            : ... note: In instance 't'
-   62 |   assign vif.clk = sig;   
-      |              ^~~
 %Error: Exiting due to

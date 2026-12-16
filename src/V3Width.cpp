@@ -672,6 +672,21 @@ class WidthVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*> m_writtenInputps;  // Input net ports written by a reference
     // Input ports ASSIGNIN is reported of, see driveConnections
     std::unordered_set<const AstVar*> m_assigninVarps;
+    // A continuous, port connection or clocking drive of an input net port inside its module, of
+    // which ASSIGNIN is told once whether the port is coerced is known (see tellAssignins)
+    struct DeferredAssignin final {
+        FileLine* flp;  // Of the reference
+        const AstVar* varp;
+        std::string instance;  // The note of the instance it is in, see AstNode::instanceStr
+    };
+    std::vector<DeferredAssignin> m_deferredAssignins;
+    std::unordered_set<const AstVar*> m_deferredVarps;  // Their ports, where ASSIGNIN is not off
+    // Variables pulled, forced or released, or written by a port connection, which may carry
+    // drivers of a strength, and ports connected other than to a whole net of their data type, or
+    // resolved with such (see mayResolveWrong)
+    std::unordered_set<const AstVar*> m_resolveRiskps;
+    // Written input ports no instance connects, not coerced as their drives reach no net
+    std::unordered_set<const AstVar*> m_openPortps;
     std::unordered_set<const AstVar*> m_procWrittenps;  // Those written other than continuously
     std::unordered_set<const AstVar*> m_foreachVars;  // Loop variables of enclosing foreaches
     std::unordered_set<const AstVar*>
@@ -6368,9 +6383,9 @@ class WidthVisitor final : public VNVisitor {
                    // An alias joins nets, it does not drive them (IEEE 1800-2023 10.11)
                    && !VN_IS(m_writerp, Alias)) {
             // Hierarchical net input ports allow continuous, pin and clocking drivers
-            // (IEEE 1800-2023 23.3.3.3); local drives still issue ASSIGNIN, except a port
-            // connection of a bind instance, which is not code of the target module
-            // (IEEE 1800-2023 23.11).
+            // (IEEE 1800-2023 23.3.3.3); local ones issue ASSIGNIN once whether the port is
+            // coerced is known (see tellAssignins), except a port connection of a bind instance,
+            // which is not code of the target module (IEEE 1800-2023 23.11).
             const bool hierRef = !m_curModVars.count(nodep->varp());
             const bool netPort = nodep->varp()->isNetOrNetPort();
             const bool contAssign = VN_IS(m_writerp, AssignW);
@@ -6382,10 +6397,17 @@ class WidthVisitor final : public VNVisitor {
                 if (!contDriver) m_procWrittenps.emplace(nodep->varp());
             }
             if (!((hierRef || bindPinConn) && netPort && contDriver)) {
-                nodep->v3warn(ASSIGNIN,
-                              "Assigning to input/const variable: " << nodep->prettyNameQ());
-                if (!nodep->fileline()->warnIsOff(V3ErrorCode::ASSIGNIN)) {
-                    m_assigninVarps.emplace(nodep->varp());
+                if (netPort && contDriver && !m_paramsOnly) {
+                    const bool off = nodep->fileline()->warnIsOff(V3ErrorCode::ASSIGNIN);
+                    m_deferredAssignins.push_back(
+                        {nodep->fileline(), nodep->varp(), off ? "" : nodep->instanceStr()});
+                    if (!off) m_deferredVarps.emplace(nodep->varp());
+                } else {
+                    nodep->v3warn(ASSIGNIN,
+                                  "Assigning to input/const variable: " << nodep->prettyNameQ());
+                    if (!nodep->fileline()->warnIsOff(V3ErrorCode::ASSIGNIN)) {
+                        m_assigninVarps.emplace(nodep->varp());
+                    }
                 }
             }
             // A net input port driven inside its module, also by a bind instance, is coerced
@@ -19113,7 +19135,10 @@ public:
         // coerced only if that port is. With errors the run stops after V3Width anyway.
         // Any other written input net port (e.g. written procedurally, or with a connection an
         // inout cannot take) then drives the nets connected to it that have no other driver.
-        if (m_writtenInputps.empty() || V3Error::errorCount()) return;
+        if (m_writtenInputps.empty() || V3Error::errorCount()) {
+            tellAssignins();
+            return;
+        }
         // Gathered here, not on every visit, as coercion is rarely needed
         std::unordered_map<const AstVar*, std::vector<AstPin*>> pinps;
         std::vector<std::pair<AstCell*, AstPin*>> writtenPinps;  // Of written ports, in order
@@ -19159,8 +19184,11 @@ public:
                 } else if (VN_IS(np, AssignForce) || VN_IS(np, Release)) {
                     AstNode* const lhsp = VN_IS(np, Release) ? VN_AS(np, Release)->lhsp()
                                                              : VN_AS(np, AssignForce)->lhsp();
-                    lhsp->foreach(
-                        [&](const AstNodeVarRef* refp) { undrivingRefps.emplace(refp); });
+                    lhsp->foreach([&](const AstNodeVarRef* refp) {
+                        undrivingRefps.emplace(refp);
+                        // Its force is not released through a coerced port in all cases
+                        m_resolveRiskps.emplace(refp->varp());
+                    });
                 } else if (const AstAssignW* const assp = VN_CAST(np, AssignW)) {
                     // A z has no strength, so drives nothing (IEEE 1800-2023 28.12)
                     if (isAllZ(assp->rhsp())) {
@@ -19170,8 +19198,10 @@ public:
                         });
                     }
                 } else if (const AstPull* const pullp = VN_CAST(np, Pull)) {
-                    pullp->lhsp()->foreach(
-                        [&](const AstNodeVarRef* refp) { addDrivenAll(refp->varp()); });
+                    pullp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                        addDrivenAll(refp->varp());
+                        m_resolveRiskps.emplace(refp->varp());
+                    });
                 } else if (const AstMemberRef* const selp = VN_CAST(np, MemberRef)) {
                     if (selp->access().isWriteOrRW()) addDrivenAll(selp->varp());
                 } else if (AstCell* const cellp = VN_CAST(np, Cell)) {
@@ -19179,6 +19209,19 @@ public:
                     const bool pulled = !cellp->modp()->unconnectedDrive().isDefault();
                     for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                         pinps[pinp->modVarp()].push_back(pinp);
+                        const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+                        if (pinp->exprp()
+                            && (!refp
+                                || !refp->dtypep()->skipRefp()->similarDType(
+                                    pinp->modVarp()->dtypep()->skipRefp()))) {
+                            m_resolveRiskps.emplace(pinp->modVarp());
+                        }
+                        // An output or inout connection may carry drivers of a strength
+                        if (pinp->exprp() && pinp->modVarp()->direction().isWritable()) {
+                            pinp->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                                m_resolveRiskps.emplace(refp->varp());
+                            });
+                        }
                         if (m_writtenInputps.count(pinp->modVarp())) {
                             writtenPinps.emplace_back(cellp, pinp);
                         }
@@ -19284,13 +19327,16 @@ public:
         }  // LCOV_EXCL_LINE
         // A port that no instance connects, nor a candidate drives, and that a continuous
         // assignment writes whole, has no outside net to share and no bit left floating, so
-        // stays an input driven inside, which a force can override
+        // stays an input driven inside, which a force can override, and needs no coercion,
+        // unless it is not coercible anyway (e.g. a top-level port)
+        const std::unordered_set<AstVar*> unfitps{dropps.begin(), dropps.end()};
         for (const auto& it : parentps) {
             const std::vector<AstPin*>& portPinps = pinps[it.first];
             if (!childps.count(it.first) && m_wholeAssignedPortps.count(it.first)
                 && std::none_of(portPinps.begin(), portPinps.end(),
                                 [](const AstPin* pinp) { return pinp->exprp(); })) {
                 dropps.push_back(it.first);
+                if (!unfitps.count(it.first)) m_openPortps.emplace(it.first);
             }
         }
         // Drop the candidates connected to a dropped one, and parent ports left undriven
@@ -19326,9 +19372,63 @@ public:
             }
         }  // LCOV_EXCL_LINE
         const InstancePaths instancePaths{netlistp};
+        // Candidates, the nets they connect to, and the candidates connected to those, are
+        // resolved together, so all candidates of such a group may be resolved wrong where one of
+        // its candidates or nets may (see mayResolveWrong)
+        std::unordered_map<const AstVar*, std::vector<const AstVar*>> linkedps;
+        for (const auto& it : parentps) {
+            for (const AstPin* const pinp : pinps[it.first]) {
+                if (!pinp->exprp()) continue;
+                pinp->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                    linkedps[it.first].push_back(refp->varp());
+                    linkedps[refp->varp()].push_back(it.first);
+                });
+            }
+        }
+        std::unordered_set<const AstVar*> groupedps;
+        for (const auto& it : parentps) {
+            if (!groupedps.emplace(it.first).second) continue;
+            std::vector<const AstVar*> groupps{it.first};
+            bool risky = false;
+            for (size_t i = 0; i < groupps.size(); ++i) {
+                risky |= mayResolveWrong(groupps[i]);
+                for (const AstVar* const otherp : linkedps[groupps[i]]) {
+                    if (groupedps.emplace(otherp).second) groupps.push_back(otherp);
+                }
+            }
+            if (risky) m_resolveRiskps.insert(groupps.begin(), groupps.end());
+        }
         driveConnections(writtenPinps, DriveContext{std::move(drivenps), std::move(drivenRanges),
                                                     std::move(netPortps), std::move(inPinps),
                                                     instancePaths, std::move(procWrittenps)});
+        tellAssignins();
+    }
+    // Whether the value of a written input port, or a net it connects to, may be resolved wrong
+    // when the port is coerced, as strengths are not kept across ports in all cases, nor high
+    // impedance across a change of data type, nor a release (see Tri/Inout in Language
+    // Limitations): it has a driver of a strength, a pull, a net type of its own, a port
+    // connection writing it, which may carry drivers of a strength, a force or release, or a
+    // connection other than to a whole net of its data type, or is resolved with such
+    bool mayResolveWrong(const AstVar* varp) const {
+        const VVarType type = varp->varType();
+        return varp->hasStrengthAssignment() || m_resolveRiskps.count(varp)
+               || (type.isNet() && !type.isWireNet() && type != VVarType::TRIWIRE);
+    }
+    // Tell ASSIGNIN of the continuous, port connection and clocking drives of input net ports
+    // inside their modules, where the port is not coerced to inout, nor connected by no instance
+    // (IEEE 1800-2023 23.3.3.1), or its value may be resolved wrong
+    void tellAssignins() {
+        for (const DeferredAssignin& deferred : m_deferredAssignins) {
+            const AstVar* const varp = deferred.varp;
+            if ((varp->direction() == VDirection::INOUT || m_openPortps.count(varp))
+                && !mayResolveWrong(varp)) {
+                continue;
+            }
+            deferred.flp->v3errorEnd(
+                v3errorBuildMessage(V3Error::v3errorPrep(V3ErrorCode::ASSIGNIN),
+                                    "Assigning to input/const variable: " << varp->prettyNameQ()),
+                deferred.instance);
+        }
     }
     // The instances of each module, by the cells creating them, to tell apart the instances
     // hierarchical references to the module's variables are of (see cellsOf)
@@ -19702,8 +19802,8 @@ public:
                 new AstAssignW{flp, new AstSel{flp, exprp, conn.driveLo, bits},
                                portSelp(conn.lsb + conn.driveLo, bits, VAccess::READ)}});
         }
-        // Told where ASSIGNIN is already told of the ports, so whether it is reported is
-        // unchanged
+        // Told where ASSIGNIN is told of a driver of a port, or would be but for the port driving
+        // the net, and is not off there
         for (const AstVar* const netp : sharedNetps) {
             // The written ports whose drives reach the net
             std::vector<const DriveConn*> sharingps;
@@ -19716,7 +19816,8 @@ public:
             // Of a net only merged with the shared one, told of there
             if (sharingps.size() < 2) continue;
             if (std::none_of(sharingps.begin(), sharingps.end(), [&](const DriveConn* connp) {
-                    return m_assigninVarps.count(connp->pinp->modVarp());
+                    const AstVar* const varp = connp->pinp->modVarp();
+                    return m_assigninVarps.count(varp) || m_deferredVarps.count(varp);
                 })) {
                 continue;
             }
