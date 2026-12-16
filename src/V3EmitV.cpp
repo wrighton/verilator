@@ -433,8 +433,15 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     void visit(AstSenItem* nodep) override {
         putfs(nodep, "");
         if (nodep->edgeType() != VEdgeType::ET_CHANGED) puts(nodep->edgeType().verilogKwd());
-        if (nodep->sensp()) puts(" ");
-        iterateChildrenConst(nodep);
+        if (nodep->sensp()) {
+            puts(" ");
+            iterateConst(nodep->sensp());
+        }
+        if (nodep->condp()) {
+            puts(" iff (");
+            iterateConst(nodep->condp());
+            puts(")");
+        }
     }
     void visit(AstCReset* /*nodep*/) override { puts("/*CRESET*/"); }
     void visit(AstCase* nodep) override {
