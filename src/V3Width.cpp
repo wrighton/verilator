@@ -18098,6 +18098,11 @@ class WidthVisitor final : public VNVisitor {
         }
         return maxval;
     }
+    static uint32_t enumNonMemberOrdinal(const AstEnumDType* adtypep) {
+        // Ordinal of a value that is not a member: past both copies of the items in the table
+        // a non-constant next/prev step reads, so it selects that table's default value
+        return static_cast<uint32_t>(2 * adtypep->originalOrThisDTypep()->itemCount());
+    }
     AstVarRef* enumVarRefp(AstEnumDType* const nodep, VAttrType attrType, bool assoc,
                            uint32_t msbdim, uint32_t step = 0) {
         // Return a reference to a constant table which has the specified attrType information
@@ -18156,7 +18161,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (attrType == VAttrType::ENUM_NEXT || attrType == VAttrType::ENUM_ITEMS) {
             defaultp = new AstConst{flp, V3Number{nodep, nodep->width(), 0}};
         } else if (attrType == VAttrType::ENUM_ORDINAL) {
-            defaultp = new AstConst{flp, static_cast<uint32_t>(2 * items.size())};
+            defaultp = new AstConst{flp, enumNonMemberOrdinal(nodep)};
         } else if (attrType == VAttrType::ENUM_VALID) {
             defaultp = new AstConst{flp, AstConst::BitFalse{}};
         } else {
@@ -18281,6 +18286,8 @@ class WidthVisitor final : public VNVisitor {
                 AstConst* defaultp;
                 if (attrType == VAttrType::ENUM_NAME) {
                     defaultp = new AstConst{nodep->fileline(), AstConst::String{}, ""};
+                } else if (attrType == VAttrType::ENUM_ORDINAL) {
+                    defaultp = new AstConst{nodep->fileline(), enumNonMemberOrdinal(adtypep)};
                 } else {
                     defaultp = new AstConst{nodep->fileline(), AstConst::WidthedValue{},
                                             adtypep->width(), 0};
