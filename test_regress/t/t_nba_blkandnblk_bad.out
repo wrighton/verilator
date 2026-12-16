@@ -1,0 +1,38 @@
+%Error: t/t_nba_blkandnblk_bad.v:24:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'f'
+   24 |     output logic f,
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:30:17: ... Location of blocking assignment
+   30 |   always @(b) f = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:29:28: ... Location of nonblocking assignment in always_ff
+   29 |   always_ff @(posedge clk) f <= a[1];
+      |                            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_nba_blkandnblk_bad.v:25:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'g'
+   25 |     output logic g,
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:45:17: ... Location of blocking assignment
+   45 |   always @(b) g = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:44:28: ... Location of nonblocking assignment in always_ff
+   44 |   always_ff @(posedge clk) g <= a[4];
+      |                            ^
+%Error: t/t_nba_blkandnblk_bad.v:26:17: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'r'
+   26 |     output real r
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:50:15: ... Location of blocking assignment
+   50 |   always @(b) r = 3.0;
+      |               ^
+        t/t_nba_blkandnblk_bad.v:49:28: ... Location of nonblocking assignment in always_ff
+   49 |   always_ff @(posedge clk) r <= 2.0;
+      |                            ^
+%Error: t/t_nba_blkandnblk_bad.v:10:9: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'x'
+   10 |   logic x;
+      |         ^
+        t/t_nba_blkandnblk_bad.v:40:20: ... Location of blocking assignment
+   40 |   always @(b) ff_i.x = b;
+      |                    ^
+        t/t_nba_blkandnblk_bad.v:16:9: ... Location of nonblocking assignment in always_ff
+   16 |     vif.x <= d;
+      |         ^
+%Error: Exiting due to
