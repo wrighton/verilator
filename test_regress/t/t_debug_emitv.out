@@ -356,6 +356,30 @@ module t;
     string str;
     int mod_val;
     int mod_res;
+    logic blk_nba;
+    always @(negedge clk) begin
+        blk_nba = in;
+    end
+    always @(posedge clk) begin
+        begin
+            blk_nba <= (~ in);
+            if (blk_nba) begin
+                $display("blk_nba");
+            end
+        end
+    end
+    logic kept_nba;
+    always @( in) begin
+        kept_nba = in;
+    end
+    always @(posedge clk) begin
+        begin
+            kept_nba <= (~ in);
+            if (kept_nba) begin
+                $display("kept_nba");
+            end
+        end
+    end
     always @(posedge clk) begin
         begin
             cyc <= (cyc + 32'sh1);
@@ -503,7 +527,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1dd, SUB_B, 2'h1);
+                               32'sh1eb, SUB_B, 2'h1);
                         $stop;
                     end
                 end
