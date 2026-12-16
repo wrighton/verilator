@@ -1,0 +1,15 @@
+%Warning-NONSTD: t/t_interface_modport_inst_nonstd.v:34:19: Non-standard port connection 'r' of 'q' with modport 'mp', named by its connection, expecting 'mp2' interface modport on pin connection
+                                                          : ... note: In instance 't.uf'
+   34 |   TypedLeaf u (.r(q));
+      |                   ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_interface_modport_inst_nonstd.v:21:9: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting no interface modport on Assign RHS
+                                                         : ... note: In instance 't.uv'
+   21 |     v = p;
+      |         ^
+%Warning-NONSTD: t/t_interface_modport_inst_nonstd.v:22:10: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting 'mp2' interface modport on Assign RHS
+                                                          : ... note: In instance 't.uv'
+   22 |     v2 = p;
+      |          ^
+%Error: Exiting due to
