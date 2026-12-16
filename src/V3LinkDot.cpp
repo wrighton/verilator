@@ -1453,6 +1453,7 @@ public:
         bool firstModName = false;  // First identifier found as a module name
         string leftname = dotname;
         okSymp = lookupSymp;  // So can list bad scopes
+        bool connModport = false;  // In a modport only the instance connection names
         while (leftname != "") {  // foreach dotted part of xref name
             string::size_type pos = leftname.find('.');
             string ident;
@@ -1567,6 +1568,8 @@ public:
                 }
             } else {  // Searching for middle path component, must be a cell or interface port
                 VSymEnt* findSymp = findWithAltFlat(lookupSymp, ident, altIdent);
+                if (!findSymp && connModport)
+                    findSymp = findConnModportScope(refLocationp, lookupSymp, ident);
                 if (findSymp) {
                     lookupSymp = findSymp;
                 } else {
@@ -1638,6 +1641,10 @@ public:
                     }
                 }
                 if (!firstSymp) firstSymp = lookupSymp;
+                const AstVar* const portVarp = VN_CAST(lookupSymp->nodep(), Var);
+                const AstIfaceRefDType* const portRefp
+                    = portVarp ? ifaceRefFromArray(portVarp->subDTypep()) : nullptr;
+                connModport = portRefp && portRefp->connModport();
                 // Follow scope alias for nested interface port access
                 if (!leftname.empty()) {
                     auto aliasIt = m_scopeAliasMap[SAMN_IFTOP].find(lookupSymp);
@@ -1678,6 +1685,23 @@ public:
         return lookupSymp;
     }
 
+    // A generate block or clocking block of the interface of modport symbol modportSymp, which
+    // the modport does not list, reached as by other simulators through a port whose modport
+    // only the instance connection names, else nullptr
+    static VSymEnt* findConnModportScope(FileLine* refLocationp, VSymEnt* modportSymp,
+                                         const string& ident) {
+        if (!VN_IS(modportSymp->nodep(), Modport) || !modportSymp->fallbackp()) return nullptr;
+        VSymEnt* const foundp = modportSymp->fallbackp()->findIdFlat(ident);
+        if (!foundp || !(VN_IS(foundp->nodep(), GenBlock) || VN_IS(foundp->nodep(), Clocking))) {
+            return nullptr;
+        }
+        refLocationp->v3warn(NONSTD, "Non-standard reference to "
+                                         << AstNode::prettyNameQ(ident) << " through modport "
+                                         << modportSymp->nodep()->prettyNameQ()
+                                         << ", named by the instance connection, which does "
+                                            "not list it");
+        return foundp;
+    }
     VSymEnt* findAssertCtlDotted(FileLine* flp, VSymEnt* scopep, const string& path,
                                  string& baddot, VSymEnt*& okSymp, bool firstId,
                                  const AstCell** boundarypp = nullptr) {
@@ -5249,6 +5273,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         bool m_unresolvedClass;  // Unresolved class reference, needs help from V3Param
         bool m_unresolvedGenericIface;  // Unresolved generic interface, needs help from V3Param
         bool m_unresolvedDeferred;  // Not found, resolve after V3Param, see visit(AstParseRef)
+        bool m_dotConnModport;  // m_dotSymp is a modport only the instance connection names
         bool m_genBlk;  // Contains gen block reference
         bool m_genIfBlk;  // Contains generate if/case block reference, V3Param may prune
         AstNode* m_unlinkedScopep;  // Unresolved scope, needs corresponding VarXRef
@@ -5269,6 +5294,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_unresolvedClass = unresolvedClass;
             m_unresolvedGenericIface = false;
             m_unresolvedDeferred = false;
+            m_dotConnModport = false;
             m_genBlk = false;
             m_genIfBlk = false;
             m_unlinkedScopep = nullptr;
@@ -5379,22 +5405,66 @@ class LinkDotResolveVisitor final : public VNVisitor {
         m_statep->insertSym(lookupSymp, newp->name(), newp, nullptr /*classOrPackagep*/);
         return newp;
     }
-    AstVar* foundToVarp(const VSymEnt* symp, AstNode* nodep, VAccess access) {
+    // Whether a write through input port symp of a modport only the instance connection names
+    // warns, as other simulators take the port as one without the modport: unless a modport
+    // expression port names another item, which is not the item of the port's name
+    static bool connModportWarns(const VSymEnt* symp, const AstNode* nodep) {
+        const AstVar* const varp = VN_CAST(symp->nodep(), Var);
+        return !varp || varp->name() == nodep->name();
+    }
+    AstVar* foundToVarp(const VSymEnt* symp, AstNode* nodep, VAccess access,
+                        bool connModport = false) {
         // Return a variable if possible, auto converting a modport to variable
         if (!symp) return nullptr;
         const AstModportVarRef* const snodep = VN_CAST(symp->nodep(), ModportVarRef);
         AstVar* const varp = snodep ? snodep->varp() : VN_CAST(symp->nodep(), Var);
         if (!varp || !m_statep->readOnlyModportSym(symp)) return varp;
+        connModport = connModport && connModportWarns(symp, nodep);
         // A write through a modport expression port is reported by V3LinkLValue, which tells a
         // write of a member of an object from one of its handle (IEEE 1800-2023 6.20.6)
-        if (snodep && access.isWriteOrRW()) {
+        if (snodep && access.isWriteOrRW() && !connModport) {
             nodep->v3error("Attempt to drive input-only modport: " << nodep->prettyNameQ());
         }  // else other simulators don't warn about reading, and IEEE doesn't say illegal
         // Keep the permission for writes found later, e.g. in V3LinkLValue and V3Width
         if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
-            if (m_statep->forParamed()) xrefp->readOnlyModport(true);
+            if (m_statep->forParamed()) {
+                xrefp->readOnlyModport(true);
+                xrefp->connModport(connModport);
+            }
         }
         return varp;
+    }
+    // Likewise a task or function called through an interface port whose symbol is dotSymp
+    VSymEnt* connModportUnlistedFTask(AstNodeFTaskRef* nodep, VSymEnt* dotSymp) {
+        const AstVar* const varp = VN_CAST(dotSymp->nodep(), Var);
+        const AstIfaceRefDType* const ifaceRefp
+            = varp ? LinkDotState::ifaceRefFromArray(varp->subDTypep()) : nullptr;
+        if (!ifaceRefp || !ifaceRefp->connModport() || !ifaceRefp->modportp()
+            || !m_statep->existsNodeSym(ifaceRefp->modportp())) {
+            return nullptr;
+        }
+        return connModportUnlisted(nodep, m_statep->getNodeSym(ifaceRefp->modportp()));
+    }
+    // The item of the interface of modport symbol modportSymp, which the modport does not list,
+    // reached as by other simulators through a port whose modport only the instance connection
+    // names, else nullptr. Parameters are found through any modport.
+    VSymEnt* connModportUnlisted(AstNode* nodep, VSymEnt* modportSymp) {
+        if (!VN_IS(modportSymp->nodep(), Modport) || !modportSymp->fallbackp()) return nullptr;
+        VSymEnt* const foundp = modportSymp->fallbackp()->findIdFlat(nodep->name());
+        if (!foundp) return nullptr;
+        if (const AstVar* const varp = VN_CAST(foundp->nodep(), Var)) {
+            if (varp->isParam()) return nullptr;
+        } else if (VN_IS(foundp->nodep(), GenBlock) || VN_IS(foundp->nodep(), Clocking)) {
+            return foundp;  // Reported where the path of the reference is found, see findDotted
+        } else if (!VN_IS(foundp->nodep(), NodeFTask)) {
+            return nullptr;
+        }
+        nodep->v3warn(NONSTD, "Non-standard reference to " << nodep->prettyNameQ()
+                                                           << " through modport "
+                                                           << modportSymp->nodep()->prettyNameQ()
+                                                           << ", named by the instance connection"
+                                                              ", which does not list it");
+        return foundp;
     }
 
     // Look up a virtual port through modport expression mapping.
@@ -5675,12 +5745,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     VSymEnt* findDottedRefSymp(AstNode* nodep, VSymEnt* lookupSymp, const string& dotted,
                                string& baddot, VSymEnt*& okSymp, bool* modportp = nullptr,
-                               bool firstId = true, bool* upwardp = nullptr) {
+                               bool firstId = true, bool* upwardp = nullptr,
+                               bool* connModportp = nullptr) {
         // Return scope to search for a relinked hierarchical reference
         // (AstVarXRef or AstEnumItemRef), or nullptr after error if not found
         // If modportp is given, set true when the reference went through a modport
         // If upwardp is given, set true when the reference is an upwards reference
         if (modportp) *modportp = false;
+        if (connModportp) *connModportp = false;
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
                                                 okSymp, firstId, nullptr, false,
                                                 upwardp);  // Maybe nullptr
@@ -5706,6 +5778,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 if (ifaceRefp->modportp()) {
                     dotSymp = m_statep->getNodeSym(ifaceRefp->modportp());
                     if (modportp) *modportp = true;
+                    if (connModportp) *connModportp = ifaceRefp->connModport();
                 } else if (m_statep->existsNodeSym(ifaceRefp->ifacep())) {
                     dotSymp = m_statep->getNodeSym(ifaceRefp->ifacep());
                 } else {
@@ -6336,6 +6409,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 AstPin* const newPinp = new AstPin{
                     pinp->fileline(), paramNum, "__VGIfaceParam" + modIfaceVarp->name(), fwdRefp};
                 newPinp->param(true);
+                newPinp->modportName(pinp->modportName());
                 visit(newPinp);
                 nodep->addParamsp(newPinp);
             } else if (varRefp) {
@@ -6346,7 +6420,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 if (refp && refp->cellp()) {
                     AstIface* const ifacep = VN_AS(refp->cellp()->modp(), Iface);
                     AstIfaceRefDType* newIfaceRefp;
-                    if (refp->modportp()) {
+                    // The port takes the modport the connection names (IEEE 1800-2023 25.5),
+                    // unless it names its own, so the connections of one view share a
+                    // specialization
+                    if (VN_AS(modIfaceVarp->childDTypep()->elemDTypep(), IfaceGenericDType)
+                            ->isModport()) {
+                        newIfaceRefp = new AstIfaceRefDType{refp->fileline(), m_modp->name(),
+                                                            ifacep->name()};
+                    } else if (pinp->explicitModport()) {
+                        newIfaceRefp = new AstIfaceRefDType{refp->fileline(), pinp->fileline(),
+                                                            m_modp->name(), ifacep->name(),
+                                                            pinp->modportName()};
+                        newIfaceRefp->connModport(true);
+                    } else if (refp->modportp()) {
                         newIfaceRefp = new AstIfaceRefDType{
                             refp->fileline(), refp->modportFileline(), m_modp->name(),
                             ifacep->name(), refp->modportName()};
@@ -7531,6 +7617,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
             // If not found in modport, check interface fallback for parameters, typedefs, and
             // enum names. These are always visible through a modport (IEEE 1800-2023 25.5).
             // This mirrors the VarXRef modport parameter fallback in visit(AstVarXRef).
+            if (!foundp && m_ds.m_dotConnModport) {
+                foundp = connModportUnlisted(nodep, m_ds.m_dotSymp);
+            }
             if (!foundp && VN_IS(m_ds.m_dotSymp->nodep(), Modport)
                 && m_ds.m_dotSymp->fallbackp()) {
                 VSymEnt* const ifaceFallbackp = m_ds.m_dotSymp->fallbackp();
@@ -7715,6 +7804,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     if (ifacerefp->modportp() && m_statep->existsNodeSym(ifacerefp->modportp())) {
                         m_ds.m_dotSymp = m_statep->getNodeSym(ifacerefp->modportp());
                         m_ds.m_dotIfaceVarp = nullptr;
+                        m_ds.m_dotConnModport = ifacerefp->connModport();
                     } else {
                         m_ds.m_dotSymp = m_statep->getNodeSym(ifacerefp->ifaceViaCellp());
                         m_ds.m_dotIfaceVarp = varp;
@@ -7764,6 +7854,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             = VN_CAST(foundp->nodep(), ModportVarRef)) {
                             if (m_statep->forParamed() && mvarp->direction().isReadOnly()) {
                                 refp->readOnlyModport(true);
+                                refp->connModport(m_ds.m_dotConnModport);
                             }
                         }
                         refp->containsGenBlock(m_ds.m_genBlk);
@@ -7845,7 +7936,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                    << modportp->prettyNameQ());
                 } else {
                     if (m_pinp && m_pinp->exprp() == m_ds.m_dotp) {
-                        m_pinp->explicitModport(true);
+                        m_pinp->modportName(modportp->name());
                         checkPinModport(nodep, modportp);
                     }
                     // Nested cell (e.g. 'o.l.mp'): reference ifaceRefVarp via the prefix
@@ -7859,7 +7950,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     m_ds.m_dotIfaceVarp = nullptr;
                     m_ds.m_dotPos = DP_SCOPE;
                     UINFO(9, indent() << "modport -> iface varref " << foundp->nodep());
-                    // We lose the modport name here, so we cannot detect mismatched modports.
+                    // The modport name is kept only on a pin connection.
                     AstNodeExpr* newp;
                     if (cellScope.empty()) {
                         newp = new AstVarRef{nodep->fileline(), ifaceRefVarp, VAccess::READ};
@@ -8522,8 +8613,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
             VSymEnt* okSymp;
             bool modport;
             bool upward;
-            VSymEnt* const dotSymp = findDottedRefSymp(nodep, lookupSymp, nodep->dotted(), baddot,
-                                                       okSymp, &modport, firstId, &upward);
+            bool connModport;
+            VSymEnt* const dotSymp
+                = findDottedRefSymp(nodep, lookupSymp, nodep->dotted(), baddot, okSymp, &modport,
+                                    firstId, &upward, &connModport);
             if (!dotSymp) return;
 
             if (!m_statep->forScopeCreation()) {
@@ -8548,6 +8641,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         if (prefix == nextPrefix) break;
                         prefix = std::move(nextPrefix);
                     }
+                    if (!foundp && connModport) foundp = connModportUnlisted(nodep, dotSymp);
                     baddot = nodep->name();
                 } else if (isGlobalClockXRef(nodep)) {
                     foundp = findGlobalClockEventSymp(dotSymp, baddot);
@@ -8560,7 +8654,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     }
                 }
                 AstVar* const varp
-                    = foundp ? foundToVarp(foundp, nodep, nodep->access()) : nullptr;
+                    = foundp ? foundToVarp(foundp, nodep, nodep->access(), connModport) : nullptr;
                 if (!varp && nodep->assertCtlOptional()) return;  // Another elaboration's site
                 nodep->varp(varp);
                 // A re-resolved read net endpoint can become writable during Width's
@@ -8570,7 +8664,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     && nodep->access().isReadOnly()) {
                     if (const AstModportVarRef* const mvarp
                         = VN_CAST(foundp->nodep(), ModportVarRef)) {
-                        if (mvarp->direction().isReadOnly()) nodep->readOnlyModport(true);
+                        if (mvarp->direction().isReadOnly()) {
+                            nodep->readOnlyModport(true);
+                            nodep->connModport(connModport);
+                        }
                     }
                 }
                 nodep->upward(upward);
@@ -9064,6 +9161,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             }
             VSymEnt* foundp
                 = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
+            if (!foundp && dotSymp) foundp = connModportUnlistedFTask(nodep, dotSymp);
             // A simple name not found in the module, a package or $unit is a task or function
             // of a module above, which may differ in each instance (IEEE 1800-2023 23.8)
             if (!foundp && first && !m_ds.m_super && dotSymp && nodep->dotted().empty()
@@ -10573,8 +10671,24 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     = crossing.anchorp->findIdFlat(ifacerefp->modportName());
                 if (!modportSymp || !VN_IS(modportSymp->nodep(), Modport)) break;
                 // A name the modport does not list, such as an assertion label, is not reached
-                if (i + 1 < names.size() && !modportSymp->findIdFlat(names[i + 1])) break;
-                basep = modportSymp;
+                const bool unlisted
+                    = i + 1 < names.size() && !modportSymp->findIdFlat(names[i + 1]);
+                if (ifacerefp->connModport()) {
+                    // Other simulators reach the names of the interface through a modport only
+                    // the instance connection names
+                    if (unlisted) {
+                        flp->v3warn(NONSTD, "Non-standard assertion control scope "
+                                                << AstNode::prettyNameQ(names[i + 1])
+                                                << " through modport "
+                                                << AstNode::prettyNameQ(ifacerefp->modportName())
+                                                << ", named by the connection, which does not "
+                                                   "list it");
+                    }
+                    crossing.modport = false;
+                } else {
+                    if (unlisted) break;
+                    basep = modportSymp;
+                }
             }
             allowUpward = false;
             rest.clear();

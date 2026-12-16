@@ -1,0 +1,41 @@
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:43:7: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                 : ... note: In instance 't.ui'
+   43 |     p.b = 4;
+      |       ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:44:11: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't.ui'
+   44 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |           ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:44:17: Non-standard reference to 'f' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't.ui'
+   44 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                 ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:44:27: Non-standard reference to 'g' through modport 'mp', named by the instance connection, which does not list it
+   44 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                           ^~
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:44:37: Non-standard reference to 'cb' through modport 'mp', named by the instance connection, which does not list it
+   44 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                                     ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:42:7: Non-standard drive of input-only modport port 'a', of a modport only the instance connection names
+                                                                 : ... note: In instance 't.ui'
+   42 |     p.a = 3;
+      |       ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:56:21: Non-standard port connection 'r' of 'q' with modport 'mp', named by its connection, expecting 'mp2' interface modport on pin connection
+                                                                  : ... note: In instance 't.uf'
+   56 |   GenericLeaf u (.r(q));
+      |                     ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:31:9: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting no interface modport on Assign RHS
+                                                                 : ... note: In instance 't.uv'
+   31 |     v = p;
+      |         ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:32:10: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting 'mp2' interface modport on Assign RHS
+                                                                  : ... note: In instance 't.uv'
+   32 |     v2 = p;
+      |          ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:64:16: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't'
+   64 |   initial ui.p.b = 5;
+      |                ^
+%Error: Exiting due to

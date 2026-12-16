@@ -7851,6 +7851,15 @@ class WidthVisitor final : public VNVisitor {
             return true;
         }
         if (findModportItem(modportp, itemp->name())) return true;
+        if (adtypep->connModport()) {
+            // Other simulators take the port as one without the modport
+            nodep->v3warn(NONSTD, "Non-standard reference to "
+                                      << itemp->prettyNameQ() << " through modport "
+                                      << modportp->prettyNameQ()
+                                      << ", named by the instance connection, which does not "
+                                         "list it");
+            return true;
+        }
         nodep->v3error("Member " << itemp->prettyNameQ() << " found in interface "
                                  << adtypep->ifaceViaCellp()->prettyNameQ()
                                  << " but not in modport " << modportp->prettyNameQ()
@@ -17207,20 +17216,38 @@ class WidthVisitor final : public VNVisitor {
                                     << " interface on " << side << " but " << underp->prettyNameQ()
                                     << " is a different interface ("
                                     << underIfaceRefp->ifaceViaCellp()->prettyNameQ() << ").");
-                } else if (underIfaceRefp->modportp()
-                           && expIfaceRefp->modportp() != underIfaceRefp->modportp()
-                           // Port without modport may connect to a modport (IEEE 1800-2023 25.5)
-                           && (expIfaceRefp->modportp() || !VN_IS(parentp, Pin))) {
-                    underp->v3error(ucfirst(parentp->prettyOperatorName())
-                                    << " expected "
-                                    << (expIfaceRefp->modportp()
-                                            ? expIfaceRefp->modportp()->prettyNameQ()
-                                            : "no")
-                                    << " interface modport on " << side << " but got "
-                                    << underIfaceRefp->modportp()->prettyNameQ() << " modport.");
                 } else {
-                    underp = userIterateSubtreeReturnEdits(
-                        underp, WidthVP{expDTypep, FINAL, childStreamUse}.p());
+                    const bool mismatch
+                        = underIfaceRefp->modportp()
+                          && expIfaceRefp->modportp() != underIfaceRefp->modportp()
+                          // Port without modport may connect to a modport (IEEE 1800-2023 25.5)
+                          && (expIfaceRefp->modportp() || !VN_IS(parentp, Pin));
+                    if (mismatch && !underIfaceRefp->connModport()) {
+                        underp->v3error(
+                            ucfirst(parentp->prettyOperatorName())
+                            << " expected "
+                            << (expIfaceRefp->modportp() ? expIfaceRefp->modportp()->prettyNameQ()
+                                                         : "no")
+                            << " interface modport on " << side << " but got "
+                            << underIfaceRefp->modportp()->prettyNameQ() << " modport.");
+                    } else {
+                        // Other simulators take a port whose modport only its instance
+                        // connection names as one without the modport here
+                        if (mismatch) {
+                            underp->v3warn(NONSTD,
+                                           "Non-standard "
+                                               << parentp->prettyOperatorName() << " of "
+                                               << underp->prettyNameQ() << " with modport "
+                                               << underIfaceRefp->modportp()->prettyNameQ()
+                                               << ", named by its connection, expecting "
+                                               << (expIfaceRefp->modportp()
+                                                       ? expIfaceRefp->modportp()->prettyNameQ()
+                                                       : "no")
+                                               << " interface modport on " << side);
+                        }
+                        underp = userIterateSubtreeReturnEdits(
+                            underp, WidthVP{expDTypep, FINAL, childStreamUse}.p());
+                    }
                 }
             } else {
                 // Hope it just works out (perhaps a cast will deal with it)
