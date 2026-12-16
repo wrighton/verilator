@@ -450,9 +450,9 @@ CORE_MODES = ("core_junk", "err_core")
 STREAM_MODES = ("bin_literals", "bv_literals", "bv_spaced", "crlf", "csa_unsupported", "indent",
                 "limit_unsupported", "multiline", "success", "wide_core", "wide_core_cut")
 # Modes that read or change the commands on their way to the solver
-INPUT_MODES = ("csa_unsupported", "cut_at", "cut_poisons", "die_assuming", "die_lazy",
-               "err_cell", "false_values", "lift_ignored", "limit_unsupported", "slow_match",
-               "strict_limit", "unknown_limited", "unknown_or", "wide_core", "wide_core_cut")
+INPUT_MODES = ("csa_unsupported", "cut_at", "cut_poisons", "die_assuming", "die_lazy", "err_cell",
+               "false_values", "lift_ignored", "limit_unsupported", "slow_match", "strict_limit",
+               "unknown_limited", "unknown_or", "wide_core", "wide_core_cut")
 # Modes answering checks by the resource limit they are under
 LIMIT_MODES = ("cut_at", "cut_poisons", "lift_ignored", "slow_match", "strict_limit",
                "unknown_limited")
@@ -498,10 +498,20 @@ ors = types.SimpleNamespace(asserted=False, pending=False, checked=False, values
 # LIMIT_MODES: the limit the runtime last set, the limit the solver has, the (reset)s sent, and
 # of each check sent, in order, those limits and (reset)s when it was sent; unknown_limited with
 # TAMPER_LIMIT: whether a limit was set whose first status is still to be answered
-limits = types.SimpleNamespace(runtime=0, solver=0, resets=0, checks=collections.deque(),
-                               checker=None, spreading=False, scopes=[[]], depth=0,
-                               limited_at=None, since_reset=0, work=0,
-                               guarded={}, defs={}, pending=False)
+limits = types.SimpleNamespace(runtime=0,
+                               solver=0,
+                               resets=0,
+                               checks=collections.deque(),
+                               checker=None,
+                               spreading=False,
+                               scopes=[[]],
+                               depth=0,
+                               limited_at=None,
+                               since_reset=0,
+                               work=0,
+                               guarded={},
+                               defs={},
+                               pending=False)
 
 
 def note_command(text):
@@ -550,8 +560,8 @@ def slow_feed(text):
             limits.guarded[guard.group(1)] = text
         else:
             literal = re.match(r"\(assert (\S+)\)$", text.rstrip())
-            limits.scopes[-1].append(limits.guarded.get(literal.group(1), text) if literal else
-                                     text)
+            limits.scopes[-1].append(
+                limits.guarded.get(literal.group(1), text) if literal else text)
 
 
 def slow_check(text):
@@ -559,9 +569,9 @@ def slow_check(text):
     assumed = [limits.guarded.get(lit, lit) for lit in re.findall(r"[^\s()]+", text)[1:]]
     held = [slow_text(t) for t in assumed + [t for scope in limits.scopes for t in scope]]
     return any(
-        all((not any(part[1:] in t for t in held)) if part.startswith("~") else any(
-            part in t for t in held) for part in alternative.split("&"))
-        for alternative in match.split("|"))
+        all((not any(part[1:] in t for t in held)) if part.startswith("~") else any(part in t
+                                                                                    for t in held)
+            for part in alternative.split("&")) for alternative in match.split("|"))
 
 
 def feed():
@@ -634,8 +644,8 @@ def feed():
             limits.since_reset += 1
             slow |= bool(sizes_over and sizes_seen["seen"]
                          and text.startswith("(check-sat-assuming") and "__Va" in text)
-            limits.checks.append((limits.runtime, limits.solver, limits.resets, after, slow,
-                                  ignored))
+            limits.checks.append(
+                (limits.runtime, limits.solver, limits.resets, after, slow, ignored))
             limits.spreading |= limits.solver != 0
         if mode == "limit_unsupported" and text.startswith(
                 "(set-option :reproducible-resource-limit"):
@@ -643,8 +653,8 @@ def feed():
         note_command(text)
         if get_unsupported and text.startswith("(get-value (") and get_unsupported in text:
             cmd = '(echo "unsupported")\n'
-        if get_after_unknown and text.startswith("(get-value (") and last_status[
-                "status"] == "unknown":
+        if get_after_unknown and text.startswith(
+                "(get-value (") and last_status["status"] == "unknown":
             cmd = '(echo "((' + text[len("(get-value ("):-2] + ' #b1))")\n'
         proc.stdin.write(cmd)
         proc.stdin.flush()
