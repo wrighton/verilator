@@ -2262,6 +2262,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
     const VNUser4InUse m_inuser4;
+    // What drivenBits finds of a variable's drivers
+    enum class Driven : uint8_t {
+        BITS,  // Drive the bits found
+        FORWARDED,  // One output passing on a port's connection, see setForwardedOutputEn
+        UNKNOWN  // Another driver, of a z or of bits not known
+    };
     // Input ports an instance connects to a constant with Z bits. Tristate in their module,
     // with only an enable input from the connections (see visit(AstPin)).
     std::unordered_set<const AstVar*> m_zInputs;
@@ -2327,6 +2333,17 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Pull-aware read enable of a pulled net read by INOUT pins or, forced, by case
         // equality, forced with the net
         AstVar* pullReadEnVarp = nullptr;
+        std::vector<const AstPin*> outPinps;  // Instance output pins writing it
+        // Of an output of an instance, not tristate in its module, the bits its drivers there
+        // drive, once that module is processed, see drivenBits
+        Driven outDriven = Driven::UNKNOWN;
+        std::vector<bool> outDrivenBits;
+        // Of an input or inout port, the choices of $countbits of 'z' reads that take its
+        // connection's enable, set false if a connection's drivers are not followed, see
+        // newCountZp
+        std::vector<AstConst*> countZModeps;
+        // Written by an instance output whose driven bits are not known, see drivenBits
+        bool cellOutputUnknown = false;
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -2462,6 +2479,17 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::vector<AstVar*> m_forwardedNetReadps;
     std::unordered_set<const AstVar*> m_forwardedNetSeenps;
     std::unordered_set<const AstVar*> m_forwardedNetDrivenps;
+    // $countbits of 'z' reads of nets only setForwardedOutputEn can give an enable, with their
+    // choices, see newCountZp
+    std::vector<std::pair<const AstVar*, AstConst*>> m_countZForwardedps;
+    // $countbits of 'z' reads of ports a connection passes on, checked once graphed: the pin,
+    // the input and a copy of the connection, see checkCountZConnection
+    std::vector<std::tuple<AstPin*, const AstVar*, AstNodeExpr*>> m_countZConnps;
+    std::unordered_set<const AstVar*> m_drivenBitsPathps;  // Variables drivenBits is following
+    // Continuous drivers of each variable of m_bitsDriversModp, once graphed, see drivenBits;
+    // nullptr for an alias
+    const AstNodeModule* m_bitsDriversModp = nullptr;
+    std::unordered_map<const AstVar*, std::vector<const AstAssignW*>> m_bitsDriverps;
     // Variables forced with a value that may be z
     std::unordered_set<const AstVar*> m_zForcedps;
     // Variables a force targets with a value that is not a constant
@@ -2821,6 +2849,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             // An input passed through, its __en not made, as it is not tristate here
             if (readsConnectionEn(refp)) return newReadEnp(refp, newAllZerosOrOnes(varp, false));
+            if (AstNodeExpr* const enp = newDrivenBitsEnp(refp)) return enp;
             if (!varp->isNet()) return newAllZerosOrOnes(varp, true);
             // A net only a forwarded output drives has the enable setForwardedOutputEn gives
             // it, whichever pin comes first
@@ -3759,8 +3788,13 @@ class TristateVisitor final : public TristateBaseVisitor {
     // a hierarchical reference, or a net of this module assigned one (newDrivenNetEnp), also
     // under operators passing it on; nullptr if always driven
     AstNodeExpr* newDriverValueEnp(AstNodeAssign* nodep) {
-        const AstVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), VarRef);
         AstNodeExpr* const rhsp = nodep->rhsp();
+        // Also of a constant select an instance output drives, see drivenBits
+        const AstVarRef* const rhsRefp = VN_CAST(rhsp, VarRef);
+        const AstSel* const lhsSelp = VN_CAST(nodep->lhsp(), Sel);
+        const AstVarRef* const lhsRefp = lhsSelp && rhsRefp && m_varAux(rhsRefp->varp()).cellOutput
+                                             ? VN_CAST(lhsSelp->fromp(), VarRef)
+                                             : VN_CAST(nodep->lhsp(), VarRef);
         // Else under operators passing a z on, from the enables of their operands
         const bool viaOperators = !followableEn(rhsp);
         if (!VN_IS(nodep, AssignW) || !lhsRefp || !m_tgraph.isTristate(lhsRefp->varp())
@@ -3797,6 +3831,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return newPulledEnp(
                     varp, new AstVarRef{varrefp->fileline(), aux.forcedPortEnVarp, VAccess::READ});
             }
+            // An output, or a variable an instance output or a continuous assignment drives, not
+            // tristate here, has the bits its drivers drive, where they are followed
+            if (AstNodeExpr* const enp = newDrivenBitsEnp(varrefp)) return enp;
             // So is an unconnected input its module drives, see drivenInside
             if ((!varp->isIO() || aux.drivenInside) && !aux.cellOutput
                 && !m_tgraph.isTristate(varp)) {
@@ -6428,6 +6465,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         return mayBeZ;
     }
 
+    // Whether varp, which an instance output writes, has bits its drivers do not drive, which
+    // are z, see drivenBits
+    bool partlyDrivenCellOutput(const AstVar* varp) {
+        if (!m_varAux(varp).cellOutput) return false;
+        std::vector<bool> bits;
+        bool unknown = false;
+        bool forwarded = false;
+        return drivenBitsEn(varp, bits, unknown, forwarded) && !unknown && !forwarded
+               && std::find(bits.begin(), bits.end(), false) != bits.end();
+    }
     void removeAssignmentsNotStrongerThanNonTristate() {
         // Similar function as removeAssignmentsNotStrongerThanUniformConstant, but here the
         // assignments that have strength not stronger than the strongest assignment with
@@ -6462,7 +6509,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                       || strongestp->rhsp()->exists([](const AstVarXRef* xrefp) {
                              return xrefp->varp()->isIO() || xrefp->varp()->isNet();
                          })
-                      || readsZCapableNet(strongestp->rhsp());
+                      || readsZCapableNet(strongestp->rhsp())
+                      || std::any_of(readps.begin(), readps.end(), [&](const AstVar* varp) {
+                             return partlyDrivenCellOutput(varp);
+                         });
                 const uint8_t greatestKnownStrength
                     = std::min(getStrength(strongestp, 0), getStrength(strongestp, 1));
                 removeNotStrongerAssignments(assigns, strongestp, greatestKnownStrength,
@@ -7687,6 +7737,247 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstEqWild* nodep) override { visitEqNeqWild(nodep); }
     void visit(AstNeqWild* nodep) override { visitEqNeqWild(nodep); }
 
+    // For $countbits of 'z' reads of portp, an input or inout taking the enable of its
+    // connection exprp through pinp, keep the count of the enabled bits if a variable whose
+    // bits may pass a z on to exprp, through the continuous assignments of this module, has
+    // drivers not followed, see drivenBitsEn and notFollowedPort, or is forced; and pass the
+    // reads on to the inputs and inouts of this module among them
+    void checkCountZConnection(AstPin* pinp, const AstVar* portp, AstNodeExpr* exprp) {
+        const std::vector<AstConst*>& modeps = m_varAux(portp).countZModeps;
+        if (modeps.empty() || !exprp) return;
+        // The connection's drivers are known once graphed
+        if (m_graphing) {
+            m_countZConnps.emplace_back(pinp, portp, exprp->cloneTree(false));
+            return;
+        }
+        std::vector<const AstVar*> pendingps;
+        std::unordered_set<const AstVar*> seenps;
+        const auto reach = [&](const AstVar* varp) {
+            if (seenps.emplace(varp).second) pendingps.push_back(varp);
+        };
+        passesZ(exprp, reach);
+        // A z does not pass a two-state conversion, which the connection's enable does not follow
+        bool unknown = exprp->exists([](const AstNodeExpr* np) {
+            return !VN_IS(np, Const) && !np->dtypep()->isFourstate();
+        });
+        while (!pendingps.empty()) {
+            const AstVar* const varp = pendingps.back();
+            pendingps.pop_back();
+            AuxAstVar& aux = m_varAux(varp);
+            if ((varp->isInput() && !m_tgraph.isTristate(varp)) || varp->isInout()) {
+                aux.countZModeps.insert(aux.countZModeps.end(), modeps.begin(), modeps.end());
+                continue;
+            }
+            std::vector<bool> bits;
+            bool forwarded = false;
+            bool varUnknown = aux.cellOutputUnknown || varp->isForced() || notFollowedPort(varp);
+            drivenBitsEn(varp, bits, varUnknown, forwarded);
+            unknown |= varUnknown;
+            if (varp->isIO() || m_tgraph.isTristate(varp)) continue;
+            for (const AstAssignW* const assignp : bitsDrivers(varp)) {
+                if (assignp) passesZ(assignp->rhsp(), reach);
+            }
+        }
+        if (unknown) {
+            for (AstConst* const modep : modeps) modep->num().setZero();
+        }
+    }
+    // Set bitsr to the bits of varp its drivers drive, see drivenBits: of an output, or a
+    // variable an instance output or a continuous assignment drives, not tristate here; false
+    // if that is not how its enable is formed. Sets unknownr if those drivers are not followed,
+    // or forwardedr if only an output passing on its input drives it, whose enable
+    // setForwardedOutputEn gives
+    bool drivenBitsEn(const AstVar* varp, std::vector<bool>& bitsr, bool& unknownr,
+                      bool& forwardedr) {
+        if (m_graphing || m_tgraph.isTristate(varp) || varp->isForced()
+            || (varp->isIO() && varp->direction() != VDirection::OUTPUT)) {
+            return false;
+        }
+        bool followed = false;
+        const Driven driven = drivenBits(varp, bitsr, followed);
+        if (!varp->isIO() && !followed) return false;
+        forwardedr = driven == Driven::FORWARDED && !varp->isIO();
+        // An output's bits its module does not drive may be driven where it connects
+        unknownr |= (driven == Driven::BITS && varp->isIO() && m_modp->level() > DESIGN_TOP_LEVEL
+                     && std::find(bitsr.begin(), bitsr.end(), false) != bitsr.end())
+                    || (driven != Driven::BITS && !forwardedr);
+        return true;
+    }
+    // The enable of refp's variable from the bits its drivers drive, see drivenBitsEn; else
+    // nullptr, setting unknownr and forwardedr as it does
+    AstNodeExpr* newDrivenBitsEnp(AstNodeVarRef* refp, bool& unknownr, bool& forwardedr) {
+        std::vector<bool> bits;
+        if (!drivenBitsEn(refp->varp(), bits, unknownr, forwardedr) || unknownr || forwardedr) {
+            return nullptr;
+        }
+        V3Number num{refp, refp->varp()->width(), 0};
+        for (int i = 0; i < refp->varp()->width(); ++i) {
+            if (bits[i]) num.setBit(i, 1);
+        }
+        return new AstConst{refp->fileline(), num};
+    }
+    AstNodeExpr* newDrivenBitsEnp(AstNodeVarRef* refp) {
+        bool unknown = false;
+        bool forwarded = false;
+        return newDrivenBitsEnp(refp, unknown, forwarded);
+    }
+    // Whether an instance output, not known to drive all its bits, passes a z on to varp through
+    // a continuous assignment of other than the whole output, whose enable does not follow it
+    bool cellOutputPassedOn(const AstVar* varp) {
+        for (const AstAssignW* const assignp : bitsDrivers(varp)) {
+            if (!assignp || VN_IS(assignp->rhsp(), VarRef)) continue;
+            bool passed = false;
+            passesZ(assignp->rhsp(), [&](const AstVar* srcp) {
+                if (!m_varAux(srcp).cellOutput) return;
+                std::vector<bool> bits;
+                bool unknown = m_varAux(srcp).cellOutputUnknown;
+                bool forwarded = false;
+                passed |= !drivenBitsEn(srcp, bits, unknown, forwarded) || unknown || forwarded
+                          || std::find(bits.begin(), bits.end(), false) != bits.end();
+            });
+            if (passed) return true;
+        }
+        return false;
+    }
+    // Whether varp is a tristate output below the top, whose drive state where it connects its
+    // enable does not follow
+    bool notFollowedPort(const AstVar* varp) {
+        return m_modp->level() > DESIGN_TOP_LEVEL && varp->direction() == VDirection::OUTPUT
+               && m_tgraph.isTristate(varp);
+    }
+    // For nodep, a $countbits with a constant 'z' control of refp's variable, what to add to
+    // the count of its other controls for the variable's z bits, which read as zero: their
+    // count if a control's lowest bit is z, less their count if one's is zero, whether
+    // constant or varying. nullptr to count the enabled bits instead, if the drivers are not
+    // followed or a control has a side effect; modepr chooses between the two if that is found
+    // later: of an input or of an inout below the top, which read their connection's enable, by
+    // their instances (see checkCountZConnection), or of a net only an instance output passing
+    // on its input drives, at the end of the module
+    AstNodeExpr* newCountZp(AstCountBits* nodep, AstVarRef* refp, AstConst*& modepr) {
+        FileLine* const fl = nodep->fileline();
+        AstVar* const varp = refp->varp();
+        const std::array<AstNodeExpr*, 3> ctrlps{nodep->rhsp(), nodep->thsp(), nodep->fhsp()};
+        bool zCtrl = false;
+        bool zeroCtrl = false;
+        bool varying = false;
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            const AstConst* const constp = VN_CAST(ctrlp, Const);
+            zCtrl |= constp && constp->num().bitIsZ(0);
+            zeroCtrl |= constp && constp->num().bitIs0(0);
+            varying |= !constp;
+        }
+        // Nothing to add if z bits are neither to be counted nor counted, nor of a two-state
+        // operand, which includes a two-state conversion
+        if ((!zCtrl && !zeroCtrl && !varying) || !refp->dtypep()->skipRefp()->isFourstate()) {
+            return new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        }
+        // Not followed are the drive state a force gives, an instance output passed on in part,
+        // and what the caller drives on a top-level inout
+        if (varp->isForced() || (varp->isIO() && m_varAux(varp).resolvedEnVarp)
+            || notFollowedPort(varp) || cellOutputPassedOn(varp)
+            || (varp->isInout() && m_modp->level() <= DESIGN_TOP_LEVEL)) {
+            return nullptr;
+        }
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            if (!VN_IS(ctrlp, Const) && !ctrlp->isPure()) return nullptr;
+        }
+        bool unknown = m_varAux(varp).cellOutputUnknown;
+        bool forwarded = false;
+        AstNodeExpr* enp = unknown ? nullptr : newDrivenBitsEnp(refp, unknown, forwarded);
+        if (unknown) return nullptr;
+        // Nor if counted once already; never z is a top-level input not tristate here, which the
+        // caller drives
+        const AstConst* const enConstp = VN_CAST(enp, Const);
+        if ((zCtrl && zeroCtrl)
+            || (!m_tgraph.isTristate(varp) && varp->direction() == VDirection::INPUT
+                && m_modp->level() <= DESIGN_TOP_LEVEL)
+            || (enConstp && enConstp->num().isEqAllOnes())) {
+            if (enp) VL_DO_DANGLING(enp->deleteTree(), enp);
+            return new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        }
+        if (!enp) {
+            if (forwarded) {
+                modepr = new AstConst{fl, AstConst::BitTrue{}};
+                m_countZForwardedps.emplace_back(varp, modepr);
+            } else if ((varp->isInput() && !m_tgraph.isTristate(varp))
+                       || (varp->isInout() && m_modp->level() > DESIGN_TOP_LEVEL)) {
+                modepr = new AstConst{fl, AstConst::BitTrue{}};
+                m_varAux(varp).countZModeps.push_back(modepr);
+            }
+            enp = getEnExprBasedOnOriginalp(refp);
+        }
+        return newCountZAdjustp(nodep, ctrlps, zCtrl, zeroCtrl, enp);
+    }
+    // The term newCountZp adds, given zCtrl and zeroCtrl, whether a constant control's lowest
+    // bit is z or zero, not both, and enp, the enable
+    AstNodeExpr* newCountZAdjustp(AstCountBits* nodep, const std::array<AstNodeExpr*, 3>& ctrlps,
+                                  bool zCtrl, bool zeroCtrl, AstNodeExpr* enp) {
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* countp = new AstCountOnes{fl, new AstNot{fl, enp}};
+        AstNodeExpr* const zerop = new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        if (!zCtrl) countp = new AstSub{fl, zerop->cloneTree(false), countp};
+        AstNodeExpr* zeroCondp = nullptr;  // A varying control's lowest bit is zero
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            if (VN_IS(ctrlp, Const)) continue;
+            AstNodeExpr* const isZerop
+                = new AstNot{fl, new AstSel{fl, ctrlp->cloneTreePure(false), 0, 1}};
+            zeroCondp = zeroCondp ? new AstOr{fl, zeroCondp, isZerop} : isZerop;
+        }
+        if (zeroCtrl || !zeroCondp) {
+            if (zeroCondp) VL_DO_DANGLING(zeroCondp->deleteTree(), zeroCondp);
+            VL_DO_DANGLING(zerop->deleteTree(), zerop);
+            return countp;
+        }
+        return zCtrl ? new AstCond{fl, zeroCondp, zerop, countp}
+                     : new AstCond{fl, zeroCondp, countp, zerop};
+    }
+    // Of nodep, a $countbits not in the tree with a constant 'z' control of refp's variable, the
+    // count of the enabled bits, added to that of its other controls as written
+    AstNodeExpr* newEnabledCountp(AstCountBits* nodep, AstVarRef* refp) {
+        AstNodeExpr* const countp = new AstCountOnes{nodep->fileline(), newEnVarRefp(refp)};
+        AstNodeExpr* nonZp = nullptr;
+        std::array<AstNodeExpr*, 3> zps{};
+        int i = 0;
+        for (AstNodeExpr* const ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+            if (VN_IS(ctrlp, Const) && VN_AS(ctrlp, Const)->num().isAnyZ()) {
+                zps[i] = ctrlp;
+            } else if (!nonZp) {
+                nonZp = ctrlp;
+            }
+            ++i;
+        }
+        if (!nonZp) {
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return countp;
+        }
+        for (AstNodeExpr* zp : zps) {
+            if (!zp) continue;
+            zp->replaceWith(nonZp->cloneTreePure(true));
+            VL_DO_DANGLING(zp->deleteTree(), zp);
+        }
+        return new AstAdd{nodep->fileline(), nodep, countp};
+    }
+    // Take each constant control of nodep by its lowest bit (IEEE 1800-2023 20.9), so also in
+    // V3Unknown, and set dropop to the 'z' ones, and nonXp to another that matches a bit of a
+    // two-state value, its lowest bit not x; nullptr if none
+    void normalizeCountBits(AstCountBits* nodep, std::array<bool, 3>& dropop,
+                            AstNodeExpr*& nonXp) {
+        nonXp = nullptr;
+        int i = 0;
+        for (AstNodeExpr* ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+            AstConst* const constp = VN_CAST(ctrlp, Const);
+            if (constp && constp->width() > 1) {
+                V3Number num{ctrlp, 1};
+                num.opSel(constp->num(), 0, 0);
+                ctrlp = new AstConst{ctrlp->fileline(), num};
+                constp->replaceWith(ctrlp);
+                VL_DO_DANGLING(pushDeletep(constp), constp);
+            }
+            dropop[i] = VN_IS(ctrlp, Const) && VN_AS(ctrlp, Const)->num().isAnyZ();
+            const bool isX = VN_IS(ctrlp, Const) && VN_AS(ctrlp, Const)->num().isAnyX();
+            if (!dropop[i++] && !isX && !nonXp) nonXp = ctrlp;
+        }
+    }
     void visit(AstCountBits* nodep) override {
         std::array<bool, 3> dropop;
         dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyZ();
@@ -7713,18 +8004,27 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // do so at present, we only compare if there is a z in the equation. Otherwise
                 // we'd need to attach an enable to every signal, then optimize them away later
                 // when we determine the signal has no tristate
-                const AstVarRef* const varrefp = VN_CAST(nodep->lhsp(), VarRef);  // Input variable
+                AstVarRef* const varrefp = VN_CAST(nodep->lhsp(), VarRef);  // Input variable
                 if (!varrefp) {
                     nodep->v3warn(E_UNSUPPORTED, "Unsupported LHS tristate construct: "
                                                      << nodep->prettyTypeNameQ());
                     return;
                 }
-                // If any drops, we need to add in the count of Zs (from __en)
+                // If any drops, we need to add in the count of Zs
                 UINFO(4, " COUNTBITS('z)-> " << nodep);
-                AstNodeExpr* const enp = newEnVarRefp(varrefp);
+                FileLine* const fl = nodep->fileline();
+                AstConst* modep = nullptr;
+                AstNodeExpr* newp = newCountZp(nodep, varrefp, modep);
+                // What modep may choose instead, the whole count of the enabled bits
+                AstNodeExpr* const enabledp
+                    = modep ? newEnabledCountp(nodep->cloneTree(false), varrefp) : nullptr;
+                if (newp) {
+                    normalizeCountBits(nodep, dropop, nonXp);
+                } else {
+                    newp = new AstCountOnes{fl, newEnVarRefp(varrefp)};
+                }
                 VNRelinker relinkHandle;
                 nodep->unlinkFrBack(&relinkHandle);
-                AstNodeExpr* newp = new AstCountOnes{nodep->fileline(), enp};
                 if (nonXp) {  // Need to still count '0 or '1 or 'x's
                     if (dropop[0]) {
                         nodep->rhsp()->unlinkFrBack()->deleteTree();
@@ -7738,10 +8038,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                         nodep->fhsp()->unlinkFrBack()->deleteTree();
                         nodep->fhsp(nonXp->cloneTreePure(true));
                     }
-                    newp = new AstAdd{nodep->fileline(), nodep, newp};
+                    newp = new AstAdd{fl, nodep, newp};
                 } else {
                     pushDeletep(nodep);  // TODO: looks dubious that we still iterate this below...
                 }
+                if (modep) newp = new AstCond{fl, modep, newp, enabledp};
                 UINFOTREE(9, newp, "", "countout");
                 relinkHandle.relink(newp);
             }
@@ -7812,6 +8113,153 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // The continuous drivers of varp in this module, once graphed, which connects instance
+    // outputs through variables; nullptr for an alias
+    const std::vector<const AstAssignW*>& bitsDrivers(const AstVar* varp) {
+        if (m_bitsDriversModp != m_modp) {
+            m_bitsDriversModp = m_modp;
+            m_bitsDriverps.clear();
+            m_modp->foreach([this](const AstAssignW* assignp) {
+                assignp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) {
+                        m_bitsDriverps[refp->varp()].push_back(assignp);
+                    }
+                });
+            });
+            m_modp->foreach([this](const AstAlias* aliasp) {
+                aliasp->foreach([&](const AstNodeVarRef* refp) {
+                    m_bitsDriverps[refp->varp()].push_back(nullptr);
+                });
+            });
+        }
+        static const std::vector<const AstAssignW*> s_none;
+        const auto it = m_bitsDriverps.find(varp);
+        return it == m_bitsDriverps.end() ? s_none : it->second;
+    }
+    // The bits of varp, a variable of this module not tristate here, that its drivers here
+    // drive, set in bitsr: all of a variable written only procedurally, and those of a
+    // continuous assignment of a value that is not z, and of an instance output, the bits its
+    // port's drivers drive in turn. Sets followedr where an instance output or a continuous
+    // assignment of a variable drives it, which other enables do not follow
+    Driven drivenBits(const AstVar* varp, std::vector<bool>& bitsr, bool& followedr) {
+        // A loop of variables connected to instance outputs has no bits to find
+        if (!m_drivenBitsPathps.emplace(varp).second) return Driven::UNKNOWN;
+        const Driven driven = drivenBitsOnPath(varp, bitsr, followedr);
+        m_drivenBitsPathps.erase(varp);
+        return driven;
+    }
+    Driven drivenBitsOnPath(const AstVar* varp, std::vector<bool>& bitsr, bool& followedr) {
+        const int width = varp->width();
+        const AuxAstVar& aux = m_varAux(varp);
+        const std::vector<const AstAssignW*>& drivers = bitsDrivers(varp);
+        // A variable written only procedurally holds what is written, never z unless a z may
+        // reach it, see findZCapable
+        if (!varp->isNet() && !aux.cellOutput && drivers.empty()) {
+            bitsr.assign(width, true);
+            return m_zCapableps.count(varp) ? Driven::UNKNOWN : Driven::BITS;
+        }
+        bitsr.assign(width, false);
+        if (!varp->isNet()) followedr = true;
+        if (aux.xrefWritten || varp->isForced()) return Driven::UNKNOWN;
+        int driverCount = 0;
+        bool forwarded = false;
+        std::vector<bool> coveredBits(width, false);  // Bits a driver found writes
+        // Add the bits from lsb a driver drives: all, or those of srcp, an instance output's
+        // port, or if local a variable of this module an instance output writes
+        const auto drive = [&](const AstVar* srcp, bool local, int lsb, int srcWidth) {
+            ++driverCount;
+            if (lsb < 0 || lsb + srcWidth > width) return false;
+            for (int i = 0; i < srcWidth; ++i) coveredBits[lsb + i] = true;
+            std::vector<bool> srcBits(srcWidth, true);
+            if (srcp) {
+                followedr = true;
+                if (srcp->width() != srcWidth) return false;
+                Driven driven;
+                if (local) {
+                    driven = drivenBits(srcp, srcBits, followedr);
+                } else {
+                    driven = m_varAux(srcp).outDriven;
+                    srcBits = m_varAux(srcp).outDrivenBits;
+                }
+                if (driven == Driven::FORWARDED && !local) {
+                    forwarded = true;
+                    return true;
+                }
+                if (driven != Driven::BITS) return false;
+            }
+            for (int i = 0; i < srcWidth; ++i) {
+                if (srcBits[i]) bitsr[lsb + i] = true;
+            }
+            return true;
+        };
+        {
+            for (const AstAssignW* const assignp : drivers) {
+                if (!assignp || assignp->strengthSpecp()) return Driven::UNKNOWN;
+                const AstNodeExpr* const lhsp = assignp->lhsp();
+                const AstSel* const selp = VN_CAST(lhsp, Sel);
+                const AstVarRef* const lhsRefp = VN_CAST(selp ? selp->fromp() : lhsp, VarRef);
+                if (!lhsRefp || lhsRefp->varp() != varp || (selp && !VN_IS(selp->lsbp(), Const))) {
+                    return Driven::UNKNOWN;
+                }
+                const int lsb = selp ? VN_AS(selp->lsbp(), Const)->toSInt() : 0;
+                const AstVarRef* const rhsRefp = VN_CAST(assignp->rhsp(), VarRef);
+                const AstVar* srcp = nullptr;
+                if (rhsRefp && m_varAux(rhsRefp->varp()).cellOutput) {
+                    srcp = rhsRefp->varp();
+                } else if (readsZCapable(assignp->rhsp())) {
+                    return Driven::UNKNOWN;
+                }
+                if (!drive(srcp, true, lsb, lhsp->width())) return Driven::UNKNOWN;
+            }
+        }
+        for (const AstPin* const pinp : aux.outPinps) {
+            const AstNodeExpr* const exprp = VN_AS(pinp->exprp(), NodeExpr);
+            const AstSel* const selp = VN_CAST(exprp, Sel);
+            const AstVarRef* const refp = VN_CAST(selp ? selp->fromp() : exprp, VarRef);
+            if (!refp || refp->varp() != varp || (selp && !VN_IS(selp->lsbp(), Const))) {
+                return Driven::UNKNOWN;
+            }
+            const int lsb = selp ? VN_AS(selp->lsbp(), Const)->toSInt() : 0;
+            if (!drive(pinp->modVarp(), false, lsb, exprp->width())) return Driven::UNKNOWN;
+        }
+        // A variable holds a value in a bit no driver writes
+        if (!varp->isNet()) {
+            for (int i = 0; i < width; ++i) {
+                if (!coveredBits[i]) bitsr[i] = true;
+            }
+        }
+        // A writer not found above, e.g. an initial value, drives the bits it writes, and a
+        // variable no instance output writes holds a value in each bit
+        const bool holds = !varp->isNet() && !aux.cellOutput;
+        bool otherWriter = false;
+        for (int i = 0; i < width; ++i) {
+            const bool written = holds || aux.assigned
+                                 || (i < static_cast<int>(aux.selBits.size()) && aux.selBits[i]);
+            if (written && !coveredBits[i]) {
+                bitsr[i] = true;
+                otherWriter = true;
+            }
+        }
+        if (forwarded) {
+            return driverCount == 1 && !otherWriter ? Driven::FORWARDED : Driven::UNKNOWN;
+        }
+        return Driven::BITS;
+    }
+    // An output of an instance, not tristate there, drives the pin's net, tristate here, on the
+    // bits its drivers drive, see drivenBits
+    void setCellOutputEn(AstPin* nodep) {
+        AstVarRef* const refp = VN_CAST(nodep->exprp(), VarRef);
+        if (!refp || refp->user1p() || !m_tgraph.isTristate(refp->varp())) return;
+        const AuxAstVar& portAux = m_varAux(nodep->modVarp());
+        if (portAux.outDriven != Driven::BITS || refp->width() != nodep->modVarp()->width()) {
+            return;
+        }
+        V3Number num{refp, refp->width(), 0};
+        for (int i = 0; i < refp->width(); ++i) {
+            if (portAux.outDrivenBits[i]) num.setBit(i, 1);
+        }
+        refp->user1p(new AstConst{refp->fileline(), num});
+    }
     // An output that forwards a port of the instance drives the pin's net with the drive state
     // of that port's connection
     void setForwardedOutputEn(AstPin* nodep) {
@@ -7931,6 +8379,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // never evaluated
             AstNodeExpr* const origExprp
                 = nodep->exprp() ? VN_AS(nodep->exprp(), NodeExpr)->cloneTree(false) : nullptr;
+            checkCountZConnection(nodep, nodep->modVarp(), VN_AS(nodep->exprp(), NodeExpr));
 
             // Empty/in-only; need Z to propagate
             const bool inDeclProcessing = (nodep->exprp()
@@ -8162,6 +8611,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
                 // Of a forced port, the force pairs with its connection's enable as resolved,
                 // unless the enable of a driver of the connection is not formed
+                if (portp) checkCountZConnection(nodep, portp, exprp);
                 if (!enp) {
                     enp = newConnectionEnp(exprp, portp && portp->isForced()
                                                       && !m_unformedForcedps.count(portp));
@@ -8195,6 +8645,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_currentStrength0 = m_varAux(nodep->modVarp()).outStrength0;
             m_currentStrength1 = m_varAux(nodep->modVarp()).outStrength1;
             setForwardedOutputEn(nodep);
+            setCellOutputEn(nodep);
             iteratePinGuts(nodep);
         }
     }
@@ -8378,6 +8829,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                     aux.cellOutput = true;
                     // The strength the port drives the variable with; strong for a part of it
                     const AstPin* const pinp = VN_CAST(m_logicp, Pin);
+                    if (pinp) {
+                        aux.outPinps.push_back(pinp);
+                        aux.cellOutputUnknown
+                            |= m_varAux(pinp->modVarp()).outDriven == Driven::UNKNOWN;
+                    }
                     const VStrength strength = pinp && nodep->backp() == pinp
                                                    ? m_varAux(pinp->modVarp()).outStrength
                                                    : VStrength{VStrength::STRONG};
@@ -8659,6 +9115,24 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
+        for (const auto& conn : m_countZConnps) {
+            checkCountZConnection(std::get<0>(conn), std::get<1>(conn), std::get<2>(conn));
+            VL_DO_DANGLING(std::get<2>(conn)->deleteTree(), std::get<2>(conn));
+        }
+        m_countZConnps.clear();
+        // For the instances' parents, the bits each output's drivers drive
+        if (nodep->level() > DESIGN_TOP_LEVEL) {
+            for (const AstVar* const varp : m_modVarps) {
+                if (varp->direction() != VDirection::OUTPUT || m_tgraph.isTristate(varp)) continue;
+                AuxAstVar& aux = m_varAux(varp);
+                if (m_forwardedOutps.count(varp) || m_forwardedXrefOutps.count(varp)) {
+                    aux.outDriven = Driven::FORWARDED;
+                } else {
+                    bool followed = false;
+                    aux.outDriven = drivenBits(varp, aux.outDrivenBits, followed);
+                }
+            }
+        }
         addInoutReadPullMasks();
         // Insert new logic for all tristates
         insertTristates(nodep);
@@ -8675,6 +9149,11 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         m_forwardedNetReadps.clear();
         m_forwardedNetSeenps.clear();
+        // A net a forwarded output does not give an enable counts its enabled bits
+        for (const auto& pair : m_countZForwardedps) {
+            if (!m_forwardedNetDrivenps.count(pair.first)) pair.second->num().setZero();
+        }
+        m_countZForwardedps.clear();
         m_forwardedNetDrivenps.clear();
 
         for (auto& assignEnp : m_assignEnps) {
