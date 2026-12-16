@@ -57,6 +57,8 @@ module t (
     `checks(str, hello);
     str = string'(q);
     `checks(str, hello);
+    str = string'({string'(q), string'(dyn)});
+    `checks(str, {hello, hello});
     dyn = ubytes_dyn_t'(string'(""));
     `checkd(dyn.size(), 0);
     dyn = ubytes_dyn_t'("literal");

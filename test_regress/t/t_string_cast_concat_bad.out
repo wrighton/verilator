@@ -1,0 +1,37 @@
+%Error: t/t_string_cast_concat_bad.v:17:18: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest cast the array to a string: string'(array)
+   17 |     s = string'({q, q});
+      |                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_string_cast_concat_bad.v:17:21: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest cast the array to a string: string'(array)
+   17 |     s = string'({q, q});
+      |                     ^
+%Error: t/t_string_cast_concat_bad.v:18:20: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest cast the array to a string: string'(array)
+   18 |     s = string'({2{q}});
+      |                    ^
+%Error: t/t_string_cast_concat_bad.v:19:18: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest cast the array to a string: string'(array)
+   19 |     s = string'({q, {4'h4, 4'h3}});
+      |                  ^
+%Error: t/t_string_cast_concat_bad.v:20:18: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest stream the array: {>>{array}}
+   20 |     s = string'({iq, s});
+      |                  ^~
+%Error: t/t_string_cast_concat_bad.v:21:18: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest stream the array: {>>{array}}
+   21 |     s = string'({fa, s});
+      |                  ^~
+%Error: t/t_string_cast_concat_bad.v:22:21: Illegal operand of a concatenation cast to a string: an array (IEEE 1800-2023 11.4.12)
+                                          : ... note: In instance 't'
+                                          : ... Suggest cast the array to a string: string'(array)
+   22 |     s = string'({{2{q}}, "B"});
+      |                     ^
+%Error: Exiting due to
