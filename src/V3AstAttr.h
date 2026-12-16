@@ -1963,32 +1963,67 @@ inline std::ostream& operator<<(std::ostream& os, const VFwdType& rhs) {
 // ######################################################################
 
 class VIsCached final {
-    // Used in some nodes to cache results of boolean methods
-    // If cachedCnt == 0, not cached
-    // else if cachedCnt == s_cachedCntGbl, then m_state is if cached
-    uint64_t m_cachedCnt : 63;  // Mark of when cache was computed
+    // Used in some nodes to cache results of boolean methods, as their purity. Purity has two
+    // classifications, of optimizations and of checks rejecting impure code (see
+    // AstNode::isPureForRejects), each cached in its own slot, so neither reads a result of the
+    // other. A slot is cached if m_cachedCnt == s_cachedCntGbl and its valid bit is set.
+    uint64_t m_cachedCnt : 60;  // Mark of when cache was computed
+    uint64_t m_valid : 1;  // Classification of optimizations cached
     uint64_t m_state : 1;
+    uint64_t m_forRejectsValid : 1;  // Classification of checks rejecting impure code cached
+    uint64_t m_forRejectsState : 1;
     static uint64_t s_cachedCntGbl;  // Global computed count
+    static int s_forRejects;  // The classification of checks rejecting impure code is computed
+    friend class VPurityForRejects;
 
 public:
     VIsCached()
         : m_cachedCnt{0}
-        , m_state{0} {}
-    bool isCached() const { return m_cachedCnt == s_cachedCntGbl; }
-    bool get() const { return m_state; }
+        , m_valid{0}
+        , m_state{0}
+        , m_forRejectsValid{0}
+        , m_forRejectsState{0} {}
+    bool isCached() const {
+        return m_cachedCnt == s_cachedCntGbl && (s_forRejects ? m_forRejectsValid : m_valid);
+    }
+    bool get() const { return s_forRejects ? m_forRejectsState : m_state; }
     void set(bool flag) {
-        m_cachedCnt = s_cachedCntGbl;
-        m_state = flag;
+        if (m_cachedCnt != s_cachedCntGbl) {
+            m_cachedCnt = s_cachedCntGbl;
+            m_valid = 0;
+            m_forRejectsValid = 0;
+        }
+        if (s_forRejects) {
+            m_forRejectsValid = 1;
+            m_forRejectsState = flag;
+        } else {
+            m_valid = 1;
+            m_state = flag;
+        }
     }
     void clearCache() {
         m_cachedCnt = 0;
+        m_valid = 0;
         m_state = 0;
+        m_forRejectsValid = 0;
+        m_forRejectsState = 0;
     }
+    static bool forRejects() { return s_forRejects; }
     VL_ATTR_ALWINLINE static void clearCacheTree() {
         ++s_cachedCntGbl;
-        // 64 bits so won't overflow
+        // 60 bits so won't overflow
         // UASSERT_STATIC(s_cachedCntGbl < MAX_CNT, "Overflow of cache counting");
     }
+};
+
+// While in scope, purity is computed as checks rejecting impure code see it
+// (AstNode::isPureForRejects), in its own slot of each VIsCached
+class VPurityForRejects final {
+public:
+    VPurityForRejects() { ++VIsCached::s_forRejects; }
+    ~VPurityForRejects() { --VIsCached::s_forRejects; }
+    VL_UNCOPYABLE(VPurityForRejects);
+    VL_UNMOVABLE(VPurityForRejects);
 };
 
 //######################################################################

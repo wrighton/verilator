@@ -12626,6 +12626,8 @@ void V3Width::width(AstNetlist* nodep) {
 //! Smaller step... Only do a single node for parameter propagation
 AstNode* V3Width::widthParamsEdit(AstNode* nodep) {
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // We should do it in bottom-up module order, but it works in any order.
     WidthVisitor visitor{true, false};
     nodep = visitor.mainAcceptEdit(nodep);
@@ -12651,6 +12653,8 @@ void V3Width::streamAssignLowerEdit(AstNodeAssign* nodep) {
 AstNode* V3Width::widthGenerateParamsEdit(
     AstNode* nodep) {  //!< [in] AST whose parameters widths are to be analyzed.
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // We should do it in bottom-up module order, but it works in any order.
     WidthVisitor visitor{true, true};
     nodep = visitor.mainAcceptEdit(nodep);
