@@ -14341,6 +14341,13 @@ class AssertNfaVisitor final : public VNVisitor {
               && (parts.hasImplication ? oneThreadPerAttempt(parts.triggerExprp, false)
                                              && oneThreadPerConsequent(seqBodyp)
                                        : countsNegatedThreads);
+        // A negation of a sequence, not of an implication, whose vacuous successes fail it too,
+        // fails once for each attempt its operand matches, as several attempts in the range of a
+        // delay can match on one tick (IEEE 1800-2023 16.12.3); so its matches are counted by
+        // attempt as a cover's are, unless its failures are counted by attempt as above
+        const bool countNegatedMatches
+            = replaySuccesses && !parts.hasImplication && !countAttemptFails
+              && !seqBodyp->exists([](const AstImplication*) { return true; });
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
@@ -14360,10 +14367,15 @@ class AssertNfaVisitor final : public VNVisitor {
         auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayThreads,
             replayThreads, replaySuccesses, exactCounts,
-            exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr, countCovered,
-            trackAntecedentEnd || coverAntecedentEnd, countAttemptPasses || countAttemptFails,
+            exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
+            countCovered || countNegatedMatches, trackAntecedentEnd || coverAntecedentEnd,
+            countAttemptPasses || countAttemptFails,
             countAttemptFails ? nullptr : vacuousTriggerp);
         AstNodeExpr* attemptFailCountp = nullptr;
+        if (countNegatedMatches) {
+            attemptFailCountp = signals.matchCountp;
+            signals.matchCountp = nullptr;
+        }
         if (countAttemptFails && signals.attemptPassCountp) {
             attemptFailCountp = signals.attemptNonvacuousPassCountp;
             AstNodeExpr* passCountp = signals.attemptPassCountp;
