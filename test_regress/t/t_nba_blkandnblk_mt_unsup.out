@@ -1,0 +1,11 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_mt_unsup.v:11:18: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'b'
+   11 |     output logic b
+      |                  ^
+                   t/t_nba_blkandnblk_mt_unsup.v:16:17: ... Location of blocking assignment (bits [0:0])
+   16 |   always @(a) b = a;
+      |                 ^
+                   t/t_nba_blkandnblk_mt_unsup.v:17:25: ... Location of nonblocking assignment (bits [0:0])
+   17 |   always @(posedge clk) b <= d;
+      |                         ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error: Exiting due to

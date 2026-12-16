@@ -332,6 +332,7 @@ class SplitVisitor final : public VNVisitor {
             AstNodeStmt* const stmtsp = lists[i];
             UASSERT_OBJ(stmtsp, nodep, "Color with no statements");
             AstAlways* const newp = new AstAlways{flp, kwd, nullptr, stmtsp};
+            newp->keptForNba(nodep->keptForNba());
             newp->user3(1);  // Do not split again
             lastp->addNextHere(newp);
             lastp = newp;
