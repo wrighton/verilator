@@ -373,6 +373,70 @@ module t;
       end
     end
 
+
+    begin  // Rows of another range are assigned by position (IEEE 1800-2023 7.6, 10.10)
+      typedef int up_t[0:1];
+      typedef int down_t[1:0];
+      typedef int up12_t[1:2];
+      int d[][0:1];
+      int q[$][0:1];
+      int f[2][0:1];
+      int fd[1:0][0:1];
+      up_t td[];
+      int tq[$][1:0];
+      int td2[][1:0];
+      down_t tt[$];
+      up12_t tb[$];
+      d = new[2];
+      foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+      tq = {d};
+      `checkh(tq[0][1], 0);
+      `checkh(tq[0][0], 1);
+      `checkh(tq[1][1], 10);
+      q = d;
+      td2 = {q, d};
+      `checkh(td2.size, 4);
+      `checkh(td2[2][1], 0);
+      `checkh(td2[3][0], 11);
+      f[0] = '{20, 21};
+      f[1] = '{22, 23};
+      tq = {f};
+      `checkh(tq[0][1], 20);
+      `checkh(tq[1][0], 23);
+      fd[1] = '{30, 31};
+      fd[0] = '{32, 33};
+      tq = {fd};
+      `checkh(tq[0][1], 30);
+      `checkh(tq[1][0], 33);
+      tt = {d};
+      `checkh(tt[0][1], 0);
+      td = {d};
+      tq = {td};
+      `checkh(tq[1][1], 10);
+      tb = {d};
+      `checkh(tb[0][1], 0);
+      `checkh(tb[1][2], 11);
+    end
+
+    begin  // A parameter as an item
+      localparam int PR[$][0:1] = '{'{1, 2}, '{3, 4}};
+      int tr[$][1:0];
+      tr = {PR};
+      `checkh(tr[0][1], 1);
+      `checkh(tr[1][0], 4);
+    end
+
+    begin  // Items whose elements are of another type are copied as before
+      localparam bit signed [7:0] PS[$] = '{8'shfe};
+      localparam bit [7:0] QS[$] = {PS};
+      bit [3:0] a[$];
+      bit [7:0] q[$];
+      `checkh(QS[0], 8'hfe);
+      a = '{4'he};
+      q = {a};
+      `checkh(q[0], 8'h0e);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
