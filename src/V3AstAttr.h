@@ -1137,6 +1137,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_FUNC_ROUND_NEXT,         "func_round_next",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_FUNC_ROUND_START,        "func_round_start",       false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_HARD,                    "hard",                   false,  CLEAN,  false,      "r+") \
+    macro(RANDOMIZER_HELD,                    "held",                   false,  CLEAN,  false,      "rrrrr") \
     macro(RANDOMIZER_INLINE_BEGIN,            "inline_begin",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_INLINE_CAPTURE,          "inline_capture",         false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_INLINE_LOAD,             "inline_load",            false,  CLEAN,  false,      "rw") \

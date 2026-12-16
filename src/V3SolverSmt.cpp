@@ -13669,6 +13669,52 @@ private:
         }
         return false;
     }
+    // Of 'x == e', x a random variable definableVarRef() takes, a zero or sign extension of it,
+    // or a part of it a constant select takes, possibly extended, and e reading no random value,
+    // the call telling the bits of the variable it holds equal to e (see held); else nullptr
+    AstNodeStmt* newHeldp(AstNodeExpr* sidep, AstNodeExpr* otherp, FileLine* fl) const {
+        if (otherp->user1()) return nullptr;
+        // Not of e reading through a handle, which may be null where the constraint does not
+        // read it, or calling a function, or with a side effect: the call evaluates it too
+        if (!otherp->isPure() || otherp->exists([](const AstNode* nodep) {
+                return VN_IS(nodep, MemberRef) || VN_IS(nodep, NodeFTaskRef)
+                       || VN_IS(nodep, NodeCCall) || VN_IS(nodep, CMethodHard)
+                       || VN_IS(nodep, MethodCall) || VN_IS(nodep, Rand)
+                       || VN_IS(nodep, NullCheck);
+            })) {
+            return nullptr;
+        }
+        AstNodeExpr* termp = sidep;
+        while (VN_IS(termp, Extend) || VN_IS(termp, ExtendS)) {
+            termp = VN_AS(termp, NodeUniop)->lhsp();
+        }
+        int lsb = 0;
+        int width = 0;
+        if (AstSel* const selp = VN_CAST(termp, Sel)) {
+            const AstConst* const lsbp = VN_CAST(selp->lsbp(), Const);
+            if (!lsbp || lsbp->num().isAnyXZ() || lsbp->num().mostSetBitP1() > 31) {
+                return nullptr;
+            }
+            lsb = static_cast<int>(lsbp->toUInt());
+            width = selp->widthConst();
+            termp = selp->fromp();
+        }
+        AstVarRef* const refp = definableVarRef(termp);
+        if (!refp) return nullptr;
+        const int varWidth = refp->varp()->width();
+        if (!width) width = varWidth;
+        if (lsb + width > varWidth || width > otherp->width()) return nullptr;
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_HELD, refp->cloneTreePure(false)};
+        VN_AS(callp->pinsp(), VarRef)->access(VAccess::READ);
+        for (const int value : {varWidth, lsb, width}) {
+            callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(value)});
+        }
+        callp->addPinsp(otherp->cloneTreePure(false));
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
     // Of a hard constraint, the calls telling, of each 'x == e' it is or is a conjunction of, x
     // a variable definableVarRef() takes and e reading random values but not x, that x is a
     // function of the variables definableVarRef() takes e reads, or equals the one e is; and of
@@ -13690,6 +13736,10 @@ private:
             if (!eqp) continue;
             for (AstNodeExpr* const sidep : {eqp->lhsp(), eqp->rhsp()}) {
                 AstNodeExpr* const otherp = sidep == eqp->lhsp() ? eqp->rhsp() : eqp->lhsp();
+                if (AstNodeStmt* const heldp = newHeldp(sidep, otherp, nodep->fileline())) {
+                    stmtsp = AstNode::addNext(stmtsp, heldp);
+                    break;
+                }
                 AstVarRef* const refp = definableVarRef(sidep);
                 if (!refp) continue;
                 // Also of e reading no random value of this object, as a member through a handle
