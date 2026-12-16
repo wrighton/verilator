@@ -21,16 +21,177 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3Cfg.h"
 #include "V3Dfg.h"
 #include "V3DfgPasses.h"
+#include "V3StaticPrefix.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
+
+//######################################################################
+// Order the reads and writes in a process
+
+class DfgRegularizeOrderVisitor final : public VNVisitorConst {
+    // NODE STATE
+    // AstVarScope::user3() -> uint32_t: position after its last write
+    // AstVarScope::user4() -> uint32_t: position after its last write other than of an element
+    // AstVarRef::user4() -> uint32_t: position of the read
+    // Statements get increasing positions in execution order. A read is at the position of its
+    // statement, or of its outermost enclosing loop, which can run it again after any statement
+    // in the loop. A write is after the position of its statement and any statement before it.
+
+    // STATE
+    uint32_t& m_position;  // The last position given
+    // Position after the last write of each element written at a constant index
+    std::unordered_map<const AstVarScope*, std::unordered_map<uint32_t, uint32_t>>& m_elemWrites;
+    std::vector<AstVarScope*>& m_writtenps;  // Variables written
+    uint32_t m_readPosition = 0;  // Position of reads here
+    bool m_inLoop = false;  // Inside an AstLoop
+
+    // METHODS
+    void write(AstVarScope* vscp) {
+        if (!vscp->user3()) m_writtenps.push_back(vscp);
+        vscp->user3(m_position + 1);
+    }
+
+    // VISITORS
+    void visit(AstNodeStmt* nodep) override {
+        VL_RESTORER(m_readPosition);
+        ++m_position;
+        if (!m_inLoop) m_readPosition = m_position;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstLoop* nodep) override {
+        VL_RESTORER(m_readPosition);
+        VL_RESTORER(m_inLoop);
+        ++m_position;
+        if (!m_inLoop) m_readPosition = m_position;
+        m_inLoop = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstArraySel* nodep) override {
+        const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
+        const AstConst* const indexp = VN_CAST(nodep->bitp(), Const);
+        if (!refp || !indexp || !refp->access().isWriteOnly() || !indexp->num().fitsInUInt()) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        write(refp->varScopep());
+        m_elemWrites[refp->varScopep()][indexp->toUInt()] = m_position + 1;
+    }
+    void visit(AstVarRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) {
+            write(nodep->varScopep());
+            nodep->varScopep()->user4(m_position + 1);
+        }
+        if (nodep->access().isReadOrRW()) nodep->user4(m_readPosition);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTOR
+    DfgRegularizeOrderVisitor(
+        AstAlways* nodep, uint32_t& position,
+        std::unordered_map<const AstVarScope*, std::unordered_map<uint32_t, uint32_t>>& elemWrites,
+        std::vector<AstVarScope*>& writtenps)
+        : m_position{position}
+        , m_elemWrites{elemWrites}
+        , m_writtenps{writtenps} {
+        iterateChildrenConst(nodep);
+    }
+};
+
+//######################################################################
+// Find whether a process or a function can keep state from one run to the next other than in
+// the variables the process writes, e.g. by a $random, a call of a DPI import that is not pure,
+// or reading what a function reads outside it, or what is read through a class object, if that
+// can be written while the simulation runs (see DataflowRunWritesVisitor), as the scheduler does
+// not run the process again when it changes. The functions called are found, not visited.
+
+class DfgRegularizeStateVisitor final : public VNVisitorConst {
+    // STATE
+    const bool m_inFunc;  // Visiting a function, not a process
+    bool m_impure = false;  // Some node visited is impure
+    bool m_keepsState = false;  // Some node visited keeps state
+    std::vector<const AstCFunc*> m_calleeps;  // Functions called
+
+    // METHODS
+    // Visit the children of the node, return whether one of them is impure
+    bool iterateChildrenImpure(AstNode* nodep) {
+        VL_RESTORER(m_impure);
+        m_impure = false;
+        iterateChildrenConst(nodep);
+        return m_impure;
+    }
+
+    // VISITORS
+    void visit(AstNodeCCall* nodep) override {
+        iterateChildrenConst(nodep);
+        // A pure DPI import keeps no state
+        if (nodep->isPure()) return;
+        m_impure = true;
+        // A DPI import that is not pure is called by a wrapper whose C code keeps state
+        m_calleeps.push_back(nodep->funcp());
+    }
+    // The variables the process references are in its sensitivity
+    void visit(AstVarRef* nodep) override {
+        if (m_inFunc && !nodep->varp()->isFuncLocal()
+            && DfgVertexVar::hasRunWrRefs(nodep->varp())) {
+            m_keepsState = true;
+        }
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (DfgVertexVar::hasRunWrRefs(nodep->varp())) m_keepsState = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        // A method of a variable whose writes do not count, e.g. queueing a deferred report
+        if (const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef)) {
+            if (refp->varp()->ignoreSchedWrite()) {
+                iterateChildrenConst(nodep);
+                m_impure = true;
+                return;
+            }
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstNode* nodep) override {
+        if (m_keepsState) return;
+        const bool impureChild = iterateChildrenImpure(nodep);
+        if (nodep->isPure()) return;
+        m_impure = true;
+        // Output, e.g. of an assertion, keeps no state
+        if (VN_IS(nodep, Display) || VN_IS(nodep, SFormatF) || VN_IS(nodep, Stop)) return;
+        // Nor does an operation impure only as an operand is. Those impure otherwise, e.g. as
+        // they write a seed or create a container element, write a variable, seen as such.
+        if (impureChild
+            && (VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop)
+                || VN_IS(nodep, JumpBlock) || VN_IS(nodep, StmtExpr))) {
+            return;
+        }
+        m_keepsState = true;
+    }
+
+public:
+    // CONSTRUCTOR
+    DfgRegularizeStateVisitor(AstNode* stmtsp, bool inFunc)
+        : m_inFunc{inFunc} {
+        iterateAndNextConstNull(stmtsp);
+    }
+    bool keepsState() const { return m_keepsState; }
+    const std::vector<const AstCFunc*>& calleeps() const { return m_calleeps; }
+};
 
 class DfgRegularize final {
     // STATE
     DfgGraph& m_dfg;  // The graph being processed
     V3DfgRegularizeContext& m_ctx;  // The optimization context for stats
     VNDeleter m_deleter;  // Deletes replacement nodes at the end
+    // The functions, and the names of the virtual methods, that keep state, including by a
+    // function they call, see DfgRegularizeStateVisitor; found at first use
+    std::unordered_set<const AstCFunc*> m_statefulFuncps;
+    std::unordered_set<std::string> m_statefulVirtuals;
+    bool m_statefulKnown = false;
 
     // METHODS
 
@@ -327,6 +488,204 @@ class DfgRegularize final {
         }
     }
 
+    // Whether the result of the process can depend on how many times it runs, as a variable
+    // it writes is live on entry to it, or it can keep state otherwise. If so, each run counts.
+    bool isRunDependent(AstAlways* procp) {
+        const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(procp->stmtsp());
+        if (cfgp->infiniteLoop()) return true;
+        const V3StaticPrefix prefixes{procp};
+        for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
+            // Writes of these do not count
+            if (pair.first->varp()->ignoreSchedWrite()) continue;
+            const V3StaticPrefix::Refs& refs = prefixes.varRefs().at(pair.first);
+            VIntervalSet<uint64_t> written = refs.m_mayWr;
+            written.add(refs.m_mayRw);
+            if (!(pair.second.minus(written) == pair.second)) return true;
+        }
+        const DfgRegularizeStateVisitor visitor{procp->stmtsp(), false};
+        if (visitor.keepsState()) return true;
+        if (visitor.calleeps().empty()) return false;
+        if (!m_statefulKnown) findStatefulFuncs();
+        return std::any_of(visitor.calleeps().begin(), visitor.calleeps().end(),
+                           [this](const AstCFunc* funcp) { return callKeepsState(funcp); });
+    }
+
+    // Whether calling the function can keep state, any override of a virtual method included
+    bool callKeepsState(const AstCFunc* funcp) const {
+        return funcp->isVirtual() ? m_statefulVirtuals.count(funcp->name())
+                                  : m_statefulFuncps.count(funcp);
+    }
+
+    // Find the functions that keep state: those that do by themselves, and their callers
+    void findStatefulFuncs() {
+        m_statefulKnown = true;
+        // The callers of each function, and of a virtual method of each name
+        std::unordered_map<const AstCFunc*, std::vector<const AstCFunc*>> funcCallerps;
+        std::unordered_map<std::string, std::vector<const AstCFunc*>> virtualCallerps;
+        std::vector<const AstCFunc*> queue;  // Functions found to keep state, to propagate
+        for (const AstCFunc* const funcp : m_ctx.m_funcps) {
+            const DfgRegularizeStateVisitor visitor{funcp->stmtsp(), true};
+            if (visitor.keepsState()) {
+                m_statefulFuncps.emplace(funcp);
+                queue.push_back(funcp);
+            }
+            for (const AstCFunc* const calleep : visitor.calleeps()) {
+                if (calleep->isVirtual()) {
+                    virtualCallerps[calleep->name()].push_back(funcp);
+                } else {
+                    funcCallerps[calleep].push_back(funcp);
+                }
+            }
+        }
+        const auto markCallers = [&](const std::vector<const AstCFunc*>& callerps) {
+            for (const AstCFunc* const callerp : callerps) {
+                if (m_statefulFuncps.emplace(callerp).second) queue.push_back(callerp);
+            }
+        };
+        while (!queue.empty()) {
+            const AstCFunc* const funcp = queue.back();
+            queue.pop_back();
+            markCallers(funcCallerps[funcp]);
+            // A call of a virtual method of its name can call it
+            if (funcp->isVirtual() && m_statefulVirtuals.emplace(funcp->name()).second) {
+                markCallers(virtualCallerps[funcp->name()]);
+            }
+        }
+    }
+
+    // A combinational process is not sensitive to the variables it writes (IEEE 1800-2023
+    // 9.2.2.2.1). So it must not read an expression of such a variable in place of a variable
+    // computed from it, as it could then miss a run that the change of that variable causes.
+    // Read such expressions through a temporary computed outside the process.
+    void insertSelfReadTemporaries() {
+        // AstVarScope::user3() -> uint32_t: position after its last write
+        // AstVarScope::user4() -> uint32_t: position after its last write other than of an element
+        // AstVarRef::user4() -> uint32_t: position of the read
+        const VNUser3InUse user3InUse;
+        const VNUser4InUse user4InUse;
+
+        // Group the references by the combinational process containing them
+        std::vector<AstAlways*> procps;
+        std::unordered_map<const AstAlways*, std::vector<DfgAstRd*>> procRdps;
+        for (DfgVertexAst& vtx : m_dfg.astVertices()) {
+            DfgAstRd* const rdp = vtx.cast<DfgAstRd>();
+            if (!rdp || !rdp->combAlwaysp()) continue;
+            std::vector<DfgAstRd*>& rdps = procRdps[rdp->combAlwaysp()];
+            if (rdps.empty()) procps.push_back(rdp->combAlwaysp());
+            rdps.push_back(rdp);
+        }
+
+        // Scope cache for below
+        DfgVertex::ScopeCache scopeCache;
+
+        struct State final {
+            size_t m_procIndex = 0;  // Index of the process 'm_lastWrite' is computed for
+            uint32_t m_lastWrite = 0;  // Position after the last write of what it reads
+            DfgVertexVar* m_tmpp = nullptr;  // Temporary computing the expression, if any
+        };
+        DfgUserMap<State> states = m_dfg.makeUserMap<State>();
+
+        uint32_t position = 0;
+        std::unordered_map<const AstVarScope*, std::unordered_map<uint32_t, uint32_t>> elemWrites;
+        std::vector<AstVarScope*> writtenps;
+        // Whether the vertex is a variable, or an element of one at a constant index, and if so
+        // the position after the last write of what it reads
+        const auto leafLastWrite = [&](const DfgVertex& vtx) -> std::pair<bool, uint32_t> {
+            if (const DfgVertexVar* const varp = vtx.cast<DfgVertexVar>()) {
+                return {true, varp->vscp()->user3()};
+            }
+            const DfgArraySel* const aselp = vtx.cast<DfgArraySel>();
+            if (!aselp) return {false, 0};
+            const DfgVertexVar* const varp = aselp->fromp()->cast<DfgVertexVar>();
+            const DfgConst* const indexp = aselp->bitp()->cast<DfgConst>();
+            if (!varp || !indexp || !indexp->num().fitsInUInt()) return {false, 0};
+            uint32_t lastWrite = varp->vscp()->user4();
+            const auto it = elemWrites.find(varp->vscp());
+            if (it != elemWrites.end()) {
+                const auto eit = it->second.find(indexp->toU32());
+                if (eit != it->second.end()) lastWrite = std::max(lastWrite, eit->second);
+            }
+            return {true, lastWrite};
+        };
+        std::vector<DfgVertex*> stack;
+        for (size_t procIndex = 1; procIndex <= procps.size(); ++procIndex) {
+            AstAlways* const procp = procps[procIndex - 1];
+            DfgRegularizeOrderVisitor{procp, position, elemWrites, writtenps};
+            bool runDependenceKnown = false;  // 'runDependent' is computed, once needed
+            bool runDependent = false;  // The result of the process depends on its run count
+            for (DfgAstRd* const rdp : procRdps[procp]) {
+                DfgVertex* const srcp = rdp->srcp();
+                const AstVarRef* const refp = VN_AS(rdp->exprp(), VarRef);
+                // A reference to the variable itself is not replaced
+                if (const DfgVertexVar* const varp = srcp->cast<DfgVertexVar>()) {
+                    if (varp->vscp() == refp->varScopep()) continue;
+                }
+                // Find the last write of a variable read by the expression replacing the
+                // reference. It stops at variables, as DfgToAst renders it. Visit sources
+                // before sinks with an explicit stack, as expressions can be deep.
+                stack.push_back(srcp);
+                while (!stack.empty()) {
+                    DfgVertex& vtx = *stack.back();
+                    State& state = states[vtx];
+                    if (state.m_procIndex == procIndex) {
+                        stack.pop_back();
+                        continue;
+                    }
+                    const std::pair<bool, uint32_t> leaf = leafLastWrite(vtx);
+                    if (leaf.first) {
+                        stack.pop_back();
+                        state.m_procIndex = procIndex;
+                        state.m_lastWrite = leaf.second;
+                        continue;
+                    }
+                    bool pushed = false;
+                    vtx.foreachSource([&](DfgVertex& src) {
+                        if (states[src].m_procIndex == procIndex) return false;
+                        stack.push_back(&src);
+                        pushed = true;
+                        return false;
+                    });
+                    if (pushed) continue;
+                    // All sources visited
+                    stack.pop_back();
+                    state.m_procIndex = procIndex;
+                    state.m_lastWrite = 0;
+                    vtx.foreachSource([&](const DfgVertex& src) {
+                        state.m_lastWrite = std::max(state.m_lastWrite, states[src].m_lastWrite);
+                        return false;
+                    });
+                }
+                // Unless the process can depend on how many times it runs, a read after the
+                // last write of what it reads sees the value it would see in its last run
+                State& srcState = states[*srcp];
+                if (!srcState.m_lastWrite) continue;
+                if (srcState.m_lastWrite <= refp->user4()) {
+                    if (!runDependenceKnown) {
+                        runDependent = isRunDependent(procp);
+                        runDependenceKnown = true;
+                    }
+                    if (!runDependent) continue;
+                }
+                // Compute the expression in a temporary, and read that in the process
+                if (!srcState.m_tmpp) {
+                    ++m_ctx.m_temporariesForSelfReads;
+                    FileLine* const flp = srcp->fileline();
+                    AstScope* const scopep = srcp->scopep(scopeCache);
+                    srcState.m_tmpp = m_dfg.makeNewVar(flp, "Regularize", srcp->dtype(), scopep);
+                    srcState.m_tmpp->srcp(srcp);
+                }
+                rdp->srcp(srcState.m_tmpp);
+            }
+            // Writes of this process are not writes of the next one
+            for (AstVarScope* const vscp : writtenps) {
+                vscp->user3(0);
+                vscp->user4(0);
+            }
+            writtenps.clear();
+            elemWrites.clear();
+        }
+    }
+
     // Insert intermediate variables for vertices with multiple sinks (or use an existing one)
     DfgRegularize(DfgGraph& dfg, V3DfgRegularizeContext& ctx)
         : m_dfg{dfg}
@@ -343,6 +702,9 @@ class DfgRegularize final {
 
         limitDepth();
         if (dumpDfgLevel() >= 9) dfg.dumpDotFilePrefixed("regularize-limitdepth");
+
+        insertSelfReadTemporaries();
+        if (dumpDfgLevel() >= 9) dfg.dumpDotFilePrefixed("regularize-selfread");
     }
 
 public:
