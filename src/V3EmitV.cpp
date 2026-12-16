@@ -694,6 +694,8 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
     void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtUnpackToQueue* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtUnpackToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
     void visit(AstConsQueue* nodep) override {
         // A pattern cast to the queue's type, as the other conversions are, which shows its
         // bound; keyed if it has a size, else of positional items that are each an element, as
@@ -1225,6 +1227,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
             puts(":");
             iterateConst(itemp->valuep());
         }
+        emitConsDefault(nodep->defaultp(), nodep->itemsp());
         puts("}");
     }
     // The patterns of a dynamic array, an associative array and an unpacked struct, cast to
@@ -1311,6 +1314,42 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         if (itemsp) putbs(", ");
         puts("default: ");
         iterateConst(defaultp);
+    }
+    // An assignment pattern as written, before width replaces it (IEEE 1800-2023 10.9)
+    void visit(AstPattern* nodep) override {
+        putfs(nodep, "");
+        if (nodep->childDTypep()) emitDType(nodep->childDTypep());
+        puts("'{");
+        for (AstPatternItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), PatternItem)) {
+            if (itemp != nodep->itemsp()) putbs(", ");
+            iterateConst(itemp);
+        }
+        puts("}");
+    }
+    void visit(AstPatternItem* nodep) override {
+        // A key is a member's name, a type, or an index expression
+        if (nodep->isDefault()) {
+            puts("default: ");
+        } else if (const AstText* const textp = VN_CAST(nodep->keyp(), Text)) {
+            puts(textp->text());
+            puts(": ");
+        } else if (AstNodeDType* const keyDtp = VN_CAST(nodep->keyp(), NodeDType)) {
+            emitDType(keyDtp);
+            puts(": ");
+        } else if (nodep->keyp()) {
+            iterateConst(nodep->keyp());
+            puts(": ");
+        }
+        if (nodep->repp()) {
+            iterateConst(nodep->repp());
+            puts("{");
+        }
+        for (AstNodeExpr* exprp = nodep->lhssp(); exprp; exprp = VN_AS(exprp->nextp(), NodeExpr)) {
+            if (exprp != nodep->lhssp()) putbs(", ");
+            iterateConst(exprp);
+        }
+        if (nodep->repp()) puts("}");
     }
     void visit(AstConsAssoc* nodep) override {
         emitConsKeyed(nodep, nodep->itemsp(), nodep->defaultp());
