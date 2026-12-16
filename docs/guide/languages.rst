@@ -384,10 +384,27 @@ assignment, an output port connection, or a clocking block output, is
 coerced to inout (IEEE 1800-2023 23.3.3.1), so its drivers also reach the
 connected net, and are resolved with the other drivers of that net. An
 input net port of the parent that such a port is connected to is coerced as
-well. The :option:`ASSIGNIN` warning is still reported on the driver. A
-port is not coerced if it is a port of the top-level module, has an
-unpacked type, is also written procedurally, or if any instance connects it
-to something other than nets, constant bit or part selects of them,
+well. The :option:`ASSIGNIN` warning is not reported on a continuous
+assignment, gate primitive, or clocking block output driving such a port,
+nor a port no instance connects, which needs no coercion. It is still
+reported on an output or inout port connection writing the port, including
+a user-defined primitive's output, and on any driver of a port that has a
+driver with an explicit strength specifier, a pull, including one of
+```unconnected_drive`` on an unconnected port, a default value, a net type
+other than wire or tri (a uwire is handled as a wire), or a port connection
+writing it, or that an instance connects to other than a whole net of its
+data type, or that is connected, directly or through the connections of
+other ports of any direction to nets, including through casts, not to other
+values unless the port is forced or released, and through aliases, to a net
+with any of these, a force or release, or an output or inout port
+connection, as such a coerced port is not resolved right in all cases:
+strengths are not kept across ports in all cases, nor high impedance across
+a change of data type. A port written only by a constant z is not coerced,
+as such a driver drives nothing, so the warning is reported on it, as on
+every such driver if another error is reported first, when coercion is not
+decided. A port is not coerced if it is a port of the top-level module, has
+an unpacked type, is also written procedurally, or if any instance connects
+it to something other than nets, constant bit or part selects of them,
 concatenations of those, and supported typed positional net assignment
 patterns (e.g. to a variable, a constant, a narrower net, an unpacked array
 element, or a net of a module other than an interface by a hierarchical
