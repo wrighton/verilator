@@ -144,6 +144,314 @@ class ImplHideSub extends ImplHide;
   hidden_pkg::Bag#(9) other;
 endclass
 
+package spec_pkg;
+  typedef struct packed {
+    int unsigned width;
+    int unsigned depth;
+  } cfg_t;
+  localparam cfg_t DEFAULT_CFG = '{width: 7, depth: 3};
+  localparam cfg_t WIDE_CFG = '{width: 15, depth: 1};
+  localparam cfg_t WIDER_CFG = '{width: 31, depth: 2};
+  class Item #(
+      cfg_t CFG = DEFAULT_CFG
+  );
+    typedef logic [CFG.width-1:0] data_t;
+    logic [CFG.width-1:0] data;
+    static function int width();
+      return CFG.width;
+    endfunction
+  endclass
+  typedef logic [14:0] value_t;
+  interface class Ifc #(
+      int N = 1
+  );
+  endclass
+endpackage
+
+class SpecRoot;
+endclass
+
+// A base given by a type parameter
+virtual class SpecMixin #(
+    type BASE = SpecRoot
+) extends BASE;
+endclass
+
+class SpecDefaultUser;
+  spec_pkg::Item item;
+endclass
+
+// Specializations of a package class qualified by its package
+class SpecMixinUser extends SpecMixin;
+  typedef spec_pkg::Item#(spec_pkg::DEFAULT_CFG) item_t;
+  item_t item;
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) wide_item;
+endclass
+
+class SpecParamUser extends Base #(int);
+  spec_pkg::Item #(spec_pkg::WIDER_CFG) item;
+endclass
+
+// An inherited typedef hides the package of the same name
+class SpecShadowBase #(
+    type T = int
+);
+  typedef Wrapper#(shortint) spec_pkg;
+endclass
+
+class SpecShadowUser extends SpecShadowBase #(int);
+  spec_pkg::value_t value;
+endclass
+
+// A base class only a never specialized class extends may declare the name
+class SpecGenericUser #(
+    int N = 1
+) extends SpecShadowBase #(int);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) item;
+endclass
+
+class SpecLocalBase #(
+    type T = int
+);
+  local int spec_pkg;
+endclass
+
+// A local member of a base class does not hide the package
+class SpecLocalUser extends SpecLocalBase #(int);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) item;
+endclass
+
+class SpecLocalTypeBase #(
+    type T = int
+);
+  local typedef Wrapper#(int) spec_pkg;
+endclass
+
+class SpecLocalTypeUser extends SpecLocalTypeBase #(int);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) item;
+endclass
+
+class SpecLocalFuncBase #(
+    type T = int
+);
+  local function void spec_pkg();
+  endfunction
+endclass
+
+class SpecLocalFuncUser extends SpecLocalFuncBase #(int);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) item;
+endclass
+
+interface class SpecHideIface #(
+    int N = 1
+);
+  typedef Wrapper#(int) spec_pkg;
+endclass
+
+// Typedefs are not inherited through 'implements', so the package is named
+class SpecImplUser extends Base #(int) implements SpecHideIface#(2);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) item;
+endclass
+
+class SpecBox #(
+    type U = int
+);
+  typedef Wrapper#(int) spec_pkg;
+  U value;
+endclass
+
+// A typedef in the class a specialization is passed to does not hide the package
+class SpecArgUser extends Base #(int);
+  SpecBox #(spec_pkg::Item #(spec_pkg::WIDE_CFG)) box;
+endclass
+
+class SpecHolder;
+  class Item #(
+      int N = 1
+  );
+    logic [N-1:0] data;
+  endclass
+endclass
+
+class SpecEnclosing;
+  typedef SpecHolder spec_pkg;
+  // The enclosing class's typedef, not the package, qualifies the specialization
+  class Inner #(
+      type T = SpecRoot
+  ) extends T;
+    spec_pkg::Item #(5) item;
+  endclass
+endclass
+
+// A scope through a specialization names the package when no base class declares it
+class SpecScopeUser extends Base #(int);
+  spec_pkg::Item #(spec_pkg::WIDE_CFG)::data_t value;
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecNestedHolder;
+  class spec_pkg;
+    class Item #(
+        int N = 1
+    );
+      logic [N-1:0] data;
+    endclass
+  endclass
+  // The enclosing class's nested class, not the package, qualifies the specialization
+  class Inner #(
+      type T = SpecRoot
+  ) extends T;
+    spec_pkg::Item #(6) item;
+  endclass
+endclass
+
+class SpecPortHolder;
+  class Item #(
+      spec_pkg::cfg_t CFG = spec_pkg::DEFAULT_CFG
+  );
+    logic [CFG.width-1:0] data;
+    static function int width();
+      return CFG.width;
+    endfunction
+  endclass
+endclass
+
+class SpecPortBase #(
+    type T = int
+);
+  typedef SpecPortHolder spec_pkg;
+endclass
+
+// Specializations in parameter ports, which precede 'extends'
+class SpecPortUser #(
+    type T = spec_pkg::Item#(spec_pkg::WIDE_CFG),
+    int W = spec_pkg::Item#(spec_pkg::WIDE_CFG)::width()
+) extends SpecPortBase #(int);
+  T item;
+endclass
+
+class SpecVarBase #(
+    type T = int
+);
+  int spec_pkg;
+endclass
+
+// Base class members that are not class scopes do not hide the package
+class SpecVarUser extends SpecVarBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecFuncBase #(
+    type T = int
+);
+  function void spec_pkg();
+  endfunction
+endclass
+
+class SpecFuncUser extends SpecFuncBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecStaticBase #(
+    type T = int
+);
+  static int spec_pkg;
+endclass
+
+class SpecStaticUser extends SpecStaticBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecLocalparamBase #(
+    type T = int
+);
+  localparam int spec_pkg = 5;
+endclass
+
+class SpecLocalparamUser extends SpecLocalparamBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecEnumBase #(
+    type T = int
+);
+  typedef enum {spec_pkg} kind_e;
+endclass
+
+class SpecEnumUser extends SpecEnumBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecIntTypeBase #(
+    type T = int
+);
+  typedef int spec_pkg;
+endclass
+
+class SpecIntTypeUser extends SpecIntTypeBase #(int);
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecValuePortBase #(
+    int spec_pkg = 3
+);
+endclass
+
+class SpecValuePortUser extends SpecValuePortBase;
+  function int width();
+    return spec_pkg::Item#(spec_pkg::WIDE_CFG)::width();
+  endfunction
+endclass
+
+class SpecImplementsUser extends SpecVarBase #(int) implements spec_pkg::Ifc#(2);
+endclass
+
+typedef SpecHolder spec_holder_t;
+
+class SpecSameBase #(
+    type T = int
+);
+  typedef SpecHolder spec_holder_t;
+endclass
+
+// A base class typedef naming the class the qualifier resolved to does not hide it
+class SpecSameUser extends SpecSameBase #(int);
+  spec_holder_t::Item #(9) item;
+endclass
+
+package spec_origin_pkg;
+  class Box #(
+      int W = 1
+  );
+    bit [W-1:0] v;
+  endclass
+endpackage
+
+package spec_facade_pkg;
+  import spec_origin_pkg::Box;
+  export spec_origin_pkg::Box;
+endpackage
+
+// A specialization of a class another package exports
+class SpecExportUser extends Base #(int);
+  typedef spec_facade_pkg::Box#(23) box_t;
+  box_t box;
+endclass
+
 module t;
   Leaf::public_t::value_t leaf_value;
   Wide::public_t::value_t wide_value;
@@ -203,6 +511,120 @@ module t;
       hide_sub = new;
       hide_sub.other = new;
       `checkd($bits(hide_sub.other.v), 9);
+    end
+    begin
+      SpecDefaultUser default_user;
+      default_user = new;
+      default_user.item = new;
+      `checkd($bits(default_user.item.data), 7);
+    end
+    begin
+      SpecMixinUser mixin_user;
+      mixin_user = new;
+      mixin_user.item = new;
+      mixin_user.wide_item = new;
+      `checkd($bits(mixin_user.item.data), 7);
+      `checkd($bits(mixin_user.wide_item.data), 15);
+    end
+    begin
+      SpecParamUser param_user;
+      param_user = new;
+      param_user.item = new;
+      `checkd($bits(param_user.item.data), 31);
+    end
+    begin
+      SpecShadowUser shadow_user;
+      shadow_user = new;
+      `checkd($bits(shadow_user.value), 16);
+    end
+    begin
+      SpecLocalUser local_user;
+      local_user = new;
+      local_user.item = new;
+      `checkd($bits(local_user.item.data), 15);
+    end
+    begin
+      SpecLocalTypeUser local_type_user;
+      SpecLocalFuncUser local_func_user;
+      local_type_user = new;
+      local_type_user.item = new;
+      `checkd($bits(local_type_user.item.data), 15);
+      local_func_user = new;
+      local_func_user.item = new;
+      `checkd($bits(local_func_user.item.data), 15);
+    end
+    begin
+      SpecImplUser impl_user;
+      impl_user = new;
+      impl_user.item = new;
+      `checkd($bits(impl_user.item.data), 15);
+    end
+    begin
+      SpecArgUser arg_user;
+      arg_user = new;
+      arg_user.box = new;
+      arg_user.box.value = new;
+      `checkd($bits(arg_user.box.value.data), 15);
+    end
+    begin
+      SpecEnclosing::Inner inner;
+      inner = new;
+      inner.item = new;
+      `checkd($bits(inner.item.data), 5);
+    end
+    begin
+      SpecScopeUser scope_user;
+      scope_user = new;
+      `checkd($bits(scope_user.value), 15);
+      `checkd(scope_user.width(), 15);
+    end
+    begin
+      SpecNestedHolder::Inner nested_inner;
+      nested_inner = new;
+      nested_inner.item = new;
+      `checkd($bits(nested_inner.item.data), 6);
+    end
+    begin
+      SpecPortUser port_user;
+      port_user = new;
+      port_user.item = new;
+    end
+    begin
+      SpecVarUser var_user;
+      SpecSameUser same_user;
+      var_user = new;
+      `checkd(var_user.width(), 15);
+      same_user = new;
+      same_user.item = new;
+      `checkd($bits(same_user.item.data), 9);
+    end
+    begin
+      SpecFuncUser func_user;
+      SpecStaticUser static_user;
+      SpecLocalparamUser localparam_user;
+      SpecEnumUser enum_user;
+      SpecIntTypeUser int_type_user;
+      SpecValuePortUser value_port_user;
+      SpecImplementsUser implements_user;
+      func_user = new;
+      static_user = new;
+      localparam_user = new;
+      enum_user = new;
+      int_type_user = new;
+      value_port_user = new;
+      implements_user = new;
+      `checkd(func_user.width(), 15);
+      `checkd(static_user.width(), 15);
+      `checkd(localparam_user.width(), 15);
+      `checkd(enum_user.width(), 15);
+      `checkd(int_type_user.width(), 15);
+      `checkd(value_port_user.width(), 15);
+    end
+    begin
+      SpecExportUser export_user;
+      export_user = new;
+      export_user.box = new;
+      `checkd($bits(export_user.box.v), 23);
     end
     $write("*-* All Finished *-*\n");
     $finish;
