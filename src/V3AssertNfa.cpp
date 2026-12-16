@@ -6925,6 +6925,19 @@ private:
     }
 
     AstNodeExpr* newAttemptMatchCountp(LowerCtx& c) {
+        // An attempt that never matches before the end of simulation, as of an unbounded
+        // always, completes no attempt (IEEE 1800-2023 16.12.11, 16.14.1)
+        bool neverMatches = true;
+        for (const V3GraphEdge& edger : c.graph.m_matchVertexp->inEdges()) {
+            const AstConst* const constp
+                = VN_CAST(static_cast<const SvaTransEdge&>(edger).m_condp, Const);
+            if (!constp || !constp->isZero()) neverMatches = false;
+        }
+        // Not of a boolean antecedent, whose vacuous successes are once a tick, see
+        // setAttemptPassCounts
+        if (neverMatches && !c.vacuousTriggerp) {
+            return new AstConst{c.flp, AstConst::WidthedValue{}, 32, 0};
+        }
         // With exact counts, each thread completing is an attempt
         if (c.exactCounts) {
             AstNodeExpr* countp = nullptr;
