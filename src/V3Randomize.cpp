@@ -8223,7 +8223,12 @@ class RandomizeVisitor final : public VNVisitor {
         // Note this code assumes that the expressions after V3Const are fast to compute
         // Optimize: we would be better with a binary search tree to reduce ifs that execute
         UINFOTREE(9, nodep, "", "rcin:");
-        AstNodeDType* const sumDTypep = nodep->findUInt64DType();
+        int sumWidth = 64;
+        for (const AstCaseItem* const itemp : nodep->itemspList()) {
+            sumWidth = std::max(sumWidth, itemp->condsp()->width() + AstRandCase::SUM_EXTRA_WIDTH);
+        }
+        AstNodeDType* const sumDTypep
+            = nodep->findBitDType(sumWidth, sumWidth, VSigning::UNSIGNED);
 
         FileLine* const fl = nodep->fileline();
         const std::string name = "__Vrandcase" + cvtToStr(m_randCaseNum++);
@@ -8231,15 +8236,15 @@ class RandomizeVisitor final : public VNVisitor {
         randVarp->noSubst(true);
         randVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         addTempVarsp(randVarp);
-        AstNodeExpr* sump = new AstConst{fl, AstConst::WidthedValue{}, 64, 0};
+        AstNodeExpr* sump = new AstConst{fl, AstConst::WidthedValue{}, sumWidth, 0};
         AstIf* const firstIfsp
             = new AstIf{fl, new AstConst{fl, AstConst::BitFalse{}}, nullptr, nullptr};
         AstIf* ifsp = firstIfsp;
 
         for (AstCaseItem* const itemp : nodep->itemspList()) {
             AstNodeExpr* const condp = itemp->condsp()->unlinkFrBack();
-            sump
-                = new AstAdd{condp->fileline(), sump, new AstExtend{itemp->fileline(), condp, 64}};
+            sump = new AstAdd{condp->fileline(), sump,
+                              new AstExtend{itemp->fileline(), condp, sumWidth}};
             AstNodeStmt* const stmtsp
                 = itemp->stmtsp() ? itemp->stmtsp()->unlinkFrBackWithNext() : nullptr;
             AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::WRITE};
@@ -8258,11 +8263,11 @@ class RandomizeVisitor final : public VNVisitor {
         ifsp->addElsesp(dispp);
 
         AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-        randp->dtypeSetUInt64();
+        randp->dtypep(sumDTypep);
         AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::WRITE};
         AstNode* const newp
             = new AstAssign{fl, randVarRefp,
-                            new AstAdd{fl, new AstConst{fl, AstConst::Unsized64{}, 1},
+                            new AstAdd{fl, new AstConst{fl, AstConst::WidthedValue{}, sumWidth, 1},
                                        new AstModDiv{fl, randp, sump}}};
         newp->addNext(firstIfsp);
         if (debug() >= 9) newp->dumpTreeAndNext(cout, "-  rcnew: ");

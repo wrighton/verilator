@@ -12234,14 +12234,20 @@ class WidthVisitor final : public VNVisitor {
         return anySigned && anyUnsigned;
     }
     void visit(AstRandCase* nodep) override {
-        // IEEE says each item is a int (32-bits), and sizes are based on natural sizing,
-        // but we'll sum to a 64-bit number then math is faster.
+        // Weights are at least 32 bits, and a wider weight keeps its precision
+        // (IEEE 1800-2023 18.16), up to AstRandCase::MAX_WEIGHT_WIDTH
         assertAtStatement(nodep);
         AstNodeDType* const itemDTypep = nodep->findUInt32DType();
         for (AstCaseItem* const itemp : nodep->itemspList()) {
             userIterateAndNext(itemp->stmtsp(), nullptr);
-            for (AstNode* const condp : itemp->condspList()) {
-                iterateCheckTyped(itemp, "Randcase Item", condp, itemDTypep, BOTH);
+            for (AstNode* condp : itemp->condspList()) {
+                condp = userIterateSubtreeReturnEdits(condp, WidthVP{itemDTypep, PRELIM}.p());
+                const int width = std::min(condp->width(), AstRandCase::MAX_WEIGHT_WIDTH);
+                AstNodeDType* const expDTypep
+                    = width > 32 && condp->dtypep()->skipRefp()->isIntegralOrPacked()
+                          ? nodep->findBitDType(width, width, VSigning::UNSIGNED)
+                          : itemDTypep;
+                iterateCheck(itemp, "Randcase Item", condp, SELF, FINAL, expDTypep, EXTEND_EXP);
                 VL_DANGLING(condp);  // Might have been replaced
             }
             VL_DANGLING(itemp);  // Might have been replaced

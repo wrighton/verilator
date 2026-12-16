@@ -1377,6 +1377,11 @@ public:
 class AstRandCase final : public AstNodeStmt {
     // @astgen op2 := itemsp : List[AstCaseItem]
 public:
+    // The sum of the weights is this much wider than the widest weight, so it cannot overflow,
+    // and the modulo bias of the draw stays below 2**-32 per item
+    static constexpr int SUM_EXTRA_WIDTH = 32;
+    // Widest weight kept, so the modulo of the sum stays within VL_MULS_MAX_WORDS
+    static constexpr int MAX_WEIGHT_WIDTH = VL_MULS_MAX_WORDS * VL_EDATASIZE - SUM_EXTRA_WIDTH;
     AstRandCase(FileLine* fl, AstCaseItem* itemsp)
         : ASTGEN_SUPER_RandCase(fl) {
         addItemsp(itemsp);
