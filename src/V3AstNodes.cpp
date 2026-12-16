@@ -4175,7 +4175,13 @@ bool AstNodeFTask::getPurityRecurse() const {
             }
             if (!itemp->isPure()) return false;
             if (itemp->exists([](AstNode* const nodep) {
-                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+                    // A class member is never a function local, so writing one through any
+                    // handle, even an argument or a local, updates an object outside the
+                    // function (IEEE 1800-2023 11.3.5)
+                    if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                        if (refp->access().isWriteOrRW()) return true;
+                    }
+                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, NodeVarRef)) {
                         return (!varrefp->varp()->isFuncLocal()
                                 || varrefp->varp()->lifetime().isStatic())
                                && varrefp->access().isWriteOrRW();
