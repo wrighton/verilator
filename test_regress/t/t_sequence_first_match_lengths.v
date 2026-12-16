@@ -15,7 +15,7 @@ module t (
     input clk
 );
   localparam int CYCLES = 200;
-  localparam int ROWS = 15;
+  localparam int ROWS = 17;
 
   int cyc = 0;
   reg [63:0] crc = 64'h5aef0c8d_d70a4497;
@@ -71,6 +71,11 @@ module t (
   // Only the first match of an operand of an intersect can match the other operand
   assert property (@(posedge clk) a |-> first_match(c [* 1:3]) intersect (d [* 1:2]))
   else if ($sampled(cyc) < CYCLES - 1) nfails[14]++;
+  // A cover sequence of a first match after a prefix of one length, matching once for each start
+  cover sequence (@(posedge clk) first_match(a ##1 c [* 1:3])) fails[15][$sampled(cyc)]++;
+  // And an antecedent of one
+  assert property (@(posedge clk) first_match(a ##1 c [* 1:3]) |-> d)
+  else fails[16][$sampled(cyc)]++;
 
   // The first tick from 'from' on with x, or -1
   function automatic int first(ref bit x[CYCLES], input int from, input int last = CYCLES - 1);
@@ -136,9 +141,12 @@ module t (
           if (t >= 0 && t < CYCLES - 1 && !hc[t]) ++exp[9][t];
           if (t >= 0 && t < CYCLES - 1) ++exp[10][t];
           if (s < CYCLES - 2 && !(hc[s] && hd[s])) ++nexp[14];
+          if (s < CYCLES - 2 && hc[s+1]) ++exp[15][s+1];
+          if (s < CYCLES - 2 && hc[s+1]) fail(exp[16], s + 1, hd[s+1]);
         end
       end
-      for (int r = 0; r < ROWS - 1; ++r) begin
+      for (int r = 0; r < ROWS; ++r) begin
+        if (r == 14) continue;
         for (int i = 0; i < CYCLES - 1; ++i) begin
           if (r == 10) begin
             // Matches of different starts ending on one tick may count once

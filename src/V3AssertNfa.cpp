@@ -10229,6 +10229,25 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
             innerp->replaceWith(innerp->exprp()->unlinkFrBack());
             VL_DO_DANGLING(pushDeletep(innerp), innerp);
         }
+        // first_match(r ##n s) is r ##n first_match(s) where r has one length, so ends once
+        // for each attempt (16.9.8)
+        AstSExpr* const sexprp = VN_CAST(nodep->exprp(), SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        // Of a repetition, as the first_match of a ranged delay of several starts can end on one
+        // tick, where a cover sequence counts the matches of the tick once (known limit)
+        const AstNodeExpr* const lastp = sexprp ? sexprp->exprp() : nullptr;
+        const bool repTail
+            = VN_IS(lastp, SConsRep) || VN_IS(lastp, SGotoRep) || VN_IS(lastp, SNonConsRep);
+        if (delayp && !delayp->isRangeDelay() && !m_followed && repTail
+            && (!sexprp->preExprp()
+                || SvaNfaBuilder::hasOneLength(sexprp->preExprp(), &m_lengths))) {
+            AstNodeExpr* const tailp = sexprp->exprp()->unlinkFrBack();
+            sexprp->exprp(new AstSFirstMatch{nodep->fileline(), tailp});
+            nodep->replaceWith(sexprp->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterateWith(sexprp, m_endsProperty, m_followed);
+            return;
+        }
         // Inner ones first, where the operand is: its end is that of nodep
         const bool endsProperty = m_endsProperty;
         const bool followed = m_followed;
