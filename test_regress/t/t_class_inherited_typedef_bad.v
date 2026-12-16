@@ -44,3 +44,8 @@ endclass
 class PlainDerived extends PlainBase;
   private_t::value_t inaccessible;
 endclass
+
+// A qualifier no class declares
+class TypoDerived extends Base #(int);
+  absent_pkg::Wrapper #(int) item;
+endclass
