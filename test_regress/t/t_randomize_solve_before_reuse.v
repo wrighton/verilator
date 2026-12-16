@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 // verilog_format: on
 
@@ -109,6 +110,26 @@ class InlineEquals;
   }
 endclass
 
+// Variables a hard constraint holds equal to a constant or to state, of the class or of a
+// randomize() with, have one value each, which their trials take, so each trial of the others
+// fits as often as their own constraints allow; a new object each call, as for each
+// transaction, keeps no counts of trials
+class Fixed;
+  rand bit [3:0] fa;
+  rand bit [3:0] fb;
+  rand bit [12:0] id;
+  rand bit [11:0] tag;
+  rand bit [94:0] wide;
+  rand bit [66:0] w67;
+  bit [11:0] want_tag;
+  bit [66:0] want_w67;
+  constraint c_order {solve fa before fb;}
+  constraint c_ab {fb != fa;}
+  constraint c_tag {want_tag == tag;}
+  constraint c_wide {wide == 95'h7_0000_0000_0000_0005;}
+  constraint c_w67 {want_w67 == w67;}
+endclass
+
 // Ordering only the arguments of a std::randomize(), never the class
 class StdOrders;
   int sa;
@@ -143,7 +164,8 @@ module t;
         `checkd(rc, 1);
         `check_range(n.len, 1, 16);
       end
-    end else if ($value$plusargs("narrow=%d", calls)) begin
+    end
+    else if ($value$plusargs("narrow=%d", calls)) begin
       Narrow n;
       int rc;
       n = new;
@@ -192,6 +214,24 @@ module t;
         `checkd(e.ea inside {3, 21, 547}, 1'b1);
       end
     end
+    else if ($value$plusargs("fixed=%d", calls)) begin
+      Fixed f;
+      int rc;
+      bit [12:0] want;
+      for (int i = 0; i < calls; ++i) begin
+        want = 13'(i * 37);
+        f = new;
+        f.want_tag = 12'(i * 101);
+        f.want_w67 = {3'(i), 64'(i) * 64'h9e37_79b9_7f4a_7c15};
+        rc = f.randomize() with {id == want;};
+        `checkd(rc, 1);
+        `checkd(f.id, want);
+        `checkd(f.tag, f.want_tag);
+        `checkh(f.w67, f.want_w67);
+        `checkh(f.wide, 95'h7_0000_0000_0000_0005);
+        `checkd(f.fb != f.fa, 1'b1);
+      end
+    end
     else if ($value$plusargs("ranged=%d", calls)) begin
       NarrowRanged n;
       int rc;
@@ -203,7 +243,8 @@ module t;
         `check_range(n.len, 1, n.lim);
         `checkd(n.len != 32'(n.k), 1);
       end
-    end else begin
+    end
+    else begin
       Keep k;
       int rc;
       k = new;

@@ -10375,13 +10375,102 @@ bool VlRandomizerState::sampleWorthwhile(const std::vector<std::string>& phaseVa
     return true;
 }
 
+// Of the literal text of an SMT bit-vector constant, its bits as "#b..." of exactly width bits, or
+// empty if it is no such constant or of another width
+static std::string vl_smtLiteralBits(const std::string& text, int width) {
+    std::string bits;
+    if (text.compare(0, 2, "#b") == 0) {
+        bits = text.substr(2);
+    } else if (text.compare(0, 2, "#x") == 0) {
+        for (size_t i = 2; i < text.size(); ++i) {
+            const char c = text[i];
+            int nibble;
+            if (c >= '0' && c <= '9') {
+                nibble = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                nibble = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                nibble = c - 'A' + 10;
+            } else {
+                return "";
+            }
+            for (int b = 3; b >= 0; --b) bits += ((nibble >> b) & 1) ? '1' : '0';
+        }
+    } else if (text.compare(0, 5, "(_ bv") == 0 && text.back() == ')') {
+        // (_ bvN W): N in decimal, W the variable's width as the equality's sorts agree
+        const size_t space = text.find(' ', 5);
+        if (space == std::string::npos) return "";
+        std::string digits = text.substr(5, space - 5);
+        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
+            return "";
+        }
+        // Divide the decimal digits by 2, least significant bit first
+        for (int b = 0; b < width; ++b) {
+            int carry = 0;
+            for (char& d : digits) {
+                const int value = carry * 10 + (d - '0');
+                d = static_cast<char>('0' + value / 2);
+                carry = value % 2;
+            }
+            bits.insert(bits.begin(), carry ? '1' : '0');
+        }
+        if (digits.find_first_not_of('0') != std::string::npos) return "";  // Past its width
+    } else {
+        return "";
+    }
+    if (static_cast<int>(bits.size()) != width
+        || bits.find_first_not_of("01") != std::string::npos) {
+        return "";
+    }
+    return "#b" + bits;
+}
+
+std::unordered_map<std::string, std::string> VlRandomizerState::hardFixedLiterals() const {
+    // A hard constraint (__Vbv (= v k)) or (__Vbv (= k v)), as the compiler writes v == k of a
+    // variable and a constant or state value, asserted whole for each solve (see emitAsserts)
+    static const std::string head = "(__Vbv (= ";
+    std::unordered_map<std::string, std::string> literals;
+    for (const std::string& constraint : m_constraints) {
+        if (constraint.compare(0, head.size(), head) != 0 || constraint.size() < head.size() + 2
+            || constraint.compare(constraint.size() - 2, 2, "))") != 0) {
+            continue;
+        }
+        const std::string body
+            = constraint.substr(head.size(), constraint.size() - head.size() - 2);
+        // Two terms: a symbol and a literal, the literal possibly (_ bvN W)
+        size_t split = std::string::npos;
+        if (body.compare(0, 5, "(_ bv") == 0) {
+            const size_t close = body.find(')');
+            if (close == std::string::npos || close + 1 >= body.size() || body[close + 1] != ' ') {
+                continue;
+            }
+            split = close + 1;
+        } else {
+            split = body.find(' ');
+        }
+        if (split == std::string::npos) continue;
+        std::string lhs = body.substr(0, split);
+        std::string rhs = body.substr(split + 1);
+        if (lhs.empty() || rhs.empty()) continue;
+        const bool lhsLiteral = lhs[0] == '#' || lhs[0] == '(';
+        const bool rhsLiteral = rhs[0] == '#' || rhs[0] == '(';
+        if (lhsLiteral == rhsLiteral) continue;
+        if (lhsLiteral) std::swap(lhs, rhs);
+        if (lhs.find_first_of("() ") != std::string::npos) continue;
+        literals.emplace(std::move(lhs), std::move(rhs));
+    }
+    return literals;
+}
+
 // Sample a phase's scalars from the kept base, in scopes that leave the base unchanged.
 // A solver started fresh for each phase varies its model with the pins, but a kept solver
 // returns models near its last one, so the variation must come from the constraints sent.
 // Up to phaseSampleTries uniformly random assignments of the variables are tried, each value
 // of the ranges of its variable spreading would tie it to (fastTargets), a superset of the
 // values it may take; given that one is satisfiable, the first such is uniform over the
-// feasible assignments (rejection sampling). An intermediate phase takes the assignment into
+// feasible assignments (rejection sampling). A variable a hard constraint holds equal to a
+// literal takes that value, its only one, as any other would make the trial unsatisfiable,
+// which leaves the others' distribution as it was. An intermediate phase takes the assignment into
 // valuesp; the final phase writes the model to the variables. Returns SAT when an assignment was
 // taken, UNSAT or UNKNOWN when none was, and FAIL when a reply was unusable.
 VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr,
@@ -10392,6 +10481,7 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
     PhaseSampleStats& stats = m_phaseSampleStats[phaseVars.front()];
     std::unordered_map<const void*, FastTarget> targets;
     fastTargets(targets, true, nullptr);
+    const std::unordered_map<std::string, std::string> fixed = hardFixedLiterals();
     std::vector<std::string> trial(phaseVars.size());
     std::vector<IData> words;
     for (int i = 0; i < phaseSampleTries; ++i) {
@@ -10400,6 +10490,15 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
             // A variable, a segment of one, or an array element
             const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
             const int width = varp->width();
+            const auto fixedIt = fixed.find(varp->name());
+            if (fixedIt != fixed.end()) {
+                std::string bits = vl_smtLiteralBits(fixedIt->second, width);
+                if (!bits.empty()) {
+                    trial[v] = std::move(bits);
+                    os << "(assert (= " << varp->name() << ' ' << trial[v] << "))\n";
+                    continue;
+                }
+            }
             words.resize(VL_WORDS_I(width));
             const auto targetIt = targets.find(varp->VlRandomVar::datap(0));
             if (targetIt != targets.end() && targetIt->second.width == width) {

@@ -1814,6 +1814,9 @@ class VlRandomizerState VL_NOT_FINAL {
     // Whether to sample a phase, from how often its trials have been satisfiable; counts the
     // calls that skip sampling and restarts the counts when sampling is tried again
     bool sampleWorthwhile(const std::vector<std::string>& phaseVars);
+    // Of each variable a hard constraint holds equal to a literal, the literal, by the variable's
+    // name (see sampleLayer)
+    std::unordered_map<std::string, std::string> hardFixedLiterals() const;
     // Rejection-sample a phase's scalars from the kept solver base
     VlSolverStatus sampleLayer(VlSolverSession& sess, VlRNG& rngr,
                                const std::vector<std::string>& phaseVars,
