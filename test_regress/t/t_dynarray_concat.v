@@ -70,6 +70,45 @@ module t;
       `checkp(q, "'{'h1, 'h2}");
     end
 
+    begin  // An item that is an assignment pattern of an integral type is one element
+      typedef logic [6:0] w7_t;
+      logic [6:0] q[$];
+      logic [6:0] d[];
+      automatic logic [6:0] v = 7'h15;
+      q = {w7_t'{default: 1'b1}, v};
+      `checkp(q, "'{'h7f, 'h15}");
+      d = {v, w7_t'{default: 1'b0}};
+      `checkp(d, "'{'h15, 'h0}");
+    end
+    begin  // Braces in the operands of a conditional item are a vector or string concatenation
+      automatic string a = "a";
+      automatic string b = "b";
+      string s[$];
+      automatic logic [6:0] x = 7'h12;
+      automatic logic [6:0] y = 7'h34;
+      logic [13:0] d[];
+      automatic int q[$] = '{7, 8};
+      automatic int v[$] = '{9};
+      int r[$];
+      automatic bit sel = 1'b1;
+      automatic bit sel2 = 1'b0;
+      s = {sel ? {a, b} : {b, a}, "z"};
+      `checkp(s, "'{\"ab\", \"z\"}");
+      s = {"x", sel2 ? "q" : (sel ? {b, a} : {a, b})};
+      `checkp(s, "'{\"x\", \"ba\"}");
+      sel = 1'b0;
+      s = {sel ? {a, b} : {b, a}, "z"};
+      `checkp(s, "'{\"ba\", \"z\"}");
+      d = {sel ? {x, y} : {y, x}, 14'h5};
+      `checkp(d, "'{'h1a12, 'h5}");
+      // A conditional item whose operands are arrays of the elements is spliced
+      r = {sel ? q : v, 3};
+      `checkp(r, "'{'h9, 'h3}");
+      sel = 1'b1;
+      r = {sel ? q : v, 3};
+      `checkp(r, "'{'h7, 'h8, 'h3}");
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

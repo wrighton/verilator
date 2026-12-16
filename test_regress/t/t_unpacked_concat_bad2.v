@@ -91,4 +91,12 @@ module t;
     qq = '{c};
     cqq = {cqq, iq};
   end
+  initial begin
+    int iq[$];
+    bit sel;
+    // Operands of a conditional item, which has no assignment-like context
+    iq = {sel ? '{1, 2} : '{3, 4}, 5};
+    iq = {sel ? {iq, iq} : iq, 5};
+  end
+
 endmodule
