@@ -6959,16 +6959,10 @@ class WidthVisitor final : public VNVisitor {
             for (AstMemberDType* const memp : vdtypep->memberspList()) {
                 AstPatternItem* const memberPatp = memberPatps[memp->index()];
                 if (!memberPatp) {  // default or default_type assignment
-                    if (AstStructDType* const memp_nested_vdtypep
-                        = VN_CAST(memp->virtRefDTypep(), StructDType)) {
-                        newp = nestedvalueConcat_patternStruct(memp_nested_vdtypep, defaultp, newp,
-                                                               nodep, dtypemap);
-                    } else {
-                        AstPatternItem* const patp
-                            = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
-                        newp = valueConcat_patternStruct(patp, newp, memp, nodep);
-                        if (patp) VL_DO_DANGLING(pushDeletep(patp), patp);
-                    }
+                    AstPatternItem* const patp
+                        = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
+                    newp = valueConcat_patternStruct(patp, newp, memp, nodep);
+                    if (patp) VL_DO_DANGLING(pushDeletep(patp), patp);
                 } else {  // member assignment
                     newp = valueConcat_patternStruct(memberPatp, newp, memp, nodep);
                 }
@@ -6979,8 +6973,12 @@ class WidthVisitor final : public VNVisitor {
                 AstPatternItem* patp = memberPatps[memp->index()];
                 if (!patp) {  // Default or default_type assignment
                     patp = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
-                    pushDeletep(patp);  // patp used below
-                    patp = defaultPatp_forDType(patp, memp->virtRefDTypep(), dtypemap);
+                    if (!patp) {  // Reported missing
+                        consp->addItemsp(new AstConsStructItem{
+                            nodep->fileline(), memp,
+                            new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}}});
+                        continue;
+                    }
                     pushDeletep(patp);  // patp used below
                 }
                 AstNodeExpr* const valuep = patternMemberValueIterate(patp, memp);
@@ -6995,24 +6993,6 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
-    AstNodeExpr* nestedvalueConcat_patternStruct(AstStructDType* memp_vdtypep,
-                                                 AstPatternItem* defaultp, AstNodeExpr* newp,
-                                                 AstPattern* nodep, const DTypeMap& dtypemap) {
-        for (AstMemberDType* const memp_nestedp : memp_vdtypep->memberspList()) {
-            if (AstStructDType* const memp_multinested_vdtypep
-                = VN_CAST(memp_nestedp->virtRefDTypep(), StructDType)) {
-                newp = nestedvalueConcat_patternStruct(memp_multinested_vdtypep, defaultp, newp,
-                                                       nodep, dtypemap);
-            } else {
-                AstPatternItem* const patp
-                    = defaultPatp_patternStruct(nodep, memp_nestedp, defaultp, dtypemap);
-                newp = valueConcat_patternStruct(patp, newp, memp_nestedp, nodep);
-                if (patp) VL_DO_DANGLING(pushDeletep(patp), patp);
-            }
-        }
-        return newp;
-    }
-
     AstPatternItem* defaultPatp_patternStruct(AstPattern* nodep, AstMemberDType* memp,
                                               AstPatternItem* defaultp, const DTypeMap& dtypemap) {
         const string memp_DType = memp->virtRefDTypep()->prettyDTypeName(true);
@@ -7023,12 +7003,16 @@ class WidthVisitor final : public VNVisitor {
         }
         if (defaultp) {
             // default_value for any unmatched member yet
-            return defaultp->cloneTree(false);
+            return defaultPatp_forDType(defaultp, memp->virtRefDTypep(), dtypemap);
         }
         if (memp->valuep()) {
             return new AstPatternItem{nodep->fileline(),
                                       VN_AS(memp->valuep()->cloneTree(false), NodeExpr),
                                       new AstText{nodep->fileline(), memp->name()}, nullptr};
+        }
+        if (AstPatternItem* const patp
+            = defaultPatp_forDType(nullptr, memp->virtRefDTypep(), dtypemap)) {
+            return patp;
         }
         nodep->v3error("Assignment pattern missed initializing elements: "
                        << memp->virtRefDTypep()->prettyDTypeNameQ() << " " << memp->prettyNameQ());
@@ -7053,41 +7037,86 @@ class WidthVisitor final : public VNVisitor {
         return newp;
     }
 
+    // Return whether an element or member of dtypep, at any depth, has the named type
+    static bool dtypeHasPartNamed(const AstNodeDType* dtypep, const string& name) {
+        dtypep = dtypep->skipRefp();
+        if (const AstNodeArrayDType* const arrayp = VN_CAST(dtypep, NodeArrayDType)) {
+            return arrayp->subDTypep()->prettyDTypeName(true) == name
+                   || dtypeHasPartNamed(arrayp->subDTypep(), name);
+        }
+        if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            for (const AstMemberDType* const memp : structp->memberspList()) {
+                if (memp->virtRefDTypep()->prettyDTypeName(true) == name
+                    || dtypeHasPartNamed(memp->virtRefDTypep(), name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Return the item for an unmatched element or member of type elemDTypep from a pattern's
+    // default (if any) and data type keys: the default itself, or for an array or structure
+    // that it does not match, a pattern applying them to its parts (IEEE 1800-2023 10.9.1,
+    // 10.9.2). Returns nullptr if neither applies.
     AstPatternItem* defaultPatp_forDType(AstPatternItem* defaultp, AstNodeDType* elemDTypep,
                                          const DTypeMap& dtypemap = DTypeMap{}) {
-        AstNodeExpr* const valuep = defaultp->lhssp()->cloneTree(false);
         AstNodeDType* const elemDTypeSkipRefp = elemDTypep->skipRefp();
         const AstStructDType* const structp = VN_CAST(elemDTypeSkipRefp, StructDType);
         const bool unpackedStruct = structp && !structp->packed();
-
-        if (!VN_IS(elemDTypeSkipRefp, NodeArrayDType) && !unpackedStruct) {
-            VL_DO_DANGLING(pushDeletep(valuep), valuep);
-            return defaultp->cloneTree(false);
+        const AstNodeArrayDType* const arrayp = VN_CAST(elemDTypeSkipRefp, NodeArrayDType);
+        // A one-dimensional packed array of bits is a simple bit vector, not an array here
+        const AstBasicDType* const bitp
+            = arrayp ? VN_CAST(arrayp->subDTypep()->skipRefp(), BasicDType) : nullptr;
+        const bool bitVector
+            = VN_IS(arrayp, PackArrayDType) && bitp && !bitp->isRanged() && bitp->width() == 1;
+        if ((!arrayp || bitVector) && !structp) {
+            return defaultp ? defaultp->cloneTree(false) : nullptr;
         }
-        if (VN_IS(valuep, Pattern)) {
-            VL_DO_DANGLING(pushDeletep(valuep), valuep);
-            return defaultp->cloneTree(false);
+        // The outer 'data_type: value' entries that match a part of the element
+        AstPatternItem* keysp = nullptr;
+        for (const auto& entry : dtypemap) {
+            if (dtypeHasPartNamed(elemDTypeSkipRefp, entry.first)) {
+                keysp = AstNode::addNext(keysp, entry.second->cloneTree(false));
+            }
         }
-        if (!valuep->dtypep()) userIterate(valuep, WidthVP{SELF, BOTH}.p());
-        bool wholeElement = unpackedStruct;
-        if (AstNodeDType* const valueDTypep = valuep->dtypep()) {
-            // An array value only if of the matching type, else it applies to its elements
-            // (IEEE 1800-2023 10.9.1)
-            wholeElement = unpackedStruct ? !valueDTypep->skipRefp()->isIntegralOrPacked()
-                                          : valueDTypep->similarDType(elemDTypeSkipRefp);
+        AstPatternItem* itemsp = nullptr;
+        if (defaultp) {
+            itemsp = new AstPatternItem{defaultp->fileline(), defaultp->lhssp()->cloneTree(false),
+                                        nullptr, nullptr};
+            itemsp->isDefault(true);
+            bool wholeElement;
+            // An aggregate value only if of the matching type, else it applies to the parts
+            if (AstPattern* const patternp = VN_CAST(itemsp->lhssp(), Pattern)) {
+                // An untyped pattern takes the element type
+                wholeElement = true;
+                if (patternp->childDTypep()) {
+                    userIterate(patternp->childDTypep(), WidthVP{SELF, BOTH}.p());
+                    wholeElement = patternp->childDTypep()->matchingDType(elemDTypeSkipRefp);
+                }
+            } else {
+                if (!itemsp->lhssp()->dtypep()) {
+                    userIterate(itemsp->lhssp(), WidthVP{SELF, BOTH}.p());
+                }
+                wholeElement = unpackedStruct;
+                if (const AstNodeDType* const valueDTypep = itemsp->lhssp()->dtypep()) {
+                    wholeElement = valueDTypep->matchingDType(elemDTypeSkipRefp);
+                }
+                // Zero or a fill literal sets every bit alike, so takes a packed element whole
+                // unless a data type key applies inside it
+                const AstConst* const constp = VN_CAST(itemsp->lhssp(), Const);
+                wholeElement |= !keysp && constp && elemDTypeSkipRefp->isIntegralOrPacked()
+                                && (constp->num().isEqZero() || constp->num().autoExtend());
+            }
+            if (wholeElement) {
+                VL_DO_DANGLING(pushDeletep(itemsp), itemsp);
+                if (keysp) VL_DO_DANGLING(pushDeletep(keysp), keysp);
+                return defaultp->cloneTree(false);
+            }
         }
-        if (wholeElement) {
-            VL_DO_DANGLING(pushDeletep(valuep), valuep);
-            return defaultp->cloneTree(false);
-        }
-
-        AstPatternItem* const nestedDefaultp
-            = new AstPatternItem{defaultp->fileline(), valuep, nullptr, nullptr};
-        nestedDefaultp->isDefault(true);
-        // Propagate the outer 'data_type: value' entries into the nested aggregate
-        for (const auto& entry : dtypemap) nestedDefaultp->addNext(entry.second->cloneTree(false));
-        AstPattern* const recursivePatternp = new AstPattern{defaultp->fileline(), nestedDefaultp};
-        return new AstPatternItem{defaultp->fileline(), recursivePatternp, nullptr, nullptr};
+        if (keysp) itemsp = AstNode::addNext(itemsp, keysp);
+        if (!itemsp) return nullptr;
+        AstPattern* const recursivePatternp = new AstPattern{itemsp->fileline(), itemsp};
+        return new AstPatternItem{itemsp->fileline(), recursivePatternp, nullptr, nullptr};
     }
 
     // Return the value of a pattern default for elements of the given type, or nullptr if no
