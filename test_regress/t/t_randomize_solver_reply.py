@@ -7,6 +7,9 @@
 # SPDX-FileCopyrightText: 2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import re
+import shutil
+
 import vltest_bootstrap
 
 test.scenarios('vlt')
@@ -15,7 +18,8 @@ if not test.have_solver:
     test.skip("No constraint solver installed")
 
 # Arrays stay SMT arrays, so the replies have select terms to mangle
-test.compile(verilator_flags2=['-fno-constraint-fast', '-fno-constraint-scalar'])
+test.compile(
+    verilator_flags2=['-fno-constraint-fast', '-fno-constraint-scalar', '-CFLAGS -DVL_DEBUG'])
 
 # 16 randomize calls; each entry names the reply the solver mangles
 runs = [
@@ -93,7 +97,9 @@ runs = [
     ('unknown_once', 9, 16),  # unknown answers a spreading check
     ('unknown_reason_once', 2, 15),  # the same with its reason, as cvc5 gives under a limit
     ('unknown_reason_once', 9, 16),
-    ('unknown_twice', 2, 14),  # both the Packet hard check and Softy soft check must fail
+    # The Packet hard check fails; Softy's soft check, limited, is cut short alone, then
+    # decided alone as the first check of a session built again
+    ('unknown_twice', 2, 15),
     ('unknown_var', 1, 15),  # a variable that was never requested
     ('unknown_var', 4, 16),  # a spreading query answered with too many values
     ('unsupported_once', 2, 15),  # command not supported, so no status ever comes
@@ -155,36 +161,43 @@ test.file_grep_not(solver_log, r'\(= a +#b0\)')
 # 4 randomize calls through the diversity pin rounds, alone, from a fixed seed. A round
 # the solver leaves unsettled keeps the base solution, so every call still passes; the
 # count of check-sat-assuming rounds shows where each call's rounds stopped.
-# Status 1 answers the check-sat sent when the session opens; statuses 2 and 3 are the
-# soft relaxation and the base check-sat of call 1. To re-derive a TAMPER_AT, log the
-# untampered +MODE=pins conversation and count the replies its mode counts.
+# Status 1 answers the check-sat sent when the session opens; status 2 is the soft
+# relaxation's check of call 1, under the limit, whose model the call reads. To re-derive a
+# TAMPER_AT, log the untampered +MODE=pins conversation and count the replies its mode counts.
 pin_runs = [
     # Untampered: calls 1 to 4 each settle after 4 rounds: the pin of the variable conflicts,
     # and so does its check of whether it can change at all
     (None, 0, 16),
     # A solver without a resource limit spreads the same way, with no limit
     ('limit_unsupported', 0, 16),
-    # Status 4: the first pin round of call 1, answered unknown, so call 1 checks only the
-    # base solution again
-    ('unknown_once', 4, 14),
-    # Unsat-assumptions reply 1: the first pin round of call 1, an error leaving no core
+    # Status 3: the first pin round of call 1, answered unknown, so call 1 finds its solution
+    # again in a fresh session, with the soft: the random hashes conflict with the pin, so it
+    # is found without them, in one more check
+    ('unknown_once', 3, 14),
+    # Unsat-assumptions reply 1: the first pin round of call 1, an error leaving no core, so
+    # call 1 finds its solution again likewise
     ('err_assume', 1, 14),
     # Unsat-assumptions reply 1: the first pin round of call 1, naming only literals out of
-    # range
+    # range, likewise
     ('oor_assume', 1, 14),
     # Unsat-assumptions reply 1 on: every core names __Va0, which each call drops first anyway;
     # in the round checking whether it can change, __Va0 is no longer one of the literals, which
-    # ends the rounds as untampered
+    # ends the rounds unsettled with nothing kept, so each call finds its solution again in a
+    # fresh session, without the random hashes the pin conflicts with, in one more check each
     ('stale_assume', 1, 16),
 ]
 
 for mode, at, nrounds in pin_runs:
     logfile = test.obj_dir + '/sim_pins_' + str(mode) + '.log'
     solver_log = test.obj_dir + '/solver_pins_' + str(mode) + '.log'
-    test.execute(logfile=logfile,
-                 all_run_flags=['+MODE=pins', '+verilator+solver+file+' + solver_log],
-                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-                          'TAMPER=' + mode + ' TAMPER_AT=' + str(at)) if mode else '')
+    # Untampered, with z3, whose resource limit the spreading checks are under
+    if not mode and not shutil.which('z3'):
+        continue
+    test.execute(
+        logfile=logfile,
+        all_run_flags=['+MODE=pins', '+verilator+solver+file+' + solver_log],
+        run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' + 'TAMPER=' +
+                 mode + ' TAMPER_AT=' + str(at)) if mode else 'VERILATOR_SOLVER="z3 --in"')
     test.file_grep(logfile, r'NPASS=(\d+)', 4)
     test.file_grep_count(solver_log, r'^  \(check-sat-assuming', nrounds)
     # Spreading checks are limited only by a solver that takes the option
@@ -194,37 +207,45 @@ for mode, at, nrounds in pin_runs:
     elif not mode:
         test.file_grep(solver_log, limited)
 
-# A spreading check cut short ends the spreading, wherever it is made. Bits status 7 is the
-# first of the one-by-one checks of the elements drawn 1, after the four conflicts of the
-# round; Either status 11 is the check of a part dropped as a guess; Consts status 12 is the
-# check of whether the value can change at all. No further spreading check follows, only the
-# closing one, and the solution stands without a warning.
-for mode, at in [('bits', 7), ('either', 11), ('consts', 12)]:
-    logfile = test.obj_dir + '/sim_cut_' + mode + '.log'
-    solver_log = test.obj_dir + '/solver_cut_' + mode + '.log'
+# A spreading check cut short ends the spreading, wherever it is made; the Verilog checks the
+# values hold the constraints, and the solver's log which checks follow, as the paths differ in
+# work only. Bits status 6 is the first of the one-by-one checks of the elements drawn 1, after
+# the four conflicts of the round; Either status 10 is the check of a part dropped as a guess;
+# Consts status 11 is the check of whether the value can change at all. No further spreading
+# check follows, and the solution stands without a warning.
+for mode, at, tamper in [('bits', 6, 'unknown_once'), ('either', 10, 'unknown_once'),
+                         ('consts', 11, 'unknown_once'), ('consts', 11, 'unknown_twice')]:
+    logfile = test.obj_dir + '/sim_cut_' + mode + '_' + tamper + '.log'
+    solver_log = test.obj_dir + '/solver_cut_' + mode + '_' + tamper + '.log'
     test.execute(logfile=logfile,
                  all_run_flags=['+MODE=cut_' + mode, '+verilator+solver+file+' + solver_log],
                  run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-                 'TAMPER=unknown_once TAMPER_AT=' + str(at))
+                 'TAMPER=' + tamper + ' TAMPER_AT=' + str(at))
     test.file_grep(logfile, r'NPASS=(\d+)', 1)
     test.file_grep_not(logfile, r'Solver returned unknown')
-    # The closing check finds the kept values again, unlimited, or with none kept, the
-    # solution under the limit first
-    test.file_grep(
-        solver_log, r'^< unknown\n(  \(set-option :reproducible-resource-limit 0\)\n)?'
-        r'  \(check-sat-assuming \([^)]*\)\)\n< (sat|unknown)$')
+    if tamper == 'unknown_twice':
+        # The check made again answered unknown too: the solution is found again in a fresh
+        # session, with the soft
+        test.file_grep(
+            solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n'
+            r'(  (?!\(check-sat)[^\n]*\n)*?  \(reset\)\n')
+    else:
+        # With none kept, the session is checked again once, which answers here
+        test.file_grep(solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< sat$')
 
-# Cut short with none kept, then the limited check finding the solution again and the fresh
-# session's hashed check too: the solution is found without the hashes, unlimited
+# Cut short with none kept, and the check made again too, as the session with a check cut short
+# may answer unknown to any later check: the solution is found again in a fresh session, whose
+# hashed check is cut short too; then without the hashes, in a fresh session again
 logfile = test.obj_dir + '/sim_cut_fresh.log'
 solver_log = test.obj_dir + '/solver_cut_fresh.log'
 test.execute(logfile=logfile,
              all_run_flags=['+MODE=cut_bits', '+verilator+solver+file+' + solver_log],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=unknown_thrice TAMPER_AT=7')
+             'TAMPER=unknown_thrice TAMPER_AT=6')
 test.file_grep(logfile, r'NPASS=(\d+)', 1)
 test.file_grep(
-    solver_log, r'^  \(check-sat\)\n< unknown\n(  .*\n)*?  \(reset\)\n(  .*\n)*?'
+    solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n(  .*\n)*?  \(reset\)\n'
+    r'(  .*\n)*?  \(check-sat\)\n< unknown\n(  .*\n)*?  \(reset\)\n(  .*\n)*?'
     r'  \(check-sat-assuming \(\)\)\n< sat$')
 
 # 20 randomize calls of a wide class, alone, with a solver that does not support
@@ -237,10 +258,14 @@ test.execute(logfile=test.obj_dir + '/sim_wide_csa.log',
 # Check compatible soft constraints in both solve owners, also after a chunk was kept.
 for phased in (0, 1):
     for kept in (0, 1):
-        soft_runs = [('none', 0, 1), ('unknown_once', 2, 0), ('unsupported_once', 2, 0)]
+        # Unknown to a check of the softs, under a resource limit, is a check cut short: a chunk
+        # of two is halved, each soft then checked alone and kept; a soft cut short alone is
+        # kept if it holds in the model of the softs kept, else checked alone again in a
+        # session built again, which decides it
+        soft_runs = [('none', 0, 1), ('unknown_once', 2, 1), ('unsupported_once', 2, 0)]
         if kept:
             # Status 3 kept the highest-priority soft; status 4 checks the next one.
-            soft_runs.append(('unknown_once', 4, 0))
+            soft_runs.append(('unknown_once', 4, 1))
         for mode, at, expected in soft_runs:
             tag = str(phased) + '_' + str(kept) + '_' + mode + '_' + str(at)
             test.execute(logfile=test.obj_dir + '/sim_soft_' + tag + '.log',
@@ -261,6 +286,193 @@ for mode, npass in [(None, 4), ('frozen_value', 3)]:
                  run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
                           'TAMPER=' + mode + ' TAMPER_AT=1') if mode else '')
     test.file_grep(logfile, r'NPASS=(\d+)', npass)
+
+# With z3, whose resource limit the tamper solver cuts checks under, also untampered
+Z3 = shutil.which('z3') is not None
+Z3_ENV = 'VERILATOR_SOLVER="z3 --in"'
+
+# A randomize call with a dist of an expression, alone. Status 3 answers the draw's check: cut
+# short, the solution found before it stands, and the dist is warned of once. Status 4 is the
+# check reading the model of the draws made before it, none: also cut short, the solution
+# found before stands too, neither spread nor taken as a failure
+for mode in (None, 'unknown_once', 'unknown_twice') if Z3 else ():
+    logfile = test.obj_dir + '/sim_dist_' + str(mode) + '.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=dist'],
+                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                          'TAMPER=' + mode + ' TAMPER_AT=3') if mode else Z3_ENV)
+    test.file_grep(logfile, r'NPASS=(\d+)', 1)
+    if mode:
+        test.file_grep_count(logfile, r'Solver took too long drawing this dist', 1)
+    else:
+        test.file_grep_not(logfile, r'Solver took too long')
+    test.file_grep_not(logfile, r'Solver failed while spreading')
+
+# The draw made, the check of it the spreading starts from satisfied, and the spreading cut short
+# with a tie of c kept (status 8), so it writes no values: those of the draw are read from a
+# check of it in the session built again, the value the same call draws untampered. The model of
+# the draw is not read before the spreading, which starts from it
+kept = {}
+# The same where the spreading's last model reply is unreadable (status 3 of the model replies):
+# it writes no values either
+for name, tamper in (('plain', ''), ('cut', 'TAMPER=unknown_once TAMPER_AT=8'),
+                     ('unreadable', 'TAMPER=value_wide TAMPER_AT=3')) if Z3 else ():
+    logfile = test.obj_dir + '/sim_dist_kept_' + name + '.log'
+    solver_log = test.obj_dir + '/solver_dist_kept_' + name + '.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=[
+                     '+MODE=distkept', '+verilator+seed+2', '+verilator+solver+file+' + solver_log
+                 ],
+                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                          tamper) if tamper else Z3_ENV)
+    test.file_grep(logfile, r'NPASS=(\d+)', 1)
+    test.file_grep_not(logfile, r'Solver took too long')
+    with open(logfile, encoding='utf-8') as fh:
+        kept[name] = int(re.search(r'NPASS=1 A=([0-9a-f]+)', fh.read()).group(1), 16)
+    test.file_grep_not(solver_log, r'\(assert __Vdist0\)\n  \(check-sat\)\n< sat\n  \(get-value ')
+for name in ('cut', 'unreadable') if Z3 else ():
+    if kept[name] != kept['plain']:
+        test.error("The draw's value is lost (%s): a=%x, drawn %x" %
+                   (name, kept[name], kept['plain']))
+
+# The first trial of both dists cut short, the first dist drawn alone, the second cut short, and
+# the check of the draws kept in the session built again cut short too: the first dist keeps its
+# draw, written before the second was drawn, and only the second is warned of
+if Z3:
+    logfile = test.obj_dir + '/sim_retained.log'
+    solver_log = test.obj_dir + '/solver_retained.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=retained', '+verilator+solver+file+' + solver_log],
+                 run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                 "TAMPER=slow_match TAMPER_MATCH='and true|(= (bvxor b #b0101010) #b1111111)|" +
+                 "(= (bvxor a #b1010101) #b1111111)&~__Vdist'")
+    test.file_grep(logfile, r'NPASS=(\d+)', 1)
+    test.file_grep(logfile, r't_randomize_solver_reply.v:\d+:.*drawing this dist')
+    test.file_grep_count(logfile, r'drawing this dist', 1)
+    with open(logfile, encoding='utf-8') as fh:
+        retained_a = int(re.search(r'NPASS=1 A=([0-9a-f]+)', fh.read()).group(1), 16)
+    with open(solver_log, encoding='utf-8') as fh:
+        pick = int(
+            re.search(
+                r'\(assert \(=> __Vdist1 \(= \(bvxor a #b1010101\) #b([01]+)\)\)\)\n'
+                r'  \(check-sat-assuming \(__Vdist1\)\)\n< sat', fh.read()).group(1), 2)
+    if retained_a ^ 0x55 != pick:
+        test.error("The first dist's draw is lost: a=%x, drawn a ^ 55 = %x" % (retained_a, pick))
+
+# The draw made, then the check the spreading starts from cut short: it is made again in the
+# session built again, the draw asserted again, so the call keeps the value drawn, the one the
+# same call draws untampered. Cut short again, the values found before the draw stand, those of
+# the solution the solver log shows first, and the dist is warned of.
+drawn = {}
+drawn_log = test.obj_dir + '/solver_dist_drawn_twice.log'
+for name, tamper in (('plain', ''), ('once', 'TAMPER=unknown_once TAMPER_AT=4'),
+                     ('twice', 'TAMPER=unknown_twice TAMPER_AT=4')) if Z3 else ():
+    logfile = test.obj_dir + '/sim_dist_drawn_' + name + '.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=dist', '+verilator+seed+2'] +
+                 (['+verilator+solver+file+' + drawn_log] if name == 'twice' else []),
+                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                          tamper) if tamper else 'VERILATOR_SOLVER="z3 --in"')
+    test.file_grep(logfile, r'NPASS=(\d+)', 1)
+    if name == 'twice':
+        test.file_grep(logfile, r'Solver took too long drawing this dist')
+    else:
+        test.file_grep_not(logfile, r'Solver took too long drawing this dist')
+    with open(logfile, encoding='utf-8') as fh:
+        drawn[name] = int(re.search(r'NPASS=1 A=([0-9a-f]+)', fh.read()).group(1), 16)
+if Z3 and drawn['once'] != drawn['plain']:
+    test.error("The draw's value is lost: a=%x, drawn %x" % (drawn['once'], drawn['plain']))
+if Z3:
+    with open(drawn_log, encoding='utf-8') as fh:
+        found = int(
+            re.search(r'\(get-value \( a b\)\)\n< \(\(a #b([01]+)\)', fh.read()).group(1), 2)
+    if drawn['twice'] != found:
+        test.error("The values found before the draw are lost: a=%x, found %x" %
+                   (drawn['twice'], found))
+
+# The sum of weighted elements drawn first, then the check drawing the two dists together cut
+# short: the session built again for drawing them one by one holds the sum's values, which the
+# elements keep, also over a persistent base, and in each later call only that call's
+drawn_d = []
+for tamper, flags in (('', []), ('TAMPER=slow_match TAMPER_AT=0 TAMPER_MATCH="(and true" ', []),
+                      ('TAMPER=slow_match TAMPER_AT=0 TAMPER_MATCH="(and true" ',
+                       ['+verilator+solver+persist'])):
+    logfile = test.obj_dir + '/sim_prebatch_' + str(len(drawn_d)) + '.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=prebatch', '+verilator+seed+5'] + flags,
+                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                          tamper) if tamper else '')
+    with open(logfile, encoding='utf-8') as fh:
+        drawn_d.append(re.search(r'D=(.*)', fh.read()).group(1))
+for drawn in drawn_d[1:]:
+    if drawn != drawn_d[0]:
+        test.error("The sum drawn first is lost: " + drawn_d[0] + " then " + drawn)
+
+# 200 calls of two dists of one line, the solver taking too long on the checks of b's draws,
+# on those of both, on the check drawing both together, or on it only when it proposes a value
+# of a's low bucket, after which the session is built again and each is drawn alone, first
+# trying the value proposed: a draw made in time is still weighted, and each dist cut short is
+# warned of once
+# The session built again keeps the soft constraint and the resource limit, which the tamper
+# solver of strict_limit takes back at each (reset), answering a check the runtime limited but
+# the solver does not with an error
+# The first trials checked together proposing a value of a's low bucket
+A_LOW = '|'.join('(and true (= (bvxor a #x55) #x%02x)' % v for v in range(10))
+for tamper, match, flags, warned in [('slow_match', '(= (bvxor b', ['+CUT_B'], 1),
+                                     ('slow_match', '(= (bvxor', ['+CUT_A', '+CUT_B'], 2),
+                                     ('slow_match', '(and true', [], 0),
+                                     ('slow_match', A_LOW, [], 0),
+                                     ('strict_limit', '(and true', [], 0)] if Z3 else []:
+    logfile = test.obj_dir + '/sim_weighted_' + tamper + '_' + str(warned) + (
+        '_low' if match == A_LOW else '') + '.log'
+    # The tamper solver takes the options back at each (reset), as SMT-LIB 2.6 specifies
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=weighted'] + flags,
+                 run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                 'TAMPER_RESET_DEFAULTS=1 TAMPER=' + tamper + ' TAMPER_AT=0 TAMPER_MATCH="' +
+                 match + '"')
+    if warned == 0:
+        test.file_grep_not(logfile, r'Warning')
+    test.file_grep(logfile, r'NPASS=(\d+)', 200)
+    test.file_grep_count(logfile, r'Solver took too long drawing this dist', warned)
+
+# Every check a call can do without, once it has a solution, is limited, as the runtime
+# checks with VL_DEBUG
+for mode in ('cut_consts', 'dist', 'phased', 'spread', 'weighted', 'widephase'):
+    logfile = test.obj_dir + '/sim_optional_' + mode + '.log'
+    test.execute(logfile=logfile, all_run_flags=['+MODE=' + mode])
+    test.file_grep_not(logfile, r'Warning|Internal')
+
+# With +verilator+solver+persist, a check of the layer's parity cut short: the session is
+# built again rather than its base kept, and each call returns a solution
+test.execute(logfile=test.obj_dir + '/sim_widephase.log',
+             all_run_flags=['+MODE=widephase', '+verilator+solver+persist'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             'TAMPER=slow_match TAMPER_MATCH="(bvxor ((_ extract"')
+test.file_grep(test.obj_dir + '/sim_widephase.log', r'NPASS=(\d+)', 3)
+
+# Calls after which a check the call can do without is answered unknown, as limited, with the
+# tamper solver taking the limit back at each (reset) as SMT-LIB has a solver do, or answering
+# unknown to every later check until a (reset) as z3 may: each call returns its solution,
+# without a warning but, with every limited check unknown, that it is not spread, once. Spread
+# spreads after relaxing a soft.
+persist = ['+verilator+solver+persist']
+for mode, flags, tamper, at, npass in [
+    ('spread', [], 'unknown_limited', 0, 3),
+    ('spread', persist + ['+verilator+solver+persist+check'], 'strict_limit', 0, 3),
+        # The 2nd limited check: the 1st checks Spread's soft
+    ('spread', persist, 'cut_poisons', 2, 3),
+]:
+    tag = mode + '_' + tamper + ('_persist' if flags else '')
+    logfile = test.obj_dir + '/sim_' + tag + '.log'
+    test.execute(logfile=logfile,
+                 all_run_flags=['+MODE=' + mode] + flags,
+                 run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+                 'TAMPER=' + tamper + ' TAMPER_AT=' + str(at))
+    test.file_grep(logfile, r'NPASS=(\d+)', npass)
+    cut = 1 if tamper == 'unknown_limited' else 0
+    test.file_grep_count(logfile, r'Warning', cut)
+    test.file_grep_count(logfile, r'Solver took too long spreading the solution', cut)
 
 # 8 phased randomize calls, alone, from a fixed seed. TAMPER_AT counts the phase value
 # replies of the first layer of Phased or PhasedArr: 1 is the first call's, 2 the diversity

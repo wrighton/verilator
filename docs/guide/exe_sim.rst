@@ -208,6 +208,15 @@ Options:
    called from a second thread or simulation context, a warning is given
    and every later call is solved afresh. Off by default.
 
+.. option:: +verilator+solver+soft+fail
+
+   When the randomization solver cannot decide within its resource limit
+   whether a soft constraint can hold, make randomize() return 0 and leave
+   the object as it was, warning once per constraint, instead of dropping
+   that soft constraint. A dist the solver cannot draw by its weights in
+   time is given a value of the solution found, with a warning, in either
+   case. Off by default.
+
 .. option:: +verilator+V
 
    Shows the verbose version, including configuration information.
