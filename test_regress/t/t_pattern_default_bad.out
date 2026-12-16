@@ -1,0 +1,32 @@
+%Error: t/t_pattern_default_bad.v:15:19: Assignment pattern missed initializing elements: 'struct' 'x'
+                                       : ... note: In instance 't'
+   15 |   pkeys_t pkeys = '{shortint: 16'h5};
+      |                   ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-WIDTHEXPAND: t/t_pattern_default_bad.v:15:19: Operator ASSIGN expects 24 bits on the Assign RHS, but Assign RHS's CONST '16'h5' generates 16 bits.
+                                                     : ... note: In instance 't'
+   15 |   pkeys_t pkeys = '{shortint: 16'h5};
+      |                   ^~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error-ENUMVALUE: t/t_pattern_default_bad.v:24:29: Implicit conversion to enum 'enum t.e_t' from 'int' (IEEE 1800-2023 6.19.3)
+                                                 : ... Suggest use enum's mnemonic, or static cast
+   24 |   initial earr = '{default: two};
+      |                             ^~~
+                  t/t_pattern_default_bad.v:22:3: ... Source data type: 'int'
+   22 |   int two = 2;
+      |   ^~~
+                  t/t_pattern_default_bad.v:18:11: ... Target enum data type: 'enum t.e_t'
+   18 |   typedef enum bit {
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Warning-WIDTHTRUNC: t/t_pattern_default_bad.v:24:20: Operator PATTERNITEM expects 1 bits on the Pattern value, but Pattern value's VARREF 'two' generates 32 bits.
+   24 |   initial earr = '{default: two};
+      |                    ^~~~~~~
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_pattern_default_bad.v:31:23: Assignment pattern missed initializing elements: 'byte' 'b'
+                                       : ... note: In instance 't'
+   31 |   ustruct_t ustruct = '{a: 1};
+      |                       ^~
+%Error: Exiting due to
