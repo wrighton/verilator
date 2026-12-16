@@ -537,9 +537,10 @@ private:
                              bool gateOnly, SameJumpBlocks& blocks);
     void deleteTreeIter();
     void deleteNode();
-    string instanceStr() const;
 
 public:
+    // The note of the instance the node is in, for a message
+    string instanceStr() const;
     void purityCheck();
     static void relinkOneLink(AstNode*& pointpr, AstNode* newp);
     // cppcheck-suppress functionConst
