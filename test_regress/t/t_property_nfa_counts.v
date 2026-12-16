@@ -269,8 +269,9 @@ module t (
       `checkd(large_cover, 2);
       // Two attempts complete and one succeeds vacuously on that tick
       `checkd(large_imp_at_b, 3);
+      // Each of the two attempts matching its operand fails a negation, also of a long range
       `checkd(neg_fail_at_b, 2);
-      `checkd(neg_large_fail_at_b, 1);
+      `checkd(neg_large_fail_at_b, 2);
       `checkd(neg_chain_pass, 2);
       `checkd(neg_chain_fail, 1);
       `checkd(neg_chain_cover, 2);
