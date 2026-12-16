@@ -1744,6 +1744,145 @@ inline void vl_array_mul(SData& out, SData value) {
 }
 
 //===================================================================
+// A deque made on first use. An empty std::deque already allocates its map and first node,
+// several hundred bytes, so a queue that never holds anything, as most rand_mode and
+// constraint_mode states and many unused queues do, costs only this object. Reading one not
+// made reads an empty deque.
+template <typename T_Deque>
+class VlLazyDeque final {
+    using Alloc = typename T_Deque::allocator_type;
+    union {
+        Alloc m_alloc;  // While not made: the allocator to make the deque with
+        T_Deque m_deque;  // Once made
+    };
+    bool m_made = false;
+
+    static T_Deque& emptyDeque() {
+        // Never changed, as only its empty range is used, nor destroyed, so that a reading of
+        // a queue of handles of a class only declared needs no element destructor
+        static T_Deque* const s_emptyp = new T_Deque{};
+        return *s_emptyp;
+    }
+    void make() {
+        const Alloc alloc{m_alloc};
+        m_alloc.~Alloc();
+        new (&m_deque) T_Deque{alloc};
+        m_made = true;
+    }
+
+public:
+    using value_type = typename T_Deque::value_type;
+    using iterator = typename T_Deque::iterator;
+    using const_iterator = typename T_Deque::const_iterator;
+    using reverse_iterator = typename T_Deque::reverse_iterator;
+    using const_reverse_iterator = typename T_Deque::const_reverse_iterator;
+
+    explicit VlLazyDeque(const Alloc& alloc = Alloc{})
+        : m_alloc{alloc} {}
+    VlLazyDeque(const VlLazyDeque& rhs, const Alloc& alloc)
+        : m_alloc{alloc} {
+        if (!rhs.empty()) get() = rhs.m_deque;
+    }
+    explicit VlLazyDeque(const T_Deque& rhs)
+        : m_alloc{} {
+        if (!rhs.empty()) get() = rhs;
+    }
+    template <typename T_Iter>
+    VlLazyDeque(T_Iter first, T_Iter last, const Alloc& alloc)
+        : m_alloc{alloc} {
+        if (first != last) get().assign(first, last);
+    }
+    VlLazyDeque(const VlLazyDeque&) = delete;
+    ~VlLazyDeque() {
+        if (m_made) {
+            m_deque.~T_Deque();
+        } else {
+            m_alloc.~Alloc();
+        }
+    }
+    // The values of rhs, made only if it holds any
+    VlLazyDeque& operator=(const VlLazyDeque& rhs) {
+        if (this != &rhs) *this = rhs.cget();
+        return *this;
+    }
+    VlLazyDeque& operator=(const T_Deque& rhs) {
+        if (m_made) {
+            m_deque = rhs;
+        } else if (!rhs.empty()) {
+            get() = rhs;
+        }
+        return *this;
+    }
+    VlLazyDeque& operator=(VlLazyDeque&& rhs) {
+        if (this == &rhs) return *this;
+        if (rhs.m_made) {
+            get() = std::move(rhs.m_deque);
+            rhs.m_deque.clear();
+        } else {
+            clear();
+        }
+        return *this;
+    }
+
+    // The deque, made if not yet
+    T_Deque& get() {
+        if (VL_UNLIKELY(!m_made)) make();
+        return m_deque;
+    }
+    // The deque, or an empty one if not made
+    const T_Deque& cget() const { return m_made ? m_deque : emptyDeque(); }
+
+    size_t size() const { return m_made ? m_deque.size() : 0; }
+    bool empty() const { return !m_made || m_deque.empty(); }
+    // Of an element there is, so of a deque made
+    value_type& operator[](size_t index) { return m_deque[index]; }
+    const value_type& operator[](size_t index) const { return m_deque[index]; }
+    value_type& front() { return m_deque.front(); }
+    value_type& back() { return m_deque.back(); }
+    const value_type& front() const { return m_deque.front(); }
+    const value_type& back() const { return m_deque.back(); }
+    // Iterators of a deque not made are of the empty one, whose range is empty
+    iterator begin() { return m_made ? m_deque.begin() : emptyDeque().begin(); }
+    iterator end() { return m_made ? m_deque.end() : emptyDeque().end(); }
+    const_iterator begin() const { return cget().begin(); }
+    const_iterator end() const { return cget().end(); }
+    const_iterator cbegin() const { return cget().cbegin(); }
+    const_iterator cend() const { return cget().cend(); }
+    reverse_iterator rbegin() { return m_made ? m_deque.rbegin() : emptyDeque().rbegin(); }
+    reverse_iterator rend() { return m_made ? m_deque.rend() : emptyDeque().rend(); }
+    const_reverse_iterator rbegin() const { return cget().rbegin(); }
+    const_reverse_iterator rend() const { return cget().rend(); }
+
+    void push_back(const value_type& value) { get().push_back(value); }
+    void push_back(value_type&& value) { get().push_back(std::move(value)); }
+    void push_front(const value_type& value) { get().push_front(value); }
+    void pop_back() { m_deque.pop_back(); }
+    void pop_front() { m_deque.pop_front(); }
+    // An insert into a deque not made is at its only position
+    iterator insert(const_iterator pos, const value_type& value) {
+        if (VL_UNLIKELY(!m_made)) {
+            make();
+            pos = m_deque.cbegin();
+        }
+        return m_deque.insert(pos, value);
+    }
+    iterator erase(const_iterator pos) { return m_deque.erase(pos); }
+    void resize(size_t size) {
+        if (size || m_made) get().resize(size);
+    }
+    void resize(size_t size, const value_type& value) {
+        if (size || m_made) get().resize(size, value);
+    }
+    void clear() {
+        if (m_made) m_deque.clear();
+    }
+    template <typename T_Iter>
+    void assign(T_Iter first, T_Iter last) {
+        if (m_made || first != last) get().assign(first, last);
+    }
+};
+
+//===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
@@ -1771,7 +1910,7 @@ private:
     // Elements passed by reference; before m_deque, whose nodes may hold slots. Mutable as a
     // const ref pins an element of a const queue; like the queue, not thread safe.
     mutable VlRefList m_refs;
-    Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
+    VlLazyDeque<Deque> m_deque{VlRefAlloc<T_Value>{&m_refs}};  // The elements
     T_Value m_defaultValue = VlInvalidRead<T_Value>::value();  // Default value
     bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
 
@@ -1807,11 +1946,11 @@ private:
     // Keep the storage for the pins, outdating them, and leave a copy of it, or nothing
     static void refOutdate(VlQueue& q, bool keepContents) {
         if (!q.m_refs.hasPins()) {
-            const Deque old{std::move(q.m_deque), VlRefAlloc<T_Value>{&q.m_refs}};
+            const Deque old{std::move(q.m_deque.get()), VlRefAlloc<T_Value>{&q.m_refs}};
             if (keepContents) q.m_deque = old;  // The slots keep the nodes of old
             return;
         }
-        VlRefStorage<Deque>* const keptp = new VlRefStorage<Deque>{q.m_deque, q.m_refs};
+        VlRefStorage<Deque>* const keptp = new VlRefStorage<Deque>{q.m_deque.get(), q.m_refs};
         if (keepContents) q.m_deque = keptp->m_storage;
         q.m_refs.outdate(nullptr, keptp);
     }
@@ -2140,7 +2279,7 @@ public:
         return !(*this == rhs);
     }
     // Lexicographic, a strict weak ordering consistent with operator==
-    bool operator<(const VlQueue& rhs) const { return m_deque < rhs.m_deque; }
+    bool operator<(const VlQueue& rhs) const { return m_deque.cget() < rhs.m_deque.cget(); }
 
     // Standard copy constructor works. Verilog: assoca = assocb
     // Also must allow conversion from a different N_MaxSize queue
@@ -2154,11 +2293,11 @@ public:
     // Comparison with a queue of another bound (IEEE 1800-2023 6.22.2)
     template <size_t N_RhsMaxSize>
     bool operator==(const VlQueue<T_Value, N_RhsMaxSize>& rhs) const {
-        return m_deque == rhs.privateDeque();
+        return m_deque.cget() == rhs.privateDeque();
     }
     template <size_t N_RhsMaxSize>
     bool operator!=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) const {
-        return m_deque != rhs.privateDeque();
+        return m_deque.cget() != rhs.privateDeque();
     }
 
     // METHODS
@@ -2198,8 +2337,8 @@ public:
         m_defaultSet = true;
         adoptElemDefaults();
     }
-    const Deque& privateDeque() const { return m_deque; }
-    Deque& privateDeque() { return m_deque; }
+    const Deque& privateDeque() const { return m_deque.cget(); }
+    Deque& privateDeque() { return m_deque.get(); }
 
     // Size. Verilog: function int size(), or int num()
     int size() const { return m_deque.size(); }
