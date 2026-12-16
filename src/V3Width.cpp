@@ -9006,7 +9006,7 @@ class WidthVisitor final : public VNVisitor {
                 // All variables selected from the target must be randomizable
                 if (!randVarp->isRand()) randVarp->rand(VRandAttr::RAND_INLINE);
             }
-            if (!supported && fromp && !fromp->isPure()) {
+            if (!supported && fromp && !fromp->isPureWithoutDispatch()) {
                 // V3Randomize evaluates such a target once, so must find the copy of it that
                 // V3LinkDot put in each argument
                 nodep->v3warn(

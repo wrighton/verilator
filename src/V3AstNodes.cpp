@@ -4175,7 +4175,13 @@ bool AstNodeFTask::getPurityRecurse() const {
             }
             if (!itemp->isPure()) return false;
             if (itemp->exists([](AstNode* const nodep) {
-                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+                    // A class member is never a function local, so writing one through any
+                    // handle, even an argument or a local, updates an object outside the
+                    // function (IEEE 1800-2023 11.3.5)
+                    if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                        if (refp->access().isWriteOrRW()) return true;
+                    }
+                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, NodeVarRef)) {
                         return (!varrefp->varp()->isFuncLocal()
                                 || varrefp->varp()->lifetime().isStatic())
                                && varrefp->access().isWriteOrRW();
@@ -4222,6 +4228,147 @@ void AstNodeFTaskRef::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, inlinedDots);
     dumpJsonGen(str);
 }
+namespace {
+// Finds whether dynamically dispatched calls may run a method with a side effect: one of the
+// name of the method called, in the static class of the object called on, or of the caller for
+// a call of its own method, or in a class deriving from or implementing that class
+class DispatchImpurityFinder final {
+    // Class -> the classes deriving from or implementing it
+    std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_derivedps;
+    // Class -> name -> its methods of the name
+    std::unordered_map<const AstClass*, std::unordered_map<string, std::vector<AstNodeFTask*>>>
+        m_methodps;
+    // Call in a method -> the class of the method
+    std::unordered_map<const AstNodeFTaskRef*, const AstClass*> m_callerClassps;
+    // Class -> name -> 1 when being found, 2 if no method of the name in the class or a class
+    // deriving from it has a side effect, 3 if one has
+    std::unordered_map<const AstClass*, std::unordered_map<string, int>> m_states;
+
+    // Whether a method of a name in a class or a class deriving from it has a side effect
+    bool subtreeImpure(const AstClass* rootp, const string& name) {
+        // A class being found is taken as impure, so calls in a cycle of dispatched calls
+        // are all impure, whichever is found first
+        if (const int state = m_states[rootp][name]) return state != 2;
+        m_states[rootp][name] = 1;
+        std::vector<std::pair<const AstClass*, size_t>> stack{{rootp, 0}};
+        while (!stack.empty()) {
+            const AstClass* const classp = stack.back().first;
+            const auto it = m_derivedps.find(classp);
+            if (it != m_derivedps.end() && stack.back().second < it->second.size()) {
+                const AstClass* const derivedp = it->second[stack.back().second++];
+                int& stater = m_states[derivedp][name];
+                if (!stater) {
+                    stater = 1;
+                    stack.emplace_back(derivedp, 0);
+                }
+                continue;
+            }
+            stack.pop_back();
+            bool impure = false;
+            if (it != m_derivedps.end()) {
+                for (const AstClass* const derivedp : it->second) {
+                    if (m_states[derivedp][name] != 2) impure = true;
+                }
+            }
+            const auto methodsIt = m_methodps.find(classp);
+            if (!impure && methodsIt != m_methodps.end()) {
+                const auto nameIt = methodsIt->second.find(name);
+                if (nameIt != methodsIt->second.end()) {
+                    for (AstNodeFTask* const ftaskp : nameIt->second) {
+                        if (!impure && !ftaskp->isPure()) impure = true;
+                    }
+                }
+            }
+            m_states[classp][name] = impure ? 3 : 2;
+        }
+        return m_states[rootp][name] == 3;
+    }
+
+public:
+    static DispatchImpurityFinder* s_activep;  // The finder running, if any
+
+    // Whether a call may call an override of the method referenced: a call of a virtual
+    // method, other than through 'super', which binds statically
+    static bool dynamicCall(const AstNodeFTaskRef* refp) {
+        const AstNodeFTask* const taskp = refp->taskp();
+        return taskp && !refp->superReference() && (taskp->isVirtual() || taskp->pureVirtual());
+    }
+
+    explicit DispatchImpurityFinder(AstNetlist* netlistp) {
+        netlistp->foreach([&](const AstClass* classp) {
+            for (const AstClassExtends* const extendsp : classp->extendspList()) {
+                if (const AstClass* const basep = extendsp->classOrNullp()) {
+                    m_derivedps[basep].push_back(classp);
+                }
+            }
+            for (AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                AstNodeFTask* const ftaskp = VN_CAST(itemp, NodeFTask);
+                if (!ftaskp) continue;
+                if (!ftaskp->isStatic()) m_methodps[classp][ftaskp->name()].push_back(ftaskp);
+                ftaskp->foreach(
+                    [&](const AstNodeFTaskRef* refp) { m_callerClassps.emplace(refp, classp); });
+            }
+        });
+    }
+    // Whether a call may run a method with a side effect other than the one referenced
+    bool callImpure(const AstNodeFTaskRef* refp) {
+        if (!dynamicCall(refp)) return false;
+        const AstNodeFTask* const taskp = refp->taskp();
+        const AstClass* classp = nullptr;
+        if (const AstMethodCall* const callp = VN_CAST(refp, MethodCall)) {
+            const AstNodeDType* const dtypep = callp->fromp()->dtypep();
+            const AstClassRefDType* const crefp
+                = dtypep ? VN_CAST(dtypep->skipRefp(), ClassRefDType) : nullptr;
+            if (crefp) classp = crefp->classp();
+        } else {
+            const auto it = m_callerClassps.find(refp);
+            if (it != m_callerClassps.end()) classp = it->second;
+        }
+        // Methods that may be run unknown
+        if (!classp) return true;
+        return subtreeImpure(classp, taskp->name());
+    }
+};
+DispatchImpurityFinder* DispatchImpurityFinder::s_activep = nullptr;
+}  // namespace
+
+int AstNodeFTaskRef::s_withoutDispatch = 0;
+bool AstNodeFTaskRef::s_dispatchFound = false;
+bool AstNodeFTaskRef::dispatchImpure() const {
+    if (s_withoutDispatch) return false;
+    if (DispatchImpurityFinder::s_activep) {
+        return DispatchImpurityFinder::s_activep->callImpure(this);
+    }
+    // Until the methods each call may run are found, it may run any override
+    if (!s_dispatchFound) return DispatchImpurityFinder::dynamicCall(this);
+    return m_dispatchImpure;
+}
+VPurityWithoutDispatch::VPurityWithoutDispatch() {
+    ++AstNodeFTaskRef::s_withoutDispatch;
+    VIsCached::clearCacheTree();
+}
+VPurityWithoutDispatch::~VPurityWithoutDispatch() {
+    --AstNodeFTaskRef::s_withoutDispatch;
+    VIsCached::clearCacheTree();
+}
+bool AstNode::isPureWithoutDispatch() {
+    // Without classes, no call is dispatched dynamically
+    if (!v3Global.hasClasses()) return isPure();
+    const VPurityWithoutDispatch withoutDispatch;
+    return isPure();
+}
+void AstNodeFTaskRef::findDispatchImpurities(AstNetlist* netlistp) {
+    DispatchImpurityFinder finder{netlistp};
+    DispatchImpurityFinder::s_activep = &finder;
+    std::vector<std::pair<AstNodeFTaskRef*, bool>> impurities;
+    netlistp->foreach(
+        [&](AstNodeFTaskRef* refp) { impurities.emplace_back(refp, finder.callImpure(refp)); });
+    DispatchImpurityFinder::s_activep = nullptr;
+    s_dispatchFound = true;
+    for (const auto& pair : impurities) pair.first->dispatchImpure(pair.second);
+    // Purities cached meanwhile may rely on impurities not yet found
+    VIsCached::clearCacheTree();
+}
 bool AstNodeFTaskRef::getPurityRecurse() const {
     // cppcheck-suppress shadowFunction
     AstNodeFTask* const taskp = this->taskp();
@@ -4238,6 +4385,8 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
         // though not of the subroutine, whose written variable is its own automatic local
         if (argp->exprp() && argp->exprp()->isLValue()) return false;
     }
+    // A dynamically dispatched call may run an override of the method instead
+    if (dispatchImpure()) return false;
     return taskp->isPure();
 }
 bool AstNodeFTaskRef::isGateOptimizable() const { return m_taskp && m_taskp->isGateOptimizable(); }
