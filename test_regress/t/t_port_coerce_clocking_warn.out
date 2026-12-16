@@ -1,0 +1,46 @@
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:98:18: Assigning to input/const variable: 'pad'
+                                                      : ... note: In instance 't.u_mid'
+   98 |   weak_out w (.o(pad));
+      |                  ^~~
+                 ... For error description see https://verilator.org/warn/ASSIGNIN?v=latest
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:83:26: Assigning to input/const variable: 'pad'
+                                                      : ... note: In instance 't.u_two'
+   83 |   buf (weak0, weak1) p0 (pad, 1'b1);
+      |                          ^~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:84:26: Assigning to input/const variable: 'pad'
+                                                      : ... note: In instance 't.u_two'
+   84 |   buf (weak0, weak1) p1 (pad, 1'b1);
+      |                          ^~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:72:26: Assigning to input/const variable: 'pad'
+                                                      : ... note: In instance 't.u_sel'
+   72 |   buf (weak0, weak1) p0 (pad, 1'b1);
+      |                          ^~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:63:26: Assigning to input/const variable: 'pad'
+                                                      : ... note: In instance 't.u_kind'
+   63 |   buf (weak0, weak1) p0 (pad, 1'b1);
+      |                          ^~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:52:12: Assigning to input/const variable: 'data'
+                                                      : ... note: In instance 't.u_var_two_b'
+   52 |     output data;
+      |            ^~~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:43:12: Assigning to input/const variable: 'data'
+                                                      : ... note: In instance 't.u_var_written'
+   43 |     output data;
+      |            ^~~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:34:12: Assigning to input/const variable: 'data'
+                                                      : ... note: In instance 't.u_var'
+   34 |     output data;
+      |            ^~~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:25:12: Assigning to input/const variable: 'data'
+                                                      : ... note: In instance 't.u_narrow'
+   25 |     output data;
+      |            ^~~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:16:12: Assigning to input/const variable: 'data'
+                                                      : ... note: In instance 't.u_const'
+   16 |     output data;
+      |            ^~~~
+%Error-ASSIGNIN: t/t_port_coerce_clocking_warn.v:108:12: Assigning to input/const variable: 'top_data'
+                                                       : ... note: In instance 't'
+  108 |     output top_data;
+      |            ^~~~~~~~
+%Error: Exiting due to

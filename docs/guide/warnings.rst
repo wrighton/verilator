@@ -278,7 +278,15 @@ List Of Warnings
    This error is not reported when a continuous assignment or port
    connection drives a net input port from outside its module or interface,
    either through a hierarchical reference or from an instance inserted by
-   ``bind``.
+   ``bind``. Nor is it reported when a continuous assignment or clocking block
+   output, of no drive strength, drives a net input port with no driver of
+   a drive strength inside its module or interface, where the port is
+   coerced to inout, or drives all the nets it is connected to (IEEE
+   1800-2023 23.3.3.1). It is reported where the port cannot be so coerced,
+   e.g. a port of the top-level module, or one that any instance connects
+   to a variable or a constant, and on an output port connection or a
+   driver of a drive strength of the port, as its value then depends on
+   strengths, which are not kept across ports in all cases.
 
    Ignoring this warning suppresses the lint check. See Tri/Inout in
    :ref:`Language Limitations` for the conditions under which a written net

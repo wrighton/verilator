@@ -33,7 +33,8 @@ module t;
 endmodule
 
 `elsif ASSIGNIN_CHECK
-// ASSIGNIN remains on both an eligible net connection and a dropped variable connection.
+// ASSIGNIN is told of a dropped variable connection, not of an eligible net connection, which is
+// coerced.
 module eligible_drv(input wire [1:0] a);
   assign a = 2'b11;
 endmodule

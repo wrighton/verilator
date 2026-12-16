@@ -16,12 +16,12 @@ interface drv_if (
     input logic clk,
     input logic [6:0] v
 );
-  // verilator lint_off ASSIGNIN
   clocking cb @(posedge clk);
     output v;
   endclocking
-  // verilator lint_on ASSIGNIN
 endinterface
+// The written ports share the nets they connect to, which ASSIGNIN tells of
+// verilator lint_off ASSIGNIN
 
 // Relative to the instance's parent
 module rde1 (
