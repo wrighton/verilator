@@ -32,6 +32,8 @@ module t (
   assert property (@(posedge clk) case (selector) 0: 1'b1 ##2 1'b0; 1: 1'b1 ##1 1'b0; default: 1'b1;
   endcase);
 
+  // Also fails twice at $finish, where the attempts of the last two ticks are pending and the
+  // weak sequence holds on the ended trace (IEEE 1800-2023 16.12.3)
   assert property (@(posedge clk) not (1'b1 ##[1:2] nb));
 
   assert property (@(posedge clk) sync_reject_on (abrt) always[0: 1] (!zz));

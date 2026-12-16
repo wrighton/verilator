@@ -32,7 +32,10 @@ module row #(
   assert property (@(posedge clk) a |-> not (##2 1'b0)) ++not_n;
   // Test: attempts on every tick, with no input changing at the kill
   assert property (@(posedge clk) 1'b1 |-> ##2 1'b1) ++cpass_n;
+  // Its attempts pending at $finish fail there, as the weak ##2 1'b0 holds on the ended trace
+  // (IEEE 1800-2023 16.12.3); 'not strong (...)' would not
   assert property (@(posedge clk) 1'b1 |-> not (##2 1'b0)) ++cnot_n;
+  else;
   initial $assertvacuousoff(0, row);
   // Test: killed between the ticks of the two attempts
   task automatic kill();

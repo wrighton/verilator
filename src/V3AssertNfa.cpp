@@ -4618,6 +4618,10 @@ public:
 
     BuildResult build(AstNodeExpr* exprp) {
         m_graph.m_startVertexp = scopedCreateVertex();
+        // A weak sequence pending at the end of simulation holds, which fails its negation
+        // (IEEE 1800-2023 16.12.3)
+        VL_RESTORER(m_markStrongPending);
+        m_markStrongPending = m_isNegated && !m_noEosFailure;
         VL_RESTORER(m_wantBoolLeaf);
         m_wantBoolLeaf = true;
         VL_RESTORER(m_rootp);
@@ -5876,6 +5880,8 @@ private:
         // The register of each value read of a register, see newAttemptRegp
         std::unordered_map<const AstVar*, AstVar*> regps{};
         AstVar* killedp = nullptr;  // Whether an $assertkill came, if the design has one
+        // Set while the attempts in flight at the end of simulation run on, see lowerAttempts
+        AstVar* flushp = nullptr;
     };
     AstVar* newAttemptVar(AttemptCtx& a, AstNodeDType* dtypep) {
         AstVar* const varp = new AstVar{a.c.flp, VVarType::MODULETEMP,
@@ -5948,8 +5954,10 @@ private:
         }
         // Disabled attempts are not in flight
         if (a.c.disableExprp) {
-            nextp = new AstCond{flp, new AstLogNot{flp, a.c.disableExprp->cloneTreePure(false)},
-                                nextp, newAttemptConstp(flp, regp->dtypep(), -1)};
+            nextp = new AstCond{
+                flp,
+                newAttemptFlushOrp(a, new AstLogNot{flp, a.c.disableExprp->cloneTreePure(false)}),
+                nextp, newAttemptConstp(flp, regp->dtypep(), -1)};
         }
         a.regsp = AstNode::addNextNull<AstNodeStmt>(
             a.regsp,
@@ -5998,11 +6006,28 @@ private:
     }
     // The sampled boolean value of condp, which it takes, for the attempt of the age
     static AstNodeExpr* newAttemptCondAtp(const AttemptCtx& a, AstNodeExpr* condp, int age) {
-        return newAttemptCondp(newAttemptLocalsp(condp, age, a.c.senTreep));
+        return newAttemptFlushOrp(a, newAttemptCondp(newAttemptLocalsp(condp, age, a.c.senTreep)));
+    }
+    // condp, or true while the attempts run on at the end of simulation, which are of a weak
+    // property, so hold if pending there (IEEE 1800-2023 16.12.2)
+    static AstNodeExpr* newAttemptFlushOrp(const AttemptCtx& a, AstNodeExpr* condp) {
+        if (!a.flushp) return condp;
+        return new AstLogOr{a.c.flp, new AstVarRef{a.c.flp, a.flushp, VAccess::READ}, condp};
+    }
+    // The vector vecp, or none while the attempts run on at the end of simulation, of a
+    // condition no later tick has
+    static AstNodeExpr* newAttemptNotFlushAllp(const AttemptCtx& a, AstNodeExpr* vecp) {
+        if (!a.flushp) return vecp;
+        return new AstAnd{a.c.flp,
+                          newAttemptAllp(a, new AstLogNot{a.c.flp, new AstVarRef{a.c.flp, a.flushp,
+                                                                                 VAccess::READ}}),
+                          vecp};
     }
     // A vector of the sampled boolean value of condp, which it takes, for the attempt of each age
     static AstNodeExpr* newAttemptAllCondp(const AttemptCtx& a, AstNodeExpr* condp) {
-        if (!readsAttemptLocal(condp)) return newAttemptAllp(a, newAttemptCondp(condp));
+        if (!readsAttemptLocal(condp)) {
+            return newAttemptAllp(a, newAttemptFlushOrp(a, newAttemptCondp(condp)));
+        }
         AstNodeExpr* vecp = nullptr;
         for (int age = 0; age < a.width; ++age) {
             AstNodeExpr* const bitp = newAttemptCondAtp(a, condp->cloneTreePure(false), age);
@@ -6445,7 +6470,8 @@ private:
             a, new AstAnd{flp,
                           new AstAnd{flp, newAttemptRefp(a, startedp),
                                      new AstNot{flp, newAttemptRefp(a, resolvedRegp)}},
-                          newAttemptAllCondp(a, node.condp->cloneTreePure(false))});
+                          newAttemptNotFlushAllp(
+                              a, newAttemptAllCondp(a, node.condp->cloneTreePure(false)))});
         AstVar* const livep
             = newAttemptTempp(a, new AstNot{flp, new AstOr{flp, newAttemptRefp(a, resolvedRegp),
                                                            newAttemptRefp(a, abortedp)}});
@@ -7703,10 +7729,67 @@ private:
         }
     }
 
+    // True if the tree has a negation, under which an attempt in flight at the end can fail
+    static bool hasAttemptNot(const SvaAttemptNode& node) {
+        return node.kind == SvaAttemptNode::Kind::NOT || (node.lhsp && hasAttemptNot(*node.lhsp))
+               || (node.rhsp && hasAttemptNot(*node.rhsp));
+    }
+    // Run the attempts in flight on for ticks ticks, running the fail action for each failing,
+    // see lowerAttempts
+    AstNodeStmt* newAttemptFlushp(AttemptCtx& a, AstNodeCoverOrAssert* assertp, AstVar* failsp,
+                                  int ticks) {
+        FileLine* const flp = a.c.flp;
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, a.flushp, VAccess::WRITE},
+                            new AstConst{flp, AstConst::BitTrue{}}};
+        AstVar* const ticksp = newAttemptVar(a, m_u32DTypep);
+        stmtsp->addNext(new AstAssign{flp, new AstVarRef{flp, ticksp, VAccess::WRITE},
+                                      newTypedConstp(flp, m_u32DTypep, ticks)});
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(new AstLoopTest{flp, loopp,
+                                         new AstNeq{flp, new AstVarRef{flp, ticksp, VAccess::READ},
+                                                    newTypedConstp(flp, m_u32DTypep, 0)}});
+        loopp->addStmtsp(a.combsp->cloneTree(true));
+        // The fail action, for each attempt failing on the tick
+        AstVar* const failCountp = newAttemptVar(a, m_u32DTypep);
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, failCountp, VAccess::WRITE},
+                                       new AstCountOnes{flp, newAttemptRefp(a, failsp)}});
+        AstLoop* const failLoopp = new AstLoop{flp};
+        failLoopp->addStmtsp(
+            new AstLoopTest{flp, failLoopp,
+                            new AstNeq{flp, new AstVarRef{flp, failCountp, VAccess::READ},
+                                       newTypedConstp(flp, m_u32DTypep, 0)}});
+        failLoopp->addStmtsp(newFinalFailp(assertp));
+        failLoopp->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, failCountp, VAccess::WRITE},
+                          new AstSub{flp, new AstVarRef{flp, failCountp, VAccess::READ},
+                                     newTypedConstp(flp, m_u32DTypep, 1)}});
+        loopp->addStmtsp(failLoopp);
+        // The registers, each next value taken before any is set
+        std::vector<std::pair<AstVar*, AstVar*>> sets;  // Register, its next value
+        for (AstNode* np = a.regsp; np; np = np->nextp()) {
+            AstAssignDly* const dlyp = VN_AS(np, AssignDly);
+            AstVar* const regp = VN_AS(dlyp->lhsp(), VarRef)->varp();
+            AstVar* const nextp = newAttemptVar(a, regp->dtypep());
+            loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, nextp, VAccess::WRITE},
+                                           dlyp->rhsp()->cloneTree(true)});
+            sets.emplace_back(regp, nextp);
+        }
+        for (const auto& it : sets) {
+            loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, it.first, VAccess::WRITE},
+                                           new AstVarRef{flp, it.second, VAccess::READ}});
+        }
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, ticksp, VAccess::WRITE},
+                                       new AstSub{flp, new AstVarRef{flp, ticksp, VAccess::READ},
+                                                  newTypedConstp(flp, m_u32DTypep, 1)}});
+        stmtsp->addNext(loopp);
+        return stmtsp;
+    }
+
 public:
     // Lower a property per attempt: each operand of it resolves within a fixed number of ticks
     // of the attempt start, so its attempts in flight are kept as vectors by start tick.
-    SignalSet lowerAttempts(const AstNodeCoverOrAssert* const assertp, const SvaAttemptNode& tree,
+    SignalSet lowerAttempts(AstNodeCoverOrAssert* const assertp, const SvaAttemptNode& tree,
                             AstSenTree* const senTreep, AstNodeExpr* const disableExprp) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
@@ -7732,15 +7815,26 @@ public:
         const int width = std::max(tree.latency + 1, 2);
         AttemptCtx a{c, width, m_modp->findBitDType(width, width, VSigning::UNSIGNED),
                      baseName + "__t"};
-        // Attempts start while the assertion is on, and not disabled
-        AstVar* const okVarp
-            = newAttemptTempp(a, disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
-                                                    flp, disableExprp->cloneTreePure(false)})
-                                              : new AstConst{flp, AstConst::BitTrue{}});
-        const AttemptEvents events = lowerAttempt(
-            a, tree, 0,
-            new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
-                          new AstVarRef{flp, okVarp, VAccess::READ}});
+        // An assertion's attempts in flight at the end of simulation run on, see below, which
+        // fail only under a negation
+        const bool flush = VN_IS(assertp, Assert) && hasAttemptNot(tree);
+        if (flush) {
+            a.flushp = newAttemptVar(a, m_modp->findBitDType());
+            a.flushp->valuep(new AstConst{flp, AstConst::BitFalse{}});
+        }
+        // Attempts start while the assertion is on, and not disabled, nor running on
+        AstVar* const okVarp = newAttemptTempp(
+            a, disableExprp
+                   ? newAttemptFlushOrp(a, new AstLogNot{flp, disableExprp->cloneTreePure(false)})
+                   : new AstConst{flp, AstConst::BitTrue{}});
+        AstNodeExpr* startp
+            = new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+                            new AstVarRef{flp, okVarp, VAccess::READ}};
+        if (flush) {
+            startp = new AstLogAnd{
+                flp, new AstLogNot{flp, new AstVarRef{flp, a.flushp, VAccess::READ}}, startp};
+        }
+        const AttemptEvents events = lowerAttempt(a, tree, 0, startp);
         const auto newOutcomep = [&](AstVar* vacp, AstVar* nonvacp) {
             AstVar* const allp = newAttemptOrp(a, vacp, nonvacp);
             return newAttemptTempp(
@@ -7750,6 +7844,12 @@ public:
         AstVar* const failsp = newOutcomep(events.failVacp, events.failp);
         AstVar* const passesp = newOutcomep(events.succVacp, events.succp);
         AstVar* const nonvacPassesp = newOutcomep(nullptr, events.succp);
+        // A weak operand pending at the end of simulation holds there, so a negation of it fails
+        // (IEEE 1800-2023 16.12.3): each attempt in flight runs on, each tick's checks holding
+        // and none starting or aborting, until it resolves, and fails then if it fails
+        if (flush && a.regsp) {
+            m_modp->addStmtsp(new AstFinal{flp, newAttemptFlushp(a, assertp, failsp, width)});
+        }
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, a.combsp));
         if (a.regsp) addStateAlways(c, a.regsp, a.clearsp);
         emitKillAckNba(c);

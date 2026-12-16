@@ -124,6 +124,8 @@ module t (
     $display("[%0t] single delay with and var stmt, fileline:%0d", $time, `__LINE__);
   else $display("[%0t] single delay with and var else, fileline:%0d", $time, `__LINE__);
 
+  // Each negation of a sequence below fails at $finish while the sequence is pending, as the weak
+  // sequence holds on the ended trace (IEEE 1800-2023 16.12.3)
   assert property (@(e8) not not not ##1 val[0])
     $display("[%0t] single delay with negated var stmt, fileline:%0d", $time, `__LINE__);
   else $display("[%0t] single delay with negated var else, fileline:%0d", $time, `__LINE__);
