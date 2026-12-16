@@ -3006,8 +3006,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void visit(AstMemberRef* nodep) override {
-        if (!m_constraintExprGenp) return;
         iterateChildrenConst(nodep);
+        if (!m_constraintExprGenp) return;
         const bool randObject = nodep->fromp()->user1() || VN_IS(nodep->fromp(), LambdaArgRef);
         const bool randMember = nodep->varp()->rand().isRandomizable();
         const bool inStdWith = m_inStdWith && m_stdRandCallp;
