@@ -3619,7 +3619,13 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             }
-            const auto castable = AstNode::computeCastable(toDtp, fromDtp, nodep->fromp());
+            VCastable castable = AstNode::computeCastable(toDtp, fromDtp, nodep->fromp());
+            // A string is a dynamic array of bytes in a bit-stream cast (IEEE 1800-2023 6.24.3),
+            // whose regrouping into other than bytes is not supported
+            if (fromDtp->isString() && VN_IS(toDtp, QueueDType)
+                && toDtp->subDTypep()->skipRefp()->isIntegralOrPacked()) {
+                castable = VCastable::UNSUPPORTED;
+            }
             // An equivalent array is assignment compatible, so cast as assigned
             // (IEEE 1800-2023 6.24.1), but otherwise casting an unpacked array or struct is a
             // bit-stream cast

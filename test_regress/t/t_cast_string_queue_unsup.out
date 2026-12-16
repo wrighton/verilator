@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_cast_string_queue_unsup.v:13:20: Unsupported: static cast to 'shortint$[$]' from 'string'
+                                                       : ... note: In instance 't'
+   13 |     words = words_t'(s);
+      |                    ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
