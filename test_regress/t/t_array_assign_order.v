@@ -203,6 +203,58 @@ module t;
     `checks(f_strs(ls), "left");
   end
 
+  // So do the rows of a dynamic array or a queue, also below another dynamic dimension or a
+  // fixed-size one
+  typedef int up_t[0:1];
+  typedef int down_t[1:0];
+  typedef up_t ups_t[];
+  typedef down_t downs_t[];
+  initial begin
+    int d[][0:1];
+    int q[$][0:1];
+    int td[][1:0];
+    int tq[$][1:0];
+    int dd[][0:1][0:2];
+    int tdd[$][1:0][2:0];
+    int nest[][][0:1];
+    int tnest[$][][1:0];
+    ups_t cells[][0:1];
+    downs_t tcells[$][1:0];
+    d = new[2];
+    foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+    td = d;
+    `checkd(td[0][1], 0);
+    `checkd(td[0][0], 1);
+    `checkd(td[1][1], 10);
+    tq = d;
+    `checkd(tq[1][0], 11);
+    q = d;
+    td = q;
+    `checkd(td[1][1], 10);
+    tq = q;
+    `checkd(tq[0][0], 1);
+    dd = new[1];
+    foreach (dd[i, j, k]) dd[i][j][k] = j * 10 + k + 1;
+    tdd = dd;
+    foreach (dd[i, j, k]) `checkd(tdd[i][1-j][2-k], dd[i][j][k]);
+    nest = new[1];
+    nest[0] = new[2];
+    foreach (nest[0][j]) nest[0][j] = '{j * 10 + 1, j * 10 + 2};
+    tnest = nest;
+    `checkd(tnest[0][1][1], 11);
+    `checkd(tnest[0][1][0], 12);
+    cells = new[1];
+    cells[0][0] = new[1];
+    cells[0][1] = new[1];
+    cells[0][0][0] = '{31, 42};
+    cells[0][1][0] = '{55, 76};
+    tcells = cells;
+    `checkd(tcells[0][1][0][1], 31);
+    `checkd(tcells[0][1][0][0], 42);
+    `checkd(tcells[0][0][0][1], 55);
+    `checkd(tcells[0][0][0][0], 76);
+  end
+
   // Return value
   function automatic le_t f_ret();
     return be;

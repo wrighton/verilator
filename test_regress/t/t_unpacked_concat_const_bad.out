@@ -1,6 +1,10 @@
-%Error: t/t_unpacked_concat_const_bad.v:11:32: Expecting expression to be constant, but can't convert a 'map' to constant.
+%Error: t/t_unpacked_concat_const_bad.v:12:32: Expecting expression to be constant, but can't convert a 'map' to constant.
                                              : ... note: In instance 't'
-   11 |   localparam int LQ[$][1:0] = {PQ};
+   12 |   localparam int LQ[$][1:0] = {PQ};
       |                                ^~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_const_bad.v:13:31: Expecting expression to be constant, but can't convert a 'map' to constant.
+                                             : ... note: In instance 't'
+   13 |   localparam int LA[$][1:0] = PQ;
+      |                               ^~
 %Error: Exiting due to

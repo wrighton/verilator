@@ -272,6 +272,33 @@ module t;
       `checkh(tv[0][0], 51);
       `checkh(tv[0][1], 52);
     end
+    // Also rows below another dynamic dimension or a fixed-size one
+    begin
+      typedef int up_t[0:1];
+      typedef int down_t[1:0];
+      typedef up_t ups_t[];
+      typedef down_t downs_t[];
+      int nest[][][0:1];
+      int tnest[$][][1:0];
+      ups_t cells[][0:1];
+      downs_t tcells[$][1:0];
+      nest = new[1];
+      nest[0] = new[2];
+      foreach (nest[0][j]) nest[0][j] = '{j * 10 + 1, j * 10 + 2};
+      tnest = {nest};
+      `checkh(tnest[0][1][1], 11);
+      `checkh(tnest[0][1][0], 12);
+      cells = new[1];
+      cells[0][0] = new[1];
+      cells[0][1] = new[1];
+      cells[0][0][0] = '{31, 42};
+      cells[0][1][0] = '{55, 76};
+      tcells = {cells};
+      `checkh(tcells[0][1][0][1], 31);
+      `checkh(tcells[0][1][0][0], 42);
+      `checkh(tcells[0][0][0][1], 55);
+      `checkh(tcells[0][0][0][0], 76);
+    end
     // Rows of descending range into rows that are queues
     begin
       typedef int vq_t[$];
