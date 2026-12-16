@@ -711,6 +711,10 @@ class DelayedAnalysis final : public DelayedBase {
         targetInfop->m_mixed = true;
         // Only blocking writes in combinational logic are racy with respect to NBAs
         if (vtxp->m_comb) targetInfop->m_combBlkRefps.push_back(refp);
+        // V3Order must order a blocking write in clocked logic before the NBA commit
+        if (vtxp->m_clocked) {
+            if (AstVarRef* const wrefp = VN_CAST(refp, VarRef)) wrefp->varp()->setBlkAndNba();
+        }
     }
 
     // Note the targets of NBAs also written by blocking assignments in combinational, clocked or

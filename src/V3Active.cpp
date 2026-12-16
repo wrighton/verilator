@@ -496,10 +496,15 @@ class ActiveVisitor final : public VNVisitor {
     // STATE
     ActiveNamer m_namer;  // Tracking of active names
     VDouble0 m_statComb;  // Number of always procedures made combinational
+    VDouble0 m_statNbaTarget;  // Number of always procedures kept, as writing NBA targets
     // The blocks writing each variable, until mayChange adds their writes to m_written
     std::unordered_map<AstVarScope*, std::vector<AstNode*>> m_writerps;
     // Grains of each variable the analysed blocks might write
     std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_written;
+    // Variables written by a nonblocking assignment via a variable reference
+    std::unordered_set<const AstVarScope*> m_nbaVscps;
+    // Members written by a nonblocking assignment via a handle, in any instance
+    std::unordered_set<const AstVar*> m_nbaHandleVarps;
 
     // METHODS
     // Whether the given grains of the variable might change during simulation
@@ -530,6 +535,48 @@ class ActiveVisitor final : public VNVisitor {
         return !(grains.minus(m_written[vscp]) == grains);
     }
 
+    // Whether the procedure writes a variable a nonblocking assignment may also write. Such a
+    // procedure must run only when its event control triggers: a combinational process may run
+    // again with no change of its inputs, and overwrite the update of the nonblocking
+    // assignment (IEEE 1800-2023 4.9.3, 4.9.4).
+    bool writesNbaTarget(AstNode* nodep) const {
+        if (m_nbaVscps.empty() && m_nbaHandleVarps.empty()) return false;
+        // Blocking writes via a handle are not ordered against the commit by V3Order, so those
+        // stay combinational, and are reported by V3Delayed
+        return nodep->exists([&](const AstVarRef* refp) {
+            return !refp->access().isReadOnly()
+                   && (m_nbaVscps.count(refp->varScopep())
+                       || m_nbaHandleVarps.count(refp->varp()));
+        });
+    }
+
+    // The explicit equivalent of the implicit event control of an 'always @*' procedure (IEEE
+    // 1800-2023 9.4.2.2), or nullptr if not built exactly: changes of the whole variables it may
+    // read before writing, when it writes none of them, and all are packed
+    AstSenTree* starSenTree(AstAlways* nodep) {
+        const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(nodep->stmtsp());
+        if (!cfgp) return nullptr;
+        std::unordered_set<const AstVarScope*> writtenVscps;
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (!refp->access().isReadOnly()) writtenVscps.insert(refp->varScopep());
+        });
+        FileLine* const flp = nodep->fileline();
+        AstSenTree* sentreep = new AstSenTree{flp, nullptr};
+        for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
+            AstVarScope* const vscp = pair.first;
+            const VIntervalSet<uint64_t> whole{0, vscp->dtypep()->grains()};
+            if (writtenVscps.count(vscp) || !whole.minus(pair.second).empty()
+                || !vscp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                VL_DO_DANGLING(sentreep->deleteTree(), sentreep);
+                return nullptr;
+            }
+            sentreep->addSensesp(new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                                new AstVarRef{flp, vscp, VAccess::READ}});
+        }
+        if (!sentreep->sensesp()) VL_DO_DANGLING(sentreep->deleteTree(), sentreep);
+        return sentreep;
+    }
+
     // Whether an 'always' procedure can be turned into a combinational process
     bool canBeComb(AstAlways* nodep) {
         const VNUser1InUse user1InUse;
@@ -544,6 +591,10 @@ class ActiveVisitor final : public VNVisitor {
         }
         const ActiveCanBeCombVisitor contents{nodep};
         if (!contents.canBeComb()) return false;
+        if (writesNbaTarget(nodep)) {
+            ++m_statNbaTarget;
+            return false;
+        }
         // The variables the process might read before writing them must be in its sensitivity
         // list, unless the grains read never change. Only then does a combinational process run
         // on every change that matters.
@@ -609,6 +660,16 @@ class ActiveVisitor final : public VNVisitor {
             ActiveLatchCheckVisitor{nodep, true};
             return;
         case VAlwaysKwd::ALWAYS_STAR:
+            if (writesNbaTarget(nodep) && ActiveCanBeCombVisitor{nodep}.canBeComb()) {
+                if (AstSenTree* const sentreep = starSenTree(nodep)) {
+                    m_namer.getActive(nodep->fileline(), sentreep)
+                        ->addProcsp(nodep->unlinkFrBack());
+                    VL_DO_DANGLING(sentreep->deleteTree(), sentreep);
+                    ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};
+                    ++m_statNbaTarget;
+                    return;
+                }
+            }
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};
             return;
@@ -683,6 +744,18 @@ public:
                 });
             }
         };
+        // Record the targets of nonblocking assignments
+        nodep->foreach([&](const AstAssignDly* assignp) {
+            assignp->lhsp()->foreach([&](const AstNodeExpr* exprp) {
+                if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                    if (refp->access().isReadOnly()) return;
+                    m_nbaVscps.insert(refp->varScopep());
+                } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                    if (refp->access().isReadOnly()) return;
+                    m_nbaHandleVarps.insert(refp->varp());
+                }
+            });
+        });
         // The top scope is under the AstTopScope, the others are under their modules
         addWriters(nodep->topScopep()->scopep());
         for (AstNodeModule* const modp : nodep->modulespList()) {
@@ -694,6 +767,7 @@ public:
     }
     ~ActiveVisitor() override {
         V3Stats::addStat("Optimizations, Active, always made combinational", m_statComb);
+        V3Stats::addStat("Active, always not combinational, writes NBA target", m_statNbaTarget);
     }
 };
 

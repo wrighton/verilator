@@ -49,24 +49,4 @@
                    t/t_order_blkandnblk_bad.v:71:25: ... Location of nonblocking assignment (elements [1:1])
    71 |   always @(posedge clk) whole[1] <= i;
       |                         ^~~~~
-%Error-BLKANDNBLK: t/t_order_blkandnblk_bad.v:106:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'y'
-                                                    : ... note: In instance 't.ifc1'
-  106 |   logic [3:0] y;
-      |               ^
-                   t/t_order_blkandnblk_bad.v:84:17: ... Location of blocking assignment (bits [3:0])
-   84 |   always @* vif.y = i;
-      |                 ^
-                   t/t_order_blkandnblk_bad.v:86:30: ... Location of nonblocking assignment (bits [3:0])
-   86 |   always @(posedge clk) ifc1.y <= i;
-      |                              ^
-%Error-BLKANDNBLK: t/t_order_blkandnblk_bad.v:105:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'x'
-                                                    : ... note: In instance 't'
-  105 |   logic [3:0] x;
-      |               ^
-                   t/t_order_blkandnblk_bad.v:79:18: ... Location of blocking assignment (bits [3:0])
-   79 |   always @* ifc2.x = i;
-      |                  ^
-                   t/t_order_blkandnblk_bad.v:81:29: ... Location of nonblocking assignment (bits [3:0])
-   81 |   always @(posedge clk) vif.x <= i;
-      |                             ^
 %Error: Exiting due to
