@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:28:14: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares
+   28 |   scope_pkg::Item #(3) item;
+      |              ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:39:14: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares
+   39 |   scope_pkg::Item #(4) item;
+      |              ^~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_unsup.v:50:14: Unsupported: Parameterized class qualified by 'scope_pkg', which a base class also declares
+   50 |   scope_pkg::Item #(5) item;
+      |              ^~~~
+%Error: Exiting due to
