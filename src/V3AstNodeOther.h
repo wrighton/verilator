@@ -2496,6 +2496,7 @@ class AstVar final : public AstNode {
     bool m_isWrittenBySuspendable : 1;  // This variable can be written by a suspendable process
     bool m_ignorePostRead : 1;  // Ignore reads in 'Post' blocks during ordering
     bool m_ignorePostWrite : 1;  // Ignore writes in 'Post' blocks during ordering
+    bool m_blkAndNba : 1;  // Blocking writes in clocked logic, and NBAs, may update it
     bool m_ignoreSchedWrite : 1;  // Ignore writes in scheduling (for special optimizations)
     bool m_dfgTriLowered : 1;  // Signal/temporary introduced by tristate lowering
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
@@ -2565,6 +2566,7 @@ class AstVar final : public AstNode {
         m_isWrittenBySuspendable = false;
         m_ignorePostRead = false;
         m_ignorePostWrite = false;
+        m_blkAndNba = false;
         m_ignoreSchedWrite = false;
         m_dfgTriLowered = false;
         m_dfgAllowMultidriveTri = false;
@@ -2782,6 +2784,8 @@ public:
     void setIgnorePostRead() { m_ignorePostRead = true; }
     bool ignorePostWrite() const { return m_ignorePostWrite; }
     void setIgnorePostWrite() { m_ignorePostWrite = true; }
+    bool blkAndNba() const { return m_blkAndNba; }
+    void setBlkAndNba() { m_blkAndNba = true; }
     bool ignoreSchedWrite() const { return m_ignoreSchedWrite; }
     void setIgnoreSchedWrite() { m_ignoreSchedWrite = true; }
     bool dfgTriLowered() const { return m_dfgTriLowered; }
@@ -3644,6 +3648,9 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
+    // Kept under its event control, though otherwise combinational, as its blocking writes
+    // overlap what a nonblocking assignment writes (V3Active)
+    bool m_keptForNba = false;
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3659,6 +3666,11 @@ public:
     void dumpJson(std::ostream& str) const override;
     VAlwaysKwd keyword() const { return m_keyword; }
     void keyword(VAlwaysKwd keyword) { m_keyword = keyword; }
+    bool keptForNba() const { return m_keptForNba; }
+    void keptForNba(bool flag) { m_keptForNba = flag; }
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
+        return m_keptForNba == VN_DBG_AS(samep, Always)->m_keptForNba;
+    }  // LCOV_EXCL_STOP
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
     // Like always but Observed scheduling region
