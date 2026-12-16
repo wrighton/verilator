@@ -2220,12 +2220,13 @@ public:
         clear();
         resize(size);
     }
-    // Dynamic array new[]() becomes a renew_copy()
-    void renew_copy(size_t size, const VlQueue<T_Value, N_MaxSize>& rhs) {
+    // Dynamic array new[]() becomes a renew_copy(), of a queue of any bound
+    template <size_t N_RhsMaxSize>
+    void renew_copy(size_t size, const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
         if (size == 0) {
             clear();
         } else {
-            outdateRefs(&rhs == this);
+            outdateRefs(static_cast<const void*>(&rhs) == this);
             *this = rhs;
             resize(size);
         }
