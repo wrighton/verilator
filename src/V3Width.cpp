@@ -12553,6 +12553,14 @@ public:
     static bool lowerAsFixedAggregate(const AstNodeDType* const dtypep) {
         return dtypep->isStreamableFixedAggregate() && dtypep->containsUnpackedStruct();
     }
+    // True if a stream target can take the bits of a source of this type: a fixed-size value,
+    // or a queue or dynamic array of packed elements
+    static bool isUnpackableStreamSource(const AstNodeDType* const dtypep) {
+        if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)) {
+            return dtypep->subDTypep()->skipRefp()->isIntegralOrPacked();
+        }
+        return dtypep->isStreamableFixedAggregate();
+    }
     void streamAssignLower(AstNodeAssign* nodep) {
         AstNodeDType* lhsDTypep = nodep->lhsp()->dtypep();
         // Check width of stream and wrap if needed
@@ -12604,6 +12612,16 @@ public:
         }
         if (AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {
             const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
+            if (!isUnpackableStreamSource(rhsDTypep) && isBitstreamDType(rhsDTypep, false)) {
+                AstNodeExpr* const rhsp = nodep->rhsp();
+                rhsp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: Streaming concatenation target assigned from a source"
+                             " of type "
+                                 << rhsDTypep->prettyDTypeNameQ() << ".");
+                rhsp->replaceWith(new AstConst{rhsp->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
+                return;
+            }
             AstNodeDType* const lhsStreamDTypep = streamp->lhsp()->dtypep()->skipRefp();
             const int lwidth = lhsStreamDTypep->widthStream();
             const int rwidth = rhsDTypep->widthStream();

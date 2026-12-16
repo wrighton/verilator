@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_stream_unpack_src_port_unsup.v:17:15: Unsupported: Streaming concatenation target assigned from a source of type 'bit[3:0]$[$]$[$]'.
+   17 |   sub i_sub (.o({>>{a, b}}));
+      |               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
