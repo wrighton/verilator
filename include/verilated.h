@@ -732,7 +732,7 @@ protected:
             = VerilatedRandSampler::SAMPLER_DEFAULT;  // Who samples randomize() results
         bool m_solverPersist = false;  // +verilator+solver+persist
         bool m_solverPersistCheck = false;  // +verilator+solver+persist+check
-        bool m_solverSoftDrop = false;  // +verilator+solver+soft+drop
+        bool m_solverSoftFail = false;  // +verilator+solver+soft+fail
         bool m_warnUnsatConstr = true;  // Warn on unsatisfied constraints
         VlOs::DeltaCpuTime m_cpuTimeStart{false};  // CPU time, starts when create first model
         VlOs::DeltaWallTime m_wallTimeStart{false};  // Wall time, starts when create first model
@@ -940,12 +940,11 @@ public:
     bool solverPersistCheck() const VL_MT_SAFE;
     /// Select whether solverPersist() also checks each solve, for testing
     void solverPersistCheck(bool flag) VL_MT_SAFE;
-    /// Return whether randomize() drops a soft constraint the solver cannot decide within its
-    /// resource limit, and every soft constraint of lower priority (+verilator+solver+soft+drop),
-    /// rather than return 0
-    bool solverSoftDrop() const VL_MT_SAFE;
-    /// Select whether randomize() drops a soft constraint the solver cannot decide
-    void solverSoftDrop(bool flag) VL_MT_SAFE;
+    /// Return whether randomize() returns 0 for a soft constraint the solver cannot decide within
+    /// its resource limit (+verilator+solver+soft+fail), rather than drop it
+    bool solverSoftFail() const VL_MT_SAFE;
+    /// Select whether randomize() returns 0 for a soft constraint the solver cannot decide
+    void solverSoftFail(bool flag) VL_MT_SAFE;
     /// Return default random seed
     int randSeed() const VL_MT_SAFE { return m_s.m_randSeed; }
     /// Set default random seed, 0 = seed it automatically

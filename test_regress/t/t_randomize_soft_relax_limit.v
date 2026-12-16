@@ -534,19 +534,53 @@ class HintCap;
   constraint prefer {soft x == 16'h0055;}
 endclass
 
+// A soft that takes more work than the usual limit, within that of a soft checked alone
+class Budget;
+  rand bit [31:0] a;
+  rand bit [31:0] b;
+  constraint h {(a ^ b) != 32'h0000_0009;}
+  constraint s {soft a == 32'h0000_2b2b;}
+endclass
+
+// A soft that conflicts with the hard constraints, between one of higher priority and one of
+// lower priority that fit
+class StaleEnd;
+  rand bit [31:0] w;
+  rand bit [31:0] y;
+  rand bit [31:0] z;
+  constraint h {
+    y < 10;
+    (w ^ z) != 32'h0000_0007;
+  }
+  constraint s_lo {soft z == 32'h0000_3c3c;}
+  constraint s_mid {soft y == 32'h0000_0014;}
+  constraint s_hi {soft w == 32'h0000_1e1e;}
+endclass
+
+// Two softs that take more work than the usual limit, and one that does not
+class TwoSlow;
+  rand bit [31:0] a;
+  rand bit [31:0] b;
+  rand bit [31:0] c;
+  constraint h {(a ^ b) != 32'h0000_0003;}
+  constraint s_lo {soft c == 32'h0000_0c0c;}
+  constraint s_mid {soft b == 32'h0000_0b0b;}
+  constraint s_hi {soft a == 32'h0000_0a0a;}
+endclass
+
 module t;
   initial begin
-    automatic int drop = $test$plusargs("verilator+solver+soft+drop");
+    automatic int drop = $test$plusargs("verilator+solver+soft+fail") ? 0 : 1;
     automatic int randomize_result;
     if ($test$plusargs("UNIQUESOFT")) begin
       automatic UniqueSoft us = new;
       randomize_result = us.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, drop);
     end else if ($test$plusargs("FITS")) begin
       automatic Fits fs = new;
       randomize_result = fs.randomize();
-      // The soft on g, slow to decide, is undecided: dropped with the drop option, else the
-      // call returns 0
+      // The soft on g, slow to decide, is undecided: dropped, or with the fail option the call
+      // returns 0
       `checkd(randomize_result, drop);
       if (drop != 0) `checkd(fs.ff, 1'b1);
     end else if ($test$plusargs("KEPTCAL")) begin
@@ -729,6 +763,26 @@ module t;
         `checkd(randomize_result, 1);
         `checkd(cs.y, 4'd13);
       end
+    end else if ($test$plusargs("BUDGET")) begin
+      automatic Budget bg = new;
+      randomize_result = bg.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(bg.a, 32'h2b2b);
+    end else if ($test$plusargs("STALEEND")) begin
+      automatic StaleEnd se = new;
+      randomize_result = se.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(se.w, 32'h1e1e);
+      `checkd(se.z, 32'h3c3c);
+    end else if ($test$plusargs("TWOSLOW")) begin
+      automatic TwoSlow ts = new;
+      randomize_result = ts.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ts.c, 32'h0c0c);
+      if ($test$plusargs("BOTHKEPT")) begin
+        `checkd(ts.a, 32'h0a0a);
+        `checkd(ts.b, 32'h0b0b);
+      end
     end else if ($test$plusargs("FRESH")) begin
       automatic FreshSoft fs = new;
       randomize_result = fs.randomize();
@@ -744,9 +798,9 @@ module t;
         randomize_result = p.randomize();
         `checkd(randomize_result, drop);
         if (drop != 0) begin
-          // The undecided soft dropped with the one of lower priority, the higher one kept
+          // The undecided soft dropped alone, the higher one and the lower one kept
           `checkd(p.c, 32'h3333);
-          `checkd(p.a != 32'h1111, 1'b1);
+          `checkd(p.a, 32'h1111);
         end else begin
           // Left as it was
           `checkd(p.a, 7);

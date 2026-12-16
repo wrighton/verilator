@@ -25,11 +25,11 @@ if not shutil.which('z3'):
 
 test.compile(verilator_flags2=['-CFLAGS -DVL_DEBUG'])
 
-# The runs warned, once, that a solution is not spread: their hard constraints are slow under
-# every limit, as the tamper solver makes them, the spreading's too
+# The runs warned, once, that a solution is not spread: their hard constraints, or the soft kept
+# of sim_budget, are slow under every limit, as the tamper solver makes them, the spreading's too
 NOT_SPREAD = ('sim_directsolve.log', 'sim_twice_persist.log', 'sim_mergeholds.log',
               'sim_mergesolve.log', 'sim_mergesolve_persist.log', 'sim_pinned.log',
-              'sim_pinned_bv.log')
+              'sim_pinned_bv.log', 'sim_budget.log')
 
 
 def no_warning(path):
@@ -101,26 +101,27 @@ def unlimited_at_level0(path, fallback=False):
 
 
 # The tamper solver answers unknown to a check under a resource limit that holds one of these,
-# then to every check until a (reset), as z3 may
+# below the work given, of the softs above the solver's largest limit, then to every check until
+# a (reset), as z3 may
 slow = [
-    '#x00005a5a',  # Prio's mid soft
+    '#x00005a5a@5000000000',  # Prio's mid soft
     '#x00000123',  # SlowHard's hard constraint
     'bvmul',  # Many's hard sum
     '(= #b1 (ite (__Vbool (__Vbv (bvule #x',  # Pick's dist picks
-    '#x00005b5b',  # Unsat's soft
-    '(__Vbv (= __Vguard0 #b0))&(= a #x00001111)',  # Guarded's soft a, once the guard holds
+    '#x00005b5b@5000000000',  # Unsat's soft
+    '(__Vbv (= __Vguard0 #b0))&(= a #x00001111)@5000000000',  # Guarded's soft a, guard holding
     '#x00007c7c',  # SoftOnly's soft
     '(or false',  # ManySoft's check dropping the softs left at once
-    '#x00005c5c',  # Cyc's soft
-    '#x00005e5e',  # CycR's soft
-    '#x00004f4f',  # SoftPick's soft
-    '#x00001717',  # HeldAA's soft of lowest priority
+    '#x00005c5c@5000000000',  # Cyc's soft
+    '#x00005e5e@5000000000',  # CycR's soft
+    '#x00004f4f@5000000000',  # SoftPick's soft
+    '#x00001717@5000000000',  # HeldAA's soft of lowest priority
 ]
 tamper = ('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
           "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='" + '|'.join(slow) + "'")
 for flags, name, golden in (([], 'default', test.golden_filename),
-                            (['+verilator+solver+soft+drop'], 'drop',
-                             test.t_dir + '/' + test.name + '_drop.out')):
+                            (['+verilator+solver+soft+fail'], 'fail',
+                             test.t_dir + '/' + test.name + '_strict.out')):
     test.execute(logfile=test.obj_dir + '/sim_' + name + '.log',
                  all_run_flags=flags,
                  run_env=tamper)
@@ -462,9 +463,9 @@ test.file_grep(
 
 # A soft the hard constraints force, kept, and another, slow to decide: the soft kept is checked
 # again with the hard constraints, slow, under the raised limit, cut short too, and kept all
-# the same; the other is undecided: dropped with the drop option, else the call returns 0. The
+# the same; the other is undecided: dropped, or with the fail option the call returns 0. The
 # tamper solver answers a value asked after a check cut short, of no model, with the soft held
-for flags, name in (([], 'fits'), (['+verilator+solver+soft+drop'], 'fits_drop')):
+for flags, name in (([], 'fits'), (['+verilator+solver+soft+fail'], 'fits_fail')):
     test.execute(logfile=test.obj_dir + '/sim_' + name + '.log',
                  all_run_flags=['+FITS'] + flags,
                  run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
@@ -604,14 +605,57 @@ test.execute(logfile=test.obj_dir + '/sim_fresh.log',
              "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_FRESH=2 TAMPER_MATCH='#x00003a3a'")
 no_warning(test.obj_dir + '/sim_fresh.log')
 # Also if the model's value of the soft is not given, which is then no witness
-for flags, name in (([], 'fresh_unsupported'), (['+verilator+solver+soft+drop'],
-                                                'fresh_unsupported_drop')):
+for flags, name in (([], 'fresh_unsupported'), (['+verilator+solver+soft+fail'],
+                                                'fresh_unsupported_fail')):
     test.execute(logfile=test.obj_dir + '/sim_' + name + '.log',
                  all_run_flags=['+FRESH'] + flags,
                  run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
                  "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_FRESH=2 " +
                  "TAMPER_GET_UNSUPPORTED='#x00003a3a' TAMPER_MATCH='#x00003a3a'")
     no_warning(test.obj_dir + '/sim_' + name + '.log')
+
+# A soft that takes more work than the usual limit allows, decided alone in a session built again
+# under the larger limit of a soft checked alone, is kept
+test.execute(logfile=test.obj_dir + '/sim_budget.log',
+             all_run_flags=['+BUDGET'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00002b2b'")
+no_warning(test.obj_dir + '/sim_budget.log')
+
+# A soft that conflicts with the hard constraints, cut short in a chunk of it alone, then found
+# conflicting alone in a session built again: the soft of lower priority, in the chunk found
+# conflicting with it, is checked again, and kept
+test.execute(logfile=test.obj_dir + '/sim_staleend.log',
+             all_run_flags=['+STALEEND'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             "TAMPER=slow_match TAMPER_FRESH=2 TAMPER_MATCH='#x00000014&~#x00003c3c'")
+# The same with the soft undecided alone in the session built again too: dropped, and the soft of
+# lower priority checked again, and kept
+test.execute(logfile=test.obj_dir + '/sim_staleend_undecided.log',
+             all_run_flags=['+STALEEND'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             "TAMPER=slow_match TAMPER_MATCH='#x00000014&~#x00003c3c'")
+test.file_grep_count(test.obj_dir + '/sim_staleend_undecided.log',
+                     r'took too long deciding this soft', 1)
+
+# Two softs that take more work than the usual limit: the first, undecided under the larger
+# limit too, is dropped alone, and the second is checked alone under the usual limit, so a call
+# spends the larger limit without a decision once; it is undecided and dropped too, and the soft
+# after them kept
+test.execute(logfile=test.obj_dir + '/sim_twoslow.log',
+             all_run_flags=['+TWOSLOW'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             "TAMPER=slow_match TAMPER_WORK=100000000 " +
+             "TAMPER_MATCH='#x00000a0a@5000000000|#x00000b0b'")
+test.file_grep_count(test.obj_dir + '/sim_twoslow.log', r'took too long deciding this soft', 2)
+# The same with the first decided under the larger limit: the second, and the soft after them,
+# whose checks hold the first kept, are checked alone under the larger limit too, and all kept
+test.execute(logfile=test.obj_dir + '/sim_twoslow_kept.log',
+             all_run_flags=['+TWOSLOW', '+BOTHKEPT'],
+             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+             "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00000a0a|#x00000b0b'")
+test.file_grep_count(test.obj_dir + '/sim_twoslow_kept.log', r'took too long deciding this soft',
+                     0)
 
 # A later phase restarting the exhausted randc cycle relaxes the softs again, which fit
 test.execute(logfile=test.obj_dir + '/sim_cyclesoft.log',
