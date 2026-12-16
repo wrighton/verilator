@@ -462,6 +462,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
     const VNUser4InUse m_inuser4;
+    // V3LinkLevel puts the wrapper at level 1 and the design tops at level 2
+    static constexpr int DESIGN_TOP_LEVEL = 2;
+    // Of m_assignReadsModp, the variables the continuous assignments to each variable read, see
+    // cellOutputDrives
+    const AstNodeModule* m_assignReadsModp = nullptr;
+    std::unordered_map<const AstVar*, std::vector<AstVar*>> m_assignReadps;
 
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
@@ -472,6 +478,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // assign be recognised as a tristate contributor even
                                      // though that module's own graph has no Z on the net.
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
+        // Driven by an instance output not tristate there, taken as driving all its bits, or
+        // through a port so driven
+        bool cellOutput = false;
+        std::vector<bool> pulledBits;  // Bits a pull drives, found while graphing
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -2116,6 +2126,93 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstEqWild* nodep) override { visitEqNeqWild(nodep); }
     void visit(AstNeqWild* nodep) override { visitEqNeqWild(nodep); }
 
+    // For nodep, a $countbits with a constant 'z' control of refp's variable, what to add to
+    // the count of its other controls for the variable's z bits, which read as zero: their
+    // count if a control's lowest bit is z, less their count if one's is zero, whether
+    // constant or varying. nullptr to count the enabled bits instead, if the drivers are not
+    // followed or a control has a side effect
+    AstNodeExpr* newCountZp(AstCountBits* nodep, AstVarRef* refp) {
+        FileLine* const fl = nodep->fileline();
+        AstVar* const varp = refp->varp();
+        const std::array<AstNodeExpr*, 3> ctrlps{nodep->rhsp(), nodep->thsp(), nodep->fhsp()};
+        bool zCtrl = false;
+        bool zeroCtrl = false;
+        bool varying = false;
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            const AstConst* const constp = VN_CAST(ctrlp, Const);
+            zCtrl |= constp && constp->num().bitIsZ(0);
+            zeroCtrl |= constp && constp->num().bitIs0(0);
+            varying |= !constp;
+        }
+        // Nothing to add if z bits are neither to be counted nor counted, nor of a two-state
+        // operand, which includes a two-state conversion
+        if ((!zCtrl && !zeroCtrl && !varying) || !refp->dtypep()->skipRefp()->isFourstate()) {
+            return new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        }
+        // Not followed are a force, what drives a port below the top where it connects or a
+        // top-level inout where the caller drives it, and the bits an instance output drives,
+        // also passed on
+        if (varp->isForced() || cellOutputDrives(varp) || varp->isInout()
+            || (varp->isIO() && m_modp->level() > DESIGN_TOP_LEVEL)) {
+            return nullptr;
+        }
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            if (!VN_IS(ctrlp, Const) && !ctrlp->isPure()) return nullptr;
+        }
+        // Pulled bits, pulled here or through a port, are never z
+        const AuxAstVar& aux = m_varAux(varp);
+        V3Number num{varp, varp->width(), 0};
+        if (aux.pullp) num.setAllBits1();
+        for (const auto& pair : aux.bitPulls) num.setBit(pair.first, 1);
+        for (size_t i = 0; i < aux.pulledBits.size(); ++i) {
+            if (aux.pulledBits[i]) num.setBit(static_cast<int>(i), 1);
+        }
+        // Nor if counted once already; only a tristate variable may be z, another, such as a
+        // top-level port, is taken as driven
+        if ((zCtrl && zeroCtrl) || !m_tgraph.isTristate(varp) || num.isEqAllOnes()) {
+            return new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        }
+        AstNodeExpr* enp = newEnVarRefp(refp);
+        if (!num.isEqZero()) enp = new AstOr{fl, enp, new AstConst{fl, num}};
+        AstNodeExpr* countp = new AstCountOnes{fl, new AstNot{fl, enp}};
+        AstNodeExpr* const zerop = new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+        if (!zCtrl) countp = new AstSub{fl, zerop->cloneTree(false), countp};
+        AstNodeExpr* zeroCondp = nullptr;  // A varying control's lowest bit is zero
+        for (AstNodeExpr* const ctrlp : ctrlps) {
+            if (VN_IS(ctrlp, Const)) continue;
+            AstNodeExpr* const isZerop
+                = new AstNot{fl, new AstSel{fl, ctrlp->cloneTreePure(false), 0, 1}};
+            zeroCondp = zeroCondp ? new AstOr{fl, zeroCondp, isZerop} : isZerop;
+        }
+        if (zeroCtrl || !zeroCondp) {
+            if (zeroCondp) VL_DO_DANGLING(zeroCondp->deleteTree(), zeroCondp);
+            VL_DO_DANGLING(zerop->deleteTree(), zerop);
+            return countp;
+        }
+        return zCtrl ? new AstCond{fl, zeroCondp, zerop, countp}
+                     : new AstCond{fl, zeroCondp, countp, zerop};
+    }
+    // Take each constant control of nodep by its lowest bit (IEEE 1800-2023 20.9), so also in
+    // V3Unknown, and set dropop to the 'z' ones, and nonXp to another that matches a bit of a
+    // two-state value, its lowest bit not x; nullptr if none
+    void normalizeCountBits(AstCountBits* nodep, std::array<bool, 3>& dropop,
+                            AstNodeExpr*& nonXp) {
+        nonXp = nullptr;
+        int i = 0;
+        for (AstNodeExpr* ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+            AstConst* const constp = VN_CAST(ctrlp, Const);
+            if (constp && constp->width() > 1) {
+                V3Number num{ctrlp, 1};
+                num.opSel(constp->num(), 0, 0);
+                ctrlp = new AstConst{ctrlp->fileline(), num};
+                constp->replaceWith(ctrlp);
+                VL_DO_DANGLING(pushDeletep(constp), constp);
+            }
+            dropop[i] = VN_IS(ctrlp, Const) && VN_AS(ctrlp, Const)->num().isAnyZ();
+            const bool isX = VN_IS(ctrlp, Const) && VN_AS(ctrlp, Const)->num().isAnyX();
+            if (!dropop[i++] && !isX && !nonXp) nonXp = ctrlp;
+        }
+    }
     void visit(AstCountBits* nodep) override {
         std::array<bool, 3> dropop;
         dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyZ();
@@ -2142,18 +2239,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // do so at present, we only compare if there is a z in the equation. Otherwise
                 // we'd need to attach an enable to every signal, then optimize them away later
                 // when we determine the signal has no tristate
-                const AstVarRef* const varrefp = VN_CAST(nodep->lhsp(), VarRef);  // Input variable
+                AstVarRef* const varrefp = VN_CAST(nodep->lhsp(), VarRef);  // Input variable
                 if (!varrefp) {
                     nodep->v3warn(E_UNSUPPORTED, "Unsupported LHS tristate construct: "
                                                      << nodep->prettyTypeNameQ());
                     return;
                 }
-                // If any drops, we need to add in the count of Zs (from __en)
+                // If any drops, we need to add in the count of Zs
                 UINFO(4, " COUNTBITS('z)-> " << nodep);
-                AstNodeExpr* const enp = newEnVarRefp(varrefp);
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* newp = newCountZp(nodep, varrefp);
+                if (newp) {
+                    normalizeCountBits(nodep, dropop, nonXp);
+                } else {
+                    newp = new AstCountOnes{fl, newEnVarRefp(varrefp)};
+                }
                 VNRelinker relinkHandle;
                 nodep->unlinkFrBack(&relinkHandle);
-                AstNodeExpr* newp = new AstCountOnes{nodep->fileline(), enp};
                 if (nonXp) {  // Need to still count '0 or '1 or 'x's
                     if (dropop[0]) {
                         nodep->rhsp()->unlinkFrBack()->deleteTree();
@@ -2167,7 +2269,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                         nodep->fhsp()->unlinkFrBack()->deleteTree();
                         nodep->fhsp(nonXp->cloneTreePure(true));
                     }
-                    newp = new AstAdd{nodep->fileline(), nodep, newp};
+                    newp = new AstAdd{fl, nodep, newp};
                 } else {
                     pushDeletep(nodep);  // TODO: looks dubious that we still iterate this below...
                 }
@@ -2196,6 +2298,18 @@ class TristateVisitor final : public TristateBaseVisitor {
                 varrefp->access(VAccess::WRITE);
                 m_tgraph.setTristate(nodep);
                 associateLogic(nodep, varrefp->varp());
+                std::vector<bool>& pulledBits = m_varAux(varrefp->varp()).pulledBits;
+                pulledBits.resize(varrefp->width());
+                const AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
+                const AstConst* const lsbp = selp ? VN_CAST(selp->lsbp(), Const) : nullptr;
+                if (lsbp) {
+                    const int lsb = lsbp->toSInt();
+                    for (int i = lsb; i < lsb + selp->widthConst() && i < varrefp->width(); ++i) {
+                        pulledBits[i] = true;
+                    }
+                } else {
+                    pulledBits.assign(pulledBits.size(), true);
+                }
             } else {
                 // Replace any pullup/pulldowns with assignw logic and set the
                 // direction of the pull in the var aux data.  A pull on a
@@ -2224,6 +2338,40 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // Whether an instance output, see AuxAstVar::cellOutput, drives varp, also through the
+    // continuous assignments of this module
+    bool cellOutputDrives(AstVar* varp) {
+        if (m_assignReadsModp != m_modp) {
+            m_assignReadsModp = m_modp;
+            m_assignReadps.clear();
+            m_modp->foreach([this](const AstAssignW* assignp) {
+                const AstNodeVarRef* const lhsRefp
+                    = VN_CAST(assignp->lhsp()->baseFromp(true), NodeVarRef);
+                if (!lhsRefp) return;
+                std::vector<AstVar*>& readps = m_assignReadps[lhsRefp->varp()];
+                assignp->rhsp()->foreach(
+                    [&](const AstNodeVarRef* refp) { readps.push_back(refp->varp()); });
+            });
+        }
+        std::vector<AstVar*> pendingps{varp};
+        std::unordered_set<const AstVar*> seenps{varp};
+        while (!pendingps.empty()) {
+            AstVar* const nextp = pendingps.back();
+            pendingps.pop_back();
+            if (m_varAux(nextp).cellOutput) return true;
+            const auto it = m_assignReadps.find(nextp);
+            if (it == m_assignReadps.end()) continue;
+            for (AstVar* const readp : it->second) {
+                if (seenps.insert(readp).second) pendingps.push_back(readp);
+            }
+        }
+        return false;
+    }
+    // Mark the variables of exprp, connected to an output, see AuxAstVar::cellOutput
+    void setCellOutput(AstNode* exprp) {
+        exprp->foreach(
+            [this](const AstVarRef* refp) { m_varAux(refp->varp()).cellOutput = true; });
+    }
     void iteratePinGuts(AstPin* nodep) {
         if (m_graphing) {
             VL_RESTORER(m_logicp);
@@ -2268,6 +2416,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Find child module's new variables.
             AstVar* const enModVarp = static_cast<AstVar*>(nodep->modVarp()->user1p());
             if (!enModVarp) {
+                if (nodep->exprp() && nodep->modVarp()->direction() == VDirection::OUTPUT) {
+                    setCellOutput(nodep->exprp());
+                }
                 // May have an output only that later connects to a tristate, so simplify now.
                 V3Inst::pinReconnectSimple(nodep, m_cellp, false);
                 iteratePinGuts(nodep);
@@ -2418,6 +2569,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // Propagate any pullups/pulldowns upwards if necessary
                 propagatePulls(exprrefp, m_varAux(nodep->modVarp()));
                 if (outAssignp) propagatePulls(outAssignp->lhsp(), m_varAux(nodep->modVarp()));
+                if (m_varAux(nodep->modVarp()).cellOutput) {
+                    setCellOutput(outAssignp ? outAssignp->lhsp() : exprrefp);
+                }
             }
             // Don't need to visit the created assigns, as it was added at
             // the end of the next links and normal iterateChild recursion
