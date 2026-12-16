@@ -60,6 +60,16 @@ module t;
     `checkp(qq1, "'{'{'h1}}");
     `checkp(qq2, "'{'{'h1, 'h2}}");
 
+    begin  // Braces cast to a queue are an unpacked array concatenation
+      typedef int iq_t[$];
+      automatic iq_t a = '{1, 2};
+      iq_t q;
+      q = iq_t'({a, 3});
+      `checkp(q, "'{'h1, 'h2, 'h3}");
+      q = iq_t'({a});
+      `checkp(q, "'{'h1, 'h2}");
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
