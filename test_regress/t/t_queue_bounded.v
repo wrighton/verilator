@@ -310,6 +310,55 @@ module t;
       `checkd($size(ua), 3);
     end
 
+    // Bounds at and beyond the signed 32-bit boundary keep their capacity (IEEE 1800-2023 7.10)
+    begin
+      typedef int wide_t[$:32'h8000_0001];
+      typedef int max_t[$:32'hffff_ffff];
+      typedef int unbounded_t[$];
+      int below_q[$:32'h7fff_ffff];
+      int at_q[$:32'h8000_0000];
+      wide_t above_q;
+      int signed_q[$:64'sd2147483649];
+      int top_q[$:32'hffff_fffe];
+      max_t item;
+      max_t src[$];
+      unbounded_t dst[$];
+      below_q = '{1, 2, 3};
+      at_q = '{4, 5, 6};
+      above_q.push_back(7);
+      above_q.push_back(8);
+      above_q.push_back(9);
+      signed_q = '{10, 11, 12};
+      top_q.push_front(15);
+      top_q.push_front(14);
+      top_q.push_front(13);
+      `checkd(below_q.size(), 3);
+      `checkd(below_q[2], 3);
+      `checkd(at_q.size(), 3);
+      `checkd(at_q[2], 6);
+      `checkd(above_q.size(), 3);
+      `checkd(above_q[2], 9);
+      `checkd(signed_q.size(), 3);
+      `checkd(signed_q[2], 12);
+      `checkd(top_q.size(), 3);
+      `checkd(top_q[0], 13);
+      `checks($typename(below_q), "int$[$:2147483647]");
+      `checks($typename(at_q), "int$[$:2147483648]");
+      `checks($typename(wide_t), "int$[$:2147483649]");
+      `checks($typename(signed_q), "int$[$:2147483649]");
+      `checks($typename(top_q), "int$[$:4294967294]");
+      `checks($typename(max_t), "int$[$:4294967295]");
+      // A queue of the maximum 32-bit bound assigns to an unbounded queue
+      item.push_back(16);
+      src.push_back(item);
+      dst = src;
+      `checkd(dst.size(), 1);
+      `checkd(dst[0].size(), 1);
+      `checkd(dst[0][0], 16);
+      `checkd(Filler#(wide_t)::fill(), 8);
+      `checkd(Filler#(max_t)::fill(), 8);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

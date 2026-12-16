@@ -98,6 +98,19 @@ class BoundedHolder;
   endfunction
 endclass
 
+class WideBounded;
+  rand int below[$:32'h7fff_fffe];
+  rand int at[$:32'h7fff_ffff];
+  rand int above[$:32'h8000_0001];
+  rand int top[$:32'hffff_ffff];
+  constraint c_size {
+    below.size() == 3;
+    at.size() == 2;
+    above.size() == 4;
+    top.size() == 1;
+  }
+endclass
+
 module t;
   // randomize() with on objects never plainly randomized applies the class size constraints
   initial begin
@@ -194,6 +207,18 @@ module t;
         ok = bo.randomize() with {h.bq.size() == 5;};
         `checkd(ok, 0);
       end
+    end
+
+    // Bounds at and beyond the signed 32-bit boundary keep the sizes constrained
+    begin
+      automatic WideBounded w = new;
+      int ok;
+      ok = w.randomize();
+      `checkd(ok, 1);
+      `checkd(w.below.size(), 3);
+      `checkd(w.at.size(), 2);
+      `checkd(w.above.size(), 4);
+      `checkd(w.top.size(), 1);
     end
 
     $write("*-* All Finished *-*\n");
