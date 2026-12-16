@@ -299,6 +299,8 @@ private:
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_pli = false;  // Pli system call ($name)
     bool m_superReference = false;  // Called with super reference
+    // A dynamically dispatched call may run a method with a side effect
+    bool m_dispatchImpure = false;
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -329,6 +331,11 @@ public:
     void pli(bool flag) { m_pli = flag; }
     bool superReference() const { return m_superReference; }
     void superReference(bool flag) { m_superReference = flag; }
+    bool dispatchImpure() const;
+    void dispatchImpure(bool flag) { m_dispatchImpure = flag; }
+    // Find the dynamically dispatched calls that may run a method with a side effect, once
+    // the class hierarchy is final
+    static void findDispatchImpurities(AstNetlist* netlistp);
     bool isPure() override;
     bool isUnlikely() const override { return m_taskp && m_taskp->isUnlikely(); }
     bool sameNode(const AstNode* samep) const override {
