@@ -166,12 +166,12 @@ module t_wide;
     };
     `checkd(randomize_result, 0);
     `checkd(value, 64'h1234_5678_9abc_def0);
-    // A full uniform domain also falls back when its finite count wraps to zero.
+    // A full uniform domain, whose finite count wraps to zero, is drawn whole.
     randomize_result = std::randomize(value) with {
       value inside {[64'd0 : 64'hffff_ffff_ffff_ffff]};
     };
-    `checkd(randomize_result, 0);
-    `checkd(value, 64'h1234_5678_9abc_def0);
+    `checkd(randomize_result, 1);
+    value = 64'h1234_5678_9abc_def0;
     // A := bucket of cardinality2^64 must not reuse its zero-sized proposal.
     randomize_result = std::randomize(value) with {
       value dist {[64'd0 : 64'hffff_ffff_ffff_ffff] := 1};
