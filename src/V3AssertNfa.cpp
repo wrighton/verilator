@@ -506,6 +506,7 @@ class SvaNfaBuilder final {
     // Unsupported endpoint topology must reject, not ignore, or the wait hangs
     bool m_isSeqEvent = false;
     bool m_inSequencePrefix = false;  // Prefix composition does not preserve every endpoint
+    uint64_t m_statRepetitionWalks = 0;  // Nodes repetitionFlags walked
     // Building a body leaf, where a boolean disjunction must be able to reject (see buildOrMerge)
     bool m_wantBoolLeaf = false;
     unsigned m_depth = 0;  // Nesting of buildExpr
@@ -1001,6 +1002,42 @@ class SvaNfaBuilder final {
     }
 
 public:
+    // The repetitions under a node, see repetitionFlags
+    enum RepetitionFlags : uint8_t {
+        REP_GOTO = 1,  // A goto repetition
+        REP_GOTO_MAX = 2,  // A goto repetition with a maximum count
+        REP_GOTO_RANGE = 4,  // A goto repetition of more than one count
+        REP_CONS_RANGE = 8,  // A consecutive repetition with a maximum count
+        REP_NONCONS = 16  // A nonconsecutive repetition
+    };
+    // The RepetitionFlags of the repetitions under nodep. Kept on the nodes (user3), as the
+    // prefix of each element of a sequence is asked for, which would be quadratic in nested
+    // elements; a node replaced in the tree is new, and a fold keeps the repetitions. Counts the
+    // nodes walked in walkedr.
+    static uint8_t repetitionFlags(AstNode* nodep, uint64_t& walkedr) {
+        if (nodep->user3()) return static_cast<uint8_t>(nodep->user3() - 1);
+        ++walkedr;
+        uint8_t flags = 0;
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            flags |= REP_GOTO;
+            if (repp->maxCountp()) {
+                flags |= REP_GOTO_MAX;
+                if (getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp())) {
+                    flags |= REP_GOTO_RANGE;
+                }
+            }
+        } else if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            if (repp->maxCountp()) flags |= REP_CONS_RANGE;
+        } else if (VN_IS(nodep, SNonConsRep)) {
+            flags |= REP_NONCONS;
+        }
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* np = childp; np; np = np->nextp()) flags |= repetitionFlags(np, walkedr);
+        }
+        nodep->user3(flags + 1);
+        return flags;
+    }
     // Whether nodep has a throughout over a sequence after a ranged delay, see
     // foldRangeThroughoutSeqs
     static bool hasRangeThroughoutSeq(const AstNode* nodep) {
@@ -1096,23 +1133,19 @@ private:
         // Handle LHS (preExpr)
         SvaStateVertex* currentp = entryVtxp;
         if (AstNodeExpr* const preExprp = sexprp->preExprp()) {
+            const uint8_t flags = isTopLevelStep && !m_noEosFailure
+                                      ? repetitionFlags(preExprp, m_statRepetitionWalks)
+                                      : uint8_t{0};
             // A goto repetition range ends at several occurrences. A later step failing after
             // one of them must not reject while another may still match, which the merged
             // threads cannot tell apart, so the later steps would never reject.
-            if (isTopLevelStep && !m_noEosFailure && preExprp->exists([](const AstSGotoRep* repp) {
-                    return repp->maxCountp()
-                           && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp());
-                })) {
+            if (flags & REP_GOTO_RANGE) {
                 sexprp->v3warn(E_UNSUPPORTED, "Unsupported: goto repetition range followed by"
                                               " a later sequence element in a property"
                                               " (IEEE 1800-2023 16.9.2)");
                 return BuildResult::failWithError();
             }
-            if (isTopLevelStep && !m_noEosFailure && preExprp->exists([](const AstSConsRep* repp) {
-                    return repp->maxCountp() != nullptr;
-                })) {
-                return buildConsRepRangeTail(sexprp, entryVtxp);
-            }
+            if (flags & REP_CONS_RANGE) return buildConsRepRangeTail(sexprp, entryVtxp);
             if (sexprp == m_repTailRootp) return buildUnboundedRepTail(sexprp, entryVtxp);
             VL_RESTORER(m_inSequencePrefix);
             m_inSequencePrefix = true;
@@ -4033,7 +4066,13 @@ public:
         , m_isCoverSeq{isCoverSeq}
         , m_isSeqEvent{isSeqEvent}
         , m_isDeclarative{isDeclarative}
-        , m_trackVacuous{trackVacuous} {}
+        , m_trackVacuous{trackVacuous} {
+        AstNode::user3ClearTree();  // Of the property this builds, see repetitionFlags
+    }
+    ~SvaNfaBuilder() {
+        V3Stats::addStatSum("Assertions, NFA prefix repetition nodes walked",
+                            m_statRepetitionWalks);
+    }
 
     // Reset scope between antecedent and consequent: liveness must not leak.
     // m_outerAbortStack survives: an abort wrapping the implication covers the
@@ -8436,6 +8475,8 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool hasMatchItem(const AstNode* nodep) {
         return nodep->exists([](const AstExprStmt* exprStmtp) { return isMatchItem(exprStmtp); });
     }
+    //  AstNode::user3()      -> int. RepetitionFlags plus one, see SvaNfaBuilder::repetitionFlags
+    const VNUser3InUse m_inuser3;
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module being processed
     AstClocking* m_defaultClockingp = nullptr;  // Default clocking
@@ -9261,8 +9302,15 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
-    // True if an evaluation attempt of a property has at most one thread at a time
-    static bool oneThreadPerAttempt(const AstNodeExpr* nodep, bool top) {
+    // A memo of oneThreadPerAttempt, of a walk that changes no node
+    struct OneThreadMemo final {
+        std::unordered_map<const AstSExpr*, bool> ones;
+        uint64_t walked = 0;  // Elements walked, see "NFA prefix repetition nodes walked"
+    };
+    // True if an evaluation attempt of a property has at most one thread at a time. With memop,
+    // memoized for each element of a sequence, as asked of each element of nested ones.
+    static bool oneThreadPerAttempt(const AstNodeExpr* nodep, bool top,
+                                    OneThreadMemo* memop = nullptr) {
         // Only a top-level synchronous abort keeps each live thread one whole attempt
         if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
             const VAbortKind kind = abortp->kind();
@@ -9272,9 +9320,17 @@ class AssertNfaVisitor final : public VNVisitor {
                    && oneThreadPerAttempt(abortp->propp(), false);
         }
         if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
-            return !VN_AS(sexprp->delayp(), Delay)->isRangeDelay()
-                   && (!sexprp->preExprp() || oneThreadPerAttempt(sexprp->preExprp(), false))
-                   && oneThreadPerAttempt(sexprp->exprp(), false);
+            if (memop) {
+                const auto it = memop->ones.find(sexprp);
+                if (it != memop->ones.end()) return it->second;
+                ++memop->walked;
+            }
+            const bool one
+                = !VN_AS(sexprp->delayp(), Delay)->isRangeDelay()
+                  && (!sexprp->preExprp() || oneThreadPerAttempt(sexprp->preExprp(), false, memop))
+                  && oneThreadPerAttempt(sexprp->exprp(), false, memop);
+            if (memop) memop->ones.emplace(sexprp, one);
+            return one;
         }
         // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2), so one of one count keeps
         // one thread; a consecutive repetition of a multi-cycle sequence is reported as
@@ -9996,7 +10052,10 @@ class AssertNfaVisitor final : public VNVisitor {
             && hasInnerUnboundedOr(parts.hasImplication ? bodyp : parts.seqExprp)) {
             return true;
         }
-        return parts.seqExprp->exists([&](const AstNode* np) {
+        AstNode::user3ClearTree();  // See SvaNfaBuilder::repetitionFlags
+        uint64_t repetitionWalks = 0;
+        OneThreadMemo oneThreads;
+        const bool several = parts.seqExprp->exists([&](const AstNode* np) {
             const AstSExpr* const sexprp = VN_CAST(np, SExpr);
             // A bounded ranged delay before an element without a length bound, whose
             // candidates the merged automaton rejects on their own misses, see applyRangeDelay
@@ -10006,17 +10065,16 @@ class AssertNfaVisitor final : public VNVisitor {
                 return true;
             }
             if (sexprp && sexprp->preExprp()) {
-                bool gotoRep = false;
-                const bool severalMatches = sexprp->preExprp()->exists([&](const AstNode* prep) {
-                    const AstSGotoRep* const gotop = VN_CAST(prep, SGotoRep);
-                    gotoRep = gotoRep || gotop != nullptr;
-                    return VN_IS(prep, SNonConsRep) || (gotop && gotop->maxCountp());
-                });
+                const uint8_t reps
+                    = SvaNfaBuilder::repetitionFlags(sexprp->preExprp(), repetitionWalks);
+                const bool gotoRep = reps & SvaNfaBuilder::REP_GOTO;
+                const bool severalMatches
+                    = reps & (SvaNfaBuilder::REP_NONCONS | SvaNfaBuilder::REP_GOTO_MAX);
                 // Also an element after a goto repetition, of several threads of an attempt,
                 // unless after a wait without bound, when only the passes are wrong
                 const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
                 return severalMatches
-                       || (gotoRep && !oneThreadPerAttempt(sexprp, false)
+                       || (gotoRep && !oneThreadPerAttempt(sexprp, false, &oneThreads)
                            && (hasPassAction || isCover || !delayp || !delayp->isUnbounded()));
             }
             if (const AstSIntersect* const isectp = VN_CAST(np, SIntersect)) {
@@ -10024,6 +10082,9 @@ class AssertNfaVisitor final : public VNVisitor {
             }
             return false;
         });
+        V3Stats::addStatSum("Assertions, NFA prefix repetition nodes walked",
+                            repetitionWalks + oneThreads.walked);
+        return several;
     }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
