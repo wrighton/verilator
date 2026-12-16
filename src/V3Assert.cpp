@@ -5219,6 +5219,18 @@ class AssertVisitor final : public VNVisitor {
             }
         }
     }
+    void visit(AstCExpr* nodep) override {
+        iterateChildren(nodep);
+        // An assertion control is sampled as a variable is, see V3Sampled
+        if (m_inSampled && nodep->assertCtl()) {
+            VNRelinker relinkHandle;
+            nodep->unlinkFrBack(&relinkHandle);
+            AstSampled* const newp = newSampledExpr(nodep);
+            relinkHandle.relink(newp);
+            newp->user1(1);
+            v3Global.setHasSampled();
+        }
+    }
     void visit(AstMemberRef* nodep) override {
         // The sampled value of a class property read through a handle is the value of the
         // property of the object of the handle's sampled value, both in the Preponed region

@@ -43,6 +43,6 @@ test.compile(verilator_flags2=['--assert', '--stats', '-Wno-ASYNCABORT'],
 
 # Each level of a nest adds a fixed number of nodes, not one per level outside it
 test.file_grep(test.stats, r'Assertions, NFA abort condition nodes\s+(\d+)', 2079)
-test.file_grep(test.stats, r'Assertions, NFA link signal nodes cloned\s+(\d+)', 1119)
+test.file_grep(test.stats, r'Assertions, NFA link signal nodes cloned\s+(\d+)', 1333)
 
 test.passes()

@@ -73,6 +73,7 @@ class SampledVisitor final : public VNVisitor {
     AstVarScope* m_sampledOncep = nullptr;  // Set by sampling, so after time 0, if needed
     // Keys remain in the tree as the sampled variables' value expressions.
     std::unordered_map<VNRef<AstNode>, AstVarScope*> m_forceSamples;
+    std::unordered_map<VNRef<AstNode>, AstVarScope*> m_ctlSamples;  // Sampled assertion controls
     // Ranges of wide variables that sampled expressions only read with constant selects
     std::unordered_map<const AstVarScope*, VarRanges> m_varRanges;
     VDouble0 m_statRanges;  // Ranges sampled instead of their whole variable
@@ -432,6 +433,22 @@ class SampledVisitor final : public VNVisitor {
         iterateChildren(nodep);
         nodep->replaceWith(nodep->exprp()->unlinkFrBack());
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstCExpr* nodep) override {
+        iterateChildren(nodep);
+        if (!m_inSampled || !nodep->assertCtl()) return;
+        // A sampled assertion control, which no variable holds, is taken at sampling time too
+        const auto pair = m_ctlSamples.emplace(*nodep, nullptr);
+        AstVarScope*& vscp = pair.first->second;
+        FileLine* const flp = nodep->fileline();
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        if (pair.second) {
+            vscp = createSampledVar(m_sampledTmps, nodep, "assertCtl");
+        } else {
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        }
+        relinker.relink(new AstVarRef{flp, vscp, VAccess::READ});
     }
     void visit(AstCMethodHard* nodep) override {
         if (sampleSelection(nodep)) return;

@@ -396,7 +396,12 @@ static VAssertCtlQuery assertPassOnQuery(bool vacuous) {
 static AstNodeExpr* assertOnCond(AstVar* statep, FileLine* flp, VAssertType type,
                                  VAssertDirectiveType directiveType) {
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
-    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type, directiveType, statep);
+    AstNodeExpr* const ctlp
+        = V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type, directiveType, statep);
+    // The global control, which no variable holds, is sampled, so that logic reading it runs
+    // when a task changes it, as when it reads a signal (IEEE 1800-2023 20.11)
+    if (statep) return ctlp;
+    return new AstSampled{flp, ctlp, ctlp->dtypep(), /*internal=*/true};
 }
 
 static AstNodeExpr* assertKillGet(AstVar* statep, FileLine* flp, VAssertType type,
