@@ -55,6 +55,9 @@ module t (
   int cov_and = 0;
   cover property (@(posedge clk) ((s3 and (s3 ##1 s4)) or (s3 ##2 s5)) ##[1:3] s6) cov_and++;
 
+  // A leading repetition of several lengths: attempts of different starts complete together
+  int cov_rep = 0;
+  cover property (@(posedge clk) c [* 1:2] ##1 b) cov_rep++;
   // True if b holds in any cycle from s to e
   function automatic bit bAny(int s, int e);
     for (int k = s; k <= e; k++) if (bh[k]) return 1;
@@ -97,6 +100,13 @@ module t (
     return n;
   endfunction
 
+  // An attempt covers once, at its first match
+  function automatic int refRep();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++)
+      n += int'(ch[s] && (bh[s+1] || (ch[s+1] && bh[s+2])));
+    return n;
+  endfunction
   always @(negedge clk) begin
     if (cyc == CYCLES + 8) begin
       `checkd(cov_range, refRange());
@@ -104,6 +114,7 @@ module t (
       `checkd(cov_goto, refGoto());
       `checkd(cov_abort, refAbort());
       `checkd(cov_and, 1);
+      `checkd(cov_rep, refRep());
       $write("*-* All Finished *-*\n");
       $finish;
     end

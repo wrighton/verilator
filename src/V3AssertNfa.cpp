@@ -11439,10 +11439,18 @@ class AssertNfaVisitor final : public VNVisitor {
         // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1)
         const bool acceptPasses = assertAssertp && assertAssertp->passsp()
                                   && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT);
-        const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
-                                 && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
-                                 && (cover || !implications || (!other && implications < 2))
-                                 && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
+        // A cover property of a sequence of several lengths, of attempts each counted once as
+        // it first matches, also of several attempts matching on one tick (IEEE 1800-2023
+        // 16.14.3), which the merged automaton merges
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        const bool coverVarLen = coverp && !coverp->isSeqEvent()
+                                 && treep->kind == SvaAttemptNode::Kind::SEQUENCE
+                                 && isVarLenSequence(*treep);
+        const bool mergedTakes
+            = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
+              && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
+              && (cover || !implications || (!other && implications < 2))
+              && (cover ? !coverVarLen : !isVarLenSequence(*treep) && !lengthsSplit);
         if (mergedTakes && !passAttempts && !acceptPasses) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives
