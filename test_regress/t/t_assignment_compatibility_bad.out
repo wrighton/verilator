@@ -1,119 +1,119 @@
-%Error: t/t_assignment_compatibility_bad.v:201:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:207:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'int'
         ... Right-hand index type: signed 'int'
                                                  : ... Left-hand data type: 'int$[int]$[byte]'
                                                  : ... Right-hand data type: 'int$[int]$[byte]'
-  201 |     unsignNestA = signNestA;
+  207 |     unsignNestA = signNestA;
       |                 ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_assignment_compatibility_bad.v:202:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:208:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: signed 'int'
         ... Right-hand index type: unsigned 'int'
                                                  : ... Left-hand data type: 'int$[int]$[byte]'
                                                  : ... Right-hand data type: 'int$[int]$[byte]'
-  202 |     signNestA = unsignNestA;
+  208 |     signNestA = unsignNestA;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:203:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:209:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'integer'
         ... Right-hand index type: signed 'integer'
                                                  : ... Left-hand data type: 'int$[integer]$[]'
                                                  : ... Right-hand data type: 'int$[integer]$[]'
-  203 |     unsignNestD = signNestD;
+  209 |     unsignNestD = signNestD;
       |                 ^
-%Error: t/t_assignment_compatibility_bad.v:204:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:210:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'time'
         ... Right-hand index type: signed 'time'
                                                  : ... Left-hand data type: 'int$[time]$[$]'
                                                  : ... Right-hand data type: 'int$[time]$[$]'
-  204 |     unsignNestQ = signNestQ;
+  210 |     unsignNestQ = signNestQ;
       |                 ^
-%Error: t/t_assignment_compatibility_bad.v:205:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:211:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'time'
         ... Right-hand index type: signed 'time'
                                                  : ... Left-hand data type: 'int$[time]$[$:3]'
                                                  : ... Right-hand data type: 'int$[time]$[$:3]'
-  205 |     unsignNestB = signNestB;
+  211 |     unsignNestB = signNestB;
       |                 ^
-%Error: t/t_assignment_compatibility_bad.v:206:18: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:212:18: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'integer'
         ... Right-hand index type: signed 'integer'
                                                  : ... Left-hand data type: 'int$[integer]$[]$[0:1]'
                                                  : ... Right-hand data type: 'int$[integer]$[]$[0:1]'
-  206 |     unsignNestUD = signNestUD;
+  212 |     unsignNestUD = signNestUD;
       |                  ^
-%Error: t/t_assignment_compatibility_bad.v:207:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:213:17: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't.u_sub'
         ... Left-hand index type: unsigned 'integer'
         ... Right-hand index type: signed 'integer'
                                                  : ... Left-hand data type: 'int$[integer]$[]'
                                                  : ... Right-hand data type: 'int$[integer]$[0:1]'
-  207 |     unsignNestD = signNestU;
+  213 |     unsignNestD = signNestU;
       |                 ^
-%Error: t/t_assignment_compatibility_bad.v:208:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:214:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Port index type: unsigned 'int'
         ... Argument index type: signed 'int'
                                                  : ... Port data type: 'int$[int]$[byte]'
                                                  : ... Argument data type: 'int$[int]$[byte]'
-  208 |     count = countA(signNestA);
+  214 |     count = countA(signNestA);
       |                    ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:209:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:215:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Port index type: unsigned 'integer'
         ... Argument index type: signed 'integer'
                                                  : ... Port data type: 'int$[integer]$[]'
                                                  : ... Argument data type: 'int$[integer]$[]'
-  209 |     count = countD(signNestD);
+  215 |     count = countD(signNestD);
       |                    ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:210:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:216:20: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Port index type: unsigned 'time'
         ... Argument index type: signed 'time'
                                                  : ... Port data type: 'int$[time]$[$]'
                                                  : ... Argument data type: 'int$[time]$[$]'
-  210 |     count = countQ(signNestQ);
+  216 |     count = countQ(signNestQ);
       |                    ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:211:13: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:217:13: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Argument index type: signed 'integer'
         ... Port index type: unsigned 'integer'
                                                  : ... Argument data type: 'int$[integer]$[]'
                                                  : ... Port data type: 'int$[integer]$[0:1]'
-  211 |     copyOut(signNestD);
+  217 |     copyOut(signNestD);
       |             ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:212:15: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:218:15: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Argument index type: signed 'integer'
         ... Port index type: unsigned 'integer'
                                                  : ... Argument data type: 'int$[integer]$[]'
                                                  : ... Port data type: 'int$[integer]$[0:1]'
-  212 |     copyInOut(signNestD);
+  218 |     copyInOut(signNestD);
       |               ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:213:14: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:219:14: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Argument index type: signed 'time'
         ... Port index type: unsigned 'time'
                                                  : ... Argument data type: 'int$[time]$[$]'
                                                  : ... Port data type: 'int$[time]$[0:1]'
-  213 |     copyOutQ(signNestQ);
+  219 |     copyOutQ(signNestQ);
       |              ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:214:13: Ref argument requires matching types; port 'x' requires 'int$[integer]$[]' but connection is 'int$[integer]$[]'.
+%Error: t/t_assignment_compatibility_bad.v:220:13: Ref argument requires matching types; port 'x' requires 'int$[integer]$[]' but connection is 'int$[integer]$[]'.
                                                  : ... note: In instance 't.u_sub'
-  214 |     copyRef(signNestD);
+  220 |     copyRef(signNestD);
       |             ^~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:215:16: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
+%Error: t/t_assignment_compatibility_bad.v:221:16: Illegal argument: Associative array index types are not equivalent (IEEE 1800-2023 7.9.10)
                                                  : ... note: In instance 't.u_sub'
         ... Port index type: unsigned 'integer'
         ... Argument index type: signed 'integer'
                                                  : ... Port data type: 'int$[integer]$[]'
                                                  : ... Argument data type: 'int$[integer]$[0:1]'
-  215 |     copyInOutD(signNestU);
+  221 |     copyInOutD(signNestU);
       |                ^~~~~~~~~
 %Error: t/t_assignment_compatibility_bad.v:35:24: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
                                                 : ... note: In instance 't'
@@ -228,217 +228,223 @@
                                                 : ... Right-hand data type: 'logic$[0:1][0:1]'
    58 |   assign rows3 = rows2;
       |                ^
-%Error: t/t_assignment_compatibility_bad.v:66:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:63:8: Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)
+                                               : ... note: In instance 't'
+                                               : ... Left-hand data type: 'int$[1:0]$[]$[0:1]'
+                                               : ... Right-hand data type: 'int$[0:1]$[]$[0:2]'
+   63 |     fb = fa;
+      |        ^
+%Error: t/t_assignment_compatibility_bad.v:72:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[string]'
                                                 : ... Right-hand data type: 'int$[int]'
-   66 |     assocStrA = assocIntA;
+   72 |     assocStrA = assocIntA;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:67:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:73:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[int]$[string]'
                                                 : ... Right-hand data type: 'int$[byte]$[string]'
-   67 |     assocNestA = assocNestB;
+   73 |     assocNestA = assocNestB;
       |                ^
-%Error: t/t_assignment_compatibility_bad.v:68:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:74:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[int]'
                                                 : ... Right-hand data type: 'int$[integer]'
-   68 |     assocIntA = assocIntegerA;
+   74 |     assocIntA = assocIntegerA;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:82:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:88:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[int]'
                                                 : ... Right-hand data type: 'int$[string]'
-   82 |     assocIntA = assocStrA;
+   88 |     assocIntA = assocStrA;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:83:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:89:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[real]'
                                                 : ... Right-hand data type: 'int$[int]'
-   83 |     assocRealA = assocIntA;
+   89 |     assocRealA = assocIntA;
       |                ^
-%Error: t/t_assignment_compatibility_bad.v:84:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:90:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[class Cls1]'
                                                 : ... Right-hand data type: 'int$[class Cls2]'
-   84 |     assocCls1A = assocCls2A;
+   90 |     assocCls1A = assocCls2A;
       |                ^
-%Error: t/t_assignment_compatibility_bad.v:85:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:91:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[int]'
                                                 : ... Right-hand data type: 'int$[class Cls1]'
-   85 |     assocIntA = assocCls1A;
+   91 |     assocIntA = assocCls1A;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:86:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:92:16: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'int$[class Cls1]'
                                                 : ... Right-hand data type: 'int$[int]'
-   86 |     assocCls1A = assocIntA;
+   92 |     assocCls1A = assocIntA;
       |                ^
-%Error: t/t_assignment_compatibility_bad.v:87:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:93:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'real$[]'
                                                 : ... Right-hand data type: 'int$[]'
-   87 |     dynRealA = dynIntA;
+   93 |     dynRealA = dynIntA;
       |              ^
-%Error: t/t_assignment_compatibility_bad.v:88:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:94:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'real$[]' (2-state)
                                                 : ... Right-hand data type: 'logic[3:0][1:0]$[]' (4-state)
-   88 |     dynRealA = dynPackA;
+   94 |     dynRealA = dynPackA;
       |              ^
-%Error: t/t_assignment_compatibility_bad.v:89:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:95:14: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                 : ... note: In instance 't'
                                                 : ... Left-hand data type: 'logic[3:0][1:0]$[]' (4-state)
                                                 : ... Right-hand data type: 'real$[]' (2-state)
-   89 |     dynPackA = dynRealA;
+   95 |     dynPackA = dynRealA;
       |              ^
-%Error: t/t_assignment_compatibility_bad.v:104:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
+%Error: t/t_assignment_compatibility_bad.v:110:15: Illegal assignment: Associative array index types are not equivalent (IEEE 1800-2023 7.9.9)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[int]'
                                                  : ... Right-hand data type: 'int$[byte]'
-  104 |     assocIntA = holder.assocByteA;
+  110 |     assocIntA = holder.assocByteA;
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:105:21: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:111:21: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'real$[]'
                                                  : ... Right-hand data type: 'int$[]'
-  105 |     holder.dynRealA = dynIntA;
+  111 |     holder.dynRealA = dynIntA;
       |                     ^
-%Error: t/t_assignment_compatibility_bad.v:106:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:112:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[]'
                                                  : ... Right-hand data type: 'byte$[]'
-  106 |     dynIntA = getBytes();
+  112 |     dynIntA = getBytes();
       |             ^
-%Error: t/t_assignment_compatibility_bad.v:107:21: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:113:21: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'real$[]' (2-state)
                                                  : ... Right-hand data type: 'logic' (4-state)
-  107 |     holder.dynRealA = nonAggregate;
+  113 |     holder.dynRealA = nonAggregate;
       |                     ^
-%Error: t/t_assignment_compatibility_bad.v:108:18: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:114:18: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'logic' (4-state)
                                                  : ... Right-hand data type: 'real$[]' (2-state)
-  108 |     nonAggregate = holder.dynRealA;
+  114 |     nonAggregate = holder.dynRealA;
       |                  ^
-%Error: t/t_assignment_compatibility_bad.v:109:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:115:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'logic[1:0]' (4-state)
                                                  : ... Right-hand data type: 'real$[]' (2-state)
-  109 |     {nonAggregate, unpackedA[0]} = holder.dynRealA;
+  115 |     {nonAggregate, unpackedA[0]} = holder.dynRealA;
       |                                  ^
-%Error: t/t_assignment_compatibility_bad.v:110:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:116:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'logic[1:0]' (4-state)
                                                  : ... Right-hand data type: 'byte$[]' (2-state)
-  110 |     {nonAggregate, unpackedA[0]} = getBytes();
+  116 |     {nonAggregate, unpackedA[0]} = getBytes();
       |                                  ^
-%Error: t/t_assignment_compatibility_bad.v:111:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:117:34: Illegal assignment between unpacked aggregate and integral type (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'logic[1:0]' (4-state)
                                                  : ... Right-hand data type: 'int$[]' (2-state)
-  111 |     {nonAggregate, unpackedA[0]} = dynIntA;
+  117 |     {nonAggregate, unpackedA[0]} = dynIntA;
       |                                  ^
-%Error: t/t_assignment_compatibility_bad.v:115:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:121:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'real$[0:1]'
                                                  : ... Right-hand data type: 'int$[0:1]'
-  115 |   initial realU = intU[0:1];
+  121 |   initial realU = intU[0:1];
       |                 ^
-%Error: t/t_assignment_compatibility_bad.v:123:15: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:129:15: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                  : ... note: In instance 't'
                                                  : ... Pin data type: 'logic[31:0]$[0:1]' (4-state)
                                                  : ... Expression data type: 'int$[0:1]' (2-state)
-  123 |   sub u_sel (.p(portRows[0]));
+  129 |   sub u_sel (.p(portRows[0]));
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:124:15: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_assignment_compatibility_bad.v:130:15: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                                  : ... note: In instance 't'
                                                  : ... Pin data type: 'logic[31:0]$[0:1]' (4-state)
                                                  : ... Expression data type: 'int$[0:1]' (2-state)
-  124 |   sub u_mem (.p(portHolder.m));
+  130 |   sub u_mem (.p(portHolder.m));
       |               ^
-%Error: t/t_assignment_compatibility_bad.v:127:19: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:133:19: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  127 |   int queueI[$] = 5;
+  133 |   int queueI[$] = 5;
       |                   ^
-%Error: t/t_assignment_compatibility_bad.v:128:24: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:134:24: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  128 |   int queueQ[$][$] = '{5};
+  134 |   int queueQ[$][$] = '{5};
       |                        ^
-%Error: t/t_assignment_compatibility_bad.v:128:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_assignment_compatibility_bad.v:134:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                                  : ... Element data type: 'int$[$]'
                                                  : ... Item data type: 'bit[31:0]'
-  128 |   int queueQ[$][$] = '{5};
+  134 |   int queueQ[$][$] = '{5};
       |                        ^
-%Error: t/t_assignment_compatibility_bad.v:130:20: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:136:20: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  130 |   queue_t queueT = 5;
+  136 |   queue_t queueT = 5;
       |                    ^
-%Error: t/t_assignment_compatibility_bad.v:138:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:144:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  138 |     queueI = 5;
+  144 |     queueI = 5;
       |            ^
-%Error: t/t_assignment_compatibility_bad.v:139:24: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:145:24: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]' (2-state)
                                                  : ... Right-hand data type: 'logic' (4-state)
-  139 |     queueQ = '{queueI, nonAggregate};
+  145 |     queueQ = '{queueI, nonAggregate};
       |                        ^~~~~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:139:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+%Error: t/t_assignment_compatibility_bad.v:145:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                                  : ... Element data type: 'int$[$]' (2-state)
                                                  : ... Item data type: 'logic' (4-state)
-  139 |     queueQ = '{queueI, nonAggregate};
+  145 |     queueQ = '{queueI, nonAggregate};
       |                        ^~~~~~~~~~~~
-%Error: t/t_assignment_compatibility_bad.v:140:10: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:146:10: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[]' (2-state)
                                                  : ... Right-hand data type: 'logic' (4-state)
-  140 |     dynI = nonAggregate;
+  146 |     dynI = nonAggregate;
       |          ^
-%Error: t/t_assignment_compatibility_bad.v:141:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:147:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[int]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  141 |     assocI = 5;
+  147 |     assocI = 5;
       |            ^
-%Error: t/t_assignment_compatibility_bad.v:142:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:148:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[0:2]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  142 |     fixedI = 5;
+  148 |     fixedI = 5;
       |            ^
-%Error: t/t_assignment_compatibility_bad.v:143:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:149:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'real$[$]'
                                                  : ... Right-hand data type: 'real'
-  143 |     queueR = 1.5;
+  149 |     queueR = 1.5;
       |            ^
-%Warning-REALCVT: t/t_assignment_compatibility_bad.v:143:14: Implicit conversion of real to integer
-  143 |     queueR = 1.5;
+%Warning-REALCVT: t/t_assignment_compatibility_bad.v:149:14: Implicit conversion of real to integer
+  149 |     queueR = 1.5;
       |              ^~~
                   ... For warning description see https://verilator.org/warn/REALCVT?v=latest
                   ... Use "/* verilator lint_off REALCVT */" and lint_on around source to disable this message.
-%Error: t/t_assignment_compatibility_bad.v:144:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:150:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'string$[$]'
                                                  : ... Right-hand data type: 'string'
-  144 |     queueS = str;
+  150 |     queueS = str;
       |            ^
-%Error: t/t_assignment_compatibility_bad.v:146:21: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+%Error: t/t_assignment_compatibility_bad.v:152:21: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
                                                  : ... Right-hand data type: 'bit[31:0]'
-  146 |   sub_queue u_sub (.queueP(5));
+  152 |   sub_queue u_sub (.queueP(5));
       |                     ^~~~~~
 %Error: Exiting due to
