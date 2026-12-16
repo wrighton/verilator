@@ -1764,6 +1764,10 @@ public:
                 ->m_rejectOnFail
                 = true;
         }
+        // A match before the terminal, as on the first tick of a ranged delay, also starts it
+        for (SvaStateVertex* const midp : antResult.midSources) {
+            m_graph.addLink(midp, trigVtxp, antMatchp->cloneTreePure(false));
+        }
         m_graph.addLink(antResult.termVertexp, trigVtxp, antMatchp);
         resetScope();
 
