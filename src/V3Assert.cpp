@@ -274,7 +274,7 @@ class AssertDeFutureVisitor final : public VNVisitor {
     void visit(AstNodeFTaskRef* nodep) override { unsupported(nodep); }
     void visit(AstMethodCall* nodep) override { unsupported(nodep); }
     void visit(AstNode* nodep) override {
-        if (!nodep->isPure()) unsupported(nodep);
+        if (!nodep->isPureWithoutDispatch()) unsupported(nodep);
         iterateChildren(nodep);
     }
 
