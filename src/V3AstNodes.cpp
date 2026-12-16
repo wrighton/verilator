@@ -1236,9 +1236,13 @@ void AstClassRefDType::dump(std::ostream& str) const {
         str << " -> UNLINKED";
     }
     if (rawPointer()) str << " [RAWPTR]";
+    if (hidableClassp()) {
+        str << " [HIDABLE " << hidableScope() << " in " << nodeAddr(hidableClassp()) << "]";
+    }
 }
 void AstClassRefDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, rawPointer);
+    if (!hidableScope().empty()) dumpJsonStrFunc(str, hidableScope);
     dumpJsonGen(str);
 }
 void AstClassRefDType::dumpSmall(std::ostream& str) const {
