@@ -1047,9 +1047,11 @@ void AstAssertCtlTarget::dumpJson(std::ostream& str) const {
 void AstAssignDly::dump(std::ostream& str) const {
     Super::dump(str);
     if (keepsSuspendable()) str << " [KEEPSUSP]";
+    if (inTask()) str << " [INTASK]";
 }
 void AstAssignDly::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, keepsSuspendable);
+    dumpJsonBoolFuncIf(str, inTask);
     dumpJsonGen(str);
 }
 void AstAssignW::dump(std::ostream& str) const {
@@ -6011,6 +6013,7 @@ void AstVar::dump(std::ostream& str) const {
     if (resolveWrittenInput()) str << " [RESOLVEWRITTENINPUT]";
     if (isDpiOpenArray()) str << " [DPIOPENA]";
     if (ignorePostWrite()) str << " [IGNPWR]";
+    if (blkAndNba()) str << " [BLKNBA]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
     if (ignoreSchedRead()) str << " [IGNRD]";
     if (isAssertActionPending()) str << " [ASSERTPEND]";
@@ -6090,6 +6093,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, attrSFormat);
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
+    dumpJsonBoolFuncIf(str, blkAndNba);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedRead);
     dumpJsonBoolFuncIf(str, isAssertActionPending);

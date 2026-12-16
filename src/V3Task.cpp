@@ -4296,6 +4296,11 @@ std::string V3Task::assignDpiToInternal(const std::string& lhsName, AstVar* varp
 
 void V3Task::taskAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    // Note the NBAs in tasks, before inlining makes them part of their callers
+    nodep->foreach([](AstTask* taskp) {
+        if (taskp->verilogFunction()) return;  // A void function
+        taskp->foreach([](AstAssignDly* assignp) { assignp->inTask(true); });
+    });
     {
         TaskStateVisitor visitors{nodep};
         const TaskVisitor visitor{nodep, &visitors};

@@ -2686,6 +2686,7 @@ class AstVar final : public AstNode {
     bool m_isWrittenBySuspendable : 1;  // This variable can be written by a suspendable process
     bool m_ignorePostRead : 1;  // Ignore reads in 'Post' blocks during ordering
     bool m_ignorePostWrite : 1;  // Ignore writes in 'Post' blocks during ordering
+    bool m_blkAndNba : 1;  // Blocking writes in clocked logic, and NBAs, may update it
     bool m_ignoreSchedWrite : 1;  // Ignore writes in scheduling (for special optimizations)
     bool m_ignoreSchedRead : 1;  // Ignore reads in ordering, its readers' regions order them
     bool m_isAssertActionPending : 1;  // Counts pending concurrent assertion actions (V3Assert)
@@ -2772,6 +2773,7 @@ class AstVar final : public AstNode {
         m_isWrittenBySuspendable = false;
         m_ignorePostRead = false;
         m_ignorePostWrite = false;
+        m_blkAndNba = false;
         m_ignoreSchedWrite = false;
         m_ignoreSchedRead = false;
         m_isAssertActionPending = false;
@@ -3013,6 +3015,8 @@ public:
     void setIgnorePostRead() { m_ignorePostRead = true; }
     bool ignorePostWrite() const { return m_ignorePostWrite; }
     void setIgnorePostWrite() { m_ignorePostWrite = true; }
+    bool blkAndNba() const { return m_blkAndNba; }
+    void setBlkAndNba() { m_blkAndNba = true; }
     bool ignoreSchedWrite() const { return m_ignoreSchedWrite; }
     void setIgnoreSchedWrite() { m_ignoreSchedWrite = true; }
     bool ignoreSchedRead() const { return m_ignoreSchedRead; }

@@ -38,14 +38,14 @@
                       t/t_lint_multidriven_select_bad.v:26:15: ... Location of offending driver
    26 |   assign s[0] = b[0];   
       |               ^
-%Error-BLKANDNBLK: t/t_lint_multidriven_select_bad.v:14:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'qff'
+%Error: t/t_lint_multidriven_select_bad.v:14:24: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'qff'
    14 |     output logic [1:0] qff,
       |                        ^~~
-                   t/t_lint_multidriven_select_bad.v:23:19: ... Location of blocking assignment (bits [1:0])
+        t/t_lint_multidriven_select_bad.v:23:19: ... Location of blocking assignment
    23 |   assign qff[1:0] = b[1:0];   
       |                   ^
-                   t/t_lint_multidriven_select_bad.v:22:28: ... Location of nonblocking assignment (bits [1:0])
+        t/t_lint_multidriven_select_bad.v:22:28: ... Location of nonblocking assignment in always_ff
    22 |   always_ff @(posedge clk) qff[1:0] <= a[1:0];   
       |                            ^~~
-                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to
