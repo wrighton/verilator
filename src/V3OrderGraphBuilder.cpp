@@ -92,6 +92,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
     OrderGraph* const m_graphp;  // The ordering graph built by this visitor
     OrderLogicVertex* m_logicVxp = nullptr;  // Current logic block being analyzed
     std::vector<AstVarScope*> m_accessedVscps;  // Variables accessed by the current logic block
+    // Of each variable blocking writes in clocked logic and NBAs may update (see
+    // AstVar::blkAndNba): the vertex ordering those writes before the commit of the NBAs, apart
+    // from the post vertex, so combinational writers of the variable are not ordered after them
+    std::unordered_map<AstVarScope*, OrderVarVertex*> m_blkNbaVxps;
 
     // The process being analyzed
     const V3Sched::Process* m_processp = nullptr;
@@ -139,6 +143,11 @@ class OrderGraphBuilder final : public VNVisitorConst {
 
     OrderVarVertex* getVarVertex(AstVarScope* varscp, VarVertexType type) {
         return m_orderUser(varscp).getVarVertex(m_graphp, varscp, type);
+    }
+    OrderVarVertex* getBlkNbaVertex(AstVarScope* varscp) {
+        OrderVarVertex*& vertexp = m_blkNbaVxps[varscp];
+        if (!vertexp) vertexp = new OrderVarPostVertex{m_graphp, varscp};
+        return vertexp;
     }
 
     // VISITORS
@@ -217,6 +226,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 OrderVarVertex* const postVxp = getVarVertex(varscp, VarVertexType::POST);
                 // Add edge from produced VarPostVertex -> to producing LogicVertex
                 m_graphp->addHardEdge(postVxp, m_logicVxp, WEIGHT_POST);
+                // The commit follows the blocking writes in clocked logic of the same pass
+                if (varscp->varp()->blkAndNba()) {
+                    m_graphp->addHardEdge(getBlkNbaVertex(varscp), m_logicVxp, WEIGHT_POST);
+                }
             } else if (!m_inClocked) {  // Combinational logic
                 // Add edge from producing LogicVertex -> produced VarStdVertex
                 OrderVarVertex* const varVxp = getVarVertex(varscp, VarVertexType::STD);
@@ -239,6 +252,11 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 // Add edge from producing LogicVertex-> to produced VarStdVertex
                 OrderVarVertex* const varVxp = getVarVertex(varscp, VarVertexType::STD);
                 m_graphp->addHardEdge(m_logicVxp, varVxp, WEIGHT_NORMAL);
+                // A blocking write in the same pass precedes the commit of the nonblocking
+                // assignments to the variable (IEEE 1800-2023 4.9.3, 4.9.4)
+                if (varscp->varp()->blkAndNba()) {
+                    m_graphp->addHardEdge(m_logicVxp, getBlkNbaVertex(varscp), WEIGHT_POST);
+                }
             }
         }
 

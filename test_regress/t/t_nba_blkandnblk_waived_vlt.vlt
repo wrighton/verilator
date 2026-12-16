@@ -1,0 +1,14 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+`verilator_config
+
+// Each matching the statement the report names, as it was before
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_waived.v" -match "*= {8{b}}*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_waived.v" -match "*r = b ? 1.0 : 0.0*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_waived.v" -match "*x = a;*"
+lint_off -rule BLKANDNBLK -file "*/t_nba_blkandnblk_waived.v" -match "*x = 8'(*"
+lint_off -rule MULTIDRIVEN -file "*/t_nba_blkandnblk_waived.v" -match "*"
