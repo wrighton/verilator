@@ -77,7 +77,7 @@ typedef enum bit [99:0] {
   E2 = 5
 } wide_e;
 
-// Neither signed nor enum wide variables are sampled
+// Wide enum variables are not sampled, so neither is a signed one solved with them
 class Refused;
   rand bit signed [99:0] s;
   rand wide_e e;
