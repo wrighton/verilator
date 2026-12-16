@@ -901,9 +901,14 @@ endmodule
 
 package p;
   logic pkgvar;
+  class PCls #(
+      int N = 1
+  );
+  endclass
 endpackage
 
 class ClsParamExt extends ClsParam #(bit, 2);
+  p::PCls #(3) pcls;
 endclass
 
 `verilator_config
