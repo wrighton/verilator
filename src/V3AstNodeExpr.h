@@ -312,6 +312,7 @@ class AstNodeCons VL_NOT_FINAL : public AstNodeExpr {
     // Construct a value of an aggregate type
     friend class AstNodeExpr;  // For m_knownConstantTree
     mutable bool m_knownConstantTree = false;  // Known to be 'this->isConstantTree() == true'
+    VIsCached m_purity;  // Pure state
 
 protected:
     AstNodeCons(VNType t, FileLine* fl)
@@ -321,6 +322,7 @@ public:
     ASTGEN_MEMBERS_AstNodeCons;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool isPure() override;
     std::string emitVerilog() final override { V3ERROR_NA_RETURN(""); }
     std::string emitC() final override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const final override { return true; }

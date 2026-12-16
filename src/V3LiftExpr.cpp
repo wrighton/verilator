@@ -101,6 +101,7 @@ class LiftExprVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_lift = false;  // Lift encountered expressions
     bool m_forceRhs = false;  // Keep random draws in the force's RHS evaluation
+    bool m_forceConsBelow = false;  // An aggregate with side effects is below, left in the force
     AstNodeStmt* m_newStmtps = nullptr;  // Statements lifted out of current node
     // Expressions in some special locations need not, or should not be lifted
     AstNodeExpr* m_doNotLiftp = nullptr;
@@ -266,6 +267,14 @@ class LiftExprVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->stmtsp());
     }
+    // The values of an aggregate constructed are expressions as others are, except in a force,
+    // where calls in them are given temporaries later (V3Task), so the aggregate, and what holds
+    // it, is left there
+    void visit(AstNodeConsItem* nodep) override {
+        VL_RESTORER(m_lift);
+        if (m_forceRhs) m_lift = false;
+        iterateChildren(nodep);
+    }
     void visit(AstCell* nodep) override {
         // No need to fix up port connections, V3Tristate called pinReconnectSimple,
         // so all writes are to simple AstVars, assuming it did it right ...
@@ -326,7 +335,9 @@ class LiftExprVisitor final : public VNVisitor {
         AstNodeStmt* rhsStmtps;
         {
             VL_RESTORER(m_forceRhs);
+            VL_RESTORER(m_forceConsBelow);
             m_forceRhs = isForce;
+            m_forceConsBelow = false;
             rhsStmtps = lift(rhsp);
         }
         if (rhsStmtps) {
@@ -364,7 +375,18 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstNodeExpr* nodep) override {
         if (!m_lift) return;
 
-        iterateChildren(nodep);
+        bool consBelow;
+        {
+            VL_RESTORER(m_forceConsBelow);
+            m_forceConsBelow = false;
+            iterateChildren(nodep);
+            consBelow
+                = m_forceConsBelow || (m_forceRhs && VN_IS(nodep, NodeCons) && !nodep->isPure());
+        }
+        if (consBelow) {
+            m_forceConsBelow = true;
+            return;
+        }
 
         // Do not lift if already in normal form
         if (m_doNotLiftp == nodep) return;
