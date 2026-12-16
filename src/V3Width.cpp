@@ -20275,6 +20275,19 @@ public:
             const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
             AstNodeDType* const lhsStreamDTypep = streamp->lhsp()->dtypep()->skipRefp();
             if (badStreamTargetArray(nodep, lhsStreamDTypep)) return;
+            // A stream target takes the bits of a fixed-size value, or of a queue or dynamic
+            // array of packed elements
+            if (!rhsDTypep->isStreamableFixedAggregate() && !dynamicStreamUnitBits(rhsDTypep)
+                && isBitstreamDType(rhsDTypep, false)) {
+                AstNodeExpr* const rhsp = nodep->rhsp();
+                rhsp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: Streaming concatenation target assigned from a source"
+                             " of type "
+                                 << rhsDTypep->prettyDTypeNameQ() << ".");
+                rhsp->replaceWith(new AstConst{rhsp->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
+                return;
+            }
             const int lwidth = lhsStreamDTypep->widthStream();
             const int rwidth = rhsDTypep->widthStream();
             if (rwidth != 0 && rwidth < lwidth) {
