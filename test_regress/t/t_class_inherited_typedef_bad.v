@@ -44,3 +44,17 @@ endclass
 class PlainDerived extends PlainBase;
   private_t::value_t inaccessible;
 endclass
+
+// A qualifier no class declares
+class TypoDerived extends Base #(int);
+  absent_pkg::Wrapper #(int) item;
+endclass
+
+interface class NameIface;
+  typedef Inner iface_only_t;
+endclass
+
+// Types are not inherited through 'implements'
+class ImplDerived extends Base #(int) implements NameIface;
+  iface_only_t::Wrapper #(int) item;
+endclass

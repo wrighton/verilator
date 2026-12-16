@@ -1,0 +1,17 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_shadow_unsup.v:42:12: Unsupported: Parameterized class qualified by 'XS', which a base class also declares.
+   42 |     return XS::C#(5)::N;
+      |            ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_shadow_unsup.v:49:12: Unsupported: Parameterized class qualified by 'XS', which a base class also declares.
+   49 |     return XS::C#(5)::N;
+      |            ^~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_shadow_unsup.v:63:12: Unsupported: Parameterized class qualified by 'XS', which a base class also declares.
+   63 |     return XS::C#(5)::N;
+      |            ^~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_shadow_unsup.v:76:12: Unsupported: Parameterized class qualified by 'XP', which a base class also declares.
+   76 |     return XP::C#(5)::N;
+      |            ^~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_shadow_unsup.v:91:12: Unsupported: Parameterized class qualified by 'XO', which a base class also declares.
+   91 |     return XO::C#(5)::N;
+      |            ^~
+%Error: Exiting due to

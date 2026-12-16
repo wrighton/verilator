@@ -1,0 +1,38 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:21:3: Unsupported: Parameterized class qualified by 'scope_name', which is not declared outside base classes.
+   21 |   scope_name::Item #(3) item;
+      |   ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:42:5: Unsupported: Parameterized class qualified by 'typeof_name', which a nearer declaration also declares.
+   42 |     typeof_name::Item #(26) item;
+      |     ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:50:3: Unsupported: Parameterized class qualified by 'typeof_name', which a nearer declaration also declares.
+   50 |   typeof_name::Item #(25) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:61:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+   61 |   typeof_name::Item #(5) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:78:11: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+   78 |   typedef typeof_name::Item#(27) item_t;
+      |           ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:92:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+   92 |   typeof_name::Item #(29) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:123:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+  123 |   typeof_name::Item #(30) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:127:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+  127 |   typeof_name::Item #(31) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:131:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+  131 |   typeof_name::Item #(32) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:135:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+  135 |   typeof_name::Item #(33) item;
+      |   ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:141:5: Unsupported: Parameterized class qualified by 'scope_name', which is not declared outside base classes.
+  141 |     scope_name::Item #(27) item;
+      |     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:154:3: Unsupported: Parameterized class qualified by 'typeof_name', which a base class also declares.
+  154 |   typeof_name::Item #(28) item;
+      |   ^~~~~~~~~~~
+%Error: Exiting due to
