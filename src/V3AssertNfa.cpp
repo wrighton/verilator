@@ -67,6 +67,9 @@ struct SvaAttemptLocal final {
 using SvaAttemptLocals = std::unordered_map<const AstVar*, SvaAttemptLocal>;
 // Of the pass, null outside it
 SvaAttemptLocals* s_attemptLocalsp = nullptr;
+// Changed by each task changing the global assertion controls, if the design has one, so that
+// the logic reading them runs then too; of the pass, null outside it
+AstVar* s_assertCtlChangesp = nullptr;
 // Whether nodep reads a local variable per attempt
 bool readsAttemptLocal(const AstNode* nodep) {
     if (!s_attemptLocalsp || s_attemptLocalsp->empty()) return false;
@@ -396,7 +399,20 @@ static VAssertCtlQuery assertPassOnQuery(bool vacuous) {
 static AstNodeExpr* assertOnCond(AstVar* statep, FileLine* flp, VAssertType type,
                                  VAssertDirectiveType directiveType) {
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
-    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type, directiveType, statep);
+    AstNodeExpr* const getp
+        = V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type, directiveType, statep);
+    if (statep || !s_assertCtlChangesp) return getp;
+    // The global control, which no variable holds, read with the count of its changes, so that
+    // logic starting an attempt runs when a task changes it, also in the time step of a clock
+    // tick, as when it reads a signal (IEEE 1800-2023 16.12, 20.11)
+    AstVarRef* const changesRefp = new AstVarRef{flp, s_assertCtlChangesp, VAccess::READ};
+    changesRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+    AstCExpr* const newp = new AstCExpr{flp, AstCExpr::Pure{}, "((void)", 1};
+    newp->add(changesRefp);
+    newp->add(", ");
+    newp->add(getp);
+    newp->add(")");
+    return newp;
 }
 
 static AstNodeExpr* assertKillGet(AstVar* statep, FileLine* flp, VAssertType type,
@@ -12914,9 +12930,18 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
-        if (!mayKill(nodep)) return;
         FileLine* const flp = nodep->fileline();
         AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
+        if (!nodep->argsp()) {
+            AstVarRef* const writep = new AstVarRef{flp, s_assertCtlChangesp, VAccess::WRITE};
+            writep->classOrPackagep(unitp);
+            AstVarRef* const readp = new AstVarRef{flp, s_assertCtlChangesp, VAccess::READ};
+            readp->classOrPackagep(unitp);
+            nodep->addNextHere(new AstAssign{
+                flp, writep,
+                new AstAdd{flp, readp, new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+        }
+        if (!mayKill(nodep)) return;
         AstVarRef* const writep = new AstVarRef{flp, m_killEpochp, VAccess::WRITE};
         writep->classOrPackagep(unitp);
         AstVarRef* const readp = new AstVarRef{flp, m_killEpochp, VAccess::READ};
@@ -12937,6 +12962,14 @@ public:
             m_killEpochp = epochp;
             m_mayKill = true;
         }
+        if (nodep->exists([](const AstAssertCtl* ctlp) { return !ctlp->argsp(); })) {
+            AstVar* const changesp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
+                                                "__VassertCtlChanges", nodep->findUInt32DType()};
+            changesp->isInternal(true);
+            changesp->lifetime(VLifetime::STATIC_EXPLICIT);
+            nodep->dollarUnitPkgp()->addStmtsp(changesp);
+            s_assertCtlChangesp = changesp;
+        }
         s_attemptLocalsp = &m_attemptLocals;
         iterate(nodep);
         // Every local variable read per attempt is lowered per attempt or reported above
@@ -12949,6 +12982,7 @@ public:
     }
     ~AssertNfaVisitor() override {
         s_attemptLocalsp = nullptr;
+        s_assertCtlChangesp = nullptr;
         V3Stats::addStatSum("Assertions, local variable state summaries over limit",
                             m_ftaskInfo.statStateVarsUnknown);
         V3Stats::addStatSum("Assertions, NFA 'and' operand repetitions shortened",
