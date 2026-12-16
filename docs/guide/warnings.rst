@@ -294,6 +294,31 @@ List Of Warnings
    described above, only if know for sure the updates are not to overlapping
    parts of the signal.
 
+   A variable written by a blocking assignment in an ``always @(...)``
+   procedure, and by a non-blocking assignment in another process, also through
+   a virtual interface, is supported when verilating with one thread: such a
+   procedure is not made combinational, so it runs only when its event control
+   triggers, and its blocking assignments are ordered before the non-blocking
+   updates of the same evaluation (IEEE 1800-2023 4.9.3, 4.9.4). Like any
+   ``always @(...)`` that is not combinational, it is not run on a zero-time
+   change of its event expression that leaves the value unchanged. This
+   warning is still issued for such a procedure with ``--threads`` above 1,
+   for ``always @*``, for a procedure with a blocking assignment through a
+   virtual interface or class handle, for blocking assignments in functions
+   called from combinational logic, and when a non-blocking assignment is in a
+   task an ``always_ff`` calls. A non-blocking assignment through an element
+   of a virtual interface array selected at run time is accepted with a
+   blocking writer, as before, though such writes are not yet handled reliably
+   and can give wrong values.
+
+   A blocking assignment that would be reported as BLKANDNBLK, to what an
+   ``always_ff``, or a function it calls, updates by a non-blocking
+   assignment, is reported as an error instead, as no other process may write
+   it (IEEE 1800-2023 9.2.2.4). Variables assigned in a task it calls are not
+   included (IEEE 1800-2023 9.2.2.2). Waiving BLKANDNBLK at the variable also
+   waives that error, as it was reported as BLKANDNBLK before. Other writers
+   of such a variable are not checked.
+
    Assignments through a virtual interface are checked too. As Verilator does
    not know which instance a virtual interface refers to, an assignment to a
    member through a virtual interface is taken to possibly be to that member

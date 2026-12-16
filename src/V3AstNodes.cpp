@@ -656,6 +656,14 @@ void AstAssertCtl::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, scoped);
     dumpJsonGen(str);
 }
+void AstAssignDly::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (inTask()) str << " [INTASK]";
+}
+void AstAssignDly::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, inTask);
+    dumpJsonGen(str);
+}
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_declInit) str << " [DECLINIT]";
@@ -4872,6 +4880,7 @@ void AstVar::dump(std::ostream& str) const {
     if (icoMaybeWritten()) str << " [ICOMAYBEWRITTEN]";
     if (isDpiOpenArray()) str << " [DPIOPENA]";
     if (ignorePostWrite()) str << " [IGNPWR]";
+    if (blkAndNba()) str << " [BLKNBA]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
     if (isStdRandomizeArg()) str << " [STDRANDARG]";
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
@@ -4930,6 +4939,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, attrSFormat);
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
+    dumpJsonBoolFuncIf(str, blkAndNba);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
     if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
     dumpJsonGen(str);
