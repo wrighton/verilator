@@ -1,0 +1,33 @@
+// DESCRIPTION: Verilator: Specialization qualified by a name an inherited typedef hides
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+package scope_pkg;
+  class Item #(
+      int N = 1
+  );
+  endclass
+endpackage
+
+class Holder;
+  class Item #(
+      int N = 1
+  );
+  endclass
+endclass
+
+class Base #(
+    type T = int
+);
+  typedef Holder scope_pkg;
+endclass
+
+class Derived extends Base #(int);
+  scope_pkg::Item #(3) item;
+endclass
+
+module t;
+  Derived d;
+endmodule
