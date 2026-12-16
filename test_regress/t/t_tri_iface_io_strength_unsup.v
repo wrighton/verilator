@@ -23,6 +23,26 @@ interface output_strength (
   assign (pull0, pull1) value = 1'b1;
 endinterface
 
+// Own drivers of a strength, with drivers across hierarchy
+interface port_weak (
+    inout wire [6:0] a,
+    inout [6:0] b
+);
+  bit oe = 0;
+  bit [6:0] v = 0;
+  assign (weak0, weak1) a = oe ? v : 'z;
+  assign (weak0, weak1) b = oe ? v : 'z;
+endinterface
+
+module ext_drv (
+    port_weak w
+);
+  bit en = 0;
+  bit [6:0] v = 0;
+  assign w.a = en ? v : 'z;
+  assign w.b = en ? v : 'z;
+endmodule
+
 module t;
   wire value;
   port_strength io (value);
@@ -33,6 +53,13 @@ module t;
       output_value
   );
   // Lint-only: these writes retain the dynamic I/O driver shape, not a runtime oracle.
+  wire [6:0] weak_a;
+  wire [6:0] weak_b;
+  port_weak weak_io (
+      weak_a,
+      weak_b
+  );
+  ext_drv weak_drv (weak_io);
   initial begin
     io.ea = 1;
     io.eb = 1;
