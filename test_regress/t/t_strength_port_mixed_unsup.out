@@ -1,0 +1,90 @@
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:193:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n'
+                                                         : ... note: In instance 't'
+  193 |       n,
+      |       ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:201:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_pull'
+                                                         : ... note: In instance 't'
+  201 |       n_pull,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:208:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_out'
+                                                         : ... note: In instance 't'
+  208 |       n_out,
+      |       ^~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:214:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_sup'
+                                                         : ... note: In instance 't'
+  214 |       n_sup,
+      |       ^~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:221:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_sup_out'
+                                                         : ... note: In instance 't'
+  221 |       n_sup_out,
+      |       ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:227:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_wp'
+                                                         : ... note: In instance 't'
+  227 |       n_wp,
+      |       ^~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:236:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c012'
+                                                         : ... note: In instance 't'
+  236 |       n_c012,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:245:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c027'
+                                                         : ... note: In instance 't'
+  245 |       n_c027,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:254:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c040'
+                                                         : ... note: In instance 't'
+  254 |       n_c040,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:263:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c051'
+                                                         : ... note: In instance 't'
+  263 |       n_c051,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:271:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c083'
+                                                         : ... note: In instance 't'
+  271 |       n_c083,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:280:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c086'
+                                                         : ... note: In instance 't'
+  280 |       n_c086,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:289:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c089'
+                                                         : ... note: In instance 't'
+  289 |       n_c089,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:298:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_c103'
+                                                         : ... note: In instance 't'
+  298 |       n_c103,
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:306:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_var'
+                                                         : ... note: In instance 't'
+  306 |       n_var,
+      |       ^~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:315:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_other'
+                                                         : ... note: In instance 't'
+  315 |       n_other[1:0],
+      |       ^~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:323:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_cells'
+                                                         : ... note: In instance 't'
+  323 |       n_cells,
+      |       ^~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:330:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_part'
+                                                         : ... note: In instance 't'
+  330 |       n_part[1:0],
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:338:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_whole_pull'
+                                                         : ... note: In instance 't'
+  338 |       n_whole_pull,
+      |       ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:346:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_const'
+                                                         : ... note: In instance 't'
+  346 |       n_const,
+      |       ^~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:355:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_const_sup'
+                                                         : ... note: In instance 't'
+  355 |       n_const_sup,
+      |       ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_strength_port_mixed_unsup.v:364:7: Unsupported: Port connection whose drivers have differing strengths, to a net with other drivers: 'n_part_sup'
+                                                         : ... note: In instance 't'
+  364 |       n_part_sup,
+      |       ^~~~~~~~~~
+%Error: Exiting due to
