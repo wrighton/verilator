@@ -278,7 +278,21 @@ List Of Warnings
    This error is not reported when a continuous assignment or port
    connection drives a net input port from outside its module or interface,
    either through a hierarchical reference or from an instance inserted by
-   ``bind``.
+   ``bind``. Nor is it reported when a continuous assignment, gate
+   primitive, or clocking block output drives a net input port inside its
+   module or interface that is coerced to inout, or that no instance
+   connects, as allowed by IEEE 1800-2023 23.3.3.1. It is reported where
+   the port cannot be so coerced, e.g. a port of the top-level module, or
+   one that any instance connects to a variable or a constant, on an output
+   or inout port connection writing the port, and where the coerced port is
+   not resolved right in all cases: the port has a driver with an explicit
+   strength specifier, a pull, including one of ```unconnected_drive`` on
+   an unconnected port, a default value, a net type other than wire or tri,
+   or a port connection writing it, or an instance connects it to other
+   than a whole net of its data type, or it is connected, directly or
+   through the connections of other ports of any direction to nets, to a
+   net with any of these, a force or release, or an output or inout port
+   connection.
 
    Ignoring this warning suppresses the lint check. See Tri/Inout in
    :ref:`Language Limitations` for the conditions under which a written net
