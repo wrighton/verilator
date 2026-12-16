@@ -651,6 +651,11 @@ class WidthVisitor final : public VNVisitor {
     using ConcatOperandKindsMemo = std::unordered_map<const AstReplicate*, ConcatOperandKinds>;
     // Whether each conditional of an item is braces-like, see isCondBraces
     using CondBracesMemo = std::unordered_map<const AstCond*, bool>;
+    // An operand of a conditional: the conditional, and whether it is its first operand
+    using CondOperand = std::pair<const AstCond*, bool>;
+    // Assignment patterns without a type that are operands of conditionals, each with the type
+    // of the array it is made one element of, or nullptr
+    using CondPatternBeside = std::map<CondOperand, const AstNodeDType*>;
     // Unpacked conversion types, keyed by element type and outer range
     std::map<std::pair<const AstNodeDType*, VNumRange>, AstUnpackArrayDType*>
         m_unpackedConversionDTypes;
@@ -10793,6 +10798,16 @@ class WidthVisitor final : public VNVisitor {
         if (const AstConsQueue* const queuep = VN_CAST(nodep, ConsQueue)) return queuep->sizep();
         return false;
     }
+    static bool isBoundedQueue(const AstNodeDType* dtypep) {
+        const AstQueueDType* const queuep = VN_CAST(dtypep, QueueDType);
+        return queuep && queuep->boundp();
+    }
+    // Whether a value of type 'valueDtp' is an element of an array of 'elemDtp' elements, as
+    // assignable to it
+    static bool isElementOf(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
+        return !isNeverAssignable(elemDtp, valueDtp)
+               && AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+    }
     // Whether a value of type 'fromDtp' is never assignable to type 'toDtp'
     static bool isNeverAssignable(const AstNodeDType* toDtp, const AstNodeDType* fromDtp) {
         // computeCastable does not decide a class handle or an unpacked array against a type of
@@ -10977,16 +10992,138 @@ class WidthVisitor final : public VNVisitor {
         AstNodeDType* const elemDtp = arrayDtp->subDTypep();
         return single || VN_IS(elemDtp->skipRefp(), QueueDType) ? elemDtp : arrayDtp;
     }
-    // Add the file lines of assignment patterns without a type that are operands of conditional
-    // 'condp', also of its conditionals, to 'flps'
-    static void condUntypedPatterns(const AstCond* condp, std::vector<FileLine*>& flps) {
-        for (const AstNodeExpr* const operandp : {condp->thenp(), condp->elsep()}) {
+    // Add the assignment patterns without a type that are operands of conditional 'condp', also
+    // of its conditionals, to 'operands', in source order with their file lines, and as keys to
+    // 'besideDtps', to be given the array type each is made one element of
+    static void condUntypedPatterns(const AstCond* condp,
+                                    std::vector<std::pair<CondOperand, FileLine*>>& operands,
+                                    CondPatternBeside& besideDtps) {
+        for (const bool first : {true, false}) {
+            const AstNodeExpr* const operandp = first ? condp->thenp() : condp->elsep();
             if (const AstCond* const nestedp = VN_CAST(operandp, Cond)) {
-                condUntypedPatterns(nestedp, flps);
+                condUntypedPatterns(nestedp, operands, besideDtps);
             } else if (isUntypedPattern(operandp)) {
-                flps.push_back(operandp->fileline());
+                operands.emplace_back(CondOperand{condp, first}, operandp->fileline());
+                besideDtps.emplace(CondOperand{condp, first}, nullptr);
             }
         }
+    }
+    // Return how many of the operands, other than conditionals, in the operand of conditional
+    // 'condp', its first if 'first', are in 'operands', counting them all in 'leaves'
+    static int condOperandsIn(const AstCond* condp, bool first, const CondPatternBeside& operands,
+                              int& leaves) {
+        if (operands.count({condp, first})) {
+            ++leaves;
+            return 1;
+        }
+        const AstCond* const nestedp = VN_CAST(first ? condp->thenp() : condp->elsep(), Cond);
+        if (!nestedp) {
+            ++leaves;
+            return 0;
+        }
+        return condOperandsIn(nestedp, true, operands, leaves)
+               + condOperandsIn(nestedp, false, operands, leaves);
+    }
+    // Whether the condition of conditional 'condp' is known at compile time not to select its
+    // operand, its first if 'first'
+    static bool condUnselects(AstCond* condp, bool first) {
+        V3Const::constifyParamsNoWarnEdit(condp->condp());  // condp() may change
+        const AstConst* const constp = VN_CAST(condp->condp(), Const);
+        return constp && !constp->num().isFourState() && constp->isZero() == first;
+    }
+    // Whether an assignment pattern without a type in 'patterns' is in the operand of conditional
+    // 'condp', its first if 'first', other than where a condition known at compile time does not
+    // select it
+    static bool condPatternSelectable(AstCond* condp, bool first,
+                                      const CondPatternBeside& patterns) {
+        if (condUnselects(condp, first)) return false;
+        if (patterns.count({condp, first})) return true;
+        AstCond* const nestedp = VN_CAST(first ? condp->thenp() : condp->elsep(), Cond);
+        return nestedp
+               && (condPatternSelectable(nestedp, true, patterns)
+                   || condPatternSelectable(nestedp, false, patterns));
+    }
+    // Make each operand of conditional item 'condp' of a queue or dynamic array type, or of its
+    // conditionals of such a type, that is an element of it one element of that array type, as
+    // an element and an array have no common type (IEEE 1800-2023 11.4.11). Assignment patterns
+    // without a type, keys of 'patterns', took the element type of target 'arrayDtp', so are
+    // reported beside an array of elements of another type; each made one element directly is
+    // given the array type there. Return whether none was reported.
+    bool condElementOperands(AstCond* condp, AstNodeDType* arrayDtp, CondPatternBeside& patterns) {
+        AstNodeDType* const dtypep = condp->dtypep()->skipRefp();
+        if (!VN_IS(dtypep, DynArrayDType) && !VN_IS(dtypep, QueueDType)) return true;
+        const bool targetElements
+            = isEquivalentElemDType(dtypep->subDTypep(), arrayDtp->subDTypep())
+              && enumAssignable(arrayDtp->subDTypep(), dtypep->subDTypep());
+        bool ok = true;
+        for (const bool first : {true, false}) {
+            AstNodeExpr* const operandp = first ? condp->thenp() : condp->elsep();
+            if (!isElementOf(dtypep->subDTypep(), operandp->dtypep()->skipRefp())) {
+                if (AstCond* const nestedp = VN_CAST(operandp, Cond)) {
+                    ok = condElementOperands(nestedp, arrayDtp, patterns) && ok;
+                }
+                continue;
+            }
+            // A streaming concatenation there is reported by the conditional (IEEE 1800-2023
+            // 11.4.14)
+            if (VN_IS(operandp, NodeStream)) continue;
+            int leaves = 0;
+            const int patternLeaves = condOperandsIn(condp, first, patterns, leaves);
+            // Not evaluated where not selected: left for its conditional to discard, or, where a
+            // nested conditional does not select it, that conditional is an element as others are
+            if (patternLeaves && !targetElements && condUnselects(condp, first)) continue;
+            if (patternLeaves && !targetElements
+                && condPatternSelectable(condp, first, patterns)) {
+                operandp->v3error(
+                    "Assignment pattern without a type in an operand of a conditional unpacked"
+                    " array concatenation item is an element of the target, but the other operand"
+                    " is an array of elements of another type (IEEE 1800-2023 11.4.11)"
+                    << warnDTypes(operandp, arrayDtp->subDTypep(), dtypep, "Element",
+                                  "Conditional"));
+                ok = false;
+                continue;
+            }
+            if (patternLeaves < leaves) {
+                operandp->v3warn(NONSTD,
+                                 "Non-standard element as an operand of a conditional unpacked"
+                                 " array concatenation item, whose other operand is an"
+                                 " array (IEEE 1800-2023 11.4.11).\n"
+                                     << operandp->warnMore()
+                                     << "... Standard equivalent: an assignment pattern of"
+                                     << " type " << dtypep->prettyDTypeNameQ()
+                                     << " with the element as its only member");
+            }
+            // Of the kind the item is spliced in as where it is of another kind: the target's,
+            // or a queue for a fixed-size target (patternConcatArray); with a bounded queue, of
+            // the item or the target, it is constructed first where spliced (addConsItem), so
+            // keeps its type
+            AstNodeDType* consDtp = dtypep;
+            if (targetElements && !isBoundedQueue(dtypep) && !isBoundedQueue(arrayDtp)
+                && VN_IS(dtypep, DynArrayDType) != VN_IS(arrayDtp, DynArrayDType)) {
+                consDtp = VN_IS(arrayDtp, UnpackArrayDType)
+                              ? queueDTypeIndexedBy(arrayDtp->subDTypep())
+                              : arrayDtp;
+            }
+            const auto it = patterns.find({condp, first});
+            if (it != patterns.end()) it->second = condp->dtypep();
+            VNRelinker relinker;
+            operandp->unlinkFrBack(&relinker);
+            FileLine* const flp = operandp->fileline();
+            AstNodeExpr* const consp = newConsDynArrayOrQueue(flp, consDtp);
+            consp->dtypep(consDtp);
+            AstNode* itemp;
+            if (AstConsDynArray* const dynp = VN_CAST(consp, ConsDynArray)) {
+                dynp->addItemsp(new AstConsDynArrayItem{flp, operandp});
+                itemp = dynp->itemsp();
+            } else {
+                VN_AS(consp, ConsQueue)->addItemsp(new AstConsQueueItem{flp, operandp});
+                itemp = VN_AS(consp, ConsQueue)->itemsp();
+            }
+            // As a pattern member, assigned to the element (IEEE 1800-2023 10.9)
+            iterateCheckAssign(itemp, "value", operandp, FINAL, consDtp->subDTypep());
+            relinker.relink(consp);
+        }
+        return ok;
     }
     // Add the file lines of braces that are operands of conditional 'condp', also of its
     // conditionals, to 'flps', except explicit replications, whose count is made constant, as
@@ -11082,15 +11219,16 @@ class WidthVisitor final : public VNVisitor {
         // An assignment pattern without a type there takes the type it takes as an item, the
         // element type for a fixed-size target, and braces beside it take that type too; else
         // braces beside an unpacked array take its type. Its conditionals take the same type.
-        std::vector<FileLine*> untypedFlps;
-        condUntypedPatterns(condp, untypedFlps);
+        std::vector<std::pair<CondOperand, FileLine*>> untypedOperands;
+        CondPatternBeside besideDtps;
+        condUntypedPatterns(condp, untypedOperands, besideDtps);
         CondBracesMemo memo;
-        AstNodeDType* dtypep = !untypedFlps.empty()
+        AstNodeDType* dtypep = !untypedOperands.empty()
                                    ? fixed ? elemDtp : untypedConcatItemDType(arrayDtp, single)
                                    : condBracesSiblingDType(condp, memo);
         // An operand whose type braces cannot take takes the item's type, as other operands
         // do, which reports it; for a fixed-size target the item is typed as an element
-        if (untypedFlps.empty() && dtypep && !condSiblingDTypeOk(dtypep, arrayDtp, single)) {
+        if (untypedOperands.empty() && dtypep && !condSiblingDTypeOk(dtypep, arrayDtp, single)) {
             if (fixed) return dtypep;
             dtypep = arrayDtp;
         }
@@ -11110,8 +11248,14 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(condp,
                            dtypep ? WidthVP{dtypep, PRELIM}.p() : WidthVP{SELF, PRELIM}.p());
         if (V3Error::errorCount() != errors) return nullptr;
-        for (FileLine* const flp : untypedFlps) {
-            untypedConcatItemWarn(flp, dtypep, arrayDtp, true);
+        if (!condElementOperands(condp, arrayDtp, besideDtps)) {
+            condp->replaceWith(new AstConst{condp->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(condp), condp);
+            return nullptr;
+        }
+        for (const auto& operand : untypedOperands) {
+            untypedConcatItemWarn(operand.second, dtypep, arrayDtp, true,
+                                  besideDtps[operand.first]);
         }
         // The standard equivalent is a function, as only the selected operand is evaluated
         // (IEEE 1800-2023 11.4.11)
@@ -11179,13 +11323,19 @@ class WidthVisitor final : public VNVisitor {
     // Warn that assignment pattern without a type at 'flp' is taken as its typed equivalent,
     // of type 'dtypep', the element type of 'arrayDtp' or that array type; if an 'operand' of a
     // conditional, by a function, as only the selected operand is evaluated
-    // (IEEE 1800-2023 11.4.11)
+    // (IEEE 1800-2023 11.4.11), or, where made one element of array type 'besideDtp', as the
+    // only member of a pattern of that type
     static void untypedConcatItemWarn(FileLine* flp, const AstNodeDType* dtypep,
-                                      const AstNodeDType* arrayDtp, bool operand = false) {
+                                      const AstNodeDType* arrayDtp, bool operand = false,
+                                      const AstNodeDType* besideDtp = nullptr) {
         const AstRefDType* const refp = VN_CAST(dtypep, RefDType);
         const std::string typeName = dtypep == arrayDtp ? "array" : "element";
         std::string equivalent;
-        if (refp) {
+        if (besideDtp) {
+            equivalent = "an assignment pattern of type " + besideDtp->prettyDTypeNameQ()
+                         + " with the pattern, of type " + dtypep->prettyDTypeNameQ()
+                         + ", as its only member";
+        } else if (refp) {
             equivalent = refp->prettyName() + "'{...}";
         } else if (operand) {
             equivalent = "a function returning the pattern as the " + typeName
@@ -11227,8 +11377,7 @@ class WidthVisitor final : public VNVisitor {
         // An element if assignable to the element type, else an array of such elements
         // (IEEE 1800-2023 10.10)
         const bool neverElement = isNeverAssignable(elemDtp, valueDtp);
-        const bool isElement
-            = !neverElement && AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+        const bool isElement = isElementOf(elemDtp, valueDtp);
         const bool valueIsArray
             = valueDtp->isNonPackedArray() || VN_IS(valueDtp, WildcardArrayDType);
         if (neverElement && (!valueIsArray || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {

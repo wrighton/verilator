@@ -3393,6 +3393,19 @@ void AstNodeCons::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "knownConstantTree", m_knownConstantTree);
     dumpJsonGen(str);
 }
+bool AstNodeCons::isPure() {
+    // Pure if its values, and any size and default, are
+    if (!m_purity.isCached()) {
+        bool pure = true;
+        for (AstNode* const opp : {op1p(), op2p(), op3p(), op4p()}) {
+            for (AstNode* nodep = opp; pure && nodep; nodep = nodep->nextp()) {
+                pure = nodep->isPure();
+            }
+        }
+        m_purity.set(pure);
+    }
+    return m_purity.get();
+}
 void AstNodeConsItem::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_knownConstantTree) str << " [CONSTTREE]";
@@ -3400,6 +3413,10 @@ void AstNodeConsItem::dump(std::ostream& str) const {
 void AstNodeConsItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "knownConstantTree", m_knownConstantTree);
     dumpJsonGen(str);
+}
+bool AstNodeConsItem::isPure() {
+    // Pure if its value is, as any key is a constant
+    return valuep()->isPure();
 }
 void AstNodeCoverDecl::dump(std::ostream& str) const {
     Super::dump(str);
