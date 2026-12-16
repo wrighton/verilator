@@ -503,7 +503,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1dd, SUB_B, 2'h1);
+                               32'sh1de, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -2230,6 +2230,13 @@ process __VprocessQueue_named__0[$];
 package __Vconstpool;
     const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE"};
 endpackage
+module noparens_call;
+    noparens_if i ();
+    int v;
+    initial begin
+        v = i.value();
+    end
+endmodule
 module seq_event;
     input logic clk;
     bit a;
@@ -2784,6 +2791,15 @@ endmodule
 module defparam_leaf;
     parameter bit signed [31:0]  P = 32'sh1;
 endmodule
+interface noparens_if;
+    function int value();
+        begin : label24
+            value = /*CRESET*/;
+            value = 32'sh3;
+            disable label24;
+        end
+    endfunction
+endinterface
 module \esc.sub ;
     \esc.ifc  \port.p  (????);
     logic \sub.sig ;
