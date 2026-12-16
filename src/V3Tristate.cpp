@@ -2816,7 +2816,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return new AstVarRef{refp->fileline(), xenVarp, VAccess::READ};
             }
             if (writtenElsewhere(varp)) return newAllZerosOrOnes(varp, true);
-            if (m_tgraph.isTristate(varp)) {
+            // A forced port reads its force domain's enable, as in this module
+            if (m_tgraph.isTristate(varp) || (varp->isIO() && m_varAux(varp).resolvedEnVarp)) {
                 return newForcedReadEnp(refp, newReadEnp(refp, newEnVarRefp(refp)));
             }
             // An input passed through, its __en not made, as it is not tristate here
@@ -7689,9 +7690,9 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     void visit(AstCountBits* nodep) override {
         std::array<bool, 3> dropop;
-        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().isAnyZ();
-        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().isAnyZ();
-        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().isAnyZ();
+        dropop[0] = VN_IS(nodep->rhsp(), Const) && VN_AS(nodep->rhsp(), Const)->num().bitIsZ(0);
+        dropop[1] = VN_IS(nodep->thsp(), Const) && VN_AS(nodep->thsp(), Const)->num().bitIsZ(0);
+        dropop[2] = VN_IS(nodep->fhsp(), Const) && VN_AS(nodep->fhsp(), Const)->num().bitIsZ(0);
         UINFO(4, " COUNTBITS(" << dropop[0] << dropop[1] << dropop[2] << " " << nodep);
         if (m_graphing) {
             iterateAndNextNull(nodep->lhsp());
@@ -7719,12 +7720,59 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                      << nodep->prettyTypeNameQ());
                     return;
                 }
-                // If any drops, we need to add in the count of Zs (from __en)
+                // If any drops, we need to add in the count of Zs, the bits not enabled. Never z
+                // are a two-state variable, and if not tristate here, an output this module
+                // writes as a whole, and an unforced top-level input, which the caller drives.
                 UINFO(4, " COUNTBITS('z)-> " << nodep);
-                AstNodeExpr* const enp = newEnVarRefp(varrefp);
+                FileLine* const fl = nodep->fileline();
+                const AstVar* const varp = varrefp->varp();
+                const VDirection dir = varp->direction();
+                const AuxAstVar& aux = m_varAux(varp);
+                const bool neverZ
+                    = !varp->dtypep()->isFourstate()
+                      || (!m_tgraph.isTristate(varp)
+                          && ((dir == VDirection::OUTPUT && (aux.assigned || !varp->isNet())
+                               && !aux.cellOutput)
+                              || (dir == VDirection::INPUT && m_modp->level() <= 2
+                                  && !varp->isForced())));
+                // Z bits read as zero, so a zero control counts them already
+                bool zeroCtrl = false;
+                bool varyingCtrl = false;
+                for (const AstNode* const ctrlp : {nodep->rhsp(), nodep->thsp(), nodep->fhsp()}) {
+                    const AstConst* const constp = VN_CAST(ctrlp, Const);
+                    zeroCtrl |= constp && constp->num().bitIs0(0);
+                    varyingCtrl |= !constp;
+                }
+                AstNodeExpr* enp = nullptr;  // Enable, unless never z or counted already
+                if (!neverZ && !zeroCtrl) {
+                    // An output this module writes only in part, its bits' drivers not followed
+                    if (dir == VDirection::OUTPUT && !m_tgraph.isTristate(varp) && aux.selBitCount
+                        && !aux.cellOutput) {
+                        nodep->v3warn(E_UNSUPPORTED, "Unsupported: $countbits of 'z' of an output"
+                                                     " partly written: "
+                                                         << varp->prettyNameQ());
+                        return;
+                    }
+                    enp = getEnExprBasedOnOriginalp(nodep->lhsp());
+                    const AstConst* const constp = VN_CAST(enp, Const);
+                    if (constp && constp->num().isEqAllOnes()) {
+                        VL_DO_CLEAR(enp->deleteTree(), enp = nullptr);
+                    }
+                }
+                if (enp && varyingCtrl) {
+                    VL_DO_DANGLING(enp->deleteTree(), enp);
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: $countbits of 'z' with a control"
+                                                 " that is not constant");
+                    return;
+                }
+                AstNodeExpr* newp;
+                if (enp) {
+                    newp = new AstCountOnes{fl, new AstNot{fl, enp}};
+                } else {
+                    newp = new AstConst{fl, AstConst::DTyped{}, nodep->dtypep()};
+                }
                 VNRelinker relinkHandle;
                 nodep->unlinkFrBack(&relinkHandle);
-                AstNodeExpr* newp = new AstCountOnes{nodep->fileline(), enp};
                 if (nonXp) {  // Need to still count '0 or '1 or 'x's
                     if (dropop[0]) {
                         nodep->rhsp()->unlinkFrBack()->deleteTree();
@@ -7738,7 +7786,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                         nodep->fhsp()->unlinkFrBack()->deleteTree();
                         nodep->fhsp(nonXp->cloneTreePure(true));
                     }
-                    newp = new AstAdd{nodep->fileline(), nodep, newp};
+                    newp = new AstAdd{fl, nodep, newp};
                 } else {
                     pushDeletep(nodep);  // TODO: looks dubious that we still iterate this below...
                 }

@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:12:21: Unsupported: $countbits of 'z' of an output partly written: 'y'
+                                                      : ... note: In instance 't.rop'
+   12 |   wire [6:0] m = 7'($countbits(y, 1'bz));
+      |                     ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:19:22: Unsupported: $countbits of 'z' with a control that is not constant
+                                                      : ... note: In instance 't'
+   19 |   wire [6:0] cn = 7'($countbits(b, 1'bz, en));
+      |                      ^~~~~~~~~~
+%Error: Exiting due to
