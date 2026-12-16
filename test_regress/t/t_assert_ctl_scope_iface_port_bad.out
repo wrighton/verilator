@@ -11,6 +11,10 @@
                                                    : ... note: In instance 't.wb0.x.l'
    76 |   initial $assertoff(0, hh.p.a1);
       |                             ^
+%Error: t/t_assert_ctl_scope_iface_port_bad.v:175:26: Assertion control target is not a scope or assertion: 'p.a1' (IEEE 1800-2023 20.11).
+                                                    : ... note: In instance 't.sc'
+  175 |   initial $assertoff(0, p.a1);
+      |                          ^
 %Error: t/t_assert_ctl_scope_iface_port_bad.v:168:26: Assertion control target is not a scope or assertion: 'p.a1' (IEEE 1800-2023 20.11).
                                                     : ... note: In instance 't.sg'
   168 |   initial $assertoff(0, p.a1);

@@ -517,13 +517,6 @@ module t;
   midy my ();
   wrapy wy (.x(ya0));
 
-  // A modport selected in the connection
-  ifc mp0 (.clk(clk));
-  ifc mp1 (.clk(clk));
-  ifc mp2 (.clk(clk));
-  sub smp0 (.p(mp0.mp));
-  sub smp1 (.p(mp2.mp));
-
   ifc ta0 (.clk(clk));
   ifc ta1 (.clk(clk));
   ifc ta2 (.clk(clk));
@@ -643,9 +636,6 @@ module t;
       `checkd(ya0.n, 0);
       `checkd(ya1.n, 4);
       `checkd(yb0.n, 0);
-      `checkd(mp0.n, 0);
-      `checkd(mp1.n, 4);
-      `checkd(mp2.n, 0);
       `checkd(ta0.n, 0);
       `checkd(ta1.n, 4);
       `checkd(ta2.n, 0);

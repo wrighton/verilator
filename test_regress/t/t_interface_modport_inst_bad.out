@@ -1,0 +1,29 @@
+%Error: t/t_interface_modport_inst_bad.v:30:11: Can't find definition of 'b' in dotted signal: 'p.b'
+                                              : ... note: In instance 't.u'
+   30 |     y = p.b;
+      |           ^
+        ... Known scopes under 'b': <no instances found>
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_modport_inst_bad.v:31:11: Can't find definition of 'hid' in dotted task/function: 'p.hid'
+                                              : ... note: In instance 't.u'
+   31 |     y = p.hid();
+      |           ^~~
+        ... Known scopes under 'hid': <no instances found>
+%Error: t/t_interface_modport_inst_bad.v:40:17: Can't find definition of 'x' in dotted signal: 'p.x'
+                                              : ... note: In instance 't.n'
+   40 |   initial y = p.x;
+      |                 ^
+        ... Known scopes under 'x': <no instances found>
+%Error: t/t_interface_modport_inst_bad.v:27:7: Attempt to drive input-only modport: 'a'
+                                             : ... note: In instance 't.u'
+   27 |     p.a = 3;
+      |       ^
+%Error: t/t_interface_modport_inst_bad.v:28:7: Attempt to drive input-only modport: 'x'
+                                             : ... note: In instance 't.u'
+   28 |     p.x = 4;
+      |       ^
+%Error: t/t_interface_modport_inst_bad.v:29:7: Attempt to drive input-only modport: 'obj'
+                                             : ... note: In instance 't.u'
+   29 |     p.obj = null;
+      |       ^~~
+%Error: Exiting due to

@@ -341,8 +341,13 @@ class ParamProcessor final {
 
     // TYPES
     // Note may have duplicate entries
-    // Interface port, and the interface its pin connects
-    using IfaceRefRefs = std::deque<std::pair<AstIfaceRefDType*, AstIface*>>;
+    // Interface port, and the interface and modport its pin connects
+    struct IfaceRefRef final {
+        AstIfaceRefDType* const m_portIrefp;  // Type of the port
+        AstIface* const m_ifacep;  // Interface the pin connects
+        const string m_modportName;  // Modport the pin connects, "" if none or the port's own
+    };
+    using IfaceRefRefs = std::deque<IfaceRefRef>;
 
     // STATE
     using CloneMap = std::unordered_map<const AstNode*, AstNode*>;
@@ -1652,8 +1657,8 @@ private:
 
         // Fix any interface references
         for (auto it = ifaceRefRefs.cbegin(); it != ifaceRefRefs.cend(); ++it) {
-            const AstIfaceRefDType* const portIrefp = it->first;
-            AstIface* const pinIfacep = it->second;
+            const AstIfaceRefDType* const portIrefp = it->m_portIrefp;
+            AstIface* const pinIfacep = it->m_ifacep;
             // Cloned from the copy keepOriginal kept, if any
             const AstIfaceRefDType* const srcIrefp
                 = portIrefp->user3p() ? VN_AS(portIrefp->user3p(), IfaceRefDType) : portIrefp;
@@ -1667,6 +1672,7 @@ private:
             if (cloneIrefp->paramsp()) {
                 m_deleter.pushDeletep(cloneIrefp->paramsp()->unlinkFrBackWithNext());
             }
+            if (!it->m_modportName.empty()) cloneIrefp->modportName(it->m_modportName);
             UINFO(8, "     IfaceNew " << cloneIrefp);
         }
 
@@ -3172,6 +3178,17 @@ private:
                             m_copyStopped = true;
                         }
                     }
+                    // A port naming no modport takes the one its connection names
+                    // (IEEE 1800-2023 25.5)
+                    const string modportName = portIrefp->isModport() ? "" : pinp->modportName();
+                    if (!modportName.empty()) {
+                        longnamer += ("_" + paramSmallName(srcModp, pinp->modVarp())
+                                      + textNumber(modportName));
+                        any_overridesr = true;
+                    }
+                    if (portIrefp->ifaceViaCellp() != pinIfacep || !modportName.empty()) {
+                        ifaceRefRefs.push_back({portIrefp, pinIfacep, modportName});
+                    }
                     if (portIrefp->ifaceViaCellp() != pinIfacep) {
                         UINFO(9, "     IfaceRefDType needs reconnect  " << pinIfacep);
                         // A pin connected to the interface's default clone does not change
@@ -3181,7 +3198,6 @@ private:
                                           + paramValueNumber(pinIfacep));
                             any_overridesr = true;
                         }
-                        ifaceRefRefs.emplace_back(portIrefp, pinIfacep);
                         if (portIrefp->ifacep() != pinIrefp->ifacep()
                             // Might be different only due to param cloning, so check names too
                             && portIrefp->ifaceName() != pinIrefp->ifaceName()) {
