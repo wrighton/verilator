@@ -270,6 +270,40 @@ module t;
       `checkd(result, 0);
       `checkd(s110, 110'sd42);
     end
+    // A single value within the low 64 bits beside a bound past them, and a variable of a single
+    // value past them beside another free variable
+    begin
+      bit [64:0] w65;
+      int changed;
+      bit [64:0] prev;
+      for (int i = 0; i < 100; ++i) begin
+        w110 = 110'd42;
+        result = std::randomize(
+            w110
+        ) with {
+          w110 inside {[110'd9 : 110'd9]};
+          w110 <= {110{1'b1}};
+        };
+        `checkd(result, 1);
+        `checkd(w110, 110'd9);
+      end
+      changed = 0;
+      prev = 0;
+      for (int i = 0; i < 100; ++i) begin
+        result = std::randomize(
+            w110, w65
+        ) with {
+          w110 inside {[110'd5 << 100 : 110'd5 << 100]};
+          w65 <= 65'd1000;
+        };
+        `checkd(result, 1);
+        `checkh(w110, 110'd5 << 100);
+        `checkd(w65 <= 1000, 1'b1);
+        changed += int'(w65 != prev);
+        prev = w65;
+      end
+      `check_within(changed, 90, 100);
+    end
     // A class's variable
     begin
       Wide obj;
