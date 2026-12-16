@@ -252,6 +252,9 @@
 # that work instead
 # TAMPER_GET_UNSUPPORTED: text; answer each (get-value ...) holding it with unsupported, with
 #   any mode, as a solver may for a value it does not give
+# TAMPER_GET_MATCH, TAMPER_GET_REPLY: answer each (get-value ...) holding TAMPER_GET_MATCH
+#   with the line TAMPER_GET_REPLY, with a mode reading the commands; with TAMPER_GET_DIE 1,
+#   kill the solver at the first instead and exit, closing every pipe end, as die_assuming does
 # TAMPER_GET_AFTER_UNKNOWN: 1 to answer a (get-value ...) of one term after an unknown status,
 #   for which a solver has no model, with the term #b1, with a mode reading the commands
 # TAMPER_NAME: the name to answer (get-info :name) with, as another solver would
@@ -291,6 +294,9 @@ fresh = int(os.environ.get("TAMPER_FRESH", "0"))
 # TAMPER_BV: 1 to write every literal of the replies as bv_literals does, with any mode
 bv_replies = os.environ.get("TAMPER_BV", "") == "1"
 get_unsupported = os.environ.get("TAMPER_GET_UNSUPPORTED", "")
+get_match = os.environ.get("TAMPER_GET_MATCH", "")
+get_reply = os.environ.get("TAMPER_GET_REPLY", "")
+get_die = os.environ.get("TAMPER_GET_DIE", "") == "1"
 get_after_unknown = os.environ.get("TAMPER_GET_AFTER_UNKNOWN", "") == "1"
 solver_name = os.environ.get("TAMPER_NAME", "")
 last_status = {"status": ""}  # The last status written downstream
@@ -464,6 +470,8 @@ CUTS = {int(n) for n in os.environ.get("TAMPER_CUTS", "").split(",") if n}
 TAMPER_MARK = "vl_tamper"
 # Echoed in place of (get-unsat-assumptions) with the option off, for TAMPER_RESET_DEFAULTS
 UNSAT_MARK = "vl_tamper_unsat"
+# Echoed in place of a (get-value ...) holding TAMPER_GET_MATCH
+GET_MARK = "vl_tamper_get"
 
 
 def real_solver():
@@ -602,8 +610,9 @@ def feed():  # pylint: disable=too-many-branches,too-many-statements
             cmd = '(echo "' + UNSAT_MARK + '")\n'
 
         dies = mode == "die_assuming" or (mode == "die_lazy" and not sent.distinct)
-        if (dies and text.startswith("(check-sat-assuming") and match in text
-                and not (once and os.path.exists(once))):
+        dies = dies and text.startswith("(check-sat-assuming") and match in text
+        dies |= get_die and text.startswith("(get-value (") and get_match in text
+        if dies and not (once and os.path.exists(once)):
             if once:
                 with open(once, "w", encoding="utf-8"):
                     pass
@@ -660,6 +669,8 @@ def feed():  # pylint: disable=too-many-branches,too-many-statements
         note_command(text)
         if get_unsupported and text.startswith("(get-value (") and get_unsupported in text:
             cmd = '(echo "unsupported")\n'
+        if get_match and not get_die and text.startswith("(get-value (") and get_match in text:
+            cmd = '(echo "' + GET_MARK + '")\n'
         if get_after_unknown and text.startswith(
                 "(get-value (") and last_status["status"] == "unknown":
             cmd = '(echo "((' + text[len("(get-value ("):-2] + ' #b1))")\n'
@@ -813,6 +824,9 @@ for line in proc.stdout:
         continue
     if line in (UNSAT_MARK, '"' + UNSAT_MARK + '"'):
         emit('(error "produce-unsat-assumptions is not set")')
+        continue
+    if line in (GET_MARK, '"' + GET_MARK + '"'):
+        emit(get_reply)
         continue
     # z3 prints an echoed string bare; SMT-LIB 2.6 section 4.2.9 keeps its quotes
     if mode in ("err_cell", "err_extra") and line == "vl_resync":
