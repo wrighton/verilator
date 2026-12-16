@@ -1838,6 +1838,11 @@ static VCastable computeCastableImp(const AstNodeDType* toDtp, const AstNodeDTyp
         if (VN_IS(fromBaseDtp, EnumDType) && toDtp->sameTree(fromDtp))
             return VCastable::ENUM_IMPLICIT;
         if (fromNumericable) return VCastable::ENUM_EXPLICIT;
+    } else if ((VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType)) && fromDtp->isString()
+               && !toDtp->isBitstream(true)) {
+        // A string is a dynamic array of bytes, cast only to a bit-stream destination type
+        // (IEEE 1800-2023 6.24.3)
+        return VCastable::INCOMPATIBLE;
     } else if (VN_IS(toDtp, QueueDType)
                && (VN_IS(fromDtp, BasicDType) || VN_IS(fromDtp, StreamDType))) {
         return VCastable::COMPATIBLE;
