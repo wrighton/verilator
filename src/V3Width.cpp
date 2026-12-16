@@ -963,8 +963,8 @@ class WidthVisitor final : public VNVisitor {
         if (AstNodeExpr* const newp = newConsDynArrayOrQueue(nodep->fileline(), vdtypep)) {
             // IEEE 1800-2023 10.10 requires looking at argument data type
             // to determine if value or push
-            userIterateAndNext(nodep->lhsp(), WidthVP{vdtypep, PRELIM}.p());
-            userIterateAndNext(nodep->rhsp(), WidthVP{vdtypep, PRELIM}.p());
+            iterateConcatItem(nodep->lhsp(), vdtypep);
+            iterateConcatItem(nodep->rhsp(), vdtypep);
             newp->dtypeFrom(vdtypep);
             addConsItem(newp, nodep->lhsp()->unlinkFrBack());
             addConsItem(newp, nodep->rhsp()->unlinkFrBack());
@@ -7466,6 +7466,16 @@ class WidthVisitor final : public VNVisitor {
             return !(fromBasicp && fromBasicp->keyword() == VBasicDTypeKwd::NULLTYPE);
         }
         return AstNode::computeCastable(toDtp, fromDtp, nullptr) == VCastable::INCOMPATIBLE;
+    }
+    // Width an item of a concatenation forming dynamic array or queue 'arrayDtp'. An item is an
+    // element or an array of elements by its own type (IEEE 1800-2023 10.10), so a conditional,
+    // whose braces operands are vector or string concatenations (IEEE 1800-2023 10.10.2), and a
+    // typed assignment pattern are self-determined. A nested concatenation, of further items,
+    // and an assignment pattern without a type take the array type.
+    void iterateConcatItem(AstNodeExpr* itemp, AstNodeDType* arrayDtp) {
+        const bool self = VN_IS(itemp, Cond) || (VN_IS(itemp, Pattern) && itemp->getChildDTypep());
+        userIterateAndNext(itemp,
+                           self ? WidthVP{SELF, PRELIM}.p() : WidthVP{arrayDtp, PRELIM}.p());
     }
     // Add 'valuep' to a dynamic array or queue constructor: as one element, or as an array whose
     // elements are spliced in. A constructor being spliced (e.g. a concatenation's left operand)

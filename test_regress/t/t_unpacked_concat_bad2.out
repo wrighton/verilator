@@ -112,4 +112,26 @@
                                         : ... Item data type: 'int$[$]'
    92 |     cqq = {cqq, iq};
       |                 ^~
+%Error-UNSUPPORTED: t/t_unpacked_concat_bad2.v:98:17: Unsupported/Illegal: Assignment pattern member not underneath a supported construct: COND
+                                                    : ... note: In instance 't'
+   98 |     iq = {sel ? '{1, 2} : '{3, 4}, 5};
+      |                 ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_unpacked_concat_bad2.v:98:27: Unsupported/Illegal: Assignment pattern member not underneath a supported construct: COND
+                                                    : ... note: In instance 't'
+   98 |     iq = {sel ? '{1, 2} : '{3, 4}, 5};
+      |                           ^~
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_bad2.v:98:15: Operator CONSQUEUEITEM expects 32 bits on the value, but value's COND generates 1 bits.
+   98 |     iq = {sel ? '{1, 2} : '{3, 4}, 5};
+      |               ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_bad2.v:99:20: Operator CONCAT expects a numeric LHS operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   99 |     iq = {sel ? {iq, iq} : iq, 5};
+      |                    ^
+%Error: t/t_unpacked_concat_bad2.v:99:20: Operator CONCAT expects a numeric RHS operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   99 |     iq = {sel ? {iq, iq} : iq, 5};
+      |                    ^
 %Error: Exiting due to
