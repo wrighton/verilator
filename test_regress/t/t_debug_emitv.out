@@ -204,19 +204,11 @@ module t;
     int dyn[];
     int qfixed[0:1];
     initial begin
-        qfixed = 
-        ???? // CVTQUEUETOUNPACK
-
-        ???? // CONSQUEUE
-
-        ???? // CONSQUEUEITEM
-        q;
+        qfixed = int[0:1]'({q});
     end
     int qfixed2[0:1];
     initial begin
-        qfixed2 = 
-        ???? // CVTQUEUETOUNPACK
-        q;
+        qfixed2 = int[0:1]'(q);
     end
     typedef struct packed {
         logic nn1;
@@ -614,16 +606,12 @@ module t;
             i = { >> 32'h1 {q} };
             $stream_check(40);
             { >> 32'h1 {q} } = 40'h0;
-            q24 = 
-            ???? // CVTARRAYTOARRAY
-
-            ???? // CVTARRAYTOARRAY
-            { >> 32'h1 {q} };
-            i = 
-            ???? // CVTARRAYTOPACKED
-
-            ???? // CVTARRAYTOARRAY
-            q;
+            q24 = bit [23:0] [$]'($_CVTARRAY(bit [23:0] [$]'($_CVTARRAY(
+                                                                        { >> 
+                                                                        32'h1 
+                                                                        {
+                                                                        q} }))));
+            i = int'(int[$]'($_CVTARRAY(q)));
             $display("%g", $log10(r));
             $display("%g", $ln(r));
             $display("%g", $exp(r));
@@ -1513,13 +1501,7 @@ module t;
     } __Vcg_illegal_defaults__option;
     endcovergroup
     int cg_set_values[$];
-    cg_set_values = 
-    ???? // CONSQUEUE
-
-    ???? // CONSQUEUEITEM
-    32'sh1
-    ???? // CONSQUEUEITEM
-    32'sh2;
+    cg_set_values = '{32'sh1, 32'sh2};
     covergroup cg_forms;
     bit [3:0]  value;
     function new();
