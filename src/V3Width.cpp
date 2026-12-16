@@ -9674,6 +9674,18 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckTyped(nodep, "Dynamic array new RHS", nodep->rhsp(), adtypep, BOTH);
             checkClassArrayAssign(nodep->rhsp(), adtypep, nodep->rhsp()->dtypep(),
                                   ClassArrayConv::NEW);
+            // An array of arrays initializes one only of equivalent arrays, as the same kind
+            // of array (IEEE 1800-2023 7.6, 6.22.2)
+            const AstNodeDType* const srcDtp = nodep->rhsp()->dtypep()->skipRefp();
+            const AstNodeDType* const elemDtp = adtypep->subDTypep()->skipRefp();
+            if (srcDtp->isNonPackedArray() && elemDtp->isNonPackedArray()
+                && srcDtp->subDTypep()->skipRefp()->isNonPackedArray()
+                && !isEquivalentDType(elemDtp, srcDtp->subDTypep())) {
+                nodep->rhsp()->v3error(
+                    "Illegal assignment: Array element types are not equivalent (IEEE "
+                    "1800-2023 6.22.2)"
+                    << warnDTypes(nodep->rhsp(), adtypep, srcDtp, "Left-hand", "Right-hand"));
+            }
             // A keyed or defaulted initializer became a constructor, which takes the size
             AstConsDynArray* const consp = VN_CAST(nodep->rhsp(), ConsDynArray);
             if (consp && (consp->defaultp() || (consp->itemsp() && consp->itemsp()->keyp()))) {

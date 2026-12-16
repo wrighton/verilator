@@ -200,6 +200,11 @@ class Holder;
     r = r + 1;
     return r;
   endfunction
+  function int bump_from_bounded(ref int r);
+    d = new[N](qb);
+    r = r + 1;
+    return r;
+  endfunction
   function int bump_outer(ref int r);
     qq.delete();
     r = r + 1;
@@ -663,6 +668,15 @@ module t;
     `checkd(h.bump_shrink(h.d[6000]), 6001);
     `checkd(h.d.size(), N);
     `checkd(h.d[N - 1], N - 1);
+  end
+
+  initial begin  // Dynamic array created from a queue of a bound by the callee
+    automatic Holder h = new;
+    h.d = new[N];
+    foreach (h.d[j]) h.d[j] = j;
+    repeat (N) h.qb.push_back(7);
+    `checkd(h.bump_from_bounded(h.d[3000]), 3001);
+    `checkd(h.d[3000], 7);
   end
 
   initial begin  // Queue of queues deleted by the callee

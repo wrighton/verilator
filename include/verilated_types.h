@@ -2230,6 +2230,15 @@ public:
             resize(size);
         }
     }
+    // ... also of a queue of another bound, copying the elements kept only
+    template <size_t N_RhsMaxSize,
+              typename = typename std::enable_if<N_RhsMaxSize != N_MaxSize>::type>
+    void renew_copy(size_t size, const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
+        outdateRefs(false);
+        const auto& src = rhs.privateDeque();
+        m_deque.assign(src.begin(), src.begin() + std::min(size, src.size()));
+        resize(size);
+    }
     // Unpacked array new[]() becomes a renew_copy()
     template <typename T_UnpackedValue, std::size_t N_UnpackedDepth>
     void renew_copy(size_t size, const VlUnpacked<T_UnpackedValue, N_UnpackedDepth>& rhs);
