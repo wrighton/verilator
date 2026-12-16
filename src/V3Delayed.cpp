@@ -220,6 +220,8 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <algorithm>
+#include <limits>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -452,6 +454,8 @@ public:
         VNUser1Allocator<AstNode, TargetInfo> targetInfo;  // See TargetInfo
         std::vector<AstVarScope*> nbaVscps;  // Variables updated by NBAs
         std::vector<AstVar*> nbaVarps;  // Members updated by NBAs via a handle, in any instance
+        // NBA write references, and the code they are in
+        std::vector<std::pair<const AstNodeExpr*, const CodeVertex*>> nbaRefVtxps;
         // Variables of each member of an interface, in all instances
         std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
         std::vector<NBA> nbas;  // NBAs to lower
@@ -615,6 +619,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
 
         // Record write reference
         targetInfo.m_nbaRefps.push_back(nbaRefp);
+        m_state.nbaRefVtxps.emplace_back(nbaRefp, m_vtxp);
     }
 
     // Visit the target of an NBA or event trigger, for calls V3LiftExpr did not lift, those in a
@@ -889,9 +894,65 @@ class DelayedAnalysis final : public DelayedBase {
         }
     }
 
+    // The parts of variable 'varp' the write 'refp' updates, as the BLKANDNBLK check considers
+    // them: bits of a packed variable, or elements of an unpacked array, all of them unless
+    // selected by a constant. An element of an array is considered accessed whole, even if only
+    // some of its bits are selected. This is imprecise, but doing a proper static prefix check
+    // is complicated. Anything else is updated whole.
+    static std::pair<int, int> partRange(const AstNodeExpr* refp, const AstVar* varp) {
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            if (const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel)) {
+                if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
+                    const int idx = idxp->toSInt();
+                    return {idx, idx};
+                }
+            }
+            const int size = arrayp->elementsConst();
+            return {0, size - 1};
+        }
+        if (!dtypep->isIntegralOrPacked()) return {0, std::numeric_limits<int>::max()};
+        if (const AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
+            if (VN_IS(selp->lsbp(), Const)) {
+                const int lsb = selp->lsbConst();
+                const int msb = selp->msbConst();
+                return {lsb, msb};
+            }
+        }
+        return {0, varp->width() - 1};
+    }
+
+    struct NbaRange final {
+        int m_lo;  // Low end of the range an NBA writes
+        int m_hi;  // High end of the range an NBA writes
+        const CodeVertex* m_vtxp;  // The code the NBA is in
+    };
+    struct NbaRanges final {
+        std::vector<NbaRange> m_ranges;  // The NBA write ranges of a target, by low end
+        std::vector<int> m_maxHis;  // The highest high end of each prefix of m_ranges
+    };
+
+    // The NBA write ranges of target 'targetInfop' of variable 'varp', built once
+    const NbaRanges& nbaRangesOf(const TargetInfo* targetInfop, const AstVar* varp) {
+        const auto pair = m_nbaRanges.emplace(targetInfop, NbaRanges{});
+        NbaRanges& nbaRanges = pair.first->second;
+        if (!pair.second) return nbaRanges;
+        for (const AstNodeExpr* const nbaRefp : targetInfop->m_nbaRefps) {
+            const std::pair<int, int> range = partRange(nbaRefp, varp);
+            nbaRanges.m_ranges.push_back({range.first, range.second, m_nbaRefVtxps.at(nbaRefp)});
+        }
+        std::stable_sort(nbaRanges.m_ranges.begin(), nbaRanges.m_ranges.end(),
+                         [](const NbaRange& a, const NbaRange& b) { return a.m_lo < b.m_lo; });
+        int maxHi = std::numeric_limits<int>::min();
+        for (const NbaRange& nbaRange : nbaRanges.m_ranges) {
+            maxHi = std::max(maxHi, nbaRange.m_hi);
+            nbaRanges.m_maxHis.push_back(maxHi);
+        }
+        return nbaRanges;
+    }
+
     // Note the blocking write 'refp' in 'vtxp' may update the NBA target of 'targetInfop', if any
-    static void noteBlockingWrite(TargetInfo* targetInfop, const CodeVertex* vtxp,
-                                  AstNodeExpr* refp) {
+    void noteBlockingWrite(TargetInfo* targetInfop, const CodeVertex* vtxp, AstNodeExpr* refp) {
         if (!targetInfop) return;  // Not a target of an NBA
         targetInfop->m_mixed = true;
         // Only blocking writes in combinational logic are racy with respect to NBAs. A release
@@ -901,6 +962,29 @@ class DelayedAnalysis final : public DelayedBase {
         const AstNodeVarRef* const vrefp = VN_CAST(refp, NodeVarRef);
         if (vrefp && vrefp->releaseWrite()) return;
         if (vtxp->m_comb) targetInfop->m_combBlkRefps.push_back(refp);
+        // V3Order must order a blocking write in clocked logic before the commit of an NBA it
+        // may overlap
+        const AstVarRef* const wrefp = VN_CAST(refp, VarRef);
+        if (!vtxp->m_clocked || !wrefp || wrefp->varp()->blkAndNba()) return;
+        const std::pair<int, int> range = partRange(wrefp, wrefp->varp());
+        const NbaRanges& nbaRanges = nbaRangesOf(targetInfop, wrefp->varp());
+        // The NBA ranges starting at or below the high end of 'range', searched from the last
+        // while any of them may reach its low end
+        const auto startsAfter = [](int value, const NbaRange& nbaRange) {  //
+            return value < nbaRange.m_lo;
+        };
+        size_t i = std::upper_bound(nbaRanges.m_ranges.begin(), nbaRanges.m_ranges.end(),
+                                    range.second, startsAfter)
+                   - nbaRanges.m_ranges.begin();
+        for (; i > 0 && nbaRanges.m_maxHis[i - 1] >= range.first; --i) {
+            const NbaRange& nbaRange = nbaRanges.m_ranges[i - 1];
+            if (nbaRange.m_hi < range.first) continue;
+            // The commit of an NBA in the same code is ordered after it already
+            if (nbaRange.m_vtxp == vtxp) continue;
+            wrefp->varp()->setBlkAndNba();
+            ++m_nBlkAndNba;
+            return;
+        }
     }
 
     // Note the targets of NBAs also written by blocking assignments in combinational, clocked or
@@ -989,30 +1073,12 @@ class DelayedAnalysis final : public DelayedBase {
             int m_hi;  // High end of the accessed range
         };
 
-        // The ranges accessed by the given references. An element of an array is considered
-        // accessed whole, even if only some of its bits are selected. This is imprecise,
-        // but doing a proper static prefix check is complicated.
-        const auto toRefs = [varp, arrayp](const std::vector<AstNodeExpr*>& refps) {
-            // The parts written are bits of a packed variable, or elements of an array
-            const int size = arrayp ? arrayp->elementsConst() : varp->width();
-
+        // The ranges accessed by the given references
+        const auto toRefs = [varp](const std::vector<AstNodeExpr*>& refps) {
             std::vector<Ref> refs;
             for (AstNodeExpr* const refp : refps) {
-                int lo = 0;
-                int hi = size - 1;
-                if (arrayp) {
-                    if (const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel)) {
-                        if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
-                            lo = hi = idxp->toSInt();
-                        }
-                    }
-                } else if (const AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
-                    if (VN_IS(selp->lsbp(), Const)) {
-                        lo = selp->lsbConst();
-                        hi = selp->msbConst();
-                    }
-                }
-                refs.push_back({refp, lo, hi});
+                const std::pair<int, int> range = partRange(refp, varp);
+                refs.push_back({refp, range.first, range.second});
             }
             return refs;
         };
@@ -1148,6 +1214,13 @@ class DelayedAnalysis final : public DelayedBase {
         return Scheme::ShadowVar;
     }
 
+    // STATE
+    VDouble0 m_nBlkAndNba;  // Variables with blocking writes ordered before the NBA commit
+    // The code each NBA write reference is in
+    std::unordered_map<const AstNodeExpr*, const CodeVertex*> m_nbaRefVtxps;
+    // The NBA write ranges of each target clocked logic writes by blocking assignments
+    std::unordered_map<const TargetInfo*, NbaRanges> m_nbaRanges;
+
     // CONSTRUCTORS
     explicit DelayedAnalysis(State& state)
         : DelayedBase{state} {
@@ -1169,6 +1242,7 @@ class DelayedAnalysis final : public DelayedBase {
         reportNbasFromComb();
 
         // Record blocking writes that might race with NBAs in ordered code
+        for (const auto& pair : m_state.nbaRefVtxps) m_nbaRefVtxps.emplace(pair);
         noteBlockingWrites();
 
         // Report racy blocking writes
@@ -1193,7 +1267,10 @@ class DelayedAnalysis final : public DelayedBase {
 public:
     ~DelayedAnalysis() {
         V3Stats::addStat("NBA, call graph propagation steps", m_statPropagationSteps);
+        V3Stats::addStat("NBA, variables with blocking writes ordered before commit",
+                         m_nBlkAndNba);
     }
+
     static void apply(State& state) { DelayedAnalysis{state}; }
 };
 

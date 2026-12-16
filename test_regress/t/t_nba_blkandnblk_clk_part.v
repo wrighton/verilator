@@ -1,0 +1,49 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+// Parts of variables written by blocking assignments in clocked logic, and by nonblocking
+// assignments: the nonblocking update of an overlapping part from another process in the same
+// time step comes last, in the NBA region (IEEE 1800-2023 4.9.3, 4.9.4), while a part only the
+// procedure's own nonblocking assignment overlaps needs no ordering.
+module t;
+  localparam realtime STEP = 1ns;
+  logic clk = 0;
+  logic [3:0] a = 0;
+  logic [7:0] p = 0;  // Bits 3:0 written by the blocking assignment, bit 2 by an initial process
+  logic [3:0] s = 0;  // Bit 2 written by the blocking assignment, all by the same procedure
+  int checks = 0;
+
+  always @(posedge clk) p[3:0] = a;
+  always @(posedge clk) begin
+    s[2] = a[0];
+    s <= {4{a[1]}};
+  end
+
+  task automatic check(logic [7:0] expP, logic [3:0] expS, string what);
+    if (p !== expP) $fatal(1, "%s: got p=%b, expected %b", what, p, expP);
+    if (s !== expS) $fatal(1, "%s: got s=%b, expected %b", what, s, expS);
+    ++checks;
+  endtask
+
+  initial begin
+    #STEP;
+    a = 4'b0011;
+    clk = 1;  // Blocking writes
+    #STEP;
+    check(8'b0000_0011, 4'b1111, "blocking");
+    clk = 0;
+    s[1] <= 1'b0;  // Nonblocking update of a part the blocking assignment does not write
+    #STEP;
+    check(8'b0000_0011, 4'b1101, "nonblocking of another part");
+    a = 4'b0000;
+    clk = 1;  // Blocking write in the active region
+    p[2] <= 1'b1;  // Nonblocking update of an overlapping part later in the same time step
+    #STEP;
+    check(8'b0000_0100, 4'b0000, "nonblocking after blocking in one time step");
+    if (checks != 3) $fatal(1, "checks=%0d", checks);
+    $info("PASSED");
+  end
+endmodule
