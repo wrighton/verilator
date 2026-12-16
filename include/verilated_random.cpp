@@ -2974,8 +2974,6 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
             if (VL_UNCOVERABLE(constraint.isSoft || constraint.isDist || constraint.isEnum)) {
                 return false;  // LCOV_EXCL_LINE
             }
-            // A single value within the low 64 bits beside a bound past them is solved
-            if (fastPinned(constraint)) return false;
             std::vector<EData> lo(domain.wideLo.size(), 0);
             std::vector<EData> hi(domain.wideLo.size(), 0);
             if (constraint.wide) {
@@ -2985,8 +2983,8 @@ bool VlRandomizerState::fastDomains(std::vector<FastDomain>& domains,
                 lo = constraint.wideLo;
                 hi = constraint.wideHi;
             } else {
-                // Within the low 64 bits, one interval of them, of an unsigned variable, else
-                // none (see newStateRangep)
+                // Within the low 64 bits, one interval of them, a single value too, of an
+                // unsigned variable, else none (see newStateRangep)
                 const FastRanges ranges = fastUnion(constraint.ranges);
                 if (VL_UNCOVERABLE(ranges.size() > 1 || (domain.isSigned && !ranges.empty()))) {
                     return false;  // LCOV_EXCL_LINE
@@ -3261,7 +3259,10 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
     size_t freeDomains = 0;
     for (size_t i = 0; i < domains.size(); ++i) {
         const FastRanges& ranges = domains[i].ranges;
-        if (!frozen[i] && (ranges.size() != 1 || ranges[0].lo != ranges[0].hi)) ++freeDomains;
+        // Of a variable described past its low 64 bits, by its interval of its whole width
+        const bool free = domains[i].wide ? domains[i].wideLo != domains[i].wideHi
+                                          : ranges.size() != 1 || ranges[0].lo != ranges[0].hi;
+        if (!frozen[i] && free) ++freeDomains;
     }
     // Every original item is univariate and state-only. One free domain plus
     // independently proved singleton domains needs no coupled solver work.
