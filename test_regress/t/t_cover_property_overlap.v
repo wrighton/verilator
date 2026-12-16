@@ -55,6 +55,27 @@ module t (
   int cov_and = 0;
   cover property (@(posedge clk) ((s3 and (s3 ##1 s4)) or (s3 ##2 s5)) ##[1:3] s6) cov_and++;
 
+  // A leading repetition of several lengths: attempts of different starts complete together
+  int cov_rep = 0;
+  cover property (@(posedge clk) c [* 1:2] ##1 b) cov_rep++;
+  // Reading a sequence's triggered state, set on the tick it ends
+  sequence q;
+    @(posedge clk) b;
+  endsequence
+  int cov_trig = 0;
+  cover property (@(posedge clk) a ##[1:2] q.triggered) cov_trig++;
+  // Sequences of several lengths at and past the bounds of the work and the latency of
+  // attempts counted apart, each attempt covering once
+  int cov_work = 0, cov_long = 0, cov_lat = 0, cov_late = 0;
+  cover property (@(posedge clk) c [* 1:2] ##[1:15] b) cov_work++;
+  cover property (@(posedge clk) c [* 1:2] ##[1:16] b) cov_long++;
+  cover property (@(posedge clk) a ##[1:63] b) cov_lat++;
+  cover property (@(posedge clk) a ##[1:64] b) cov_late++;
+  // A sequence of one length, and an implication, whose attempts are not counted apart
+  int cov_fixed = 0, cov_within = 0, cov_impl = 0;
+  cover property (@(posedge clk) a ##2 b) cov_fixed++;
+  cover property (@(posedge clk) a within (b ##2 c)) cov_within++;
+  cover property (@(posedge clk) a |-> c ##[1:2] b) cov_impl++;
   // True if b holds in any cycle from s to e
   function automatic bit bAny(int s, int e);
     for (int k = s; k <= e; k++) if (bh[k]) return 1;
@@ -97,6 +118,39 @@ module t (
     return n;
   endfunction
 
+  // An attempt covers once, at its first match
+  function automatic int refRep();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++)
+      n += int'(ch[s] && (bh[s+1] || (ch[s+1] && bh[s+2])));
+    return n;
+  endfunction
+  function automatic int refTrig();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) n += int'(ah[s] && bAny(s + 1, s + 2));
+    return n;
+  endfunction
+  function automatic int refRepRange(int last);
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++)
+      n += int'(ch[s] && (bAny(s + 1, s + last) || (ch[s+1] && bAny(s + 2, s + last + 1))));
+    return n;
+  endfunction
+  function automatic int refRange2(int last);
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) n += int'(ah[s] && bAny(s + 1, s + last));
+    return n;
+  endfunction
+  function automatic int refWithin();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) n += int'(bh[s] && ch[s+2] && (ah[s] || ah[s+1] || ah[s+2]));
+    return n;
+  endfunction
+  function automatic int refFixed();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) n += int'(ah[s] && bh[s+2]);
+    return n;
+  endfunction
   always @(negedge clk) begin
     if (cyc == CYCLES + 8) begin
       `checkd(cov_range, refRange());
@@ -104,6 +158,17 @@ module t (
       `checkd(cov_goto, refGoto());
       `checkd(cov_abort, refAbort());
       `checkd(cov_and, 1);
+      `checkd(cov_rep, refRep());
+      `checkd(cov_trig, refTrig());
+      `checkd(cov_work, refRepRange(15));
+      // Attempts of different starts matching on one tick may cover once
+      `checkd(cov_long > 0, 1'b1);
+      `checkd(cov_long <= refRepRange(16), 1'b1);
+      `checkd(cov_lat, refRange2(63));
+      `checkd(cov_late, refRange2(64));
+      `checkd(cov_fixed, refFixed());
+      `checkd(cov_within, refWithin());
+      `checkd(cov_impl > 0, 1'b1);
       $write("*-* All Finished *-*\n");
       $finish;
     end
