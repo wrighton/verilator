@@ -3,6 +3,11 @@
    15 |     ab = {2{ab}};
       |            ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_width_unsup.v:15:12: Operator REPLICATE expects a numeric LHS operand, but it has data type 'int$[string]' (IEEE 1800-2023 11.3)
+                               : ... note: In instance 't'
+   15 |     ab = {2{ab}};
+      |            ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error-UNSUPPORTED: t/t_width_unsup.v:16:7: Unsupported/unknown built-in queue method 'bogus'
                                           : ... note: In instance 't'
    16 |     q.bogus();
@@ -11,7 +16,6 @@
                               : ... note: In instance 't'
    17 |     r = w'(a);
       |         ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error-UNSUPPORTED: t/t_width_unsup.v:17:10: Unsupported: Cast to VARREF 'w'
                                            : ... note: In instance 't'
    17 |     r = w'(a);
