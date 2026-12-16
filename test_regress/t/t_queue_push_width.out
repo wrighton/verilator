@@ -16,7 +16,7 @@
                                                 : ... note: In instance 't'
    24 |     nq.insert(0, sbyte + ubyte);
       |        ^~~~~~
-%Warning-WIDTHEXPAND: t/t_queue_push_width.v:30:8: Operator METHODCALL 'delete' expects 32 bits on the index, but index's CONCAT generates 8 bits.
+%Warning-WIDTHEXPAND: t/t_queue_push_width.v:30:8: Operator METHODCALL 'delete' expects 32 bits on the index, but index's SIGNED generates 8 bits.
                                                  : ... note: In instance 't'
    30 |     lq.delete(byte '{0: 1'b1, default: 1'b0});
       |        ^~~~~~
