@@ -543,6 +543,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     TristateGraph m_tgraph;  // Logic graph
     // Map: interface AstVar* -> list of per-module (enVarp, outVarp) contribution pairs
     std::map<AstVar*, std::vector<std::pair<AstVar*, AstVar*>>> m_ifaceContribs;
+    struct IfaceSharedDriver final {
+        AstVar* m_portp;  // Interface port the net is reached through, else by a rooted path
+        string m_dottedPath;  // Interface instance path from the driving module
+        AstVar* m_invarp;  // Interface tristate net
+        AstVar* m_outVarp;  // Drive value of the module's resolved drivers
+        AstVar* m_enVarp;  // Enable of the module's resolved drivers
+    };
+    // Map: module -> its resolved drivers of interface nets that each instance drives separately
+    std::unordered_map<const AstNodeModule*, std::vector<IfaceSharedDriver>> m_ifaceSharedDrivers;
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
@@ -578,21 +587,28 @@ class TristateVisitor final : public TristateBaseVisitor {
         xrefp->inlinedDots(inlinedDots);
         return xrefp;
     }
-    // Check if a module accesses an interface through a modport, by looking up
-    // the first component of the dotted path among the module's interface port vars.
+    // Return the interface port of a module that a dotted path recorded by V3LinkDot names,
+    // by looking it up among the module's vars (a path going below the port is rooted).
     // No symbol table is available at V3Tristate time, so linear scan is required.
-    AstModport* findModportForDotted(AstNodeModule* modp, const string& dottedPath) {
-        if (dottedPath.empty()) return nullptr;
-        const string firstComp = dottedPath.substr(0, dottedPath.find('.'));
+    AstVar* findIfacePortForDotted(AstNodeModule* modp, const string& dottedPath) {
         for (AstNode* const stmtp : modp->stmtspList()) {
             AstVar* const ivarp = VN_CAST(stmtp, Var);
-            if (!ivarp || ivarp->name() != firstComp) continue;
-            const AstIfaceRefDType* const ifaceDtp
-                = VN_CAST(ivarp->dtypep()->skipRefp(), IfaceRefDType);
-            if (ifaceDtp && ifaceDtp->modportp()) return ifaceDtp->modportp();
+            if (!ivarp || ivarp->name() != dottedPath) continue;
+            if (VN_IS(ivarp->dtypep()->skipRefp(), IfaceRefDType)) return ivarp;
             break;
         }
         return nullptr;
+    }
+    // Whether a dotted path recorded by V3LinkDot leads out of modp, and so is rooted at a top
+    // module instance (an upward reference, or one going below an interface port)
+    static bool isRootedPath(const AstNodeModule* modp, const string& dottedPath) {
+        if (modp->isTop()) return false;
+        const string firstComp = dottedPath.substr(0, dottedPath.find('.'));
+        for (AstNode* const stmtp : v3Global.rootp()->topModulep()->stmtspList()) {
+            const AstCell* const cellp = VN_CAST(stmtp, Cell);
+            if (cellp && cellp->name() == firstComp) return true;
+        }
+        return false;
     }
     AstNodeExpr* getEnp(AstNode* nodep) {
         if (nodep->user1p()) {
@@ -975,8 +991,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                         partitions[xrefp->resolvedDotted()].push_back(rs);
                     }
                     for (auto& kv : partitions) {
-                        insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first,
-                                              findModportForDotted(nodep, kv.first));
+                        insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first);
                     }
                 } else if (VN_IS(nodep, Iface) && !invarp->isIO()) {
                     // Local driver in an interface module - use contribution mechanism
@@ -985,9 +1000,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                     // hierarchy with a plain (non-Z) assign is also routed through the
                     // contribution mechanism (its own graph has no Z to mark it tristate).
                     m_varAux(invarp).ifaceTristate = true;
-                    insertTristatesSignal(nodep, invarp, refsp, true, "", nullptr);
+                    insertTristatesSignal(nodep, invarp, refsp, true, "");
                 } else {
-                    insertTristatesSignal(nodep, invarp, refsp, false, "", nullptr);
+                    insertTristatesSignal(nodep, invarp, refsp, false, "");
                 }
             } else {
                 UINFO(8, "  NO TRISTATE ON:" << invarp);
@@ -1160,12 +1175,11 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
 
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
-    // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
-    // empty for local drivers within the interface itself. ifaceDottedPath is the interface
-    // instance path relative to nodep, recorded by V3LinkDot.
+    // ifaceDottedPath is non-empty only for external (cross-module) drivers; empty for local
+    // drivers within the interface itself. ifaceDottedPath is the interface instance path
+    // relative to nodep, recorded by V3LinkDot.
     void insertTristatesSignal(AstNodeModule* nodep, AstVar* const invarp, RefStrengthVec* refsp,
-                               bool isIfaceTri, const string& ifaceDottedPath,
-                               AstModport* ifaceModportp) {
+                               bool isIfaceTri, const string& ifaceDottedPath) {
         UINFO(8, "  TRISTATE EXPANDING:" << invarp);
         ++m_statTriSigs;
         m_tgraph.didProcess(invarp);
@@ -1219,6 +1233,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             return a.m_strength > b.m_strength;
         });
 
+        // For interface tristate vars, uniquify strength var names by including the
+        // interface instance path, since multiple interface instances may have
+        // identically-named tristate signals (e.g. io_ifc.d and io_ifc_mc.d both
+        // create d__strong in the driving module)
+        string strengthPrefix;
+        if (isIfaceTri && !ifaceDottedPath.empty()) {
+            // __DOT__ cannot appear in an encoded user name, so g.u_if and g_u_if differ
+            strengthPrefix = VString::replaceSubstr(ifaceDottedPath, ".", "__DOT__") + "__";
+        }
+
         RefStrengthVec::iterator beginStrength = refsp->begin();
         while (beginStrength != refsp->end()) {
             RefStrengthVec::iterator endStrength = beginStrength + 1;
@@ -1227,15 +1251,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                 ++endStrength;
 
             FileLine* const fl = beginStrength->m_varrefp->fileline();
-            // For interface tristate vars, uniquify strength var names by including the
-            // interface instance path, since multiple interface instances may have
-            // identically-named tristate signals (e.g. io_ifc.d and io_ifc_mc.d both
-            // create d__strong in the driving module)
-            string strengthPrefix;
-            if (isIfaceTri && !ifaceDottedPath.empty()) {
-                // __DOT__ cannot appear in an encoded user name, so g.u_if and g_u_if differ
-                strengthPrefix = VString::replaceSubstr(ifaceDottedPath, ".", "__DOT__") + "__";
-            }
             const string strengthVarName
                 = strengthPrefix + lhsp->name() + "__" + beginStrength->m_strength.ascii();
 
@@ -1282,10 +1297,35 @@ class TristateVisitor final : public TristateBaseVisitor {
             // This net intentionally has multiple contributors; DFG should not emit
             // MULTIDRIVEN warnings for this lowered tristate pattern.
             invarp->setDfgAllowMultidriveTri();
+            FileLine* const fl = invarp->fileline();
+            AstVar* const ifacePortp = findIfacePortForDotted(nodep, ifaceDottedPath);
+            if (ifacePortp || isRootedPath(nodep, ifaceDottedPath)) {
+                // Every instance of nodep runs the same code but is a separate driver, possibly
+                // of the same interface instance, so it cannot own a contribution. Each
+                // instantiating cell drives the net with these instead, see visit(AstCell).
+                AstVar* const outVarp = new AstVar{
+                    fl, VVarType::MODULETEMP, strengthPrefix + invarp->name() + "__out", invarp};
+                outVarp->setDfgTriLowered();
+                nodep->addStmtsp(outVarp);
+                AstVar* const enVarp = new AstVar{
+                    fl, VVarType::MODULETEMP, strengthPrefix + invarp->name() + "__en", invarp};
+                enVarp->setDfgTriLowered();
+                nodep->addStmtsp(enVarp);
+                AstAssignW* const outAssp
+                    = new AstAssignW{fl, new AstVarRef{fl, outVarp, VAccess::WRITE}, orp};
+                outAssp->user2Or(U2_BOTH);
+                nodep->addStmtsp(new AstAlways{outAssp});
+                AstAssignW* const enAssp
+                    = new AstAssignW{fl, new AstVarRef{fl, enVarp, VAccess::WRITE}, enp};
+                enAssp->user2Or(U2_BOTH);
+                nodep->addStmtsp(new AstAlways{enAssp});
+                m_ifaceSharedDrivers[nodep].push_back(
+                    IfaceSharedDriver{ifacePortp, ifaceDottedPath, invarp, outVarp, enVarp});
+                return;
+            }
             AstNodeModule* const ifaceModp = findParentModule(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             const int contribIdx = static_cast<int>(m_ifaceContribs[invarp].size());
-            FileLine* const fl = invarp->fileline();
 
             // Create contribution vars in the interface module
             AstVar* const contribOutp = new AstVar{
@@ -1299,15 +1339,6 @@ class TristateVisitor final : public TristateBaseVisitor {
             contribEnp->setDfgTriLowered();
             UINFO(9, "       iface contribEn " << contribEnp);
             ifaceModp->addStmtsp(contribEnp);
-
-            // If the driving module accesses the interface through a modport,
-            // add the new contribution vars to the modport so VarXRefs
-            // can be resolved by V3LinkDot through the modport path.
-            if (ifaceModportp) {
-                UINFO(9, "       adding to modport " << ifaceModportp->name());
-                addModportVarRefIfMissing(ifaceModportp, contribOutp, VDirection::OUTPUT);
-                addModportVarRefIfMissing(ifaceModportp, contribEnp, VDirection::OUTPUT);
-            }
 
             // Assign drive value and enable to contribution vars.
             // External drivers use VarXRef; local drivers use VarRef.
@@ -2597,7 +2628,34 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_alhs);
         m_cellp = nodep;
         m_alhs = false;
+        if (m_graphing) {
+            const auto it = m_ifaceSharedDrivers.find(nodep->modp());
+            if (it != m_ifaceSharedDrivers.end()) {
+                for (const IfaceSharedDriver& driver : it->second) addCellIfaceDriver(driver);
+            }
+        }
         iterateChildren(nodep);
+    }
+    // Drive an interface net, as a separate driver per instance, with the resolved drivers of
+    // the instance m_cellp
+    void addCellIfaceDriver(const IfaceSharedDriver& driver) {
+        string path = driver.m_dottedPath;  // A rooted path leads there from here too
+        if (driver.m_portp) {
+            const AstPin* pinp = m_cellp->pinsp();
+            while (pinp->modVarp() != driver.m_portp) pinp = VN_AS(pinp->nextp(), Pin);
+            const AstVar* const connVarp = VN_AS(pinp->exprp(), VarRef)->varp();
+            const AstCell* const ifaceCellp
+                = VN_AS(connVarp->dtypep()->skipRefp(), IfaceRefDType)->cellp();
+            // Interface instantiated here, else another interface port of this module
+            path = ifaceCellp ? ifaceCellp->name() : connVarp->name();
+        }
+        FileLine* const fl = m_cellp->fileline();
+        AstVarXRef* const lhsp = new AstVarXRef{fl, driver.m_invarp, path, VAccess::WRITE};
+        lhsp->resolvedDotted(path);
+        AstNodeExpr* const rhsp = new AstBufIf1{
+            fl, new AstVarXRef{fl, driver.m_enVarp, m_cellp->name(), VAccess::READ},
+            new AstVarXRef{fl, driver.m_outVarp, m_cellp->name(), VAccess::READ}};
+        m_modp->addStmtsp(new AstAlways{new AstAssignW{fl, lhsp, rhsp}});
     }
 
     // Default: Just iterate
