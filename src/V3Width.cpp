@@ -1403,6 +1403,18 @@ class WidthVisitor final : public VNVisitor {
 
         return VN_IS(backp, NodeAssign);
     }
+    // The queue of bytes as which a string streams, or casts to a bit-stream type
+    // (IEEE 1800-2023 6.24.3)
+    AstQueueDType* byteQueueDTypep(AstNode* nodep) {
+        if (!m_byteQueueDTypep) {
+            m_byteQueueDTypep = new AstQueueDType{
+                nodep->fileline(),
+                nodep->findBitDType(VL_BYTESIZE, VL_BYTESIZE, VSigning::UNSIGNED), nullptr};
+            m_byteQueueDTypep->dtypep(m_byteQueueDTypep);
+            v3Global.rootp()->typeTablep()->addTypesp(m_byteQueueDTypep);
+        }
+        return m_byteQueueDTypep;
+    }
     // A dynamic array or queue of strings read by a stream is the bytes of its strings, each
     // string a dynamic array of bytes (IEEE 1800-2023 6.24.3): stream it as a queue of those bytes
     void flattenStringArrayOperand(AstNodeStream* nodep) {
@@ -1434,14 +1446,8 @@ class WidthVisitor final : public VNVisitor {
         stringsp->didWidth(true);
         AstCvtPackString* const stringp = new AstCvtPackString{flp, stringsp};
         stringp->didWidth(true);
-        if (!m_byteQueueDTypep) {
-            m_byteQueueDTypep = new AstQueueDType{
-                flp, nodep->findBitDType(VL_BYTESIZE, VL_BYTESIZE, VSigning::UNSIGNED), nullptr};
-            m_byteQueueDTypep->dtypep(m_byteQueueDTypep);
-            v3Global.rootp()->typeTablep()->addTypesp(m_byteQueueDTypep);
-        }
         AstCvtStringToQueue* const bytesp
-            = new AstCvtStringToQueue{flp, stringp, m_byteQueueDTypep};
+            = new AstCvtStringToQueue{flp, stringp, byteQueueDTypep(nodep)};
         bytesp->didWidth(true);
         nodep->lhsp(bytesp);
     }
@@ -4190,7 +4196,15 @@ class WidthVisitor final : public VNVisitor {
                 // Can just remove cast, as only an equivalent queue or dynamic array is
                 // compatible here
             } else if (VN_IS(toDtp, QueueDType)) {
-                if (VN_IS(fromDtp, BasicDType)) {
+                if (fromDtp->isString()) {
+                    // The string's bytes, whose number is known only at run time, regrouped into
+                    // the elements (IEEE 1800-2023 6.24.3)
+                    AstNodeExpr* const bytesp = new AstCvtStringToQueue{
+                        nodep->fileline(), nodep->fromp()->unlinkFrBack(), byteQueueDTypep(nodep)};
+                    const int dstElementBits = toDtp->subDTypep()->width();
+                    newp = new AstCvtArrayToArray{nodep->fileline(), bytesp, toDtp, false, 1,
+                                                  dstElementBits, VL_BYTESIZE};
+                } else if (VN_IS(fromDtp, BasicDType)) {
                     AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
                     // A right stream does not reorder a packed value
                     if (AstStreamR* const streamp = VN_CAST(fromp, StreamR)) {
