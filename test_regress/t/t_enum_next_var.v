@@ -108,6 +108,29 @@ module t (
     `checkh(s_t'(cyc + 8).prev(0), 0);
   end
 
+  // Test: a value above every member is not a member, so gives the default value
+  typedef enum {
+    VA,
+    VB,
+    VC,
+    VD
+  } v_t;
+  typedef enum bit [6:0] {
+    WA = 7'd1,
+    WB = 7'd2,
+    WC = 7'd4
+  } w_t;
+  always @(posedge clk) begin
+    int unsigned n;
+    n = cyc;
+    `checkh(v_t'(cyc + 4).next(n), VA);
+    `checkh(v_t'(cyc + 4).prev(n), VA);
+    `checkh(v_t'(9).next(n + 2), VA);
+    `checkh(v_t'(9).prev(n + 1), VA);
+    `checkh(w_t'(7'd5 + 7'(cyc)).next(n), 7'd0);
+    `checkh(w_t'(7'd127 - 7'(cyc)).prev(n), 7'd0);
+  end
+
   // Test: narrow steps are extended to 32 bits as arguments
   typedef enum logic [3:0] {
     X0 = 4'hf, X1 = 4'h7, X2 = 4'hb, X3 = 4'hd, X4 = 4'ha, X5 = 4'h4,
