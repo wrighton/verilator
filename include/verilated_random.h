@@ -1161,6 +1161,11 @@ class VlRandomizerState VL_NOT_FINAL {
         const void* base = nullptr;
         int ordinal = -1;
         int count = 0;
+        // Of a variable wider than 64 bits, an interval of its whole width, from lo to hi,
+        // least significant word first (see fast_wide_range)
+        bool wide = false;
+        std::vector<EData> wideLo{};
+        std::vector<EData> wideHi{};
     };
     // An element of an array: its storage, and its ordinal in it
     struct ElemKey final {
@@ -1186,6 +1191,11 @@ class VlRandomizerState VL_NOT_FINAL {
         bool pinConflict = false;
         FastRanges ranges;
         const FastConstraint* distp = nullptr;
+        // Of a variable wider than 64 bits, described past its low 64 bits: its values from
+        // wideLo to wideHi, least significant word first
+        bool wide = false;
+        std::vector<EData> wideLo{};
+        std::vector<EData> wideHi{};
     };
     // A scalar's values by its range constraints, to tie it to when spreading
     struct FastTarget final {
@@ -2083,6 +2093,19 @@ public:
     }
     /// Keep the solver path when any original constraint item is unsupported.
     void fast_disable() { m_fastDisabled = true; }
+    /// Of the current constraint, of a variable wider than 64 bits, the interval of its whole
+    /// width from lo to hi
+    template <std::size_t N_Words>
+    void fast_wide_range(const VlWide<N_Words>& lo, const VlWide<N_Words>& hi) {
+        if (m_fastLast != FastLast::FAST) {
+            m_fastDisabled = true;
+            return;
+        }
+        FastConstraint& constraint = m_fastConstraints.back();
+        constraint.wide = true;
+        constraint.wideLo.assign(lo.data(), lo.data() + N_Words);
+        constraint.wideHi.assign(hi.data(), hi.data() + N_Words);
+    }
 
     // Finds the next solution satisfying the constraints
     bool next(VlRNGReseeds& rngr);
@@ -3415,6 +3438,7 @@ public:
     VL_RANDOMIZER_FORWARD(fast_dist_pick)
     VL_RANDOMIZER_FORWARD(fast_queue)
     VL_RANDOMIZER_FORWARD(fast_range)
+    VL_RANDOMIZER_FORWARD(fast_wide_range)
     VL_RANDOMIZER_FORWARD(fresh_const)
     VL_RANDOMIZER_FORWARD(func_round_final)
     VL_RANDOMIZER_FORWARD(hold_softs)
