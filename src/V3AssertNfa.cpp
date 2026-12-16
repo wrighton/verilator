@@ -356,6 +356,9 @@ class SvaNfaBuilder final {
     // not just the first. Builder builds parallel-branch (no first-match-wins)
     // topology when true. Default false preserves cover_property semantics.
     bool m_isCoverSeq = false;
+    bool m_inAntecedent = false;  // Building an implication antecedent
+    // The antecedent built has a throughout, or a join of an operand of several ticks
+    bool m_antecedentJoins = false;
     // Unsupported endpoint topology must reject, not ignore, or the wait hangs
     bool m_isSeqEvent = false;
     bool m_inSequencePrefix = false;  // Prefix composition does not preserve every endpoint
@@ -1648,9 +1651,11 @@ public:
             return buildGotoRep(repp, entryVtxp);
         }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            if (m_inAntecedent) m_antecedentJoins = true;
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep, wantBoolLeaf);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            noteAntecedentJoin(orp);
             return buildOrMerge(orp->lhsp(), orp->rhsp(), entryVtxp, orp->fileline(),
                                 wantBoolLeaf);
         }
@@ -1659,6 +1664,7 @@ public:
                                 wantBoolLeaf);
         }
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            noteAntecedentJoin(andp);
             return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline(),
                                     wantBoolLeaf);
         }
@@ -1706,6 +1712,14 @@ public:
         return {entryVtxp, nodep, {}};
     }
 
+    // Note a join in an antecedent of an operand of several ticks
+    void noteAntecedentJoin(const AstNodeBiop* nodep) {
+        if (m_inAntecedent
+            && (nodep->lhsp()->isMultiCycleSva() || nodep->rhsp()->isMultiCycleSva())) {
+            m_antecedentJoins = true;
+        }
+    }
+
     // Wire an implication / followed-by from `entryVtxp`: builds the antecedent,
     // emits the match-link (and for followed-by the reject-sink edge), inserts a
     // delay vertex for non-overlapped forms, and builds the body. Used both for
@@ -1722,7 +1736,16 @@ public:
         // guards the antecedent adds to it are removed again below
         std::vector<AstNodeExpr*>& entryConds = entryVtxp->m_guardps;
         const size_t entryCondsNum = entryConds.size();
-        const BuildResult antResult = buildExpr(antExprp, entryVtxp);
+        bool antJoins = false;
+        const BuildResult antResult = [&] {
+            VL_RESTORER(m_inAntecedent);
+            VL_RESTORER(m_antecedentJoins);
+            m_inAntecedent = true;
+            m_antecedentJoins = false;
+            const BuildResult result = buildExpr(antExprp, entryVtxp);
+            antJoins = m_antecedentJoins;
+            return result;
+        }();
         if (!antResult.valid()) return antResult;
         for (auto it = vertices.rbegin(); &*it != lastPrep; ++it)
             static_cast<SvaStateVertex*>(&*it)->m_isAntecedent = true;
@@ -1763,6 +1786,15 @@ public:
             m_graph.addLink(antResult.termVertexp, sinkVtxp, antMatchp->cloneTreePure(false))
                 ->m_rejectOnFail
                 = true;
+        }
+        // A match before the terminal, as on the first tick of a ranged delay, also starts it,
+        // unless the antecedent has a throughout, whose guard a prefix drops (known limit), or an
+        // 'and' or 'or' of an operand of several ticks, as within is, which would start the
+        // consequent of an attempt again
+        if (!antJoins) {
+            for (SvaStateVertex* const midp : antResult.midSources) {
+                m_graph.addLink(midp, trigVtxp, antMatchp->cloneTreePure(false));
+            }
         }
         m_graph.addLink(antResult.termVertexp, trigVtxp, antMatchp);
         resetScope();
