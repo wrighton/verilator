@@ -57,7 +57,6 @@ private:
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
     // METHODS
-    static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
     static bool isSimpleExpr(const AstNode* exprp) VL_MT_DISABLED;
     // Whether a reference may be null: a class reference or a virtual interface
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
@@ -72,6 +71,9 @@ private:
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 
 public:
+    // Whether a change of an expression of the type 'dtypep' can be detected
+    static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
+
     // Returns the expression computing the trigger, and a bool indicating that
     // this trigger should be fired on the first evaluation (at initialization)
     std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) VL_MT_DISABLED;

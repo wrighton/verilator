@@ -168,6 +168,9 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <algorithm>
+#include <limits>
+#include <tuple>
 #include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -369,6 +372,8 @@ public:
         VNUser1Allocator<AstNode, TargetInfo> targetInfo;  // See TargetInfo
         std::vector<AstVarScope*> nbaVscps;  // Variables updated by NBAs
         std::vector<AstVar*> nbaVarps;  // Members updated by NBAs via a handle, in any instance
+        // NBA write references, and the code they are in
+        std::vector<std::pair<const AstNodeExpr*, const CodeVertex*>> nbaRefVtxps;
         // Variables of each member of an interface, in all instances
         std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
         std::vector<NBA> nbas;  // NBAs to lower
@@ -495,6 +500,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
 
         // Record write reference
         targetInfo.m_nbaRefps.push_back(nbaRefp);
+        m_state.nbaRefVtxps.emplace_back(nbaRefp, m_vtxp);
     }
 
     // Visit the target of an NBA or event trigger, for calls V3LiftExpr did not lift, those in a
@@ -704,13 +710,181 @@ class DelayedAnalysis final : public DelayedBase {
         }
     }
 
+    // What partRange needs of the type of a variable, found once for many writes
+    struct PartShape final {
+        bool m_array;  // An unpacked array, of elements
+        bool m_packed;  // A packed variable, of bits
+        int m_size;  // Number of elements or bits
+        explicit PartShape(const AstVar* varp) {
+            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+            const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+            m_array = arrayp;
+            m_packed = !arrayp && dtypep->isIntegralOrPacked();
+            m_size = arrayp ? arrayp->elementsConst() : m_packed ? varp->width() : 0;
+        }
+    };
+    // The parts of variable 'varp' the write 'refp' updates, as the BLKANDNBLK check considers
+    // them: bits of a packed variable, or elements of an unpacked array, all of them unless
+    // selected by a constant. An element of an array is considered accessed whole, even if only
+    // some of its bits are selected. This is imprecise, but doing a proper static prefix check
+    // is complicated. Anything else is updated whole.
+    static std::pair<int, int> partRange(const AstNodeExpr* refp, const PartShape& shape) {
+        if (shape.m_array) {
+            if (const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel)) {
+                if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
+                    const int idx = idxp->toSInt();
+                    return {idx, idx};
+                }
+            }
+            return {0, shape.m_size - 1};
+        }
+        if (!shape.m_packed) return {0, std::numeric_limits<int>::max()};
+        if (const AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
+            if (VN_IS(selp->lsbp(), Const)) {
+                const int lsb = selp->lsbConst();
+                const int msb = selp->msbConst();
+                return {lsb, msb};
+            }
+        }
+        return {0, shape.m_size - 1};
+    }
+    static std::pair<int, int> partRange(const AstNodeExpr* refp, const AstVar* varp) {
+        return partRange(refp, PartShape{varp});
+    }
+
+    struct NbaRange final {
+        int m_lo;  // Low end of the range an NBA writes
+        int m_hi;  // High end of the range an NBA writes
+        const CodeVertex* m_vtxp;  // The code the NBA is in
+    };
+    struct NbaRanges final {
+        std::vector<NbaRange> m_ranges;  // The NBA write ranges of a target, by low end
+        // For each prefix of m_ranges, the index of the range in it reaching highest, and of the
+        // range reaching highest of those in other code than that one, or -1
+        std::vector<std::pair<int, int>> m_highests;
+    };
+
+    // The NBA write ranges of target 'targetInfop' of variable 'varp', built once
+    const NbaRanges& nbaRangesOf(const TargetInfo* targetInfop, const AstVar* varp) {
+        const auto pair = m_nbaRanges.emplace(targetInfop, NbaRanges{});
+        NbaRanges& nbaRanges = pair.first->second;
+        if (!pair.second) return nbaRanges;
+        for (const AstNodeExpr* const nbaRefp : targetInfop->m_nbaRefps) {
+            const std::pair<int, int> range = partRange(nbaRefp, varp);
+            nbaRanges.m_ranges.push_back({range.first, range.second, m_nbaRefVtxps.at(nbaRefp)});
+        }
+        std::stable_sort(nbaRanges.m_ranges.begin(), nbaRanges.m_ranges.end(),
+                         [](const NbaRange& a, const NbaRange& b) { return a.m_lo < b.m_lo; });
+        int highest = -1;
+        int otherHighest = -1;
+        for (int i = 0; i < static_cast<int>(nbaRanges.m_ranges.size()); ++i) {
+            const NbaRange& nbaRange = nbaRanges.m_ranges[i];
+            if (highest < 0 || nbaRange.m_hi > nbaRanges.m_ranges[highest].m_hi) {
+                if (highest >= 0 && nbaRanges.m_ranges[highest].m_vtxp != nbaRange.m_vtxp) {
+                    otherHighest = highest;
+                }
+                highest = i;
+            } else if (nbaRange.m_vtxp != nbaRanges.m_ranges[highest].m_vtxp
+                       && (otherHighest < 0
+                           || nbaRange.m_hi > nbaRanges.m_ranges[otherHighest].m_hi)) {
+                otherHighest = i;
+            }
+            nbaRanges.m_highests.emplace_back(highest, otherHighest);
+        }
+        return nbaRanges;
+    }
+
     // Note the blocking write 'refp' in 'vtxp' may update the NBA target of 'targetInfop', if any
-    static void noteBlockingWrite(TargetInfo* targetInfop, const CodeVertex* vtxp,
-                                  AstNodeExpr* refp) {
+    void noteBlockingWrite(TargetInfo* targetInfop, const CodeVertex* vtxp, AstNodeExpr* refp) {
         if (!targetInfop) return;  // Not a target of an NBA
         targetInfop->m_mixed = true;
         // Only blocking writes in combinational logic are racy with respect to NBAs
         if (vtxp->m_comb) targetInfop->m_combBlkRefps.push_back(refp);
+        if (vtxp->m_clocked && VN_IS(refp, VarRef)) {
+            m_clockedBlkWrites.emplace_back(targetInfop, vtxp, refp);
+        }
+    }
+    // V3Order must order a blocking write in clocked logic before the commit of an NBA it may
+    // overlap
+    VL_ATTR_NOINLINE
+    void noteClockedBlockingWrite(const TargetInfo* targetInfop, const CodeVertex* vtxp,
+                                  AstNodeExpr* refp) {
+        const AstVarRef* const wrefp = VN_CAST(refp, VarRef);
+        if (!wrefp || wrefp->varp()->blkAndNba()) return;
+        // V3Order sees only the writes of processes, and must see all of a process's writes
+        if (!vtxp->is<ProcVertex>() || m_opaqueVtxps.count(vtxp)) return;
+        const std::pair<int, int> range = partRange(wrefp, wrefp->varp());
+        const NbaRanges& nbaRanges = nbaRangesOf(targetInfop, wrefp->varp());
+        // The NBA ranges starting at or below the high end of 'range' overlap it if any of them
+        // reaches its low end. The commit of an NBA in the same code is ordered after it already,
+        // so only those in other code matter.
+        const auto startsAfter = [](int value, const NbaRange& nbaRange) {  //
+            return value < nbaRange.m_lo;
+        };
+        ++m_statOverlapQueries;
+        size_t n = 0;  // Number of ranges starting at or below the high end, by binary search
+        for (size_t count = nbaRanges.m_ranges.size(); count > 0;) {
+            ++m_statOverlapSteps;
+            const size_t half = count / 2;
+            if (!startsAfter(range.second, nbaRanges.m_ranges[n + half])) {
+                n += half + 1;
+                count -= half + 1;
+            } else {
+                count = half;
+            }
+        }
+        if (n == 0) return;
+        int highest = nbaRanges.m_highests[n - 1].first;
+        if (nbaRanges.m_ranges[highest].m_vtxp == vtxp) {
+            highest = nbaRanges.m_highests[n - 1].second;
+            if (highest < 0) return;
+        }
+        if (nbaRanges.m_ranges[highest].m_hi < range.first) return;
+        wrefp->varp()->setBlkAndNba();
+        ++m_nBlkAndNba;
+    }
+
+    // Note in m_opaqueVtxps the code reaching functions with blocking writes of NBA targets.
+    // V3Order does not see writes in functions, so would order only some of the writes of such
+    // code. It gets no ordering edges, as before, as those for some writes may reorder others.
+    void noteOpaque() {
+        std::unordered_set<const AstVar*> vscpVarps;  // Variables with instances NBA targets
+        for (const AstVarScope* const vscp : m_state.nbaVscps) vscpVarps.insert(vscp->varp());
+        const auto writesTarget = [&](const AstNodeExpr* refp) {
+            if (const AstVarRef* const vrefp = VN_CAST(refp, VarRef)) {
+                return m_state.targetInfo.tryGet(vrefp->varScopep()) != nullptr
+                       || m_state.targetInfo.tryGet(vrefp->varp()) != nullptr;
+            }
+            const AstMemberRef* const memberRefp = VN_AS(refp, MemberRef);
+            return m_state.targetInfo.tryGet(memberRefp->varp()) != nullptr
+                   || vscpVarps.count(memberRefp->varp());
+        };
+        std::vector<const V3GraphVertex*> workList;
+        for (const V3GraphVertex& vtx : m_state.graph.vertices()) {
+            const FuncVertex* const funcVtxp = vtx.cast<FuncVertex>();
+            if (!funcVtxp) continue;
+            for (const AstNodeExpr* const refp : funcVtxp->m_wrps) {
+                if (!writesTarget(refp)) continue;
+                m_opaqueVtxps.insert(funcVtxp);
+                workList.push_back(funcVtxp);
+                break;
+            }
+        }
+        // Each call vertex is expanded once, as one may call many functions (as the one through
+        // which context DPI imports call DPI exports)
+        std::unordered_set<const V3GraphVertex*> callVtxps;
+        while (!workList.empty()) {
+            const V3GraphVertex* const calleep = workList.back();
+            workList.pop_back();
+            for (const V3GraphEdge& call2Callee : calleep->inEdges()) {
+                if (!callVtxps.insert(call2Callee.fromp()).second) continue;
+                for (const V3GraphEdge& caller2Call : call2Callee.fromp()->inEdges()) {
+                    ++m_statOpaqueVisits;
+                    const CodeVertex* const callerp = caller2Call.fromp()->as<CodeVertex>();
+                    if (m_opaqueVtxps.insert(callerp).second) workList.push_back(callerp);
+                }
+            }
+        }
     }
 
     // Note the targets of NBAs also written by blocking assignments in combinational, clocked or
@@ -749,6 +923,14 @@ class DelayedAnalysis final : public DelayedBase {
                 } else {
                     refp->v3fatalSrc("Unexpected write reference");
                 }
+            }
+        }
+        // Order the blocking writes in clocked logic only where no combinational logic also
+        // writes the variable: that is reported, and a waiver keeps the results it had before
+        for (const auto& write : m_clockedBlkWrites) {
+            if (std::get<0>(write)->m_combBlkRefps.empty()) {
+                noteClockedBlockingWrite(std::get<0>(write), std::get<1>(write),
+                                         std::get<2>(write));
             }
         }
     }
@@ -794,34 +976,17 @@ class DelayedAnalysis final : public DelayedBase {
             int m_hi;  // High end of the accessed range
         };
 
-        // The ranges accessed by the given references. An element of an array is considered
-        // accessed whole, even if only some of its bits are selected. This is imprecise,
-        // but doing a proper static prefix check is complicated.
-        const auto toRefs = [varp, arrayp](const std::vector<AstNodeExpr*>& refps) {
-            // The parts written are bits of a packed variable, or elements of an array
-            const int size = arrayp ? arrayp->elementsConst() : varp->width();
-
+        // The ranges accessed by the given references
+        const PartShape shape{varp};
+        const auto toRefs = [&shape](const std::vector<AstNodeExpr*>& refps) {
             std::vector<Ref> refs;
+            refs.reserve(refps.size());
             for (AstNodeExpr* const refp : refps) {
-                int lo = 0;
-                int hi = size - 1;
-                if (arrayp) {
-                    if (const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel)) {
-                        if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
-                            lo = hi = idxp->toSInt();
-                        }
-                    }
-                } else if (const AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
-                    if (VN_IS(selp->lsbp(), Const)) {
-                        lo = selp->lsbConst();
-                        hi = selp->msbConst();
-                    }
-                }
-                refs.push_back({refp, lo, hi});
+                const std::pair<int, int> range = partRange(refp, shape);
+                refs.push_back({refp, range.first, range.second});
             }
             return refs;
         };
-        std::vector<Ref> blkRefs = toRefs(targetInfo.m_combBlkRefps);  // Blocking writes
         std::vector<Ref> nbaRefs = toRefs(targetInfo.m_nbaRefps);  // Non-blocking writes
 
         // We need to error if we can't prove the written parts are independent
@@ -831,25 +996,30 @@ class DelayedAnalysis final : public DelayedBase {
             if (a.m_lo != b.m_lo) return a.m_lo < b.m_lo;
             return a.m_hi < b.m_hi;
         };
-        std::stable_sort(blkRefs.begin(), blkRefs.end(), lessThanRef);
         std::stable_sort(nbaRefs.begin(), nbaRefs.end(), lessThanRef);
-        // Iterate both vectors, checking for overlap
-        auto bIt = blkRefs.begin();
-        auto nIt = nbaRefs.begin();
-        while (bIt != blkRefs.end() && nIt != nbaRefs.end()) {
-            if (lessThanRef(*bIt, *nIt)) {
-                if (nIt->m_lo <= bIt->m_hi) break;  // Stop on Overlap
-                ++bIt;
-            } else {
-                if (bIt->m_lo <= nIt->m_hi) break;  // Stop on Overlap
-                ++nIt;
+        // The first overlapping blocking and non-blocking write, iterating both vectors, if any
+        const auto findOverlap = [&](std::vector<Ref>& blkRefs) -> std::pair<Ref*, Ref*> {
+            std::stable_sort(blkRefs.begin(), blkRefs.end(), lessThanRef);
+            auto bIt = blkRefs.begin();
+            auto nIt = nbaRefs.begin();
+            while (bIt != blkRefs.end() && nIt != nbaRefs.end()) {
+                if (lessThanRef(*bIt, *nIt)) {
+                    if (nIt->m_lo <= bIt->m_hi) return {&*bIt, &*nIt};  // Stop on Overlap
+                    ++bIt;
+                } else {
+                    if (bIt->m_lo <= nIt->m_hi) return {&*bIt, &*nIt};  // Stop on Overlap
+                    ++nIt;
+                }
             }
-        }
+            return {nullptr, nullptr};
+        };
 
-        // If we found an overlapping range, then warn
-        if (bIt != blkRefs.end() && nIt != nbaRefs.end()) {
-            const Ref& blkRef = *bIt;
-            const Ref& nbaRef = *nIt;
+        // Warn if a blocking write in combinational logic overlaps
+        std::vector<Ref> blkRefs = toRefs(targetInfo.m_combBlkRefps);  // Blocking writes
+        const std::pair<Ref*, Ref*> overlap = findOverlap(blkRefs);
+        if (overlap.first) {
+            const Ref& blkRef = *overlap.first;
+            const Ref& nbaRef = *overlap.second;
             const char* const partsp = arrayp ? "elements" : "bits";
             const char* const objectp = arrayp ? "unpacked array" : "packed variable";
             targetp->v3warn(BLKANDNBLK, "Unsupported: Blocking and non-blocking assignments to "
@@ -909,6 +1079,20 @@ class DelayedAnalysis final : public DelayedBase {
         return Scheme::ShadowVar;
     }
 
+    // STATE
+    VDouble0 m_nBlkAndNba;  // Variables with blocking writes ordered before the NBA commit
+    // Blocking writes in clocked logic of NBA targets, to order once all writes are noted
+    std::vector<std::tuple<const TargetInfo*, const CodeVertex*, AstNodeExpr*>> m_clockedBlkWrites;
+    VDouble0 m_statOverlapQueries;  // Blocking writes checked for overlapping NBAs
+    VDouble0 m_statOverlapSteps;  // NBA ranges examined checking those
+    VDouble0 m_statOpaqueVisits;  // Callers visited finding code reaching functions (noteOpaque)
+    // The code each NBA write reference is in
+    std::unordered_map<const AstNodeExpr*, const CodeVertex*> m_nbaRefVtxps;
+    // Code reaching functions with blocking writes of NBA targets (see noteOpaque)
+    std::unordered_set<const V3GraphVertex*> m_opaqueVtxps;
+    // The NBA write ranges of each target clocked logic writes by blocking assignments
+    std::unordered_map<const TargetInfo*, NbaRanges> m_nbaRanges;
+
     // CONSTRUCTORS
     explicit DelayedAnalysis(State& state)
         : DelayedBase{state} {
@@ -920,6 +1104,8 @@ class DelayedAnalysis final : public DelayedBase {
         reportNbasFromComb();
 
         // Record blocking writes that might race with NBAs in ordered code
+        for (const auto& pair : m_state.nbaRefVtxps) m_nbaRefVtxps.emplace(pair);
+        noteOpaque();
         noteBlockingWrites();
 
         // Report racy blocking writes
@@ -940,6 +1126,14 @@ class DelayedAnalysis final : public DelayedBase {
     }
 
 public:
+    ~DelayedAnalysis() {
+        V3Stats::addStat("NBA, variables with blocking writes ordered before commit",
+                         m_nBlkAndNba);
+        V3Stats::addStat("NBA, overlap queries", m_statOverlapQueries);
+        V3Stats::addStat("NBA, overlap search steps", m_statOverlapSteps);
+        V3Stats::addStat("NBA, callers visited finding writes in functions", m_statOpaqueVisits);
+    }
+
     static void apply(State& state) { DelayedAnalysis{state}; }
 };
 

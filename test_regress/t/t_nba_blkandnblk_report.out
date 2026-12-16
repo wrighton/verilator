@@ -1,0 +1,68 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:31:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'q1'
+   31 |     output logic [7:0] q1,
+      |                        ^~
+                   t/t_nba_blkandnblk_report.v:41:21: ... Location of blocking assignment (bits [1:0])
+   41 |   always @(b) q1[0] = b;
+      |                     ^
+                   t/t_nba_blkandnblk_report.v:43:23: ... Location of nonblocking assignment (bits [7:0])
+   43 |   always @(posedge n) q1 <= {6'b0, ~c, ~b};
+      |                       ^~
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:32:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'q2'
+   32 |     output logic [7:0] q2,
+      |                        ^~
+                   t/t_nba_blkandnblk_report.v:46:15: ... Location of blocking assignment (bits [0:0])
+   46 |   always @(b) q2[0] = b;
+      |               ^~
+                   t/t_nba_blkandnblk_report.v:48:23: ... Location of nonblocking assignment (bits [0:0])
+   48 |   always @(posedge n) q2[0] <= c;
+      |                       ^~
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:33:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'q3'
+   33 |     output logic [7:0] q3,
+      |                        ^~
+                   t/t_nba_blkandnblk_report.v:52:23: ... Location of blocking assignment (bits [7:0])
+   52 |   always @(b) q3[3:0] = {4{b}};
+      |                       ^
+                   t/t_nba_blkandnblk_report.v:53:23: ... Location of nonblocking assignment (bits [7:0])
+   53 |   always @(posedge n) q3 <= 8'h00;
+      |                       ^~
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:12:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'y'
+                                                    : ... note: In instance 't.i4'
+   12 |   logic [7:0] y;
+      |               ^
+                   t/t_nba_blkandnblk_report.v:18:9: ... Location of blocking assignment (bits [3:3])
+   18 |     vif.y[3] = v;
+      |         ^
+                   t/t_nba_blkandnblk_report.v:64:26: ... Location of nonblocking assignment (bits [7:0])
+   64 |   always @(posedge n) i4.y <= 8'h00;
+      |                          ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:23:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'x'
+                                                    : ... note: In instance 't.i0'
+   23 |   logic [7:0] x;
+      |               ^
+                   t/t_nba_blkandnblk_report.v:70:19: ... Location of blocking assignment (bits [7:0])
+   70 |   always @(c) vif.x = {8{c}};
+      |                   ^
+                   t/t_nba_blkandnblk_report.v:72:26: ... Location of nonblocking assignment (bits [7:0])
+   72 |   always @(posedge n) i0.x <= 8'h00;
+      |                          ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:95:22: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 's'
+                                                    : ... note: In instance '$unit::ReportStatic__Vclpkg'
+   95 |   static logic [7:0] s;
+      |                      ^
+                   t/t_nba_blkandnblk_report.v:77:29: ... Location of blocking assignment (bits [3:0])
+   77 |   always @(b) ReportStatic::s[3:0] = {4{b}};
+      |                             ^
+                   t/t_nba_blkandnblk_report.v:78:37: ... Location of nonblocking assignment (bits [7:0])
+   78 |   always @(posedge n) ReportStatic::s <= 8'h00;
+      |                                     ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_report.v:37:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'q7'
+   37 |     output logic [7:0] q7
+      |                        ^~
+                   t/t_nba_blkandnblk_report.v:89:23: ... Location of blocking assignment (bits [3:0])
+   89 |   always @(b) q7[3:0] = {4{b}};
+      |                       ^
+                   t/t_nba_blkandnblk_report.v:90:23: ... Location of nonblocking assignment (bits [7:0])
+   90 |   always @(posedge n) q7 <= 8'h00;
+      |                       ^~
+%Error: Exiting due to
