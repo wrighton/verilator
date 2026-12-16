@@ -4,12 +4,14 @@
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
 // SPDX-License-Identifier: CC0-1.0
 
-// Bit-stream casts to string from unpacked types (IEEE 1800-2023 6.24.3)
+// Bit-stream casts to string from unpacked types, and of a string to a queue or dynamic array
+// (IEEE 1800-2023 6.24.3)
 
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 module t (
@@ -44,6 +46,25 @@ module t (
     ++calls;
     return us;
   endfunction
+
+  // A string's bytes regrouped, index 0 first, into elements of other than a byte, whose number
+  // is known only at run time
+  typedef shortint words_t[$];
+  initial begin
+    automatic string s;
+    automatic words_t words;
+    s = "cd";
+    words = words_t'(s);
+    `checkd(words.size(), 1);
+    `checkh(words[0], 16'h6364);
+    s = {s, "ef"};
+    words = words_t'(s);
+    `checkd(words.size(), 2);
+    `checkh(words[1], 16'h6566);
+    s = "";
+    words = words_t'(s);
+    `checkd(words.size(), 0);
+  end
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
