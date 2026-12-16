@@ -731,6 +731,14 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<uint32_t> m_constraintsColumn;  // Per m_constraints_line, its item's column
     std::vector<std::string> m_softConstraints;  // Soft constraints, lowest priority first
     std::vector<uint32_t> m_softIds;  // Per soft constraint, its number in this setup
+    // Where a soft constraint or dist pick is, for warnings
+    struct SoftSite final {
+        const char* filename = "";  // Of its constraint
+        uint32_t linenum = 0;  // Of its constraint
+        uint32_t column = 0;  // Of its item
+        bool pick = false;  // A dist pick
+    };
+    std::vector<SoftSite> m_softSites;  // By number of a soft constraint or dist pick
     // Solver variables the soft constraints are disabled by, flattened in m_softConstraints
     // order; copied, as the name of an object in an array is formatted at runtime
     std::vector<std::string> m_softVarNames;
@@ -746,6 +754,16 @@ class VlRandomizerState VL_NOT_FINAL {
     uint64_t m_softNamings = 0;  // Relaxations that named their softs (relaxSoftConstraints)
     // Per number of a soft constraint (m_softIds), whether the last relaxation kept it
     std::vector<bool> m_softKept;
+    bool m_softUndecided = false;  // The last relaxation could not decide a soft constraint
+    // A later phase of a solve before asserts the softs the first phase kept, see solvePhases
+    bool m_relaxKeep = false;
+    int m_relaxBaseDepth = 0;  // The level the last relaxation started at, see there
+    bool m_relaxSlowHard = false;  // The last relaxation found the hard constraints slow
+    uint64_t m_relaxRaised = 0;  // The limit this call sized from slow hard constraints, if any
+    uint64_t m_relaxCarried = 0;  // m_relaxRaised of a solve before, of the same constraints
+    bool m_freshBuild = false;  // A build not over the persistent base (see level0Rebuilt)
+    // Build the session again from a (reset), not over a persistent base, so it has no scope
+    void level0Rebuilt(VlSolverSession& sess, const std::function<void()>& rebuild);
     // The soft constraints held, so taken as hard ones (see hold_softs): of the call in
     // progress, not of the constraints, so a copy of a state starts with none, and a state is
     // not assigned (see VlRandomizer::operator=)
@@ -781,8 +799,9 @@ class VlRandomizerState VL_NOT_FINAL {
         bool soft = false;  // Of a soft constraint, drawn while relaxation keeps that
         bool rangeMass = false;  // Items weigh as a whole (IEEE 1800-2023), else each value
         uint32_t softId = 0;  // Of its soft constraint, see m_softIds
-        const char* filename = "";  // Of the constraint, for the debug output
-        uint32_t linenum = 0;  // Of the constraint, for the debug output
+        const char* filename = "";  // Of the constraint, for messages
+        uint32_t linenum = 0;  // Of the constraint, for messages
+        uint32_t column = 0;  // Of the dist, telling two of a line apart in warnings
         std::vector<DistBucket> buckets;  // Of nonzero mass, in item order
         std::vector<std::string> varNames;  // The variables its term names, see distVarNames
         bool varNamesFound = false;  // varNames found, see preferredGroups
@@ -971,6 +990,8 @@ class VlRandomizerState VL_NOT_FINAL {
     mutable bool m_persisted = false;  // This call solved over the persistent base
     bool m_spreadFailed = false;  // A solver failure cut this call's spreading short
     bool m_warnedSpreadFailed = false;  // Warned of a spreading cut short
+    bool m_spreadCut = false;  // This call's solution is not spread, see resolveFresh
+    std::string classKey() const;  // Of this object's class, for warnings once per class
     bool m_warnedSpreadBroke = false;  // Warned of a spreading that broke the solver
     // The pause of spreading after it broke the solver. A copy of the object spreads afresh.
     struct SpreadPause final {
@@ -1004,6 +1025,7 @@ class VlRandomizerState VL_NOT_FINAL {
     uint64_t m_sizeLayerCall = 0;  // VlRandomizeCall::stamp() of the call that kept them
     // Of this final solve, those values as soft constraints (see relaxSoftConstraints)
     std::vector<std::string> m_keptLayerPins;
+    std::vector<bool> m_keptLayerPinKept;  // Of m_keptLayerPins, those the relaxation kept
     std::unordered_set<std::string> m_keptLayerVars;  // Of this final solve, those variables
     bool m_keepSizes = false;  // This solve keeps sizes over the limit, see boundSizes
     std::unordered_map<std::string, IData> m_sizeStarts;  // Size variables' values before
@@ -1345,6 +1367,9 @@ class VlRandomizerState VL_NOT_FINAL {
                           const std::vector<std::string>* layerVarsp = nullptr);
     // Fetch the model and write it into the registered variables.
     bool applyModel(VlSolverSession& sess);
+    // Read the model and write it into the variables, or hold it in *m_heldModelp if set;
+    // false if unreadable
+    bool applyModelImp(VlSolverSession& sess);
     // The variable holding an array's size when the size is random, else nullptr
     const VlRandomVar* sizeVarp(const VlRandomVar& varr) const;
     // The element name a select of varr with these index terms names, as ArrayInfo names it
@@ -1378,9 +1403,91 @@ class VlRandomizerState VL_NOT_FINAL {
         result.insert(result.begin(), int(idxWidth / 4) - result.size(), '0');
         return result;
     }
+    // A model held, not written: the reply asking the variables, and the arrays asked whole
+    struct HeldModel final {
+        std::string reply;
+        size_t requested = 0;
+        std::unordered_set<std::string> whole;
+    };
+    // What the checks after a relaxation build its session again with (see checkLevel0), kept
+    // by the solve
+    struct RelaxLift final {
+        std::vector<std::string> asserts;  // The softs held and kept
+        std::vector<std::string> kept;  // The softs kept alone
+        std::vector<std::string> defs;  // The names of the softs
+        // The model of the check of the hard constraints alone, without a limit, held, and
+        // whether it is the solution: no soft kept after it but those holding in it
+        HeldModel held;
+        bool solved = false;
+        // Checks after it were limited, as its hard constraints are slow: so is the solve's
+        bool bounded = false;
+        bool direct = false;  // Of a flat solve of slow hard constraints: checked at level 0
+    };
     // Assert the maximal compatible soft-constraint set onto the open session.
     // Return SAT when processing succeeded; UNKNOWN or FAIL never drops a soft constraint.
-    VlSolverStatus relaxSoftConstraints(VlSolverSession& sess);
+    // hard: the solve has a hard constraint (constraints, unique); flat: of a flat solve, not of
+    // a phase
+    VlSolverStatus relaxSoftConstraints(VlSolverSession& sess,
+                                        const std::function<void()>& rebuild, bool hard, bool flat,
+                                        RelaxLift& lift);
+    // The softs a relaxation asserts, to build its session again (see relaxRebuilt)
+    struct RelaxAsserted final {
+        std::vector<const std::string*> heldps;  // Held, asserted as hard ones
+        std::vector<std::string> names;  // Of the softs, if named
+        std::vector<const std::string*> namedps;  // The soft each of names is defined as
+        std::vector<const std::string*> keptps;  // Kept so far
+    };
+    // Check the hard constraints and the softs kept of a relaxation alone, measuring their work,
+    // and set the limit of its later checks of softs from it (see relaxSoftConstraints)
+    VlSolverStatus relaxHard(VlSolverSession& sess, const std::function<void()>& rebuild,
+                             const RelaxAsserted& asserted, uint64_t usualLimit, bool flat,
+                             RelaxLift& lift, const std::string* pendingp, bool& modelr,
+                             bool& heldr, int& pendingr);
+    HeldModel* m_heldModelp = nullptr;  // applyModelImp holds the model here, if set
+    // The limit sized from the work of the hard constraints alone
+    static uint64_t relaxWorkLimit(uint64_t usual, uint64_t work);
+    // The solver's work so far, in its resource units, workUnknown if it does not report it
+    static uint64_t solverWork(VlSolverSession& sess);
+    // End a relaxation under a limit for the checks without it after it (see
+    // relaxSoftConstraints)
+    void relaxSettled(VlSolverSession& sess, const RelaxAsserted& asserted, bool flat,
+                      RelaxLift& lift);
+    // The soft constraints and dist picks the last relaxation kept
+    std::vector<std::string> keptTerms() const;
+    // Assert them
+    void emitKept(std::ostream& os) const;
+    // Before checks after a relaxation under a limit, which are limited or of what the session
+    // learned: the scopes pushed under the limit popped, the softs kept asserted in a scope of
+    // their own; nothing if none is left (see relaxSettled)
+    void unlimitedSession(VlSolverSession& sess, const RelaxLift& lift);
+    // Build the session again at level 0 and check it without a limit
+    VlSolverStatus checkLevel0(VlSolverSession& sess, const RelaxLift& lift,
+                               const std::function<void()>& rebuild);
+    // Before checks with assumptions after a relaxation (sizes, sums drawn first, free
+    // members): its scopes popped and the softs kept asserted in a scope, by z3's incremental
+    // solver, which decides any check with assumptions; of slow hard constraints, under the
+    // usual limit: the level to build the session again from if cut short (see relaxedEnd),
+    // else -1
+    int relaxedChecks(VlSolverSession& sess, const RelaxLift& lift);
+    // After them: the limit lifted; whether cut short, the solve's next check then building
+    // the session again (see checkFree)
+    bool relaxedEnd(VlSolverSession& sess, RelaxLift& lift, int level, VlSolverStatus status);
+    // Build the session again at level 0, the softs held and kept asserted, without a limit
+    void unlimitedLevel0(VlSolverSession& sess, const RelaxLift& lift,
+                         const std::function<void()>& rebuild);
+    // Whether soft holds in the current model, in holdsr; false if the reply cannot be read
+    static bool softHolds(VlSolverSession& sess, const std::string& soft, bool& holdsr);
+    // Build the session of a relaxation again, after a check cut short: rebuild() asserts the
+    // constraints, then the softs asserted follow, under the same limit
+    void relaxRebuilt(VlSolverSession& sess, const std::function<void()>& rebuild,
+                      const RelaxAsserted& asserted);
+    // Warn once of the soft or dist pick of number id that a relaxation could not decide
+    void warnUndecided(VlSolverSession& sess, uint32_t id, bool drop);
+    void softSite(uint32_t id, const char* filename, uint32_t linenum, uint32_t column, bool pick);
+    const SoftSite& softSite(uint32_t id) const;  // The site registered for id
+    // Warn once of the item at filename, linenum and column with msg
+    static void warnSite(VlSolverSession& sess, const char* filename, uint32_t linenum,
+                         uint32_t column, const char* msg);
     // Drop of softps[done..] those that conflict with the constraints and the softs kept,
     // see there; allHoldr when all those left are kept, as the last model satisfies them
     VlSolverStatus dropConflicting(VlSolverSession& sess, std::vector<const std::string*>& softps,
@@ -1423,7 +1530,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // Variables and elements of arrays whose values the solver sampler draws, see checkFree
     using FreeElements = std::vector<std::pair<const VlRandomVar*, int>>;
     FreeElements freeElements() const;
-    VlSolverStatus checkFree(VlRNG& rngr, VlSolverSession& sess, const FreeElements& elements);
+    VlSolverStatus checkFree(VlRNG& rngr, VlSolverSession& sess, const FreeElements& elements,
+                             RelaxLift& lift, const std::function<void()>& rebuild);
     void recordRandcValues();  // Record solved randc values for future exclusion
     // Restart the exhausted randc cycles of a solve unsatisfiable with exclusions
     bool restartExhaustedRandc(VlSolverSession& sess);
@@ -1460,6 +1568,21 @@ class VlRandomizerState VL_NOT_FINAL {
                       const std::unordered_set<uint32_t>& preferred,
                       std::vector<std::string>& exprsr) const;
     uint64_t solverBits() const;
+    uint64_t boundedLimit() const;
+    // Start the session again with the constraints of uniqueExprs and the soft constraints and
+    // dist picks the relaxation kept, under the same limit, as after a check cut short
+    void emitRetained(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
+    // Call f(var, elements) for each variable to solve, with its elements, 1 for a scalar
+    template <typename T_Func>
+    void forEachSolved(T_Func f) const {
+        for (const auto& var : m_vars) {
+            f(*var.second, var.second->dimension()
+                               ? var.second->countMatchingElements(m_arr_vars, var.first)
+                               : 1);
+        }
+    }
+    void warnDistCut(VlSolverSession& sess, const std::vector<const DistSite*>& sites,
+                     size_t from);
     // Add constraints that the names of a variable registered under several have one value
     void addAliasExprs(std::vector<std::string>& exprsr) const;
     static std::string aliasExpr(const std::string& name, const std::string& otherName);
@@ -1502,7 +1625,8 @@ class VlRandomizerState VL_NOT_FINAL {
     bool sizeOverLimit() const;
     // Keep the sizes the constraints leave unbounded; false if the solver failed
     bool boundSizes(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs,
-                    std::vector<std::string>& boundedr);
+                    std::vector<std::string>& boundedr, RelaxLift& lift,
+                    const std::function<void()>& rebuild);
 
     // --- UniGen2 (a near-uniform constrained randomization sampler) fields ---
     // Implementation based on the following paper:
@@ -1622,8 +1746,8 @@ class VlRandomizerState VL_NOT_FINAL {
                     const std::unordered_map<const void*, FastTarget>& unguarded,
                     std::unordered_map<const void*, QData>& tiedr) const;
     // Move the solution towards random values the constraints allow; uniqueExprsp, for a
-    // flat solve, lets the solution be found again in a fresh session
-    void solveDiversity(VlRNG& rngr, VlSolverSession& sess,
+    // flat solve, lets the solution be found again in a fresh session. Whether it wrote values
+    bool solveDiversity(VlRNG& rngr, VlSolverSession& sess,
                         const std::set<std::string>* fixedp = nullptr,
                         const std::vector<std::string>* uniqueExprsp = nullptr);
     // Whether this solve draws a dist by weight, see solveDist
@@ -1633,12 +1757,24 @@ class VlRandomizerState VL_NOT_FINAL {
     // Record, into m_distValues, the value of site a dist drew
     void recordDistValue(const DistSite& site, const DistWords& value);
     // Draw the dists by weight against the solver (see solveDist)
+    // deferredr: the values of the draws are not written yet, but held by the solver's model,
+    // which the spreading starts from (see distWritten)
     VlSolverStatus solveDist(VlRNG& rngr, VlSolverSession& sess,
-                             std::vector<std::string>& assertedr);
+                             std::vector<std::string>& assertedr, bool& deferredr);
+    // The dists solveDist draws
+    std::vector<const DistSite*> distSites() const;
+    // Write the values of the draws solveDist left for a spreading that wrote none
+    void distWritten(VlSolverSession& sess, const std::vector<std::string>& asserted);
+    // The dists whose draws the values written before a later draw hold (see solveDist)
+    size_t m_distWitnessed = 0;
+    uint64_t m_modelWrites = 0;  // Models applyModel() wrote, see solveDiversity
     // The solver checks a solveDist() may still take, and the literals it declared
     struct DistChecks final {
         int left;
         int lits;
+        // The literal of the last draw kept, asserted before the next command, so its model,
+        // which holds every draw kept, can still be read while it is pending (see solveDist)
+        std::string pending;
     };
     // A first trial of a dist: a bucket and a value of it, of its words
     struct DistPick final {
@@ -1656,6 +1792,10 @@ class VlRandomizerState VL_NOT_FINAL {
                                     const std::vector<const DistSite*>& sites, DistChecks& checksr,
                                     std::vector<DistPick>& picksr,
                                     std::vector<std::string>& assertedr);
+    // Write the values of a model of the draws kept, after them; the session is built again
+    // if the check is cut short (see solveDist)
+    VlSolverStatus distWrite(VlSolverSession& sess, DistChecks& checksr,
+                             const std::vector<std::string>& asserted, bool& writtenr, bool defer);
     // Draw one dist, first trying replayp if given, see solveDist
     static VlSolverStatus distSample(VlRNG& rngr, VlSolverSession& sess, const DistSite& site,
                                      const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
@@ -1767,9 +1907,13 @@ class VlRandomizerState VL_NOT_FINAL {
     // constraints against constants allow, together making up the constant, and kept, with
     // m_prePinned, if the constraints hold them all: then the number of literals __Vpre<k>
     // the session's last check assumed, holding them, else 0
-    size_t prePinSums(VlRNG& rngr, VlSolverSession& sess);
+    size_t prePinSums(VlRNG& rngr, VlSolverSession& sess, RelaxLift& lift,
+                      const std::function<void()>& rebuild, bool& heldr);
     // The elements prePinSums kept, which no draw or spreading changes
     std::set<std::pair<const VlRandomVar*, int>> m_prePinned;
+    // Of each sum prePinSums kept, the assertion of its values, asserted again by a session
+    // built again (see emitFresh)
+    std::vector<std::string> m_prePinAsserts;
     std::unordered_set<std::string> m_prePinnedTerms;  // Their solver terms
     // Into totalsr, of the variable, or its element, each of groups sums to, its draw, where
     // the sums cannot wrap
@@ -2823,7 +2967,7 @@ public:
     // the solver (see solveDist): of solver term 'target' and 'width' bits, its items weighed
     // as a whole if 'rangeMass', else each value. Its buckets follow, see dist_bucket().
     void dist_add(bool isSoft, std::string target, const char* filename, uint32_t linenum,
-                  int width, bool rangeMass);
+                  int width, bool rangeMass, uint32_t column);
     // Add a bucket of the last dist: its mass, by which it is drawn, and its values, the
     // count of each piece from its first value, a second piece of none if it has one
     template <typename T_Mass, typename T_First0, typename T_Count0, typename T_First1,

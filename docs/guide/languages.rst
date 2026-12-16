@@ -73,6 +73,49 @@ weight instead. A ``\`begin_keywords`` directive selects only keywords, not
 these semantics. In either, a ``dist`` whose items all have a weight of
 zero has no member, so the constraint is not satisfied.
 
+``randomize()`` draws the values of ``dist`` constraints by their weights
+with solver checks under a resource limit, where the solver takes one. When
+the solver cannot draw a ``dist`` within it, the ``dist`` keeps the value
+of the solution found before, which satisfies the hard constraints and the
+soft constraints kept but is not drawn by the weights, a deviation from
+IEEE 1800-2023 18.5.3, and a warning, "Solver took too long drawing this
+dist by its weights", is given once per ``dist``. This is a simulator
+policy for a slow draw, not a finding that the weighted values are
+infeasible.
+
+When the solver cannot spread a solution within the limit, nor find it
+again with random hashes, ``randomize()`` returns the solution found, which
+satisfies the constraints but is not spread: every value, those of members
+that no constraint names included, keeps the solution's value, and the
+warning "Solver took too long spreading the solution" is given once per
+class.
+
+When the solver takes a resource limit and the solve has a hard constraint,
+the selection of the soft constraints, including the picks of ``dist``
+constraints, is checked under the same resource limit, for a group of many
+soft constraints multiplied by one per 64 of them, up to 32; otherwise
+without one. A soft constraint the solver cannot decide within it is
+checked alone in a fresh session under 16 times that limit, until one is
+cut short under it, after which under that limit. A soft constraint the
+solver cannot decide within that either is dropped, with the warning
+"Solver took too long deciding this soft constraint", given once per
+constraint, and the soft constraints of lower priority are selected as
+before, so ``randomize()`` gives values that satisfy every hard constraint:
+IEEE 1800-2023 18.5.13 discards only a soft constraint that no solution
+satisfies, and not deciding in time is no proof of that, so dropping it is
+a simulator policy. :vlopt:`+verilator+solver+soft+fail` makes
+``randomize()`` return 0 and leave the object as it was instead. When the
+hard constraints with the soft constraints kept cannot be decided within
+the limit, the hard constraints are checked alone without a limit, and the
+solver's work for them (z3's ``:rlimit-count``) sizes the limit of that
+call's remaining soft constraint checks: four times that work, at least the
+usual limit, multiplied as above for large groups, at most the solver's
+largest. The solve that follows the selection, of the hard constraints and
+the soft constraints kept, is made first under a limit and then, if cut
+short, without one; of a flat solve whose hard constraints that call found
+slow, without one at once; and not at all when a model of an earlier check
+already satisfies them.
+
 
 Verilog AMS Support
 -------------------
