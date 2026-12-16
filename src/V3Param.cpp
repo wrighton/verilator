@@ -556,7 +556,7 @@ class ParamProcessor final {
             key = paramElemString(dtypep->subDTypep()) + "$" + cvtToStr(dtypep->declRange());
         } else if (const AstQueueDType* const dtypep = VN_CAST(nodep, QueueDType)) {
             key = paramElemString(dtypep->subDTypep()) + "$[$";
-            if (dtypep->boundConst()) key += ":" + cvtToStr(dtypep->boundConst());
+            if (dtypep->boundConst()) key += ":" + std::to_string(dtypep->boundConst());
             key += "]";
         } else if (const AstDynArrayDType* const dtypep = VN_CAST(nodep, DynArrayDType)) {
             key = paramElemString(dtypep->subDTypep()) + "$[]";
