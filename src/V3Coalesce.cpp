@@ -16,13 +16,19 @@
 // V3Coalesce's Transformations:
 //
 // A continuous assignment of one whole variable to another, 'assign a = b', makes
-// 'a' nothing but a copy of 'b'. Redirect every reference to 'a' at 'b', so the
+// 'a' nothing but a copy of 'b'. Redirect the references to 'a' at 'b', so the
 // two are a single signal as far as the rest of the compiler is concerned. This is
 // done transitively, so a chain of copies collapses onto the signal at the end of
 // it in one pass.
 //
 // The assignment itself is kept, so 'a' still holds the value, and remains
 // traceable and visible via the VPI.
+//
+// A reference to 'a' in combinational logic that writes 'b', directly or through a
+// subroutine it may call, is not redirected. There 'a' still holds the value 'b' had
+// before the logic ran, and the logic runs again when 'a' follows 'b' (IEEE 1800-2023
+// 9.2.2.2.1, 9.4.2.2), which its own writes of 'b' would not make it do. References
+// in subroutines are redirected, as other logic may call them too.
 //
 //*************************************************************************
 
@@ -47,12 +53,25 @@ class CoalesceVisitor final : public VNVisitorConst {
     //  AstVarScope::user2()   -> uint64_t. Number of references that write it
     //  AstVarScope::user3()   -> bool. Used in a sensitivity list
     //  AstVarScope::user4p()  -> AstConst*. The constant assigned to it, if any
+    //  AstNodeVarRef::user1p() -> AstNode*. The combinational logic it is in, if any
     const VNUser1InUse m_user1InUse;
     const VNUser2InUse m_user2InUse;
     const VNUser3InUse m_user3InUse;
     const VNUser4InUse m_user4InUse;
 
+    // TYPES
+    // A logic block, and a variable it writes
+    using Write = std::pair<const AstNode*, const AstVarScope*>;
+    struct WriteHash final {
+        size_t operator()(const Write& write) const {
+            return (V3Hash{write.first} + write.second).value();
+        }
+    };
+
     // STATE
+    AstNode* const m_anyLogicp;  // Stands for any combinational logic, in subroutines
+    AstNode* m_logicp = nullptr;  // Combinational logic being visited, else nullptr
+    std::unordered_set<Write, WriteHash> m_writes;  // Variables written by each logic block
     std::vector<AstNodeVarRef*> m_refps;  // All references, to redirect at the end
     VDouble0 m_nCoalesced;  // Number of coalesced variables, for statistics
     VDouble0 m_nReplaced;  // Number of redirected references, for statistics
@@ -173,10 +192,37 @@ class CoalesceVisitor final : public VNVisitorConst {
         return nullptr;
     }
 
+    // Whether a copy of the given signal read in the given logic may not have followed
+    // the signal yet
+    bool copyMayLag(const AstVarScope* rootp, const AstNode* logicp) const {
+        if (!logicp || logicp == m_anyLogicp) return false;
+        return m_writes.count({logicp, rootp}) || m_writes.count({m_anyLogicp, rootp});
+    }
+
+    // Whether the given block is combinational logic, which runs again when what it reads
+    // changes
+    static bool isCombo(const AstNode* nodep) {
+        const AstAlways* const alwaysp = VN_CAST(nodep, Always);
+        if (!alwaysp) return false;
+        const VAlwaysKwd kwd = alwaysp->keyword();
+        return kwd == VAlwaysKwd::ALWAYS_COMB || kwd == VAlwaysKwd::ALWAYS_LATCH
+               || kwd == VAlwaysKwd::ALWAYS_STAR;
+    }
+
     // VISITORS
+    void visit(AstScope* nodep) override {
+        for (AstNode* const itemp : nodep->blockspList()) {
+            VL_RESTORER(m_logicp);
+            m_logicp = VN_IS(itemp, NodeFTask) ? m_anyLogicp : isCombo(itemp) ? itemp : nullptr;
+            iterateConst(itemp);
+        }
+    }
     void visit(AstNodeVarRef* nodep) override {
         m_refps.push_back(nodep);
-        if (nodep->access().isWriteOrRW()) nodep->varScopep()->user2Inc();
+        nodep->user1p(m_logicp);
+        if (!nodep->access().isWriteOrRW()) return;
+        nodep->varScopep()->user2Inc();
+        if (m_logicp) m_writes.emplace(m_logicp, nodep->varScopep());
     }
     void visit(AstSenItem* nodep) override {
         iterateChildrenConst(nodep);
@@ -198,7 +244,8 @@ class CoalesceVisitor final : public VNVisitorConst {
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     // CONSTRUCTORS
-    explicit CoalesceVisitor(AstNetlist* nodep) {
+    explicit CoalesceVisitor(AstNetlist* nodep)
+        : m_anyLogicp{nodep} {
         // Gather the references and the copy assignments
         iterateConst(nodep);
         releaseConstPorts();
@@ -215,6 +262,7 @@ class CoalesceVisitor final : public VNVisitorConst {
                 && !(vscp->varp()->direction() == VDirection::INPUT && vscp->user3())) {
                 continue;
             }
+            if (copyMayLag(rootp, refp->user1p())) continue;
             // A kept clock is coalesced, so it is no longer kept
             vscp->varp()->keepPort(false);
             // The sole write of a copy is the copy assignment itself, keep it
