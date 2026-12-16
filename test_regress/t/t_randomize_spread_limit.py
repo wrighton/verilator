@@ -53,10 +53,11 @@ test.execute(logfile=test.obj_dir + '/sim_hashed.log',
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              "TAMPER=strict_limit TAMPER_AT=0 TAMPER_MATCH='(= __Va0 |(bvxor ((_ extract'")
 test.file_grep_not(test.obj_dir + '/sim_hashed.log', r'Warning')
-test.file_grep(hashed_log, r'  \(check-sat-assuming \(\)\)\n< unknown\n(  [^\n]*\n)*?  \(reset\)\n'
-               r'(  [^\n]*\n)*?  \(assert \(= #b[01] \(bvxor [^\n]*\n(  [^\n]*\n|< [^\n]*\n)*?'
-               r'  \(check-sat\)\n< unknown\n(  [^\n]*\n)*?  \(reset\)\n(  [^\n]*\n)*?'
-               r'  \(check-sat-assuming \(\)\)\n< sat$')
+test.file_grep(
+    hashed_log, r'  \(check-sat-assuming \(\)\)\n< unknown\n(  [^\n]*\n)*?  \(reset\)\n'
+    r'(  [^\n]*\n)*?  \(assert \(= #b[01] \(bvxor [^\n]*\n(  [^\n]*\n|< [^\n]*\n)*?'
+    r'  \(check-sat\)\n< unknown\n(  [^\n]*\n)*?  \(reset\)\n(  [^\n]*\n)*?'
+    r'  \(check-sat-assuming \(\)\)\n< sat$')
 
 # A space too large for UniGen2 to enumerate its cells: its samples are moved toward a uniform
 # draw, and its chain of guards spread again, in transactions of their own, each limited, as
@@ -120,13 +121,14 @@ for flag, env in (('SPREADCUT', slow_env), ('NESTEDCUT', slow_env),
 # within it, the sum drawn first again: the solution found again after the spreading is cut
 # short asserts only that second draw of the sum, not the first too, which would conflict
 stale_log = test.obj_dir + '/solver_stale.log'
-test.execute(logfile=test.obj_dir + '/sim_stale.log',
-             all_run_flags=['+STALE', '+verilator+rand+array+max+9',
-                            '+verilator+solver+file+' + stale_log],
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             "TAMPER=slow_match TAMPER_SIZES_OVER='__Vu_size|__Vv_size=#x00000400'")
-test.file_grep(stale_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n  \(reset\)\n'
-               r'((?!  \(check)[^\n]*\n)*  \(check-sat\)\n< sat$')
+test.execute(
+    logfile=test.obj_dir + '/sim_stale.log',
+    all_run_flags=['+STALE', '+verilator+rand+array+max+9', '+verilator+solver+file+' + stale_log],
+    run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+    "TAMPER=slow_match TAMPER_SIZES_OVER='__Vu_size|__Vv_size=#x00000400'")
+test.file_grep(
+    stale_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n  \(reset\)\n'
+    r'((?!  \(check)[^\n]*\n)*  \(check-sat\)\n< sat$')
 
 # 64 dists whose first trials, checked together, are cut short (the 3rd status), so drawn one
 # by one: the model is read before the draws 0, 1, 2, 4 ... 32 only, not before each, and once

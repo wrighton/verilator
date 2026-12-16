@@ -43,8 +43,9 @@ else:
 # The checks are counted in the solver's log, as the change they test saves only work.
 # A satisfied relaxation check is not followed by an identical check, and its model is the one
 # read, which the values the Verilog checks are of
-test.file_grep_not(solver_log, r'^  \(check-sat\)\n< sat\n' +
-                   r'(  \(set-option :reproducible-resource-limit 0\)\n)?  \(check-sat\)$')
+test.file_grep_not(
+    solver_log, r'^  \(check-sat\)\n< sat\n' +
+    r'(  \(set-option :reproducible-resource-limit 0\)\n)?  \(check-sat\)$')
 if z3_solver:
     test.file_grep(solver_log, r'^< sat\n  \(set-option :reproducible-resource-limit 0\)\n'
                    r'  \(get-value ')
@@ -62,9 +63,10 @@ test.execute(logfile=test.obj_dir + "/sim_sampled.log",
 # made in the relaxation's session, not built again, its scopes popped, as z3 keeps the limit
 # set when a scope is pushed for every check in it, the softs kept asserted again in a scope
 if z3_solver:
-    test.file_grep(sampled_log, r'^< sat\n  \(set-option :reproducible-resource-limit 0\)\n' +
-                   r'((?!  \(reset|  \(check)[^\n]*\n)*?  \(push 1\)\n'
-                   r'((?!  \(reset|  \(check)[^\n]*\n)*?  \(declare-fun __Va0 ')
+    test.file_grep(
+        sampled_log, r'^< sat\n  \(set-option :reproducible-resource-limit 0\)\n' +
+        r'((?!  \(reset|  \(check)[^\n]*\n)*?  \(push 1\)\n'
+        r'((?!  \(reset|  \(check)[^\n]*\n)*?  \(declare-fun __Va0 ')
     test.file_grep(sampled_log, r'^  \(check-sat-assuming \([^)]*\)\)\n< sat\n  \(get-value ')
 
 # A flat solve's check after a relaxation that dropped its soft is made first in a scope, by
@@ -86,15 +88,17 @@ for flags, name, cut in (([], 'dropped', False), (persist, 'dropped_persist', Fa
     if not z3_solver:
         continue
     if not cut:
-        test.file_grep(dropped_log, r'^< unsat\n  \(pop 1\)\n'
-                       r'  \(set-option :reproducible-resource-limit 0\)\n  \(push 1\)\n'
-                       r'  \(set-option :reproducible-resource-limit [1-9]\d*\)\n'
-                       r'  \(check-sat\)\n< sat$')
+        test.file_grep(
+            dropped_log, r'^< unsat\n  \(pop 1\)\n'
+            r'  \(set-option :reproducible-resource-limit 0\)\n  \(push 1\)\n'
+            r'  \(set-option :reproducible-resource-limit [1-9]\d*\)\n'
+            r'  \(check-sat\)\n< sat$')
     else:
-        test.file_grep(dropped_log, r'^  \(push 1\)\n'
-                       r'  \(set-option :reproducible-resource-limit [1-9]\d*\)\n'
-                       r'  \(check-sat\)\n< unknown\n(  (?!\(check)[^\n]*\n)*?  \(reset\)\n'
-                       r'((?!  \(push|  \(check)[^\n]*\n)*  \(check-sat\)\n< sat$')
+        test.file_grep(
+            dropped_log, r'^  \(push 1\)\n'
+            r'  \(set-option :reproducible-resource-limit [1-9]\d*\)\n'
+            r'  \(check-sat\)\n< unknown\n(  (?!\(check)[^\n]*\n)*?  \(reset\)\n'
+            r'((?!  \(push|  \(check)[^\n]*\n)*  \(check-sat\)\n< sat$')
 
 # z3 can answer unknown to a check, without a limit, of a scope it checked under one: no
 # satisfied scope is checked again in place after the relaxation

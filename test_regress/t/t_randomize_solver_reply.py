@@ -193,11 +193,11 @@ for mode, at, nrounds in pin_runs:
     # Untampered, with z3, whose resource limit the spreading checks are under
     if not mode and not shutil.which('z3'):
         continue
-    test.execute(logfile=logfile,
-                 all_run_flags=['+MODE=pins', '+verilator+solver+file+' + solver_log],
-                 run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-                          'TAMPER=' + mode + ' TAMPER_AT=' + str(at))
-                 if mode else 'VERILATOR_SOLVER="z3 --in"')
+    test.execute(
+        logfile=logfile,
+        all_run_flags=['+MODE=pins', '+verilator+solver+file+' + solver_log],
+        run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' + 'TAMPER=' +
+                 mode + ' TAMPER_AT=' + str(at)) if mode else 'VERILATOR_SOLVER="z3 --in"')
     test.file_grep(logfile, r'NPASS=(\d+)', 4)
     test.file_grep_count(solver_log, r'^  \(check-sat-assuming', nrounds)
     # Spreading checks are limited only by a solver that takes the option
@@ -226,8 +226,9 @@ for mode, at, tamper in [('bits', 6, 'unknown_once'), ('either', 10, 'unknown_on
     if tamper == 'unknown_twice':
         # The check made again answered unknown too: the solution is found again in a fresh
         # session, with the soft
-        test.file_grep(solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n'
-                       r'(  (?!\(check-sat)[^\n]*\n)*?  \(reset\)\n')
+        test.file_grep(
+            solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< unknown\n'
+            r'(  (?!\(check-sat)[^\n]*\n)*?  \(reset\)\n')
     else:
         # With none kept, the session is checked again once, which answers here
         test.file_grep(solver_log, r'^< unknown\n  \(check-sat-assuming \(\)\)\n< sat$')
@@ -319,8 +320,9 @@ for name, tamper in (('plain', ''), ('cut', 'TAMPER=unknown_once TAMPER_AT=8'),
     logfile = test.obj_dir + '/sim_dist_kept_' + name + '.log'
     solver_log = test.obj_dir + '/solver_dist_kept_' + name + '.log'
     test.execute(logfile=logfile,
-                 all_run_flags=['+MODE=distkept', '+verilator+seed+2',
-                                '+verilator+solver+file+' + solver_log],
+                 all_run_flags=[
+                     '+MODE=distkept', '+verilator+seed+2', '+verilator+solver+file+' + solver_log
+                 ],
                  run_env=('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
                           tamper) if tamper else Z3_ENV)
     test.file_grep(logfile, r'NPASS=(\d+)', 1)
@@ -351,8 +353,9 @@ if Z3:
         retained_a = int(re.search(r'NPASS=1 A=([0-9a-f]+)', fh.read()).group(1), 16)
     with open(solver_log, encoding='utf-8') as fh:
         pick = int(
-            re.search(r'\(assert \(=> __Vdist1 \(= \(bvxor a #b1010101\) #b([01]+)\)\)\)\n'
-                      r'  \(check-sat-assuming \(__Vdist1\)\)\n< sat', fh.read()).group(1), 2)
+            re.search(
+                r'\(assert \(=> __Vdist1 \(= \(bvxor a #b1010101\) #b([01]+)\)\)\)\n'
+                r'  \(check-sat-assuming \(__Vdist1\)\)\n< sat', fh.read()).group(1), 2)
     if retained_a ^ 0x55 != pick:
         test.error("The first dist's draw is lost: a=%x, drawn a ^ 55 = %x" % (retained_a, pick))
 
@@ -457,7 +460,7 @@ persist = ['+verilator+solver+persist']
 for mode, flags, tamper, at, npass in [
     ('spread', [], 'unknown_limited', 0, 3),
     ('spread', persist + ['+verilator+solver+persist+check'], 'strict_limit', 0, 3),
-    # The 2nd limited check: the 1st checks Spread's soft
+        # The 2nd limited check: the 1st checks Spread's soft
     ('spread', persist, 'cut_poisons', 2, 3),
 ]:
     tag = mode + '_' + tamper + ('_persist' if flags else '')
