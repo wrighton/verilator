@@ -1,9 +1,15 @@
-%Error: t/t_dynarray_bad.v:15:13: New() size of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+%Error: t/t_dynarray_bad.v:19:13: New() size of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
                                 : ... note: In instance 't'
                                 : ... Source data type: 'string'
                                 : ... Destination data type: 'int'
                                 : ... Suggest use an explicit cast to the destination type
-   15 |     a = new[s];   
+   19 |     a = new[s];   
       |             ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_dynarray_bad.v:20:18: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                : ... note: In instance 't'
+                                : ... Left-hand data type: 'int$[$]$[]'
+                                : ... Right-hand data type: 'int$[]$[$:1]'
+   20 |     dq = new[1] (qd);   
+      |                  ^~
 %Error: Exiting due to

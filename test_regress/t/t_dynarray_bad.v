@@ -10,9 +10,14 @@ module t;
 
   string s;
 
+  // A queue of dynamic arrays, not equivalent to a dynamic array's queues
+  int qd[$:1][];
+  int dq[][$];
+
   initial begin
     s = "str";
     a = new[s];  // Bad
+    dq = new[1] (qd);  // Bad
   end
 
 endmodule

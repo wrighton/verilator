@@ -45,6 +45,23 @@ module t;
     `checkd(dest2[2], 4);
     `checkd(dest2[3], 0);
 
+    // Of a bounded queue (IEEE 1800-2023 7.5.1)
+    begin
+      bit [6:0] bq[$:2];
+      bit [6:0] bd[];
+      bq.push_back(7'd5);
+      bq.push_back(7'd6);
+      bd = new[1] (bq);
+      `checkd(bd.size, 1);
+      `checkd(bd[0], 5);
+      bd = new[4] (bq);
+      `checkd(bd.size, 4);
+      `checkd(bd[1], 6);
+      `checkd(bd[3], 0);
+      bd = new[0] (bq);
+      `checkd(bd.size, 0);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
