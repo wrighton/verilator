@@ -2199,6 +2199,7 @@ typedef enum int{
     UNIT_B = 32'h1
 } unit_e;
 class ClsParamExt extends ClsParam__Tz7d09f080_P2;
+    PCls__N3 pcls;
     function new();
         new();
     endfunction
@@ -2458,6 +2459,10 @@ package p;
             disable label17;
         end
     endfunction
+    class PCls__N3;
+        function new();
+        endfunction
+    endclass
 endpackage
 module dump_value_input;
     input logic p;
