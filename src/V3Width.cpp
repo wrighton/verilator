@@ -7190,7 +7190,7 @@ class WidthVisitor final : public VNVisitor {
         AstNodeExpr* const centerp = nodep->centerp();
         const char* unsupp = nullptr;
         // The center is copied into each bound
-        if (!centerp->isPure() || !nodep->tolerancep()->isPure()) {
+        if (!centerp->isPureForRejects() || !nodep->tolerancep()->isPureForRejects()) {
             unsupp = "Unsupported: tolerance range with side effects.";
         } else if (centerp->isDouble() != cmpDTypep->isDouble()) {
             unsupp = "Unsupported: tolerance range mixing real and integral types.";
@@ -9006,7 +9006,7 @@ class WidthVisitor final : public VNVisitor {
                 // All variables selected from the target must be randomizable
                 if (!randVarp->isRand()) randVarp->rand(VRandAttr::RAND_INLINE);
             }
-            if (!supported && fromp && !fromp->isPure()) {
+            if (!supported && fromp && !fromp->isPureForRejects()) {
                 // V3Randomize evaluates such a target once, so must find the copy of it that
                 // V3LinkDot put in each argument
                 nodep->v3warn(
