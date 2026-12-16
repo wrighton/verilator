@@ -1872,6 +1872,19 @@ List Of Warnings
    Like other warnings, NONSTD stops a default build unless disabled with
    ``-Wno-NONSTD``.
 
+   Also warns when an operand of a conditional item of an unpacked array
+   concatenation, also of a nested conditional, is an element beside an
+   operand that is a queue or dynamic array, where the conditional is
+   otherwise accepted, though an element and an array have no common type
+   (IEEE 1800-2023 11.4.11), such as ``x + 1`` in ``{s ? q : x + 1}``. It
+   is replaced by an assignment pattern of that array's type with the
+   element as its only member, so it is one element of the array, assigned
+   to an element of that type; a streaming concatenation there is an error
+   (IEEE 1800-2023 11.4.14). An assignment pattern without a type there,
+   which takes the target's element type as above, is one element too, and
+   an error beside an array of elements of another type, unless a
+   condition known at compile time does not select it.
+
    Also warns when the clocking event argument of a sampled value function
    has no ``@``, such as ``$rose(a, clk)``, which is treated as
    ``$rose(a, @(clk))``, so samples on any change of ``clk``, not only its

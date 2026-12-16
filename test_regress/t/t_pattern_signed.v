@@ -140,18 +140,22 @@ module t;
     end
   end
 
-  // Other operands of such an item are as before
+  // Other operands of such an item are one element too
   initial begin
     logic sel;
     logic [1:0] v;
     int q[$];
     v = 2'b10;
     sel = 0;
+    // verilator lint_off NONSTD
+    // verilator lint_off WIDTHEXPAND
     q = {sel ? iq_t'{1} : $unsigned(v)};
     `checkd(q.size(), 1);
     `checkd(q[0], 2);
-    // Known limitation: the element reads 2, its sign lost, where it is -2
     q = {sel ? iq_t'{1} : $signed(v)};
     `checkd(q.size(), 1);
+    `checkd(q[0], -2);
+    // verilator lint_on WIDTHEXPAND
+    // verilator lint_on NONSTD
   end
 endmodule

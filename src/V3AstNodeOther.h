@@ -49,6 +49,7 @@ public:
     ASTGEN_MEMBERS_AstNodeConsItem;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool isPure() override;
 };
 class AstNodeConstraintItem VL_NOT_FINAL : public AstNode {
     // An item of a constraint block
