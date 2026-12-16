@@ -294,6 +294,14 @@ public:
 private:
     bool getPurityRecurse() const;
 };
+// While in scope, purity is as checks rejecting impure code see it (AstNode::isPureForRejects)
+class VPurityForRejects final {
+public:
+    VPurityForRejects();
+    ~VPurityForRejects();
+    VL_UNCOPYABLE(VPurityForRejects);
+    VL_UNMOVABLE(VPurityForRejects);
+};
 class AstNodeFile VL_NOT_FINAL : public AstNode {
     // Emitted Output file
     // Parents:  NETLIST
