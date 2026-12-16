@@ -144,6 +144,57 @@ class ImplHideSub extends ImplHide;
   hidden_pkg::Bag#(9) other;
 endclass
 
+package spec_pkg;
+  typedef struct packed {
+    int unsigned width;
+    int unsigned depth;
+  } cfg_t;
+  localparam cfg_t DEFAULT_CFG = '{width: 7, depth: 3};
+  localparam cfg_t WIDE_CFG = '{width: 15, depth: 1};
+  localparam cfg_t WIDER_CFG = '{width: 31, depth: 2};
+  class Item #(
+      cfg_t CFG = DEFAULT_CFG
+  );
+    logic [CFG.width-1:0] data;
+  endclass
+  typedef logic [14:0] value_t;
+endpackage
+
+class SpecRoot;
+endclass
+
+// A base given by a type parameter
+virtual class SpecMixin #(
+    type BASE = SpecRoot
+) extends BASE;
+endclass
+
+class SpecDefaultUser;
+  spec_pkg::Item item;
+endclass
+
+// Specializations of a package class qualified by its package
+class SpecMixinUser extends SpecMixin;
+  typedef spec_pkg::Item#(spec_pkg::DEFAULT_CFG) item_t;
+  item_t item;
+  spec_pkg::Item #(spec_pkg::WIDE_CFG) wide_item;
+endclass
+
+class SpecParamUser extends Base #(int);
+  spec_pkg::Item #(spec_pkg::WIDER_CFG) item;
+endclass
+
+// An inherited typedef hides the package of the same name
+class SpecShadowBase #(
+    type T = int
+);
+  typedef Wrapper#(shortint) spec_pkg;
+endclass
+
+class SpecShadowUser extends SpecShadowBase #(int);
+  spec_pkg::value_t value;
+endclass
+
 module t;
   Leaf::public_t::value_t leaf_value;
   Wide::public_t::value_t wide_value;
@@ -203,6 +254,31 @@ module t;
       hide_sub = new;
       hide_sub.other = new;
       `checkd($bits(hide_sub.other.v), 9);
+    end
+    begin
+      SpecDefaultUser default_user;
+      default_user = new;
+      default_user.item = new;
+      `checkd($bits(default_user.item.data), 7);
+    end
+    begin
+      SpecMixinUser mixin_user;
+      mixin_user = new;
+      mixin_user.item = new;
+      mixin_user.wide_item = new;
+      `checkd($bits(mixin_user.item.data), 7);
+      `checkd($bits(mixin_user.wide_item.data), 15);
+    end
+    begin
+      SpecParamUser param_user;
+      param_user = new;
+      param_user.item = new;
+      `checkd($bits(param_user.item.data), 31);
+    end
+    begin
+      SpecShadowUser shadow_user;
+      shadow_user = new;
+      `checkd($bits(shadow_user.value), 16);
     end
     $write("*-* All Finished *-*\n");
     $finish;
