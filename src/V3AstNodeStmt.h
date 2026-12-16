@@ -444,6 +444,7 @@ class AstComment final : public AstNodeStmt {
     // Some comment to put into the output stream
     const string m_name;  // Text of comment
     const bool m_showAt;  // Show "at <fileline>"
+    bool m_ftaskCall = false;  // Where V3Task inlined or made a call of a function or task
 public:
     AstComment(FileLine* fl, const string& name, bool showAt = false)
         : ASTGEN_SUPER_Comment(fl)
@@ -455,6 +456,8 @@ public:
     string name() const override VL_MT_STABLE { return m_name; }  // * = Text
     bool sameNode(const AstNode* samep) const override { return true; }  // Ignore name in comments
     virtual bool showAt() const { return m_showAt; }
+    bool ftaskCall() const { return m_ftaskCall; }
+    void ftaskCall(bool flag) { m_ftaskCall = flag; }
 };
 class AstContinue final : public AstNodeStmt {
 public:

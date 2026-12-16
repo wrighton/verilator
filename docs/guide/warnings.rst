@@ -294,6 +294,69 @@ List Of Warnings
    described above, only if know for sure the updates are not to overlapping
    parts of the signal.
 
+   A variable written by a blocking assignment in an ``always @(...)``
+   procedure, and by a non-blocking assignment in another process, also through
+   a virtual interface, is supported when verilating with one thread: such a
+   procedure is not made combinational, so it runs only when its event control
+   triggers, and its blocking assignments are ordered before the non-blocking
+   updates of the same evaluation (IEEE 1800-2023 4.9.3, 4.9.4). Like any
+   ``always @(...)`` that is not combinational, it is not run on a zero-time
+   change of its event expression that leaves the value unchanged, nor again
+   when other code writes what it writes; this also holds where the variable is
+   never read, for which this warning was not issued before. This warning is
+   still issued for such a procedure with ``--threads`` above 1, for
+   ``always @*``, for a procedure with a blocking assignment through a virtual
+   interface or class handle, for blocking assignments in functions called from
+   combinational logic, and where neither assignment writes the whole variable
+   in one assignment (an assignment pattern counts as writes of its elements)
+   and either writes a part not exactly known, as selected at run time, or a
+   part of an element or a member of an unpacked structure (a member of a packed
+   structure is a part-select). A non-blocking assignment through a virtual
+   interface selected at run time from an array, queue or associative array, or
+   reached through a class object outside its methods, is accepted with a
+   blocking writer, as before, though such writes are not yet handled reliably
+   and can be lost.
+
+   It is also still issued for such a procedure where an ``always_ff``, or a
+   function or task it calls, writes what the procedure may write, by any
+   assignment, also through an output or ``ref`` argument, as no other process
+   may write that (IEEE 1800-2023 9.2.2.4, applying the rule of 9.2.2.2), and
+   where an ``always`` with no event control (such as an ``always @*`` with a
+   timing control of its own, see ALWNOWAIT), or a function or task it calls,
+   does, as such a procedure runs again whenever it finishes. Such code is not
+   supported, and waiving the warning keeps the results it had before. A write
+   to a part not exactly known, as above, may write any part. A blocking
+   assignment to a part exactly disjoint from what those processes write, as
+   their longest static prefixes do not overlap, which IEEE 1800-2023 9.2.2.2
+   and 9.2.2.4 allow (see 11.5.3), does not stop the procedure from being kept,
+   and this warning, issued for it before, is then no longer issued.
+
+   Where this warning is still issued for a variable, no procedure writing it is
+   kept from being combinational, so the same warning is issued as before, and
+   waivers of it still apply. Whether it is still issued is judged
+   conservatively, before procedures are split, so a write to part of an element
+   counts as a write of the whole variable. Nor is a procedure kept that writes
+   by a blocking assignment a part of a variable another procedure also writes,
+   by a blocking assignment in clocked logic, in a procedure kept or made
+   combinational, or in a process run in the Postponed region, as the action of
+   a deferred assertion or a clocking block drive with an output skew are, or by
+   a non-blocking assignment in combinational logic or in a function it may
+   call, which is executed as a blocking one, or a variable a function or
+   combinational logic with a call also writes, as such logic can re-run when
+   its inputs have not changed. Only a part exactly disjoint from what it writes
+   leaves it kept. Writes to a variable in different instances of an interface,
+   or of a module that is not inlined, count as writes to one variable.
+
+   A blocking assignment in clocked logic to a variable only other clocked logic
+   updates by a non-blocking assignment is not reported, as before, though the
+   standard forbids it where that update is made in an ``always_ff``, and is now
+   ordered before the non-blocking update, also when made in a function inlined
+   into the procedure; combinational writers of the variable are not ordered
+   after it. A function that is not inlined and writes a variable a non-blocking
+   assignment writes is not ordered, as writes in such functions are not seen,
+   and a procedure that also calls such a function gets no ordering edge at all,
+   as before.
+
    Assignments through a virtual interface are checked too. As Verilator does
    not know which instance a virtual interface refers to, an assignment to a
    member through a virtual interface is taken to possibly be to that member
