@@ -3822,7 +3822,133 @@ private:
                                          << ".");
         V3Error::abortIfErrors();
     }
+    std::unordered_map<AstClass*, AstClass*> m_outerClasses;  // Lexically enclosing classes
+    VDouble0 m_statQualifierSearches;  // Classes searched for inherited qualifiers
+    // The class named by a typedef, including type(variable) before width resolution
+    static AstClassRefDType* qualifierType(AstNode* declp) {
+        const AstTypedef* const tdp = VN_CAST(declp, Typedef);
+        const AstRefDType* const refp = tdp ? VN_CAST(tdp->subDTypep(), RefDType) : nullptr;
+        const AstVarRef* const varrefp = refp ? VN_CAST(refp->typeofp(), VarRef) : nullptr;
+        if (varrefp && varrefp->varp()) return classRefDTypeOfNode(varrefp->varp()->subDTypep());
+        return classRefDTypeOfNode(declp);
+    }
+    // Index visible declarations once per specialized base. Copy just the path to a new
+    // declaration in a binary trie of interned names, so even a different qualifier at
+    // each level of a long inheritance chain does not rescan or copy the entire chain.
+    struct Scope final {
+        const Scope* children[2] = {};
+        AstNode* declp = nullptr;
+        AstClass* ownerp = nullptr;
+    };
+    std::deque<Scope> m_scopes;  // Stable pointers to shared paths
+    std::unordered_map<string, size_t> m_scopeNames;
+    std::unordered_map<const AstClass*, const Scope*> m_scopesByClass;
+    const Scope* withDeclaration(const Scope* oldp, size_t index, AstClass* ownerp,
+                                 AstNode* declp) {
+        m_scopes.emplace_back(oldp ? *oldp : Scope{});
+        Scope& scope = m_scopes.back();
+        if (index) {
+            const size_t bit = index & 1;
+            scope.children[bit] = withDeclaration(scope.children[bit], index >> 1, ownerp, declp);
+        } else {
+            scope.declp = declp;
+            scope.ownerp = ownerp;
+        }
+        return &scope;
+    }
+    AstClass* specializedBase(AstClass* classp, const AstClassExtends* extp) {
+        AstClassRefDType* const refp = classRefDTypeOfNode(extp->childDTypep());
+        if (!refp) return nullptr;
+        if (refp->paramsp() || refp->classp()->hasGParam()) {
+            if (refp->paramsp() && classp == m_visitModp && m_visitBaseQueued) return nullptr;
+            if (!m_inheritBaseps.emplace(refp).second) return nullptr;
+            VL_RESTORER(m_modp);
+            nodeDeparam(refp, refp->classp(), classp, classp->someInstanceName());
+            m_inheritBaseps.erase(refp);
+        }
+        return refp->classp();
+    }
+    const Scope* visibleScopes(AstClass* classp) {
+        const auto pair = m_scopesByClass.emplace(classp, nullptr);
+        if (!pair.second) return pair.first->second;
+        ++m_statQualifierSearches;
+        const Scope* scopep = nullptr;
+        const AstClassExtends* const extp = classp->extendsp();
+        if (extp && !extp->isImplements()) {
+            if (AstClass* const basep = specializedBase(classp, extp))
+                scopep = visibleScopes(basep);
+        }
+        for (AstNode* const itemp : classp->memberspList()) {
+            if (const AstTypedef* const tdp = VN_CAST(itemp, Typedef)) {
+                if (tdp->isHideLocal()) continue;
+            } else if (!VN_IS(itemp, Class) && !VN_IS(itemp, ParamTypeDType)) {
+                continue;
+            }
+            const size_t index
+                = m_scopeNames.emplace(itemp->name(), m_scopeNames.size()).first->second;
+            scopep = withDeclaration(scopep, index, classp, itemp);
+        }
+        m_scopesByClass[classp] = scopep;
+        return scopep;
+    }
+    AstClass* inheritedClass(AstClass* classp, const string& name) {
+        for (const AstClassExtends* const extp : classp->extendspList()) {
+            if (extp->isImplements()) continue;
+            AstClass* const basep = specializedBase(classp, extp);
+            if (!basep) continue;
+            const Scope* scopep = visibleScopes(basep);
+            const auto it = m_scopeNames.find(name);
+            if (it == m_scopeNames.end()) continue;
+            for (size_t index = it->second; scopep && index; index >>= 1) {
+                scopep = scopep->children[index & 1];
+            }
+            if (!scopep || !scopep->declp) continue;
+            if (AstClassRefDType* const typep = qualifierType(scopep->declp)) {
+                if (typep->paramsp() || typep->classp()->hasGParam()) {
+                    VL_RESTORER(m_modp);
+                    AstClass* const ownerp = scopep->ownerp;
+                    nodeDeparam(typep, typep->classp(), ownerp, ownerp->someInstanceName());
+                }
+                return typep->classp();
+            }
+            return VN_CAST(scopep->declp, Class);
+        }
+        return nullptr;
+    }
+    // The pins were linked against the lexical fallback. Bind them by name or position
+    // against the inherited class instead (IEEE 1800-2023 23.7.1).
+    AstClass* qualifiedClass(AstNode* nodep, AstPin* pinsp) {
+        AstClass* const classp = VN_CAST(m_modp, Class);
+        if (!classp || !pinsp) return nullptr;
+        AstClass::Qualifier* const qualp = classp->qualifierp(nodep);
+        if (!qualp) return nullptr;
+        AstClass* scopep = nullptr;
+        for (AstClass* curp = classp; curp; curp = m_outerClasses[curp]) {
+            AstNode* const ownp = classMember(curp, qualp->name);
+            if (VN_IS(ownp, Class) || VN_IS(ownp, Typedef) || VN_IS(ownp, ParamTypeDType)) break;
+            scopep = inheritedClass(curp, qualp->name);
+            if (scopep) break;
+        }
+        if (!scopep) return nullptr;
+        AstClass* const memberp = VN_CAST(classMember(scopep, nodep->name()), Class);
+        if (!memberp) return nullptr;
+        for (AstPin* const pinp : VNList<AstPin>{pinsp}) {
+            AstNode* const formalp = classMember(memberp, pinp->name());
+            if (!formalp || !isGParamMember(formalp)) return nullptr;
+        }
+        for (AstPin* const pinp : VNList<AstPin>{pinsp}) {
+            AstNode* const formalp = classMember(memberp, pinp->name());
+            pinp->modVarp(VN_CAST(formalp, Var));
+            pinp->modPTypep(VN_CAST(formalp, ParamTypeDType));
+        }
+        qualp->bound = true;
+        return memberp;
+    }
     AstNodeModule* classRefDeparam(AstClassOrPackageRef* nodep, AstNodeModule* srcModp) {
+        if (AstClass* const targetp = qualifiedClass(nodep, nodep->paramsp())) {
+            srcModp = targetp;
+            nodep->classOrPackagep(targetp);
+        }
         relinkClassPins(nodep->paramsp(), srcModp);
         resolveDefaultParams(nodep);
         if (!m_deparamClassRefps.emplace(nodep).second) classRefSelfUnsupported(nodep);
@@ -3843,6 +3969,10 @@ private:
         return newModp;
     }
     AstNodeModule* classRefDeparam(AstClassRefDType* nodep, AstNodeModule* srcModp) {
+        if (AstClass* const targetp = qualifiedClass(nodep, nodep->paramsp())) {
+            srcModp = targetp;
+            nodep->classp(targetp);
+        }
         relinkClassPins(nodep->paramsp(), srcModp);
         const bool givesNoValue = resolveDefaultParams(nodep);
         // Being specialized, see deparamTypeClasses()
@@ -4289,6 +4419,9 @@ public:
         return m_inheritedTypeRefs.count(refp);
     }
 
+    void nestedClass(AstClass* classp, AstClass* outerp) {
+        m_outerClasses.emplace(classp, outerp);
+    }
     void visitModp(const AstNodeModule* modp) {
         m_visitModp = modp;
         m_visitBaseQueued = false;
@@ -5525,6 +5658,7 @@ public:
         markStdMailboxInternals();
     }
     ~ParamProcessor() {
+        V3Stats::addStat("Param, Qualifier class searches", m_statQualifierSearches);
         V3Stats::addStat("Param, Clone insertion steps", m_statInsertSteps);
         V3Stats::addStat("Param, Interface retarget walks", m_statRetargetWalks);
         V3Stats::addStat("Param, Specializations cloned", m_statSpecializations);
@@ -7370,6 +7504,9 @@ private:
                                                << (nodep->hasGParam() ? "yes" : "no")
                                                << " dead=" << (nodep->dead() ? "yes" : "no"));
         if (AstClass* const classp = VN_CAST(nodep, Class)) {
+            if (AstClass* const outerp = VN_CAST(m_modp, Class)) {
+                m_processor.nestedClass(classp, outerp);
+            }
             if (classp->hasGParam()) {
                 // Don't enter into a definition.
                 // If a class is used, it will be visited through a reference and cloned

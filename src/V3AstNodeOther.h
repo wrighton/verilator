@@ -3671,6 +3671,15 @@ public:
 
 // === AstNodeModule ===
 class AstClass final : public AstNodeModule {
+public:
+    struct Qualifier final {
+        FileLine* const flp;  // Use of the qualifier
+        const string name;  // Name written before '::'
+        const bool deferred;  // No usable lexical fallback
+        bool bound = false;  // Specialized through an inherited declaration
+    };
+
+private:
     // @astgen alias op1 := membersp
     // @astgen op4 := extendsp : List[AstClassExtends]
     // MEMBERS
@@ -3686,6 +3695,8 @@ class AstClass final : public AstNodeModule {
     bool m_dynScope = false;  // Dynamic scope of a fork, whose handle is never null
     bool m_extended = false;  // Is extension or extended by other classes
     bool m_implChecksDeferred = false;  // V3LinkDot checks implementations after V3Param
+    // Qualifiers whose binding may change, by token of the class reference they qualify
+    std::map<uint32_t, Qualifier> m_hidableScopes;
     bool m_interfaceClass = false;  // Interface class
     bool m_needRNG = false;  // Need RNG, uses srandom/randomize
     bool m_needRNGAccessor = false;  // Interface class whose handles reach their object's RNG
@@ -3730,6 +3741,15 @@ public:
     void isExtended(bool flag) { m_extended = flag; }
     bool implChecksDeferred() const { return m_implChecksDeferred; }
     void implChecksDeferred(bool flag) { m_implChecksDeferred = flag; }
+    const std::map<uint32_t, Qualifier>& hidableScopes() const { return m_hidableScopes; }
+    void addHidableScope(const AstNode* refp, const AstNode* scopep, bool deferred) {
+        m_hidableScopes.emplace(refp->fileline()->tokenNum(),
+                                Qualifier{scopep->fileline(), scopep->name(), deferred});
+    }
+    Qualifier* qualifierp(const AstNode* refp) {
+        const auto it = m_hidableScopes.find(refp->fileline()->tokenNum());
+        return it == m_hidableScopes.end() ? nullptr : &it->second;
+    }
     bool isInterfaceClass() const { return m_interfaceClass; }
     void isInterfaceClass(bool flag) { m_interfaceClass = flag; }
     bool isVirtual() const { return m_virtual; }

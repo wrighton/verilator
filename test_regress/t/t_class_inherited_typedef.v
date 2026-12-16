@@ -144,6 +144,132 @@ class ImplHideSub extends ImplHide;
   hidden_pkg::Bag#(9) other;
 endclass
 
+package items;
+  class Item #(
+      int N = 1
+  );
+    logic [N-1:0] data;
+    localparam int W = N;
+    typedef logic [N-1:0] data_t;
+    static function int width();
+      return W;
+    endfunction
+  endclass
+endpackage
+
+class Holder;
+  class Item #(
+      int SIZE = 1
+  );
+    logic [SIZE+19:0] data;
+    localparam int W = SIZE + 20;
+    typedef logic [SIZE+19:0] data_t;
+    static function int width();
+      return W;
+    endfunction
+  endclass
+endclass
+
+class Plain;
+endclass
+
+class HidingBase #(
+    type T = Holder
+);
+  typedef T items;
+endclass
+
+class NestedBase #(
+    int K = 1
+);
+  class items;
+    class Item #(
+        int N = 1
+    );
+      localparam int W = N + K;
+    endclass
+  endclass
+endclass
+
+class Box #(
+    type T
+);
+  T value;
+endclass
+
+// A specialization in the package precedes uses through an inherited scope.
+typedef Box#(items::Item#(7)) package_box_t;
+
+// The same source names a package or an inherited class (IEEE 1800-2023 23.7.1).
+class Reader #(
+    type B = Plain
+) extends B;
+  typedef items::Item#(7) item_t;
+  item_t item;
+  items::Item #(11) other;
+  items::Item #(7)::data_t data;
+  Box #(items::Item #(7)) box;
+  function int width();
+    return items::Item#(7)::width();
+  endfunction
+  function int constant_width();
+    return items::Item#(11)::W;
+  endfunction
+endclass
+
+class NestedReader extends NestedBase #(30);
+  function int width();
+    return items::Item#(7)::W;
+  endfunction
+endclass
+
+class OuterBase #(
+    type T = int
+);
+  typedef Holder items;
+endclass
+
+class Outer extends OuterBase #(int);
+  class Inner;
+    function int width();
+      return items::Item#(7)::width();
+    endfunction
+  endclass
+endclass
+
+class IndirectBase #(
+    type T = int
+);
+  static Holder h;
+  typedef type (h) items;
+endclass
+
+class IndirectReader extends IndirectBase #(int);
+  function int width();
+    return items::Item#(7)::W;
+  endfunction
+endclass
+
+class Middle extends OuterBase #(int);
+endclass
+
+class LeafReader extends Middle;
+  items::Item #(7) item;
+endclass
+
+// These templates need their base class to resolve the qualifier. Neither is specialized.
+class Unused #(
+    type B
+) extends B;
+  Inner::Item #(3) item;
+endclass
+
+class UnusedNamed #(
+    type B
+) extends B;
+  items::Item #(.SIZE(3)) item;
+endclass
+
 module t;
   Leaf::public_t::value_t leaf_value;
   Wide::public_t::value_t wide_value;
@@ -203,6 +329,49 @@ module t;
       hide_sub = new;
       hide_sub.other = new;
       `checkd($bits(hide_sub.other.v), 9);
+    end
+    begin
+      package_box_t package_box;
+      Reader#(HidingBase#(Holder)) inherited_reader;
+      Reader#(Plain) package_reader;
+      NestedReader nested_reader;
+      Outer::Inner inner;
+      IndirectReader indirect_reader;
+      LeafReader leaf_reader;
+      package_box = new;
+      package_box.value = new;
+      `checkd($bits(package_box.value.data), 7);
+      inherited_reader = new;
+      inherited_reader.item = new;
+      inherited_reader.other = new;
+      inherited_reader.box = new;
+      inherited_reader.box.value = new;
+      `checkd($bits(inherited_reader.item.data), 27);
+      `checkd($bits(inherited_reader.other.data), 31);
+      `checkd($bits(inherited_reader.data), 27);
+      `checkd($bits(inherited_reader.box.value.data), 27);
+      `checkd(inherited_reader.width(), 27);
+      `checkd(inherited_reader.constant_width(), 31);
+      package_reader = new;
+      package_reader.item = new;
+      package_reader.other = new;
+      package_reader.box = new;
+      package_reader.box.value = new;
+      `checkd($bits(package_reader.item.data), 7);
+      `checkd($bits(package_reader.other.data), 11);
+      `checkd($bits(package_reader.data), 7);
+      `checkd($bits(package_reader.box.value.data), 7);
+      `checkd(package_reader.width(), 7);
+      `checkd(package_reader.constant_width(), 11);
+      nested_reader = new;
+      `checkd(nested_reader.width(), 37);
+      inner = new;
+      `checkd(inner.width(), 27);
+      indirect_reader = new;
+      `checkd(indirect_reader.width(), 27);
+      leaf_reader = new;
+      leaf_reader.item = new;
+      `checkd($bits(leaf_reader.item.data), 27);
     end
     $write("*-* All Finished *-*\n");
     $finish;
