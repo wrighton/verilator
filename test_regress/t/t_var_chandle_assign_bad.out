@@ -120,4 +120,29 @@
   116 |     h = str;   
       |         ^~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:138:5: Function Argument has data type 'real', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+  138 |     get_real(h);   
+      |     ^~~~~~~~
+%Warning-NONSTD: t/t_var_chandle_assign_bad.v:139:5: Function Argument has data type 'real', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                                   : ... note: In instance 't'
+                                                   : ... Suggest use 'null' or a chandle
+  139 |     upd_real(t);   
+      |     ^~~~~~~~
+%Error: t/t_var_chandle_assign_bad.v:140:5: Function Argument has data type 'string', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                          : ... note: In instance 't'
+                                          : ... Suggest use 'null' or a chandle
+  140 |     get_str(h);   
+      |     ^~~~~~~
+%Error: t/t_var_chandle_assign_bad.v:141:5: Function Argument has data type 'string', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                          : ... note: In instance 't'
+                                          : ... Suggest use 'null' or a chandle
+  141 |     dpi_str(h);   
+      |     ^~~~~~~
+%Error: t/t_var_chandle_assign_bad.v:142:7: Function Argument has data type 'string', but a chandle may only be assigned a chandle or null (IEEE 1800-2023 6.14)
+                                          : ... note: In instance 't'
+                                          : ... Suggest use 'null' or a chandle
+  142 |     o.upd(t);   
+      |       ^~~
 %Error: Exiting due to

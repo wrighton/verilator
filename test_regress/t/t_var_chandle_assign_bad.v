@@ -115,4 +115,30 @@ module t;
     str = "x";
     h = str;  // BAD
   end
+  typedef real real_t;
+  typedef string str_t;
+  task automatic get_real(output real v);
+    v = 1.5;
+  endtask
+  function automatic void upd_real(inout real_t v);
+  endfunction
+  task automatic get_str(output string v);
+    v = "s";
+  endtask
+  import "DPI-C" function void dpi_str(output string v);
+  class StrCls;
+    task upd(inout str_t v);
+    endtask
+  endclass
+  initial begin
+    chandle h;
+    ch_t t;
+    StrCls o;
+    o = new;
+    get_real(h);  // BAD
+    upd_real(t);  // BAD
+    get_str(h);  // BAD
+    dpi_str(h);  // BAD
+    o.upd(t);  // BAD
+  end
 endmodule
