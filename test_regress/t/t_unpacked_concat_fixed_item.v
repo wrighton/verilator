@@ -6,6 +6,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 // Items of an unpacked array concatenation assigned to a fixed-size array keep their
@@ -138,6 +139,194 @@ module t;
       `checkh(f[1][1], 3);
       `checkh(f[1][0], 4);
       `checkh(f[2][1], 1);
+    end
+    // So are the rows of a queue or dynamic array, beside a typed row
+    begin
+      typedef int r01_t[0:1];
+      typedef int r02_t[0:2];
+      int d01[][0:1];
+      r01_t q01[$];
+      int d02[][0:2];
+      int f10[0:0][1:0];
+      int f20[0:2][2:0];
+      r01_t e;
+      d01 = new[1];
+      d01[0][0] = 1;
+      d01[0][1] = 2;
+      f10 = {d01};
+      `checkh(f10[0][1], 1);
+      `checkh(f10[0][0], 2);
+      e[0] = 3;
+      e[1] = 4;
+      q01.push_back(e);
+      f10 = {q01};
+      `checkh(f10[0][1], 3);
+      `checkh(f10[0][0], 4);
+      d02 = new[2];
+      foreach (d02[i, j]) d02[i][j] = i * 10 + j;
+      f20 = {d02, r02_t'{7, 8, 9}};
+      `checkh(f20[0][2], 0);
+      `checkh(f20[0][0], 2);
+      `checkh(f20[1][2], 10);
+      `checkh(f20[1][0], 12);
+      `checkh(f20[2][2], 7);
+    end
+    // Also into a queue or dynamic array, beside a fixed-size array, with rows of rows, string
+    // elements, rows of non-zero bounds or of typedefs, and from an associative array
+    begin
+      typedef int up_t[1:2];
+      typedef int down_t[2:1];
+      int rows[][0:1];
+      int fixedRows[0:0][0:1];
+      int tq[$][1:0];
+      int td[][1:0];
+      int f2[0:1][1:0];
+      int deep[][0:1][0:2];
+      int fBoth[0:0][1:0][2:0];
+      int fOuter[0:0][1:0][0:2];
+      int fInner[0:0][0:1][2:0];
+      string strs[][0:1];
+      string fStrs[0:0][1:0];
+      int nz[][1:2];
+      int tnz[$][2:1];
+      up_t qu[$];
+      down_t tdown[$];
+      int arows[int][0:1];
+      int ta[$][1:0];
+      rows = new[2];
+      foreach (rows[i, j]) rows[i][j] = i * 10 + j;
+      tq = {rows};
+      `checkh(tq[0][1], 0);
+      `checkh(tq[0][0], 1);
+      `checkh(tq[1][1], 10);
+      td = {rows};
+      `checkh(td[1][0], 11);
+      fixedRows[0][0] = 5;
+      fixedRows[0][1] = 6;
+      rows = new[1];
+      rows[0][0] = 7;
+      rows[0][1] = 8;
+      f2 = {fixedRows, rows};
+      `checkh(f2[0][1], 5);
+      `checkh(f2[1][1], 7);
+      `checkh(f2[1][0], 8);
+      deep = new[1];
+      foreach (deep[i, j, k]) deep[i][j][k] = j * 10 + k + 1;
+      fBoth = {deep};
+      fOuter = {deep};
+      fInner = {deep};
+      foreach (deep[i, j, k]) begin
+        `checkh(fBoth[i][1-j][2-k], deep[i][j][k]);
+        `checkh(fOuter[i][1-j][k], deep[i][j][k]);
+        `checkh(fInner[i][j][2-k], deep[i][j][k]);
+      end
+      strs = new[1];
+      strs[0][0] = "a";
+      strs[0][1] = "b";
+      fStrs = {strs};
+      `checks(fStrs[0][1], "a");
+      `checks(fStrs[0][0], "b");
+      nz = new[1];
+      nz[0][1] = 21;
+      nz[0][2] = 22;
+      tnz = {nz};
+      `checkh(tnz[0][2], 21);
+      `checkh(tnz[0][1], 22);
+      qu.push_back(up_t'{31, 32});
+      tdown = {qu};
+      `checkh(tdown[0][2], 31);
+      `checkh(tdown[0][1], 32);
+      arows[9] = '{43, 44};
+      arows[5] = '{41, 42};
+      ta = {arows};
+      `checkh(ta[0][1], 41);
+      `checkh(ta[0][0], 42);
+      `checkh(ta[1][1], 43);
+      `checkh(ta[1][0], 44);
+    end
+    // Also with rows named by a typedef on either side, into rows of the same direction or of
+    // another kind
+    begin
+      typedef int up_t[1:2];
+      typedef int down_t[2:1];
+      typedef int vq_t[$];
+      up_t qu[$];
+      int iu[$][1:2];
+      int td[][2:1];
+      down_t tdd[$];
+      up_t tup[$];
+      vq_t tv[$];
+      qu.push_back(up_t'{51, 52});
+      td = {qu};
+      `checkh(td[0][2], 51);
+      `checkh(td[0][1], 52);
+      iu.push_back(qu[0]);
+      tdd = {iu};
+      `checkh(tdd[0][2], 51);
+      `checkh(tdd[0][1], 52);
+      tup = {iu};
+      `checkh(tup[0][1], 51);
+      `checkh(tup[0][2], 52);
+      tv = {qu};
+      `checkh(tv[0].size(), 2);
+      `checkh(tv[0][0], 51);
+      `checkh(tv[0][1], 52);
+    end
+    // Rows of descending range into rows that are queues
+    begin
+      typedef int vq_t[$];
+      int dq[$][3:1];
+      vq_t tv[$];
+      dq.push_back('{7, 8, 9});
+      tv = {dq};
+      `checkh(tv[0].size(), 3);
+      `checkh(tv[0][0], 7);
+      `checkh(tv[0][1], 8);
+      `checkh(tv[0][2], 9);
+    end
+    // Also into rows of non-zero bounds, beside a fixed-size item of descending range, and from a
+    // wildcard-indexed array
+    begin
+      int e[][2:0];
+      int u[$][4:6];
+      int fd[1:0][0:1];
+      int d1[][0:1];
+      int t2[$][1:0];
+      int w[*] [0:1];
+      int tw[$][1:0];
+      e = new[1];
+      e[0] = '{61, 62, 63};
+      u = {e};
+      `checkh(u[0][4], 61);
+      `checkh(u[0][5], 62);
+      `checkh(u[0][6], 63);
+      fd[1] = '{71, 72};
+      fd[0] = '{73, 74};
+      d1 = new[1];
+      d1[0] = '{75, 76};
+      t2 = {fd, d1};
+      `checkh(t2[0][1], 71);
+      `checkh(t2[0][0], 72);
+      `checkh(t2[1][1], 73);
+      `checkh(t2[2][1], 75);
+      `checkh(t2[2][0], 76);
+      w["k"] = '{81, 82};
+      tw = {w};
+      `checkh(tw[0][1], 81);
+      `checkh(tw[0][0], 82);
+    end
+    // A fixed-size item of descending range whose elements are converted gives them left to right
+    begin
+      ClsD dd[2:0];
+      ClsB bq[$];
+      foreach (dd[i]) begin
+        dd[i] = new;
+        dd[i].x = i;
+      end
+      bq = {dd};
+      `checkh(bq[0].x, 2);
+      `checkh(bq[1].x, 1);
+      `checkh(bq[2].x, 0);
     end
     begin
       bit [31:0] bq[2];
