@@ -813,7 +813,7 @@ class ParamProcessor final {
             if (dtypep->boundp()) {
                 AstNode* const boundp = V3Const::constifyEdit(dtypep->boundp()->cloneTree(false));
                 if (const AstConst* const boundConstp = VN_CAST(boundp, Const)) {
-                    key += ":" + cvtToStr(boundConstp->toSInt());
+                    key += ":" + std::to_string(AstQueueDType::boundValue(boundConstp));
                 }
                 VL_DO_DANGLING(boundp->deleteTree(), boundp);
             }
