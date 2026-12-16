@@ -132,9 +132,15 @@ AstPackArrayDType::AstPackArrayDType(FileLine* fl, AstNodeDType* dtp, AstRange* 
 
 AstNodeDType* AstClosurePoolDType::subDTypep() const VL_MT_STABLE { return m_subDTypep; }
 
-int AstQueueDType::boundConst() const VL_MT_STABLE {
+int64_t AstQueueDType::boundValue(const AstConst* constp) VL_MT_STABLE {
+    // A negative bound stays negative, not a large unsigned one
+    if (constp->isSigned() && constp->num().isNegative()) return constp->toSInt();
+    return constp->toUInt();
+}
+
+int64_t AstQueueDType::boundConst() const VL_MT_STABLE {
     const AstConst* const constp = VN_CAST(boundp(), Const);
-    return (constp ? constp->toSInt() : 0);
+    return constp ? boundValue(constp) : 0;
 }
 
 AstTaskRef::AstTaskRef(FileLine* fl, AstTask* taskp, AstArg* argsp)
