@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_class_inherited_typedef_base_unsup.v:21:3: Unsupported: Parameterized class qualified by 'scope_name', which only a base class can declare
+   21 |   scope_name::Item #(3) item;
+      |   ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
