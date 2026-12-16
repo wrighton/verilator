@@ -343,6 +343,13 @@ module t (/*AUTOARG*/
   string str;
   int mod_val;
   int mod_res;
+  // Written by a blocking assignment in clocked logic, and a nonblocking one in another process
+  logic blk_nba;
+  always @ (negedge clk) blk_nba = in;
+  always @ (posedge clk) begin
+    blk_nba <= ~in;
+    if (blk_nba) $display("blk_nba");
+  end
   always_ff @ (posedge clk) begin
     cyc <= cyc + 1;
     r <= r + 0.01;

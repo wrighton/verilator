@@ -294,6 +294,28 @@ List Of Warnings
    described above, only if know for sure the updates are not to overlapping
    parts of the signal.
 
+   A variable written by a blocking assignment in an ``always @(...)``
+   procedure, and by a non-blocking assignment in another process, also through
+   a virtual interface, is supported when verilating with one thread: such a
+   procedure is not made combinational, so it runs only when its event control
+   triggers, and its blocking assignments are ordered before the non-blocking
+   updates of the same evaluation (IEEE 1800-2023 4.9.3, 4.9.4). Like any
+   ``always @(...)`` that is not combinational, it is not run on a zero-time
+   change of its event expression that leaves the value unchanged. This warning
+   is still issued for such a procedure with ``--threads`` above 1, for
+   ``always @*``, for a procedure with a blocking assignment through a virtual
+   interface or class handle, and for blocking assignments in functions called
+   from combinational logic. A non-blocking assignment through a virtual
+   interface selected at run time from an array, queue or associative array, or
+   reached through a class object outside its methods, is accepted with a
+   blocking writer, as before, though such writes are not yet handled reliably
+   and can be lost.
+
+   It is also still issued for a blocking assignment to what an ``always_ff``,
+   or a function or task it calls, updates by a non-blocking assignment, as no
+   other process may write it (IEEE 1800-2023 9.2.2.4). Such code is not
+   supported, and waiving the warning keeps the results it had before.
+
    Assignments through a virtual interface are checked too. As Verilator does
    not know which instance a virtual interface refers to, an assignment to a
    member through a virtual interface is taken to possibly be to that member
