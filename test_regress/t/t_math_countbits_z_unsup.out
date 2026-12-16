@@ -1,0 +1,24 @@
+%Warning-SIDEEFFECT: t/t_math_countbits_z_unsup.v:39:36: Expression side effect may be mishandled
+                                                       : ... Suggest use a temporary variable in place of this expression
+   39 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                                    ^~~
+                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
+                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:26:21: Unsupported: $countbits of 'z' of a port: 'y'
+                                                      : ... note: In instance 't.rt'
+   26 |   wire [6:0] m = 7'($countbits(y, 1'bz));
+      |                     ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:18:21: Unsupported: $countbits of 'z' of a port: 'e'
+                                                      : ... note: In instance 't.ro'
+   18 |   wire [6:0] m = 7'($countbits(e, 1'bz));
+      |                     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:10:21: Unsupported: $countbits of 'z' of a port: 'd'
+                                                      : ... note: In instance 't.ri'
+   10 |   wire [6:0] m = 7'($countbits(d, 1'bz));
+      |                     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_math_countbits_z_unsup.v:39:16: Unsupported: $countbits of 'z' with a control that has side effects
+                                                      : ... note: In instance 't'
+   39 |   initial cn = $countbits(b, 1'bz, ctl());
+      |                ^~~~~~~~~~
+%Error: Exiting due to
