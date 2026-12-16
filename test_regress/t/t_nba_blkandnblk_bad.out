@@ -1,0 +1,48 @@
+%Error: t/t_nba_blkandnblk_bad.v:26:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'h'
+   26 |     output logic h,
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:55:17: ... Location of blocking assignment
+   55 |   always @(b) h = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:52:5: ... Location of nonblocking assignment in always_ff
+   52 |     h <= v;
+      |     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_nba_blkandnblk_bad.v:24:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'f'
+   24 |     output logic f,
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:31:17: ... Location of blocking assignment
+   31 |   always @(b) f = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:30:28: ... Location of nonblocking assignment in always_ff
+   30 |   always_ff @(posedge clk) f <= a[1];
+      |                            ^
+%Error: t/t_nba_blkandnblk_bad.v:25:18: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'g'
+   25 |     output logic g,
+      |                  ^
+        t/t_nba_blkandnblk_bad.v:46:17: ... Location of blocking assignment
+   46 |   always @(b) g = b;
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:45:28: ... Location of nonblocking assignment in always_ff
+   45 |   always_ff @(posedge clk) g <= a[4];
+      |                            ^
+%Error: t/t_nba_blkandnblk_bad.v:27:17: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'r'
+   27 |     output real r
+      |                 ^
+        t/t_nba_blkandnblk_bad.v:60:15: ... Location of blocking assignment
+   60 |   always @(b) r = 3.0;
+      |               ^
+        t/t_nba_blkandnblk_bad.v:59:28: ... Location of nonblocking assignment in always_ff
+   59 |   always_ff @(posedge clk) r <= 2.0;
+      |                            ^
+%Error: t/t_nba_blkandnblk_bad.v:10:9: Variable written by always_ff cannot be written by any other process (IEEE 1800-2023 9.2.2.4): 'x'
+                                     : ... note: In instance 't'
+   10 |   logic x;
+      |         ^
+        t/t_nba_blkandnblk_bad.v:41:20: ... Location of blocking assignment
+   41 |   always @(b) ff_i.x = b;
+      |                    ^
+        t/t_nba_blkandnblk_bad.v:16:9: ... Location of nonblocking assignment in always_ff
+   16 |     vif.x <= d;
+      |         ^
+%Error: Exiting due to
