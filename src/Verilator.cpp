@@ -272,6 +272,8 @@ static void process() {
 
         // Add randomize() class methods if they are used by the design
         if (v3Global.useRandomizeMethods()) V3Randomize::randomizeNetlist(v3Global.rootp());
+        // Calls may dispatch to overriding methods, and take on their side effects
+        if (v3Global.hasClasses()) AstNodeFTaskRef::findDispatchImpurities(v3Global.rootp());
 
         // Push constants, but only true constants preserving liveness
         // so V3Undriven sees variables to be eliminated, ie "if (0 && foo) ..."
