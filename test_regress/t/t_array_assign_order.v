@@ -26,6 +26,14 @@ module sub (
   endfunction
 endmodule
 
+// A class method taking an argument of reversed rows, outside the module so that the module's
+// code stays in the root files the driver reads
+class RowTaker;
+  function int take(int a[][1:0]);
+    return a[0][1];
+  endfunction
+endclass
+
 module t;
   // Values not known when verilating
   be_t be = '{
@@ -201,6 +209,163 @@ module t;
     ds = ls;
     `checks(ds[0], "left");
     `checks(f_strs(ls), "left");
+  end
+
+  // So do the rows of a dynamic array or a queue, also below another dynamic dimension or a
+  // fixed-size one
+  typedef int up_t[0:1];
+  typedef int down_t[1:0];
+  typedef up_t ups_t[];
+  typedef down_t downs_t[];
+  initial begin
+    int d[][0:1];
+    int q[$][0:1];
+    int td[][1:0];
+    int tq[$][1:0];
+    int dd[][0:1][0:2];
+    int tdd[$][1:0][2:0];
+    int nest[][][0:1];
+    int tnest[$][][1:0];
+    ups_t cells[][0:1];
+    downs_t tcells[$][1:0];
+    d = new[2];
+    foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+    td = d;
+    `checkd(td[0][1], 0);
+    `checkd(td[0][0], 1);
+    `checkd(td[1][1], 10);
+    tq = d;
+    `checkd(tq[1][0], 11);
+    q = d;
+    td = q;
+    `checkd(td[1][1], 10);
+    tq = q;
+    `checkd(tq[0][0], 1);
+    dd = new[1];
+    foreach (dd[i, j, k]) dd[i][j][k] = j * 10 + k + 1;
+    tdd = dd;
+    foreach (dd[i, j, k]) `checkd(tdd[i][1-j][2-k], dd[i][j][k]);
+    nest = new[1];
+    nest[0] = new[2];
+    foreach (nest[0][j]) nest[0][j] = '{j * 10 + 1, j * 10 + 2};
+    tnest = nest;
+    `checkd(tnest[0][1][1], 11);
+    `checkd(tnest[0][1][0], 12);
+    cells = new[1];
+    cells[0][0] = new[1];
+    cells[0][1] = new[1];
+    cells[0][0][0] = '{31, 42};
+    cells[0][1][0] = '{55, 76};
+    tcells = cells;
+    `checkd(tcells[0][1][0][1], 31);
+    `checkd(tcells[0][1][0][0], 42);
+    `checkd(tcells[0][0][0][1], 55);
+    `checkd(tcells[0][0][0][0], 76);
+  end
+  // Also where the slowest dimension of only one is a fixed-size array, or a row is reversed
+  // only below a dimension in the same direction, and equality compares them by position
+  initial begin
+    int f3[0:1][][0:1];
+    int q3[$][][1:0];
+    int q4[$][][0:1];
+    int f4[0:1][][1:0];
+    int f5[1:0][][1:0];
+    int c3[][0:1][0:2];
+    int g3[][0:1][2:0];
+    int e3[0:1][][1:0];
+    foreach (f3[i]) begin
+      f3[i] = new[1];
+      f3[i][0] = '{i * 10 + 1, i * 10 + 2 + $urandom_range(0, 0)};
+    end
+    q3 = f3;
+    `checkd(q3[0][0][1], 1);
+    `checkd(q3[1][0][0], 12);
+    q4.push_back(f3[0]);
+    q4.push_back(f3[1]);
+    f4 = q4;
+    `checkd(f4[0][0][1], 1);
+    `checkd(f4[1][0][0], 12);
+    f5 = q4;
+    `checkd(f5[1][0][1], 1);
+    `checkd(f5[0][0][0], 12);
+    c3 = new[1];
+    foreach (c3[i, j, k]) c3[i][j][k] = j * 10 + k + 1;
+    g3 = c3;
+    foreach (c3[i, j, k]) `checkd(g3[i][j][2-k], c3[i][j][k]);
+    e3 = f3;
+    `checkd(e3 == f3, 1);
+    e3[1][0][0] = 0;
+    `checkd(e3 == f3, 0);
+  end
+  // Rows below a bounded queue that is itself an element are not yet converted
+  typedef int bounded_t[$:2][1:0];
+  initial begin
+    int ba[][$:2][0:1];
+    int bb[][$:2][1:0];
+    int bq[$][$:2][0:1];
+    int bqb[$][$:2][1:0];
+    bounded_t bt[];
+    ba = new[1];
+    ba[0] = '{'{11, 12}};
+    bb = ba;
+    `checkd(bb[0].size(), 1);
+    bqb = ba;
+    `checkd(bqb[0].size(), 1);
+    bt = ba;
+    `checkd(bt[0].size(), 1);
+    bq.push_back(ba[0]);
+    bqb = bq;
+    `checkd(bqb[0].size(), 1);
+  end
+
+  // So do the rows of an input argument
+  function automatic int f_rows(down_t a[]);
+    return a[0][1];
+  endfunction
+  function int f_static_rows(down_t a[$]);
+    return a[1][1];
+  endfunction
+  task automatic t_rows(input down_t a[$], output int first);
+    first = a[0][1];
+  endtask
+  function automatic int f_fixed_rows(down_t a[1:0]);
+    return a[1][1];
+  endfunction
+  typedef down_t downq_t[$];
+  function automatic downq_t f_pass(downq_t x);
+    return x;
+  endfunction
+  task automatic t_grow(inout down_t a[$]);
+    a.push_back('{7, 7});
+  endtask
+  initial begin
+    up_t d[];
+    up_t q[$];
+    up_t fx[0:1];
+    int first;
+    downq_t passed;
+    RowTaker taker;
+    taker = new;
+    d = new[2];
+    foreach (d[i, j]) d[i][j] = i * 10 + j + $urandom_range(0, 0);
+    q = d;
+    fx[0] = d[0];
+    fx[1] = d[1];
+    `checkd(f_rows(d), 0);
+    `checkd(f_rows(q), 0);
+    `checkd(f_static_rows(d), 10);
+    t_rows(q, first);
+    `checkd(first, 0);
+    `checkd(f_fixed_rows(fx), 0);
+    `checkd(taker.take(d), 0);
+    passed = f_pass(q);
+    `checkd(passed[0][1], 0);
+    `checkd(passed[0][0], 1);
+    // An inout argument the task changes is copied back
+    t_grow(q);
+    `checkd(q.size(), 3);
+    `checkd(q[0][1], 1);
+    `checkd(q[2][0], 7);
   end
 
   // Return value
