@@ -420,14 +420,18 @@ impedance, can be unsupported beside other continuous assignments or gates;
 drivers of equal strengths and different values resolve to one of the
 values, not to x; an output port whose drivers lose to a stronger driver
 outside reads the value of its own drivers; the strength of the drivers of
-a port connected to a select of a net, to a net of an interface, to a
-concatenation, or to an assignment pattern is not kept, nor that of a
-driver of an output port with a delay, nor is a pull of
-``unconnected_drive`` on an unconnected port resolved with them; that of
-the drivers of an output port connected directly to a net with a continuous
-assignment of its own can be lost; and a port connected inside its module
-to a port of another type than wire or tri of an instance is handled as a
-wire nevertheless.
+a port connected to a select of a net other than a constant select of a
+packed net, to a net of an interface, to a concatenation, or to an
+assignment pattern is not kept, nor that of a driver of an output port with
+a delay, nor is a pull of ``unconnected_drive`` on an unconnected port
+resolved with them; that of the drivers of an output port connected
+directly to a net with a continuous assignment of its own can be lost; a
+port connected inside its module to a port of another type than wire or tri
+of an instance is handled as a wire nevertheless; and a port whose drivers
+have differing strengths drives its connection as strong, so is unsupported
+where that net has another driver or a pull stronger than one of the port's
+drivers and no stronger than strong, or a strong one where the port has a
+supply driver, unless a driver never high impedance decides the value.
 
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
