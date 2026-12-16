@@ -59,6 +59,7 @@ class SliceVisitor final : public VNVisitor {
     VDouble0 m_statAssigns;  // Statistic tracking
     VDouble0 m_statSliceElementSkips;  // Statistic tracking
     VDouble0 m_statRhsReadOnce;  // Statistic tracking
+    VDouble0 m_statConvertedOnce;  // Statistic tracking
     V3SharedTmps m_cvtTmps{"__VsliceCvt", VVarType::MODULETEMP};  // Converted slice sources
     V3SharedTmps m_rhsTmps{"__VsliceRhs", VVarType::BLOCKTEMP};  // Sources of split assignments
 
@@ -67,6 +68,7 @@ class SliceVisitor final : public VNVisitor {
     AstNode* m_assignp = nullptr;  // Assignment we are under
     bool m_assignError = false;  // True if the current assign already has an error
     bool m_okConsArray = false;  // Allow ConsArray children
+    bool m_compare = false;  // Under the expansion of a comparison
 
     // METHODS
     AstNodeExpr* cloneAndSel(AstNodeExpr* const nodep, uint64_t elements, uint64_t elemIdx,
@@ -96,10 +98,14 @@ class SliceVisitor final : public VNVisitor {
             elements = 1;
             elemIdx = 0;
         }
-        if (rvalue && !nodep->isRepeatable() && !VN_IS(nodep, ExprStmt)) {
-            // Evaluate a value that is not repeatable once, for the first element, into a
-            // temporary that replaces it, so the other elements read the temporary
+        const bool converted = m_compare && VN_IS(nodep, CvtQueueToUnpack);
+        if (rvalue && (!nodep->isRepeatable() || converted) && !VN_IS(nodep, ExprStmt)) {
+            // Evaluate a value that is not repeatable, or a conversion of a queue that a
+            // comparison would otherwise repeat whole for each element, once, for the first
+            // element, into a temporary that replaces it, so the other elements read the
+            // temporary
             UASSERT_OBJ(m_scopep, nodep, "Not under scope");
+            if (converted) ++m_statConvertedOnce;
             FileLine* const flp = nodep->fileline();
             AstVarScope* const vscp = m_tmps.make(flp, m_scopep, nodep->dtypep());
             AstVarRef* const refp = new AstVarRef{flp, vscp, VAccess::READ};
@@ -477,6 +483,8 @@ class SliceVisitor final : public VNVisitor {
             AstNodeBiop* logp = nullptr;
 
             const int elements = adtypep->rangep()->elementsConst();
+            VL_RESTORER(m_compare);
+            m_compare = true;
             for (int elemIdx = 0; elemIdx < elements; ++elemIdx) {
                 // EQ(a,b) -> LOGAND(EQ(ARRAYSEL(a,0), ARRAYSEL(b,0)), ...[1])
                 // Original node is replaced, so it is safe to copy it one time even if it is
@@ -568,6 +576,7 @@ public:
         V3Stats::addStat("Optimizations, Slice array skips due to size limit",
                          m_statSliceElementSkips);
         V3Stats::addStat("Optimizations, Slice sources read once", m_statRhsReadOnce);
+        V3Stats::addStat("Optimizations, Slice conversions evaluated once", m_statConvertedOnce);
     }
 };
 

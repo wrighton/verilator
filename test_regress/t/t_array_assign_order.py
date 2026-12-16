@@ -11,7 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--binary", "-fno-slice"])
+test.compile(verilator_flags2=["--binary", "-fno-slice", "--stats"])
+
+if test.vlt_all:
+    test.file_grep(test.stats, r'Optimizations, Slice conversions evaluated once\s+(\d+)', 17)
 
 files = test.glob_some(test.obj_dir + "/" + test.vm_prefix + "___024root*.cpp")
 test.file_grep_any(files, r'VL_CVT_UNPACK_TO_UNPACK<0, 1, 0, 0, 1>')

@@ -273,6 +273,7 @@ module t;
     int c3[][0:1][0:2];
     int g3[][0:1][2:0];
     int e3[0:1][][1:0];
+    bit eq;
     foreach (f3[i]) begin
       f3[i] = new[1];
       f3[i][0] = '{i * 10 + 1, i * 10 + 2 + $urandom_range(0, 0)};
@@ -293,9 +294,90 @@ module t;
     g3 = c3;
     foreach (c3[i, j, k]) `checkd(g3[i][j][2-k], c3[i][j][k]);
     e3 = f3;
-    `checkd(e3 == f3, 1);
+    eq = e3 == f3;
+    `checkd(eq, 1);
     e3[1][0][0] = 0;
-    `checkd(e3 == f3, 0);
+    eq = e3 == f3;
+    `checkd(eq, 0);
+  end
+  // An equality converts such an operand once, however many elements it has, and evaluates
+  // each side once
+  typedef int fixed_ups_t[0:1][][0:1];
+  typedef int fixed_downs_t[0:1][][1:0];
+  int n_left = 0;
+  int n_right = 0;
+  function automatic fixed_downs_t left_rows(fixed_downs_t a);
+    ++n_left;
+    return a;
+  endfunction
+  function automatic fixed_ups_t right_rows(fixed_ups_t a);
+    ++n_right;
+    return a;
+  endfunction
+  initial begin
+    int fa[0:1][][0:1];
+    int fb[0:1][][1:0];
+    int ma[0:1023][][0:1];
+    int mb[0:1023][][1:0];
+    bit eq;
+    foreach (fa[i]) begin
+      fa[i] = new[1];
+      fa[i][0] = '{i * 10 + 1, i * 10 + 2};
+    end
+    fb = fa;
+    eq = fb == fa;
+    `checkd(eq, 1);
+    eq = fb != fa;
+    `checkd(eq, 0);
+    eq = fb === fa;
+    `checkd(eq, 1);
+    eq = fb !== fa;
+    `checkd(eq, 0);
+    fb[0][0] = '{2, 1};
+    eq = fb == fa;
+    `checkd(eq, 0);
+    eq = fb != fa;
+    `checkd(eq, 1);
+    fb = fa;
+    eq = left_rows(fb) == right_rows(fa);
+    `checkd(n_left, 1);
+    `checkd(n_right, 1);
+    `checkd(eq, 1);
+    eq = left_rows(fb) != right_rows(fa);
+    `checkd(n_left, 2);
+    `checkd(n_right, 2);
+    `checkd(eq, 0);
+    foreach (ma[i]) begin
+      ma[i] = new[1];
+      ma[i][0] = '{i, i + 7};
+    end
+    mb = ma;
+    eq = mb == ma;
+    `checkd(eq, 1);
+    mb[1023][0][0] = 0;
+    eq = mb == ma;
+    `checkd(eq, 0);
+    // Each comparison converts afresh, and one not evaluated evaluates neither side
+    fa[1][0][0] = 12;
+    eq = fb == fa;
+    `checkd(eq, 0);
+    fa[1][0][0] = 11;
+    eq = fb == fa;
+    `checkd(eq, 1);
+    eq = (n_left > 99) && (left_rows(fb) == right_rows(fa));
+    `checkd(n_left, 2);
+    `checkd(n_right, 2);
+    `checkd(eq, 0);
+    // Rows of different numbers, and none
+    fa[0] = new[0];
+    fa[1] = new[2];
+    fa[1][1] = '{31, 32};
+    fb = fa;
+    eq = fb == fa;
+    `checkd(eq, 1);
+    fb[1] = new[1];
+    eq = fb == fa;
+    `checkd(eq, 0);
   end
   // Rows below a bounded queue that is itself an element are not yet converted
   typedef int bounded_t[$:2][1:0];
