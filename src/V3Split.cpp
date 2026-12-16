@@ -484,6 +484,7 @@ class SplitVisitor final : public VNVisitor {
         for (auto it = std::next(lists.begin()); it != lists.end(); ++it) {
             AstAlways* const newp = new AstAlways{flp, kwd, nullptr, it->second};
             newp->userComb(nodep->userComb());
+            newp->keptForNba(nodep->keptForNba());
             newp->user3(1);  // Do not split again
             lastp->addNextHere(newp);
             lastp = newp;

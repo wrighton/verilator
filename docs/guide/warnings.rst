@@ -359,6 +359,34 @@ List Of Warnings
    described above, only if know for sure the updates are not to overlapping
    parts of the signal.
 
+   A variable written by a blocking assignment in an ``always @(...)``
+   procedure, and by a non-blocking assignment in another process, also through
+   a virtual interface, is supported when verilating with one thread: such a
+   procedure is not made combinational, so it runs only when its event control
+   triggers, and its blocking assignments are ordered before the non-blocking
+   updates of the same evaluation (IEEE 1800-2023 4.9.3, 4.9.4). Like any
+   ``always @(...)`` that is not combinational, it is not run on a zero-time
+   change of its event expression that leaves the value unchanged. This warning
+   is still issued for such a procedure with ``--threads`` above 1, for
+   ``always @*``, for a procedure with a blocking assignment through a virtual
+   interface or class handle, for blocking assignments in functions called from
+   combinational logic, when a non-blocking assignment is through an element of
+   a virtual interface array selected at run time, and where neither assignment
+   writes the whole variable and either writes a part not exactly known, as
+   selected at run time, or a part of an element or a member of a structure.
+
+   It is also still issued for such a procedure writing what an ``always_ff``,
+   or a function it calls, updates by a non-blocking assignment, as no other
+   process may write that (IEEE 1800-2023 9.2.2.4, applying the rule of
+   9.2.2.2), and what a task it calls updates by a non-blocking assignment,
+   which that rule does not include. Such code is not supported, and waiving
+   the warning keeps the results it had before. A blocking assignment in
+   clocked logic to such a variable is not reported, as before, and is now
+   ordered before the non-blocking update like any other, though the standard
+   forbids it. Where this warning is still issued for a variable, no procedure
+   writing it is kept from being combinational, so the same warning is issued
+   as before, and waivers of it still apply.
+
    Assignments through a virtual interface are checked too. As Verilator does
    not know which instance a virtual interface refers to, an assignment to a
    member through a virtual interface is taken to possibly be to that member
