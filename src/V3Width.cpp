@@ -1762,7 +1762,16 @@ class WidthVisitor final : public VNVisitor {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Stream operation on a variable of a type "
                                   << lhsDtypep->prettyDTypeNameQ());
-                nodep->dtypeSetStream();
+                if (nested) {
+                    // So the other stream does not take it as a dynamically sized operand
+                    AstNodeExpr* const lhsp = nodep->lhsp();
+                    lhsp->replaceWith(
+                        new AstConst{lhsp->fileline(), AstConst::BitFalseErroring{}});
+                    VL_DO_DANGLING(pushDeletep(lhsp), lhsp);
+                    nodep->dtypeSetBit();
+                } else {
+                    nodep->dtypeSetStream();
+                }
             } else {
                 nodep->dtypeSetBitOrLogicUnsized(
                     nodep->lhsp()->width(), nodep->lhsp()->widthMin(), VSigning::UNSIGNED,
