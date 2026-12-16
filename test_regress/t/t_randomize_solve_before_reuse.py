@@ -86,8 +86,17 @@ run('sibling', 50, flags=['+sibling=50'], regexp=r'\(push 1\)\n *\(assert \(= sa
 # So with ea, ordered only in a randomize() with, equal to the ranged eb
 run('inline', 50, flags=['+inline=50'], regexp=r'\(push 1\)\n *\(assert \(= ea #b')
 
+# Each call of a new object pins fa in one trial, which always fits, and its other variables in
+# trials fitting 15 in 16 times, with the variables and bits equalities hold at their values:
+# 100 calls take 200 trials and about 7 more, so at most 32 more (over 9 standard deviations)
+run('fixed', (2 * 100, 2 * 100 + 32), flags=['+fixed=100'], regexp=TRIAL)
+
+# A variable held whole is not pinned by a trial, as its constraint holds it in each: no trial of
+# the 20 calls sends the 8192 bits of w
+run('widehold', 0, flags=['+widehold=20'], regexp=r'\(assert \(= w #b')
+
 # The classes with an order of their own or in a randomize() with, and those related to them,
 # not StdOrders
-test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 9)
+test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 11)
 
 test.passes()
