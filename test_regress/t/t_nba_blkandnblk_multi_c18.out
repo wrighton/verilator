@@ -1,0 +1,20 @@
+%Warning-MULTIDRIVEN: t/t_nba_blkandnblk_multi_c18.v:11:15: Bit [0] of signal 'top_c301_00018.v' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_nba_blkandnblk_multi_c18.v:18:10: ... Location of offending driver
+   18 |     v[0] = x ^ 1'h0 ^ h[0:0];
+      |          ^
+                      t/t_nba_blkandnblk_multi_c18.v:21:7: ... Location of offending driver
+   21 |     v = x ^ 8'h99;
+      |       ^
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_c18.v:11:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'top_c301_00018.v'
+   11 |   logic [7:0] v = 8'h42;
+      |               ^
+                   t/t_nba_blkandnblk_multi_c18.v:21:5: ... Location of blocking assignment (bits [7:0])
+   21 |     v = x ^ 8'h99;
+      |     ^
+                   t/t_nba_blkandnblk_multi_c18.v:24:5: ... Location of nonblocking assignment (bits [4:4])
+   24 |     v[4] <= x ^ 1'h1;
+      |     ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error: Exiting due to
