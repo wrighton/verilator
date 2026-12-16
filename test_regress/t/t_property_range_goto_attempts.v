@@ -79,6 +79,13 @@ module t;
       if (cyc <= 280) ++pass19;
     end
   else;
+  // A goto repetition in the prefix of a nested element before a wait without bound fails as
+  // when not nested
+  int nested_fails = 0, flat_fails = 0;
+  assert property (@(posedge clk) c |-> ((b [-> 2] ##1 a) ##1 d) ##[1:$] a)
+  else if (cyc <= 280) ++nested_fails;
+  assert property (@(posedge clk) c |-> (b [-> 2] ##1 a ##1 d) ##[1:$] a)
+  else if (cyc <= 280) ++flat_fails;
   // verilog_format: on
 
   localparam int EXP[20] = '{
@@ -93,6 +100,10 @@ module t;
         end
       end
       if (count[13] != pass13 || count[19] != pass19) $stop;
+      if (nested_fails == 0 || nested_fails != flat_fails) begin
+        $write("%%Error: nested %0d flat %0d\n", nested_fails, flat_fails);
+        $stop;
+      end
       $write("*-* All Finished *-*\n");
       $finish;
     end
