@@ -196,11 +196,7 @@ module t;
     int assoc[string];
     int assocassoc[string][real];
     logic [7:0]  assoc4[string];
-
-    ???? // WILDCARDARRAYDTYPE
-     wild4
-    ???? // WILDCARDARRAYDTYPE
-    ;
+    logic [7:0]  wild4[*];
     int dyn[];
     int qfixed[0:1];
     initial begin
@@ -1910,6 +1906,34 @@ module t;
                                                       q)));
         end
     end
+    int ev_dn[];
+    int ev_nn;
+    ev_nn = 32'sh2;
+    initial begin
+        begin
+            ev_dn = new[ev_nn](int[]'{64'h0: 32'sh7
+                               , default: 32'sh1});
+            ev_dn = new[(ev_nn + 32'sh1)](int[]'{64'h0: 
+                                          32'sh7, default: 
+                                          32'sh1});
+            ev_dn = int[]'{64'h1: 32'sh7, default: 32'sh1};
+            ev_dn = new[32'sh0](int[]'{default: 32'sh2a});
+            ev_dn = new[32'sh2](int[]'{64'h1: 32'sh7});
+            ev_dn = new[32'bx](int[]'{default: 32'sh2a});
+            ev_dn = new[32'bx](int[]'{64'h0: 32'sh7
+                               , default: 32'sh2a});
+        end
+    end
+    int ev_aa[string];
+    int ev_wd[*];
+    typedef int ev_e2_t[0:1];
+    int ev_w2[*][0:1];
+    initial begin
+        begin
+            ev_aa = int[string]'{default: 32'sh4};
+            ev_wd = int[*]'{"\001": 32'sh5, default: 32'sh6};
+        end
+    end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_288__0;
@@ -2640,13 +2664,10 @@ package std;
                         disable label22;
                     end
                 end
-                m_queue.push_back(
-                    ???? // CONSSTRUCT
-
-                    ???? // CONSSTRUCTITEM
-                    self()
-                    ???? // CONSSTRUCTITEM
-                    keyCount);
+                m_queue.push_back(struct {
+                        process proc;
+                        int reqKeys;
+                    }'{proc: self(), reqKeys: keyCount});
                 if (m_waitQueue.polled()) begin
                     begin
                         while (((m_queue[32'sh0]).proc 
