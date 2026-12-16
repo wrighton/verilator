@@ -1403,7 +1403,9 @@ public:
     }
     bool isAggregateType() const override { return true; }
     void refDTypep(AstNodeDType* nodep) { m_refDTypep = nodep; }
-    inline int boundConst() const VL_MT_STABLE;
+    // Value of a constant queue bound
+    static inline int64_t boundValue(const AstConst* constp) VL_MT_STABLE;
+    inline int64_t boundConst() const VL_MT_STABLE;
     AstNodeDType* virtRefDTypep() const override { return m_refDTypep; }
     void virtRefDTypep(AstNodeDType* nodep) override { refDTypep(nodep); }
     // METHODS

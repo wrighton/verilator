@@ -17787,9 +17787,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (!queueDtp || !queueDtp->boundp()) return nullptr;
         AstNodeExpr* boundp = V3Const::constifyEdit(queueDtp->boundp()->cloneTree(false));
         const AstConst* const constp = VN_CAST(boundp, Const);
-        const int bound = constp ? constp->toSInt() : -1;
+        const int64_t bound = constp ? AstQueueDType::boundValue(constp) : -1;
         VL_DO_DANGLING(boundp->deleteTree(), boundp);
-        if (bound < 0) return nullptr;
+        // The signed 32-bit size never exceeds a bound of INT32_MAX or more
+        if (bound < 0 || bound >= std::numeric_limits<int32_t>::max()) return nullptr;
         AstNodeExpr* const sizep = derefFromp ? buildMemberRefExprp(derefFromp, sizeVarp)
                                               : newSizeVarRefp(fl, sizeVarp);
         sizep->user1(true);
