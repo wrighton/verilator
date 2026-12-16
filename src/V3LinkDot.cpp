@@ -663,6 +663,9 @@ private:
     // Keyed by the original formal in a concrete scope, not the canonical alias.
     std::unordered_map<const AstVarScope*, ForceConnectionError> m_forceConnectionErrors;
     const VLinkDotStep m_step;  // Operational step
+    // Per class, whether a base class may declare each name baseMayDeclare has looked up
+    std::unordered_map<const AstClass*, std::unordered_map<std::string, bool>> m_baseMayDeclare;
+    VDouble0 m_statBaseMayDeclare;  // Statistic tracking classes searched by baseMayDeclare
     std::unique_ptr<LinkDotAssertCtlSites> m_assertCtlSitesp;  // Parameter-elaborated sites
 
 public:
@@ -1830,26 +1833,25 @@ public:
     // Whether a class 'classp' extends may declare a member 'name': the class template it extends,
     // or one that one extends, declares one (the names a template declares do not depend on its
     // parameters), or a class it extends is not known yet, e.g. a type parameter
-    static bool baseMayDeclare(const AstClass* classp, const string& name) {
-        std::set<const AstClass*> visited;
-        std::vector<const AstClass*> todo{classp};
-        while (!todo.empty()) {
-            const AstClass* const clsp = todo.back();
-            todo.pop_back();
-            if (!visited.insert(clsp).second) continue;
-            for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
-                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
-                // Types are not inherited through 'implements' (IEEE 1800-2023 8.26.3)
-                if (extendsp->isImplements()) continue;
-                const AstNodeDType* const dtypep
-                    = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
-                const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
-                if (!refp || getNodeSym(refp->classp())->findIdFlat(name)) return true;
-                todo.push_back(refp->classp());
-            }
+    bool baseMayDeclare(const AstClass* classp, const string& name) {
+        const auto pair = m_baseMayDeclare[classp].emplace(name, false);
+        if (!pair.second) return pair.first->second;
+        ++m_statBaseMayDeclare;
+        bool may = false;
+        for (const AstClassExtends* extendsp = classp->extendsp(); extendsp && !may;
+             extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+            // Types are not inherited through 'implements' (IEEE 1800-2023 8.26.3)
+            if (extendsp->isImplements()) continue;
+            const AstNodeDType* const dtypep
+                = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
+            const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
+            may = !refp || getNodeSym(refp->classp())->findIdFlat(name)
+                  || baseMayDeclare(refp->classp(), name);
         }
-        return false;
+        m_baseMayDeclare[classp][name] = may;
+        return may;
     }
+    VDouble0 statBaseMayDeclare() const { return m_statBaseMayDeclare; }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
 
@@ -1892,7 +1894,8 @@ public:
     VSymEnt* resolveClassOrPackage(VSymEnt* lookSymp, AstClassOrPackageRef* nodep, bool fallback,
                                    bool classOnly, const string& forWhat,
                                    bool deferIfUnresolved = false,
-                                   const std::set<AstClass*>* deferOuterClassesp = nullptr) {
+                                   const std::set<AstClass*>* deferOuterClassesp = nullptr,
+                                   bool* hidablep = nullptr, bool deferHidable = false) {
         if (nodep->classOrPackageSkipp()) return getNodeSym(nodep->classOrPackageSkipp());
         VSymEnt* foundp;
         const AstVar* varp = nullptr;
@@ -1910,11 +1913,14 @@ public:
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
                     // An inherited typedef may shadow a name in the next lexical scope, if a
                     // class it extends may declare one (else resolved now, as deferring it past
-                    // V3Param leaves the class it may name unspecialized)
+                    // V3Param leaves the class it may name unspecialized). With 'hidablep',
+                    // resolve it now and flag it for checking once the base classes are
+                    // specialized.
                     if (classp && nodep->name() != classp->name()
                         && deferOuterClassesp->count(classp)
                         && baseMayDeclare(classp, nodep->name())) {
-                        return nullptr;
+                        if (!hidablep) return nullptr;
+                        *hidablep = true;
                     }
                 }
                 if (!foundp) currentLookSymp = currentLookSymp->fallbackp();
@@ -1946,7 +1952,8 @@ public:
                            << nodep->warnMore() << "... Use a class type or a typedef for it");
             return nullptr;
         }
-        if (deferIfUnresolved) return nullptr;
+        // Resolved past a class whose bases may declare it, as without 'hidablep'
+        if (deferIfUnresolved || (deferHidable && hidablep && *hidablep)) return nullptr;
         string suggest
             = suggestSymFallback(lookSymp, nodep->name(), LinkNodeMatcherClassOrPackage{});
         if (suggest.empty() && !classOnly) {
@@ -5320,6 +5327,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                          // (except the default instances)
                                          // They are added to the set only in linkDotPrimary.
     bool m_insideClassExtParam = false;  // Inside a class from m_extendsParam
+    bool m_inClassHeader = false;  // Under a class's parameter ports or 'extends' list
+    // Left side of a Dot starting a scope chain with a later parameterized class, e.g. 'pkg' in
+    // 'pkg::cls#(1)::f()'
+    const AstNode* m_paramedScopeLhsp = nullptr;
+    std::vector<AstClass*> m_hidableClasses;  // Classes to checkHidableScopes, maybe repeated
+    VDouble0 m_statHidableSteps;  // Statistic tracking classes searched by checkHidableScopes
+    // Per class, the inherited class scope of each name inheritedScope has looked up
+    std::unordered_map<const AstClass*, std::unordered_map<std::string, const VSymEnt*>>
+        m_inheritedScopes;
     AstNew* m_explicitSuperNewp = nullptr;  // Hit a "super.new" call inside a "new" function
     // Pin used in this cell, by formal and defparam path (empty if not a defparam)
     std::map<std::pair<AstNode*, std::string>, AstPin*> m_usedPins;
@@ -7225,6 +7241,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
         LINKDOT_VISIT_START();
         UINFO(8, indent() << "visit " << nodep);
         UINFO(8, indent() << m_ds.ascii());
+        VL_RESTORER(m_paramedScopeLhsp);
+        const AstClassOrPackageRef* const rhsRefp = VN_CAST(nodep->rhsp(), ClassOrPackageRef);
+        m_paramedScopeLhsp = m_paramedScopeLhsp == nodep || (rhsRefp && rhsRefp->paramsp())
+                                 ? nodep->lhsp()
+                                 : nullptr;
         bool laterBlock = false;
         AstModport* const exportModportp = exportPortModport(nodep, laterBlock);
         if (laterBlock) {
@@ -8400,11 +8421,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
             && nodep->name() != "local::") {
             const bool defer
                 = m_statep->forPrimary() && (m_ds.m_unresolvedClass || m_insideClassExtParam);
-            const bool deferOuter
-                = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
+            const AstRefDType* const refDTypep = VN_CAST(nodep->backp(), RefDType);
+            const bool deferOuter = m_statep->forPrimary() && !nodep->paramsp() && refDTypep;
+            // V3Param needs the qualifier of a specialization, e.g. 'X' in 'X::cls#(1)', so it
+            // is resolved now, and checked against the base classes once they are specialized
+            const bool specialization
+                = m_statep->forPrimary() && !nodep->paramsp()
+                  && (refDTypep ? refDTypep->paramsp() != nullptr : m_paramedScopeLhsp == nodep);
+            bool hidable = false;
             const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
                 m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
+                deferOuter || specialization ? &m_extendsParam : nullptr,
+                specialization ? &hidable : nullptr, deferOuter);
+            if (hidable) recordHidableScope(nodep, m_ds.m_dotSymp, foundp, deferOuter);
             if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
         }
         AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
@@ -9046,7 +9075,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
         VL_RESTORER(m_isParam);
+        VL_RESTORER(m_inClassHeader);
         m_isParam = nodep->varType().isParam();
+        if (m_isParam) m_inClassHeader = inClassPorts(nodep);
         VL_RESTORER(m_declFlp);
         VL_RESTORER(m_declSymp);
         declarationAt(nodep->fileline());
@@ -10024,6 +10055,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER(m_modSymp);
         VL_RESTORER(m_modp);
         VL_RESTORER(m_insideClassExtParam);
+        VL_RESTORER(m_inClassHeader);
+        m_inClassHeader = false;
         m_ds.init(m_statep->getNodeSym(nodep));
         m_curSymp = m_modSymp = m_ds.m_dotSymp;
         m_modp = nodep;
@@ -10047,7 +10080,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 cextp->v3error("Multiple inheritance illegal on non-interface classes"
                                " (IEEE 1800-2023 8.13)");
             }
+            m_inClassHeader = true;
             iterate(cextp);
+            m_inClassHeader = false;
             if (m_statep->forPrimary()) {
                 if (cextp->parameterized()) {
                     // Parameters in extends statement.
@@ -10130,7 +10165,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_ifForwards);
         VL_RESTORER(m_insideClassExtParam);
         VL_RESTORER(m_inGenBlock);
+        VL_RESTORER(m_inClassHeader);
         {
+            m_inClassHeader = false;
             // A class in a generate block is revisited from outside it, see revisitLater
             if (m_inGenBlock) m_genClassps.emplace(nodep);
             m_inGenBlock = m_genClassps.count(nodep);
@@ -10152,6 +10189,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
             }
             m_ds.m_dotSymp = m_curSymp;
+            // Checked once every class is linked, so once the base class typedefs resolve
+            if (m_statep->forParamed() && !nodep->hidableScopes().empty()) {
+                m_hidableClasses.push_back(nodep);
+            }
             // Check implementations of inherited pure methods once all inherited members are
             // known, which is after V3Param if a base class is parameterized. The first pass
             // decides once; the flag is copied to the classes V3Param clones.
@@ -10216,10 +10257,22 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VSymEnt* scopeSymp = m_ds.m_dotSymp;
         for (size_t i = 0; i < refps.size(); ++i) {
             AstClassOrPackageRef* const refp = refps[i];
-            if (!refp->classOrPackageSkipp() && !refp->classOrPackageNodep()
-                && !m_statep->resolveClassOrPackage(scopeSymp, refp, i == 0, false,
-                                                    "class/package reference")) {
-                return false;  // Error already reported
+            if (!refp->classOrPackageSkipp() && !refp->classOrPackageNodep()) {
+                // As for a single qualifier, a later parameterized segment needs the first
+                // resolved now
+                const bool specialization
+                    = i == 0 && m_statep->forPrimary()
+                      && std::any_of(refps.begin() + 1, refps.end(),
+                                     [](const AstClassOrPackageRef* const segp) {
+                                         return segp->paramsp() != nullptr;
+                                     });
+                bool hidable = false;
+                const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
+                    scopeSymp, refp, i == 0, false, "class/package reference", false,
+                    specialization ? &m_extendsParam : nullptr,
+                    specialization ? &hidable : nullptr);
+                if (hidable) recordHidableScope(refp, scopeSymp, foundp, false);
+                if (!foundp) return false;  // Error already reported
             }
             if (m_statep->forPrimary() && isParamedClassRef(refp)) {
                 // Preserve parameter pins even when specialization occurs deeper in the chain.
@@ -11674,6 +11727,222 @@ class LinkDotResolveVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
 
+    void visit(AstParamTypeDType* nodep) override {
+        VL_RESTORER(m_inClassHeader);
+        m_inClassHeader = inClassPorts(nodep);
+        iterateChildren(nodep);
+    }
+    // Whether a parameter 'nodep' of the current class is in its parameter ports, which, unlike
+    // the class body, precede 'extends'
+    bool inClassPorts(const AstNode* nodep) const {
+        const AstClass* const classp = VN_CAST(m_modp, Class);
+        if (!classp) return false;
+        const AstClassExtends* const extendsp = classp->extendsp();
+        // Compare by token, as an included file may supply either
+        if (extendsp) return nodep->fileline()->tokenNum() < extendsp->fileline()->tokenNum();
+        // Without one, a port is a parameter others may override
+        if (const AstVar* const varp = VN_CAST(nodep, Var)) return varp->isGParam();
+        return VN_AS(nodep, ParamTypeDType)->isGParam();
+    }
+    // Record the qualifier 'nodep' of a specialization, resolved past a class whose bases may
+    // declare it, for checkHidableScopes. 'isType' if it qualifies a type, which, unresolved, is
+    // deferred to V3Param without a report.
+    void recordHidableScope(const AstNode* nodep, VSymEnt* lookSymp, const VSymEnt* foundp,
+                            bool isType) {
+        AstClass* classp = VN_AS(m_modp, Class);
+        // Only specializations of a class template are elaborated, where the qualifier is not
+        // found as usual
+        const bool inTemplate = inClassTemplate(classp);
+        if (!foundp) {
+            if (!isType || inTemplate) return;
+            for (const VSymEnt* symp = m_statep->getNodeSym(classp);
+                 symp && VN_IS(symp->nodep(), Class); symp = symp->parentp()) {
+                if (m_statep->baseMayDeclare(VN_AS(symp->nodep(), Class), nodep->name())) {
+                    nodep->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Parameterized class qualified by "
+                                      << nodep->prettyNameQ()
+                                      << ", which is not declared outside base classes.");
+                    break;
+                }
+            }
+            return;
+        }
+        // A class's header precedes its own base classes, so only enclosing classes' bases count
+        if (m_inClassHeader) {
+            classp = VN_CAST(m_statep->getNodeSym(classp)->parentp()->nodep(), Class);
+        }
+        if (!classp) return;
+        // A nearer declaration, or a base class's by 'type()' or other than as a class scope,
+        // may name it, so it is not checked, but reported for a type
+        const char* hiderp = nullptr;
+        for (VSymEnt* symp = lookSymp; symp; symp = symp->fallbackp()) {
+            // A class's header precedes its members
+            if (m_inClassHeader && symp->nodep() == m_modp) continue;
+            const VSymEnt* const entp = symp->findIdFlat(nodep->name());
+            if (entp == foundp) break;
+            if (entp) {
+                hiderp = "a nearer declaration";
+                break;
+            }
+        }
+        // Record how many enclosing classes the qualifier resolved past, to resolve it again
+        // after V3Param
+        int level = 0;
+        for (VSymEnt* symp = m_statep->getNodeSym(classp);
+             !hiderp && symp && VN_IS(symp->nodep(), Class)
+             && symp->findIdFlat(nodep->name()) != foundp;
+             symp = symp->parentp()) {
+            const VSymEnt* const basep
+                = inheritedScope(VN_AS(symp->nodep(), Class), nodep->name());
+            if (basep && (!isClassScope(basep->nodep()) || isTypeofDecl(basep->nodep()))) {
+                hiderp = "a base class";
+            }
+            ++level;
+        }
+        if (!hiderp || (isType && inTemplate)) {
+            // In a class template, reported for its specializations only
+            AstClass* const recordp = inTemplate ? VN_AS(m_modp, Class) : classp;
+            recordp->addHidableScope(
+                nodep->name(), {nodep->fileline(), level, isType, hiderp, recordp != classp});
+        } else if (isType) {
+            reportHidden(nodep->fileline(), nodep->name(), hiderp);
+        }
+    }
+    static void reportHidden(FileLine* flp, const string& name, const char* hiderp) {
+        flp->v3warn(E_UNSUPPORTED, "Unsupported: Parameterized class qualified by "
+                                       << AstNode::prettyNameQ(name) << ", which " << hiderp
+                                       << " also declares.");
+    }
+    // Whether 'classp' is, or is within, a class with parameters
+    bool inClassTemplate(AstClass* classp) const {
+        for (const VSymEnt* symp = m_statep->getNodeSym(classp);
+             symp && VN_IS(symp->nodep(), Class); symp = symp->parentp()) {
+            if (VN_AS(symp->nodep(), Class)->hasGParam()) return true;
+        }
+        return false;
+    }
+    // Whether declaration 'nodep' is of the type of an expression, as 'typedef type(e) X'
+    static bool isTypeofDecl(const AstNode* nodep) {
+        const AstNode* childp = nullptr;
+        if (const AstTypedef* const typedefp = VN_CAST(nodep, Typedef)) {
+            childp = typedefp->childDTypep();
+        } else if (const AstParamTypeDType* const ptypep = VN_CAST(nodep, ParamTypeDType)) {
+            childp = ptypep->childDTypep();
+            if (const AstRequireDType* const reqp = VN_CAST(childp, RequireDType)) {
+                childp = reqp->lhsp();
+            }
+        }
+        const AstRefDType* const refp = VN_CAST(childp, RefDType);
+        return refp && refp->typeofp();
+    }
+    // Whether a declaration 'nodep' can be a class scope; a typedef unless its type is known
+    // not to be a class
+    static bool isClassScope(const AstNode* nodep) {
+        if (const AstTypedef* const typedefp = VN_CAST(nodep, Typedef)) {
+            const AstNodeDType* const dtypep
+                = typedefp->subDTypep() ? typedefp->subDTypep() : typedefp->childDTypep();
+            const AstNodeDType* const skipp = dtypep ? dtypep->skipRefOrNullp() : nullptr;
+            return !skipp || VN_IS(skipp, ClassRefDType);
+        }
+        return VN_IS(nodep, Class) || VN_IS(nodep, ParamTypeDType);
+    }
+    // The class or package a class scope declaration 'symp' names, or nullptr if not known
+    const AstNode* scopeTarget(const VSymEnt* symp) const {
+        const AstNodeDType* dtypep = nullptr;
+        if (const AstTypedef* const typedefp = VN_CAST(symp->nodep(), Typedef)) {
+            dtypep = typedefp->subDTypep() ? typedefp->subDTypep() : typedefp->childDTypep();
+        } else if (const AstParamTypeDType* const ptypep
+                   = VN_CAST(symp->nodep(), ParamTypeDType)) {
+            dtypep = ptypep->subDTypep() ? ptypep->subDTypep() : ptypep->childDTypep();
+        } else {
+            return symp->nodep();
+        }
+        const AstClassRefDType* const refp
+            = dtypep ? VN_CAST(dtypep->skipRefOrNullp(), ClassRefDType) : nullptr;
+        return refp ? refp->classp() : nullptr;
+    }
+    // The class scope or package 'name' resolved to from class 'symp' before V3Param, given
+    // the number of enclosing classes 'level' it resolved past
+    const VSymEnt* lexicalScope(VSymEnt* symp, const string& name, int level) const {
+        for (; symp && VN_IS(symp->nodep(), Class); symp = symp->parentp(), --level) {
+            if (level == 0) return symp->findIdFlat(name);
+        }
+        // Not found means a package, which a base class declaration never names
+        return symp ? symp->findIdFallback(name) : nullptr;
+    }
+    // Whether 'nodep' is a local class member, which a derived class cannot see
+    static bool isLocalMember(const AstNode* nodep) {
+        if (const AstTypedef* const typedefp = VN_CAST(nodep, Typedef)) {
+            return typedefp->isHideLocal();
+        }
+        if (const AstVar* const varp = VN_CAST(nodep, Var)) return varp->isHideLocal();
+        if (const AstNodeFTask* const ftaskp = VN_CAST(nodep, NodeFTask)) {
+            return ftaskp->isHideLocal();
+        }
+        return false;
+    }
+    // The base class member that 'name' in a class extending 'classp' resolves to, skipping
+    // the members a derived class cannot see (IEEE 1800-2023 8.18)
+    const VSymEnt* inheritedScope(const AstClass* classp, const string& name) {
+        const auto pair = m_inheritedScopes[classp].emplace(name, nullptr);
+        if (!pair.second) return pair.first->second;
+        const VSymEnt* resultp = nullptr;
+        for (const AstClassExtends* extendsp = classp->extendsp(); extendsp;
+             extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+            // Nothing is inherited through 'implements' (IEEE 1800-2023 8.26.3)
+            if (extendsp->isImplements()) continue;
+            ++m_statHidableSteps;
+            // Before V3Param, a specialization's class template
+            const AstNodeDType* const dtypep
+                = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
+            const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType);
+            if (!refp) continue;  // A type parameter, or already reported
+            AstClass* const basep = refp->classp();
+            const VSymEnt* const foundp = m_statep->getNodeSym(basep)->findIdFlat(name);
+            if (!foundp) continue;
+            resultp = isLocalMember(foundp->nodep()) ? inheritedScope(basep, name) : foundp;
+            if (resultp) break;
+        }
+        m_inheritedScopes[classp][name] = resultp;
+        return resultp;
+    }
+    // Report a qualifier of a specialization in 'nodep', resolved before V3Param, that a base
+    // class declares otherwise; normal scope resolution would bind that (IEEE 1800-2023 23.7.1)
+    void checkHidableScopes(AstClass* nodep) {
+        for (const auto& itr : nodep->hidableScopes()) {
+            if (itr.second.m_hiderp) {
+                reportHidden(itr.second.m_flp, itr.first, itr.second.m_hiderp);
+                continue;
+            }
+            // A use in the header resolves from the enclosing class
+            VSymEnt* const fromSymp = itr.second.m_header ? m_statep->getNodeSym(nodep)->parentp()
+                                                          : m_statep->getNodeSym(nodep);
+            for (VSymEnt* symp = fromSymp; symp && VN_IS(symp->nodep(), Class);
+                 symp = symp->parentp()) {
+                ++m_statHidableSteps;
+                const VSymEnt* const ownp = symp->findIdFlat(itr.first);
+                // A declaration in the class itself is what the qualifier was resolved to
+                if (ownp && !ownp->imported() && isClassScope(ownp->nodep())) break;
+                const VSymEnt* const foundp
+                    = inheritedScope(VN_AS(symp->nodep(), Class), itr.first);
+                if (!foundp) continue;
+                // Compare the classes the declarations name, now specialized
+                const VSymEnt* const lexicalp
+                    = lexicalScope(fromSymp, itr.first, itr.second.m_level);
+                // As for a nearer one, a declaration by 'type()' or other than as a class scope
+                // is not checked for an expression
+                if (!itr.second.m_isType
+                    && (isTypeofDecl(foundp->nodep()) || !isClassScope(foundp->nodep()))) {
+                    break;
+                }
+                const AstNode* const targetp = scopeTarget(foundp);
+                if (!targetp || !lexicalp || targetp != scopeTarget(lexicalp)) {
+                    reportHidden(itr.second.m_flp, itr.first, "a base class");
+                }
+                break;
+            }
+        }
+    }
     void visit(AstNode* nodep) override {
         VL_RESTORER(m_inPackedArray);
         if (VN_IS(nodep, PackArrayDType)) {
@@ -11705,6 +11974,10 @@ public:
             modp->foreach([](AstNode* const nodep) { nodep->user3(false); });
             iterate(modp);
         }
+        std::unordered_set<const AstClass*> checked;
+        for (AstClass* const classp : m_hidableClasses) {
+            if (checked.emplace(classp).second) checkHidableScopes(classp);
+        }
         // A wildcard export only exports names its package references (IEEE 1800-2023 26.6)
         std::stable_sort(m_wildcardExportRefs.begin(), m_wildcardExportRefs.end(),
                          [](const WildcardExportRef& a, const WildcardExportRef& b) {
@@ -11724,6 +11997,9 @@ public:
     }
     ~LinkDotResolveVisitor() override {
         V3Stats::addStatSum("LinkDot, Sequence method clock comparisons", m_statSeqClockCompares);
+        if (m_statep->forParamed()) {
+            V3Stats::addStat("LinkDot, Hidable scope class searches", m_statHidableSteps);
+        }
     }
 };
 
@@ -11832,6 +12108,7 @@ void V3LinkDot::linkDotGuts(AstNetlist* rootp, VLinkDotStep step) {
     state.dumpSelf("linkdot-done");
     if (v3Global.opt.stats()) {
         V3Stats::addStatSum("LinkDot, Imported symbols", state.symsp()->importedCount());
+        V3Stats::addStatSum("LinkDot, Base declaration searches", state.statBaseMayDeclare());
         V3Stats::addStatSum("LinkDot, Same-named generate entries linked",
                             state.statAlternativesLinked());
         static const char* const stepNames[] = {"primary", "paramed", "scoped"};
