@@ -203,11 +203,11 @@
                                                                : ... note: In instance 't'
   458 |     @(posedge clk) 1'bx ##0 (1, x = set_wrote()) ##0 x;
       |                                     ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:484:51: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:484:51: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
   484 |     @(posedge clk) (1, x = through_handle()) |=> (x == 0);
       |                                                   ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:507:54: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:507:54: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
   507 |     @(posedge clk) (1, x = through_interface()) |=> (x == 0);
       |                                                      ^
@@ -223,7 +223,7 @@
                                                                : ... note: In instance 't'
   568 |     @(posedge clk) (1, x = through_depth(cyc)) |=> (x == 0);
       |                                                     ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:589:57: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:589:57: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
   589 |     @(posedge clk) (1, x = through_delegator(cyc)) |=> (x == 0);
       |                                                         ^
