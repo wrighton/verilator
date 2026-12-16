@@ -355,6 +355,8 @@ struct SvaAttemptNode final {
     int latency = 0;  // Ticks from its start to the last tick it can resolve on
     // Most ticks of latency of a property lowered per attempt, a vector bit for each
     static constexpr int MAX_LATENCY = 255;
+    // Of a cover property of several lengths, beyond which the merged automaton is cheaper
+    static constexpr int MAX_COVER_LATENCY = 16;
 };
 
 // Parser-marked SAnd of overlapped implications: a property if/else/case.
@@ -11393,6 +11395,11 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // Sets errored if reporting an error
     // passOverLimitr: set if over its limits it leaves a pass action to the merged automaton
+    static bool readsTriggered(const AstNodeExpr* bodyp) {
+        return bodyp->exists([](const AstCMethodHard* methodp) {
+            return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
+        });
+    }
     static std::unique_ptr<SvaAttemptNode> attemptTree(const AstNodeCoverOrAssert* assertp,
                                                        AstNodeExpr* bodyp, bool& errored,
                                                        bool& passOverLimitr) {
@@ -11432,17 +11439,26 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool passAttempts = assertAssertp && assertAssertp->passsp()
                                   && treep->kind == SvaAttemptNode::Kind::IMPLICATION
                                   && treep->lhsp && isVarLenSequence(*treep->lhsp)
-                                  && !bodyp->exists([](const AstCMethodHard* methodp) {
-                                         return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
-                                     });
+                                  && !readsTriggered(bodyp);
         // The pass action of an accept_on, which the merged automaton runs once on a tick where
         // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1)
         const bool acceptPasses = assertAssertp && assertAssertp->passsp()
                                   && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT);
-        const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
-                                 && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
-                                 && (cover || !implications || (!other && implications < 2))
-                                 && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
+        // A cover property of a sequence of several lengths, of attempts each counted once as
+        // it first matches, also of several attempts matching on one tick (IEEE 1800-2023
+        // 16.14.3), which the merged automaton merges; of a short one, as the work of this
+        // lowering grows with the square of the latency, and not reading a sequence's
+        // triggered state (see passAttempts)
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        const bool coverVarLen
+            = coverp && !coverp->isSeqEvent() && treep->kind == SvaAttemptNode::Kind::SEQUENCE
+              && isVarLenSequence(*treep) && treep->latency <= SvaAttemptNode::MAX_COVER_LATENCY
+              && !readsTriggered(bodyp);
+        const bool mergedTakes
+            = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
+              && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
+              && (cover || !implications || (!other && implications < 2))
+              && (cover ? !coverVarLen : !isVarLenSequence(*treep) && !lengthsSplit);
         if (mergedTakes && !passAttempts && !acceptPasses) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives

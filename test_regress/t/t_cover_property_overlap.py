@@ -13,7 +13,10 @@ test.scenarios('vlt')
 
 test.sim_time = 30000
 
-test.compile(verilator_flags2=['--assert', '--coverage-user'])
+test.compile(verilator_flags2=['--assert', '--coverage-user', '--stats'])
+
+# Covers of several lengths and a short latency only are lowered per attempt
+test.file_grep(test.stats, r'Assertions, NFA per-attempt properties\s+(\d+)', 4)
 
 test.execute()
 
