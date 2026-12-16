@@ -336,6 +336,12 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 // Add edge from producing LogicVertex-> to produced VarStdVertex
                 OrderVarVertex* const varVxp = getVarVertex(varscp, VarVertexType::STD);
                 m_graphp->addHardEdge(m_logicVxp, varVxp, WEIGHT_NORMAL);
+                // A blocking write in the same pass precedes the commit of the nonblocking
+                // assignments to the variable (IEEE 1800-2023 4.9.3, 4.9.4)
+                if (varscp->varp()->blkAndNba()) {
+                    OrderVarVertex* const postVxp = getVarVertex(varscp, VarVertexType::POST);
+                    m_graphp->addHardEdge(m_logicVxp, postVxp, WEIGHT_POST);
+                }
             }
         }
 

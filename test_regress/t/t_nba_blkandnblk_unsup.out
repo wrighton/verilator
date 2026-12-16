@@ -1,0 +1,87 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:48:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 't.tmp'
+   48 |   logic [7:0] tmp;
+      |               ^~~
+                   t/t_nba_blkandnblk_unsup.v:50:5: ... Location of blocking assignment (bits [7:0])
+   50 |     tmp = a + 8'd1;
+      |     ^~~
+                   t/t_nba_blkandnblk_unsup.v:53:25: ... Location of nonblocking assignment (bits [7:0])
+   53 |   always @(posedge clk) tmp <= 8'h80;
+      |                         ^~~
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:41:18: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'v'
+   41 |     output logic v,
+      |                  ^
+                   t/t_nba_blkandnblk_unsup.v:56:15: ... Location of blocking assignment (bits [0:0])
+   56 |   always @* v = ~b;
+      |               ^
+                   t/t_nba_blkandnblk_unsup.v:57:25: ... Location of nonblocking assignment (bits [0:0])
+   57 |   always @(posedge clk) v <= a[0];
+      |                         ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:13:9: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'y'
+                                                  : ... note: In instance 't.vblk_i'
+   13 |   logic y;
+      |         ^
+                   t/t_nba_blkandnblk_unsup.v:73:24: ... Location of blocking assignment (bits [0:0])
+   73 |   always @(b) vblk_vif.y = b;
+      |                        ^
+                   t/t_nba_blkandnblk_unsup.v:74:32: ... Location of nonblocking assignment (bits [0:0])
+   74 |   always @(posedge clk) vblk_i.y <= a[4];
+      |                                ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:17:9: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'y'
+                                                  : ... note: In instance 't.vblk2_i'
+   17 |   logic y;
+      |         ^
+                   t/t_nba_blkandnblk_unsup.v:81:15: ... Location of blocking assignment (bits [0:0])
+   81 |     vblk2_vif.y = b;
+      |               ^
+                   t/t_nba_blkandnblk_unsup.v:84:33: ... Location of nonblocking assignment (bits [0:0])
+   84 |   always @(posedge clk) vblk2_i.y <= a[4];
+      |                                 ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:43:18: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'z'
+   43 |     output logic z
+      |                  ^
+                   t/t_nba_blkandnblk_unsup.v:82:5: ... Location of blocking assignment (bits [0:0])
+   82 |     z = b;
+      |     ^
+                   t/t_nba_blkandnblk_unsup.v:85:25: ... Location of nonblocking assignment (bits [0:0])
+   85 |   always @(posedge clk) z <= a[5];
+      |                         ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:96:19: Unsupported: Blocking and non-blocking assignments to same non-packed variable: 't.sel_vif'
+   96 |   virtual sel_ifc sel_vif = sel0_i;
+      |                   ^~~~~~~
+                   t/t_nba_blkandnblk_unsup.v:98:15: ... Location of blocking assignment
+   98 |   always @(b) sel_vif.x = b;
+      |               ^~~~~~~
+                   t/t_nba_blkandnblk_unsup.v:97:25: ... Location of nonblocking assignment
+   97 |   always @(posedge clk) sel_vif <= sel ? sel1_i : sel0_i;
+      |                         ^~~~~~~
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:42:18: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'q'
+   42 |     output logic q,
+      |                  ^
+                   t/t_nba_blkandnblk_unsup.v:106:17: ... Location of blocking assignment (bits [0:0])
+  106 |   always @(b) q = b;
+      |                 ^
+                   t/t_nba_blkandnblk_unsup.v:103:5: ... Location of nonblocking assignment (bits [0:0])
+  103 |     q <= d;
+      |     ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:8:9: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'x'
+                                                 : ... note: In instance 't'
+    8 |   logic x;
+      |         ^
+                   t/t_nba_blkandnblk_unsup.v:68:24: ... Location of blocking assignment (bits [0:0])
+   68 |   always @(b) arr_i[0].x = b;
+      |                        ^
+                   t/t_nba_blkandnblk_unsup.v:67:35: ... Location of nonblocking assignment (bits [0:0])
+   67 |   always @(posedge clk) vifs[sel].x <= a[3];
+      |                                   ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_unsup.v:21:9: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'x'
+                                                  : ... note: In instance 't'
+   21 |   logic x;
+      |         ^
+                   t/t_nba_blkandnblk_unsup.v:114:22: ... Location of blocking assignment (bits [0:0])
+  114 |   always @(b) task_i.x = b;
+      |                      ^
+                   t/t_nba_blkandnblk_unsup.v:31:9: ... Location of nonblocking assignment (bits [0:0])
+   31 |     vif.x <= d;
+      |         ^
+%Error: Exiting due to
