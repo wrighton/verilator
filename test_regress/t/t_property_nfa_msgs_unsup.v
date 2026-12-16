@@ -53,8 +53,8 @@ module t (
   assert property (@(posedge clk) not ((a ##[1:$] b) |=> c));
   assert property (@(posedge clk) not (((a ##1 b) |=> b [* 1:$]) or c));
 
-  // A 'not' of a multi-cycle operand below another property operator
-  assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
+  // A 'not' of a multi-cycle operand below another property operator, of a goto repetition
+  assert property (@(posedge clk) b or (not (c ##1 d [-> 2])));
 
   // A ranged end of the non-boolean operand of a property 'or'
   assert property (@(posedge clk) a or (b ##[1:$] c ##[1:2] d));

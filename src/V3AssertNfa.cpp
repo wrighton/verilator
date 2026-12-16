@@ -13698,6 +13698,35 @@ class AssertNfaVisitor final : public VNVisitor {
             relinker.relink(andp);
         }
     }
+    // Whether nodep, a property 'or' or 'and', has a 'not' of a multi-cycle operand as an
+    // operand, of it or of an 'or' or 'and' operand of it
+    static bool hasNegatedSeqOperand(const AstNodeExpr* nodep) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if (!VN_IS(nodep, SOr) && !VN_IS(nodep, LogOr) && (!andp || andp->propertyControl())) {
+            return false;
+        }
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        for (const AstNodeExpr* const opp : {biopp->lhsp(), biopp->rhsp()}) {
+            const AstLogNot* const notp = VN_CAST(opp, LogNot);
+            if ((notp && hasMultiCycleExpr(notp->lhsp())) || hasNegatedSeqOperand(opp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Rewrite the body of propp, of an assertion, a property 'or' or 'and', possibly negated,
+    // with a 'not' of a multi-cycle operand as an operand, which the merged automaton does not
+    // lower, as 1 |-> body, which decides each attempt as the body does (IEEE 1800-2023
+    // 16.12.3, 16.12.5, 16.12.6, 16.12.7), and which attempt groups lower
+    static void wrapNegatedOperands(AstPropSpec* propp) {
+        const AstNodeExpr* innerp = propp->propp();
+        while (const AstLogNot* const notp = VN_CAST(innerp, LogNot)) innerp = notp->lhsp();
+        if (!hasNegatedSeqOperand(innerp)) return;
+        AstNodeExpr* const bodyp = propp->propp()->unlinkFrBack();
+        FileLine* const flp = bodyp->fileline();
+        propp->propp(new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}}, bodyp,
+                                        /*isOverlapped=*/true});
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
@@ -13774,6 +13803,7 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
 
+        if (!VN_IS(assertp, Cover)) wrapNegatedOperands(propp);
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
 
