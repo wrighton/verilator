@@ -4587,6 +4587,17 @@ class WidthVisitor final : public VNVisitor {
                                        WidthVP{fromDtp, PRELIM, STREAM_USE_CAST}.p());
                 }
             }
+            // Braces cast to a string are a concatenation of integral operands, or of strings,
+            // which may take a queue or dynamic array of bytes, but no other array
+            // (IEEE 1800-2023 11.4.12, 11.4.12.2)
+            if (nodep->dtypep()->skipRefp()->isString()
+                && (VN_IS(nodep->fromp(), Replicate) || VN_IS(nodep->fromp(), Concat)
+                    || VN_IS(nodep->fromp(), ReplicateN) || VN_IS(nodep->fromp(), ConcatN))
+                && checkStringCastBraces(nodep->fromp(), false)) {
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::String{}, ""});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
             UINFOTREE(9, nodep, "", "CastDit");
             AstNodeDType* const toDtp = nodep->dtypep()->skipRefToEnump();
             AstNodeDType* fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
@@ -5010,6 +5021,52 @@ class WidthVisitor final : public VNVisitor {
                                                  << " is not a whole number of its " << elementBits
                                                  << "-bit elements (IEEE 1800-2023 6.24.3).");
         }
+    }
+    // Whether braces, nested in concatenations and replications, are a string concatenation:
+    // one of a string operand, or of such a concatenation
+    static bool bracesAreString(const AstNodeExpr* nodep) {
+        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return bracesAreString(repp->srcp());
+        }
+        if (const AstConcat* const catp = VN_CAST(nodep, Concat)) {
+            return bracesAreString(catp->lhsp()) || bracesAreString(catp->rhsp());
+        }
+        return nodep->isString();
+    }
+    // Report each array operand of braces cast to a string, but a queue or dynamic array of
+    // bytes in a string concatenation, which is taken as its bytes; true if any was reported.
+    // 'inString' is whether the operand's concatenation is a string concatenation.
+    bool checkStringCastBraces(AstNodeExpr* nodep, bool inString) {
+        // Those already made a string concatenation, of operands converted to strings
+        if (AstReplicateN* const repp = VN_CAST(nodep, ReplicateN)) {
+            return checkStringCastBraces(repp->lhsp(), true);
+        }
+        if (AstConcatN* const catp = VN_CAST(nodep, ConcatN)) {
+            const bool lhsBad = checkStringCastBraces(catp->lhsp(), true);
+            const bool rhsBad = checkStringCastBraces(catp->rhsp(), true);
+            return lhsBad || rhsBad;
+        }
+        // An operand converted to a string, as a whole if packed; an array not converted
+        // otherwise is none a string takes
+        if (AstCvtPackString* const cvtp = VN_CAST(nodep, CvtPackString)) {
+            return checkStringCastBraces(cvtp->lhsp(), false);
+        }
+        if (AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return checkStringCastBraces(repp->srcp(), false);
+        }
+        if (AstConcat* const catp = VN_CAST(nodep, Concat)) {
+            const bool isString = bracesAreString(catp);
+            const bool lhsBad = checkStringCastBraces(catp->lhsp(), isString);
+            const bool rhsBad = checkStringCastBraces(catp->rhsp(), isString);
+            return lhsBad || rhsBad;
+        }
+        if (!nodep->dtypep() || !nodep->dtypep()->skipRefp()->isNonPackedArray()) return false;
+        if (inString && isByteArrayDType(nodep->dtypep(), false)) return false;
+        nodep->v3error("Illegal operand of a concatenation cast to a string: an array "
+                       "(IEEE 1800-2023 11.4.12)\n"
+                       << nodep->warnMore()
+                       << "... Suggest cast the array to a string: string'(array)");
+        return true;
     }
     // A dynamic array or queue, or if 'fixed' an unpacked array, of byte sized integral elements
     static bool isByteArrayDType(const AstNodeDType* const dtypep, const bool fixed) {
