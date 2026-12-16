@@ -3466,13 +3466,13 @@ void VerilatedContext::solverPersistCheck(bool flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     m_ns.m_solverPersistCheck = flag;
 }
-bool VerilatedContext::solverSoftDrop() const VL_MT_SAFE {
+bool VerilatedContext::solverSoftFail() const VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
-    return m_ns.m_solverSoftDrop;
+    return m_ns.m_solverSoftFail;
 }
-void VerilatedContext::solverSoftDrop(bool flag) VL_MT_SAFE {
+void VerilatedContext::solverSoftFail(bool flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
-    m_ns.m_solverSoftDrop = flag;
+    m_ns.m_solverSoftFail = flag;
 }
 void VerilatedContext::solverLogFilename(const std::string& flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
@@ -3805,8 +3805,8 @@ void VerilatedContextImp::commandArgVl(const std::string& arg) {
         } else if (arg == "+verilator+solver+persist+check") {
             solverPersist(true);
             solverPersistCheck(true);
-        } else if (arg == "+verilator+solver+soft+drop") {
-            solverSoftDrop(true);
+        } else if (arg == "+verilator+solver+soft+fail") {
+            solverSoftFail(true);
         } else if (commandArgVlUint64(arg, "+verilator+wno+unsatconstr+", u64, 0, 1)) {
             warnUnsatConstr(u64 == 0);  // wno means disable, so invert
         } else if (commandArgVlUint64(arg, "+verilator+seed+", u64, 0,
