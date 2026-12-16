@@ -1097,6 +1097,36 @@ public:
         }
         return false;
     }
+    // Whether a base of 'classp', once specialized, declares a member 'name' visible in 'classp'
+    static bool baseDeclares(const AstClass* const classp, const string& name) {
+        std::set<const AstClass*> visited;
+        std::vector<const AstClass*> todo{classp};
+        while (!todo.empty()) {
+            const AstClass* const clsp = todo.back();
+            todo.pop_back();
+            if (!visited.insert(clsp).second) continue;
+            for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
+                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                if (extendsp->isImplements()) continue;
+                AstClass* const basep = extendsp->classp();
+                const VSymEnt* const foundp = getNodeSym(basep)->findIdFlat(name);
+                // A local member is not visible in a derived class (IEEE 1800-2023 8.18)
+                if (foundp && !isHideLocal(foundp->nodep())) return true;
+                todo.push_back(basep);
+            }
+        }
+        return false;
+    }
+    static bool isHideLocal(const AstNode* const nodep) {
+        if (const AstVar* const varp = VN_CAST(nodep, Var)) return varp->isHideLocal();
+        if (const AstTypedef* const typedefp = VN_CAST(nodep, Typedef)) {
+            return typedefp->isHideLocal();
+        }
+        if (const AstNodeFTask* const ftaskp = VN_CAST(nodep, NodeFTask)) {
+            return ftaskp->isHideLocal();
+        }
+        return false;
+    }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
 
@@ -1139,7 +1169,8 @@ public:
     VSymEnt* resolveClassOrPackage(VSymEnt* lookSymp, AstClassOrPackageRef* nodep, bool fallback,
                                    bool classOnly, const string& forWhat,
                                    bool deferIfUnresolved = false,
-                                   const std::set<AstClass*>* deferOuterClassesp = nullptr) {
+                                   const std::set<AstClass*>* deferOuterClassesp = nullptr,
+                                   bool* hidablep = nullptr) {
         if (nodep->classOrPackageSkipp()) return getNodeSym(nodep->classOrPackageSkipp());
         VSymEnt* foundp;
         const AstVar* varp = nullptr;
@@ -1155,10 +1186,13 @@ public:
                 if (foundp && !checkIfClassOrPackage(foundp)) foundp = nullptr;
                 if (!foundp && deferOuterClassesp) {
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
-                    // An inherited typedef may shadow a name in the next lexical scope.
+                    // An inherited typedef may shadow a name in the next lexical scope. With
+                    // 'hidablep', resolve it now and flag it for checking once the base classes
+                    // are specialized.
                     if (classp && nodep->name() != classp->name()
                         && deferOuterClassesp->count(classp)) {
-                        return nullptr;
+                        if (!hidablep) return nullptr;
+                        *hidablep = true;
                     }
                 }
                 if (!foundp) currentLookSymp = currentLookSymp->fallbackp();
@@ -3564,6 +3598,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                          // (except the default instances)
                                          // They are added to the set only in linkDotPrimary.
     bool m_insideClassExtParam = false;  // Inside a class from m_extendsParam
+    bool m_hidableQualifier = false;  // Last qualifier resolved past a class in m_extendsParam
     AstNew* m_explicitSuperNewp = nullptr;  // Hit a "super.new" call inside a "new" function
     std::map<AstNode*, AstPin*> m_usedPins;  // Pin used in this cell, map to duplicate
     std::map<AstNode*, std::map<std::string, AstPin*>> m_usedDefParamPins;
@@ -4504,6 +4539,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UASSERT_OBJ(nodep->classp(), nodep, "ClassRef has unlinked class");
         UASSERT_OBJ(m_statep->forPrimary() || !nodep->paramsp() || V3Error::errorCount(), nodep,
                     "class reference parameter not removed by V3Param");
+        if (!nodep->hidableScope().empty() && !m_statep->forPrimary()) {
+            // Normal scope resolution binds a qualifier a base class declares
+            // (IEEE 1800-2023 23.7.1), which V3Param needed resolved before
+            for (const AstClass* classp = VN_CAST(m_modp, Class); classp;
+                 classp = VN_CAST(classp->aboveLoopp(), Class)) {
+                if (LinkDotState::baseDeclares(classp, nodep->hidableScope())) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: Parameterized class qualified by "
+                                                     << AstNode::prettyNameQ(nodep->hidableScope())
+                                                     << ", which a base class also declares");
+                    break;
+                }
+            }
+            nodep->hidableScope("");
+        }
         VL_RESTORER(m_pinSymp);
         {
             // ClassRef's have pins, so track
@@ -5596,11 +5645,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
             && nodep->name() != "local::") {
             const bool defer
                 = m_statep->forPrimary() && (m_ds.m_unresolvedClass || m_insideClassExtParam);
-            const bool deferOuter
-                = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
+            const AstRefDType* const refDTypep = VN_CAST(nodep->backp(), RefDType);
+            const bool deferOuter = m_statep->forPrimary() && !nodep->paramsp() && refDTypep;
+            // V3Param needs the qualifier of a specialization, so it is resolved now
             const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
                 m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
+                deferOuter ? &m_extendsParam : nullptr,
+                refDTypep && refDTypep->paramsp() ? &m_hidableQualifier : nullptr);
             if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
         }
         AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
@@ -7012,6 +7063,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
+        string hidableScope;  // Qualifier that a base class may declare, see hidableScope()
         if (nodep->classOrPackageOpp()) {
             // Resolve a chained scope (`pkg::cls::t`, `pkg::cls#(P)::t`) from outside in.
             // Stop before using the operand if resolution is deferred or an error is reported.
@@ -7036,9 +7088,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
                 {
                     VL_RESTORER_COPY(m_ds);
+                    VL_RESTORER(m_hidableQualifier);
+                    m_hidableQualifier = false;
                     iterate(cpackagerefp);
                     // Keep the qualifier for access checking after specialization.
                     if (m_ds.m_unresolvedClass) return;
+                    if (m_hidableQualifier) hidableScope = cpackagerefp->name();
                 }
                 const AstClass* const clsp = VN_CAST(cpackagerefp->classOrPackageNodep(), Class);
                 if (clsp && clsp->hasGParam()) {
@@ -7163,6 +7218,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     AstClassRefDType* const newp
                         = new AstClassRefDType{nodep->fileline(), defp, paramsp};
                     newp->classOrPackagep(foundp->classOrPackagep());
+                    newp->hidableScope(hidableScope);
                     nodep->replaceWith(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     return;

@@ -1845,6 +1845,7 @@ typedef enum int{
     UNIT_B = 32'h1
 } unit_e;
 class ClsParamExt extends ClsParam__Tz7d09f080_P2;
+    PCls__N3 pcls;
     function new();
         new();
     endfunction
@@ -2071,6 +2072,10 @@ module escapes;
 endmodule
 package p;
     logic pkgvar;
+    class PCls__N3;
+        function new();
+        endfunction
+    endclass
 endpackage
 module param_mod__Tzc7cce3e0_P3;
     parameter int PW = 32'sh3;
