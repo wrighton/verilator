@@ -64,7 +64,7 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
             elif kind == 'ASSERTCTLREAD':
                 queries.add(node.get('query'))
             elif kind == 'PIN':
-                if node.get('explicitModport'):
+                if node.get('explicitModport') and node.get('modportName'):
                     seen.add('modport')
                 if node.get('forcePin'):
                     force_pins.add(node['forcePin'])
