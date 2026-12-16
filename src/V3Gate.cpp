@@ -955,7 +955,7 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
 
         if (!m_always) {
             m_always = true;
-            iterateAndNextConstNull(nodep->stmtsp());
+            iterateWhileDedupable(nodep->stmtsp());
             return;
         }
 
@@ -973,7 +973,7 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
             // we're under an always, this is the first IF, and there's no else
             m_ifCondp = nodep->condp();
             m_dedupable = !m_ifCondp->exists([](AstExprStmt*) { return true; });
-            iterateAndNextConstNull(nodep->thensp());
+            iterateWhileDedupable(nodep->thensp());
             return;
         }
 
@@ -984,28 +984,41 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
     //--------------------
     void visit(AstNode*) override { m_dedupable = false; }
 
-public:
-    // CONSTRUCTORS
-    GateDedupeVarVisitor() = default;
-    ~GateDedupeVarVisitor() override = default;
-    // PUBLIC METHODS
-    AstNodeVarRef* findDupe(AstNode* logicp, AstVarScope* consumerVscp, AstActive* activep) {
+    // Stop at the first statement making the logic not dedupable, as logic with many
+    // statements is examined once per variable it drives
+    void iterateWhileDedupable(AstNode* nodep) {
+        for (; nodep && m_dedupable; nodep = nodep->nextp()) iterateConst(nodep);
+    }
+
+    // Find the assignment to 'consumerVscp' that is the only content of the logic, if any
+    bool analyze(AstNode* logicp, const AstVarScope* consumerVscp) {
         m_assignp = nullptr;
         m_ifCondp = nullptr;
         m_always = false;
         m_dedupable = true;
         iterateConst(logicp);
-        if (m_dedupable && m_assignp) {
-            const AstNode* const lhsp = m_assignp->lhsp();
-            // Possible todo, handle more complex lhs expressions
-            // A logic vertex may also contain a function argument assignment.
-            const AstNodeVarRef* const lRefp = VN_CAST(lhsp, NodeVarRef);
-            if (lRefp && lRefp->varScopep() == consumerVscp) {
-                if (const AstNodeAssign* const dup
-                    = m_ghash.hashAndFindDupe(m_assignp, activep, m_ifCondp)) {
-                    return static_cast<AstNodeVarRef*>(dup->lhsp());
-                }
-            }
+        if (!m_dedupable || !m_assignp) return false;
+        // Possible todo, handle more complex lhs expressions
+        // A logic vertex may also contain a function argument assignment.
+        const AstNodeVarRef* const lRefp = VN_CAST(m_assignp->lhsp(), NodeVarRef);
+        return lRefp && lRefp->varScopep() == consumerVscp;
+    }
+
+public:
+    // CONSTRUCTORS
+    GateDedupeVarVisitor() = default;
+    ~GateDedupeVarVisitor() override = default;
+    // PUBLIC METHODS
+    // Whether findDupe would look for a duplicate of the logic. This does not depend on the
+    // variables the logic reads.
+    bool isDedupable(AstNode* logicp, const AstVarScope* consumerVscp) {
+        return analyze(logicp, consumerVscp);
+    }
+    AstNodeVarRef* findDupe(AstNode* logicp, AstVarScope* consumerVscp, AstActive* activep) {
+        if (!analyze(logicp, consumerVscp)) return nullptr;
+        if (const AstNodeAssign* const dup
+            = m_ghash.hashAndFindDupe(m_assignp, activep, m_ifCondp)) {
+            return static_cast<AstNodeVarRef*>(dup->lhsp());
         }
         return nullptr;
     }
@@ -1119,10 +1132,12 @@ class GateDedupe final {
             lVtxp->user(true);
         }
 
-        // Its inputs are now deduplicated, substitute them before hashing the logic
-        commitSubstitutions(lVtxp->nodep());
-
-        if (lVtxp->dedupable() && consumerVtxp->dedupable()) {
+        if (lVtxp->dedupable() && consumerVtxp->dedupable()
+            && m_varVisitor.isDedupable(lVtxp->nodep(), consumerVtxp->varScp())) {
+            // Its inputs are now deduplicated, substitute them before hashing the logic. Only
+            // when hashing it: logic reached again beyond the depth limit, after more of its
+            // inputs were deduplicated, would otherwise be walked each time.
+            commitSubstitutions(lVtxp->nodep());
             // TODO: Doing a simple pointer comparison of activep won't work
             // optimally for statements under generated clocks. Statements under
             // different generated clocks will never compare as equal, even if the
@@ -1148,7 +1163,7 @@ class GateDedupe final {
                 if (vVtxp->isTop() && vVtxp->varScp()->varp()->isWritable()) visit(vVtxp);
             }
         }
-        // Substitute in the consumers not examined since
+        // Substitute in the consumers not hashed since
         for (V3GraphVertex& vtx : graph.vertices()) {
             if (GateLogicVertex* const lVtxp = vtx.cast<GateLogicVertex>()) {
                 commitSubstitutions(lVtxp->nodep());
