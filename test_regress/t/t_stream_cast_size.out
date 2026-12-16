@@ -9,4 +9,6 @@
 %Error: t/t_stream_cast_size.v:62: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
 %Error: t/t_stream_cast_size.v:63: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
 %Error: t/t_stream_cast_size.v:64: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:73: Bit-stream cast of 16 bits to a queue or dynamic array of 6-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:75: Bit-stream cast of 24 bits to a queue or dynamic array of 16-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
 *-* All Finished *-*

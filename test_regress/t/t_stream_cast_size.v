@@ -63,6 +63,17 @@ module t;
       f3 = f3_t'(dq);  // A fixed-size unpacked array
       s24 = s24_t'(dq);  // An unpacked struct
     end
+    begin
+      typedef bit [5:0] six_d_t[];
+      typedef shortint short_q_t[$];
+      string s;
+      six_d_t six;
+      short_q_t shorts;
+      s = "ab";
+      six = six_d_t'(s);  // A string, into elements narrower than a byte
+      s = "abc";
+      shorts = short_q_t'(s);  // Wider than a byte
+    end
     // A whole number
     s12 = {12'habc, 12'hdef};
     dq = byte_q_t'({>>{s12}});

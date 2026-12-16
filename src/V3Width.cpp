@@ -627,7 +627,7 @@ class WidthVisitor final : public VNVisitor {
     const bool m_paramsOnly;  // Computing parameter value; limit operation
     const bool m_doGenerate;  // Do errors later inside generate statement
     bool m_streamConcat = false;  // True if visiting arguments of stream concatenation
-    AstQueueDType* m_byteQueueDTypep = nullptr;  // Queue of bytes, as which strings stream
+    AstQueueDType* m_byteQueueDTypep = nullptr;  // Queue of bytes, as which strings stream or cast
     bool m_castStreamOperand = false;  // Under a stream that an AstCast casts, see castError
     // Function whose port default or static initial value is visited, evaluated outside it
     const AstNodeFTask* m_valueOutsideFTaskp = nullptr;
@@ -1673,6 +1673,18 @@ class WidthVisitor final : public VNVisitor {
 
         return VN_IS(backp, NodeAssign);
     }
+    // The queue of bytes as which a string streams, or casts to a bit-stream type
+    // (IEEE 1800-2023 6.24.3)
+    AstQueueDType* byteQueueDTypep(AstNode* nodep) {
+        if (!m_byteQueueDTypep) {
+            m_byteQueueDTypep = new AstQueueDType{
+                nodep->fileline(),
+                nodep->findBitDType(VL_BYTESIZE, VL_BYTESIZE, VSigning::UNSIGNED), nullptr};
+            m_byteQueueDTypep->dtypep(m_byteQueueDTypep);
+            v3Global.rootp()->typeTablep()->addTypesp(m_byteQueueDTypep);
+        }
+        return m_byteQueueDTypep;
+    }
     // A dynamic array or queue of strings read by a stream is the bytes of its strings, each
     // string a dynamic array of bytes (IEEE 1800-2023 6.24.3): stream it as a queue of those bytes
     void flattenStringArrayOperand(AstNodeStream* nodep) {
@@ -1704,14 +1716,8 @@ class WidthVisitor final : public VNVisitor {
         stringsp->didWidth(true);
         AstCvtPackString* const stringp = new AstCvtPackString{flp, stringsp};
         stringp->didWidth(true);
-        if (!m_byteQueueDTypep) {
-            m_byteQueueDTypep = new AstQueueDType{
-                flp, nodep->findBitDType(VL_BYTESIZE, VL_BYTESIZE, VSigning::UNSIGNED), nullptr};
-            m_byteQueueDTypep->dtypep(m_byteQueueDTypep);
-            v3Global.rootp()->typeTablep()->addTypesp(m_byteQueueDTypep);
-        }
         AstCvtStringToQueue* const bytesp
-            = new AstCvtStringToQueue{flp, stringp, m_byteQueueDTypep};
+            = new AstCvtStringToQueue{flp, stringp, byteQueueDTypep(nodep)};
         bytesp->didWidth(true);
         nodep->lhsp(bytesp);
     }
@@ -4425,33 +4431,58 @@ class WidthVisitor final : public VNVisitor {
         AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
         FileLine* const fl = nodep->fileline();
         const auto castable = AstNode::computeCastable(toDtp, fromDtp, nodep->fromp());
+        // Elements into which a string's bytes regroup only at some of its lengths
+        const AstNodeDType* const stringElemDtp
+            = fromDtp->isString() && (VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType))
+                      && castable.isCompatible()
+                      && toDtp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                      && VL_BYTESIZE % toDtp->subDTypep()->width()
+                  ? toDtp->subDTypep()
+                  : nullptr;
         AstNode* newp;
         if (castable == VCastable::DYNAMIC_CLASS) {
             // Keep in place, will compute at runtime
             return;
-        } else if (castable == VCastable::ENUM_EXPLICIT || castable == VCastable::ENUM_IMPLICIT) {
+        } else if (castable == VCastable::ENUM_EXPLICIT || castable == VCastable::ENUM_IMPLICIT
+                   || stringElemDtp) {
             // TODO is from is a constant we could simplify, though normal constant
             // elimination should do much the same
             // Form: "( ((v > size) ? false : enum_valid[v[N:0]])
             //          ? ExprStmt(ExprAssign(out, Cast(v, type)), 1) : 0)", where v is a
-            //          temporary assigned the source first if it has a side effect
-            AstEnumDType* const enumDtp = VN_AS(toDtp, EnumDType);
-            UASSERT_OBJ(enumDtp, nodep, "$cast determined as enum, but not enum type");
+            //          temporary assigned the source first if it has a side effect. A string
+            //          is assigned only if its bits are a whole number of the elements, else
+            //          the function returns 0 (IEEE 1800-2023 6.24.2)
+            AstEnumDType* const enumDtp = VN_CAST(toDtp, EnumDType);
+            UASSERT_OBJ(enumDtp || stringElemDtp, nodep,
+                        "$cast determined as enum, but not enum type");
             // The source is tested and assigned, but evaluated once
             AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
             AstExprStmt* capturep = nullptr;
             if (!fromp->isPure()) {
                 AstNodeDType* const tempDtp
-                    = fromp->dtypep()->widthSized()
+                    = (fromp->dtypep()->widthSized() || stringElemDtp)
                           ? fromp->dtypep()
                           : fromp->findLogicDType(fromp->width(), fromp->width(),
                                                   fromp->dtypep()->numeric());
                 capturep = newEnumCapture(fromp, tempDtp);
                 fromp = capturep->resultp()->unlinkFrBack();
             }
-            AstNodeExpr* const testp = enumTestValid(fromp, enumDtp);
+            AstNodeExpr* testp;
             FileLine* const fl_novalue = new FileLine{fl};
-            fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
+            if (enumDtp) {
+                testp = enumTestValid(fromp, enumDtp);
+                fl_novalue->warnOff(V3ErrorCode::ENUMVALUE, true);
+            } else {
+                AstNodeExpr* const bitsp
+                    = new AstMul{fl, new AstLenN{fl, fromp->cloneTreePure(false)},
+                                 new AstConst{fl, AstConst::Unsized32{}, VL_BYTESIZE}};
+                testp = new AstEq{
+                    fl, new AstConst{fl, AstConst::Unsized32{}, 0},
+                    new AstModDiv{fl, bitsp,
+                                  new AstConst{fl, AstConst::Unsized32{},
+                                               static_cast<uint32_t>(stringElemDtp->width())}}};
+                fromp = new AstCast{fl, fromp, toDtp};
+            }
             newp = new AstCond{
                 fl, testp,
                 new AstExprStmt{fl, new AstAssign{fl_novalue, nodep->top()->unlinkFrBack(), fromp},
@@ -4724,7 +4755,22 @@ class WidthVisitor final : public VNVisitor {
             } else if (VN_IS(toDtp, QueueDType)
                        || (VN_IS(toDtp, DynArrayDType)
                            && (VN_IS(fromDtp, BasicDType) || VN_IS(fromDtp, StreamDType)))) {
-                if (VN_IS(fromDtp, BasicDType)) {
+                if (fromDtp->isString()) {
+                    // The string's bytes, whose number is known only at run time, regrouped into
+                    // the elements (IEEE 1800-2023 6.24.3)
+                    AstNodeExpr* const bytesp = new AstCvtStringToQueue{
+                        nodep->fileline(), nodep->fromp()->unlinkFrBack(), byteQueueDTypep(nodep)};
+                    const int dstElementBits = toDtp->subDTypep()->width();
+                    newp = new AstCvtArrayToArray{nodep->fileline(),
+                                                  bytesp,
+                                                  toDtp,
+                                                  false,
+                                                  1,
+                                                  dstElementBits,
+                                                  VL_BYTESIZE,
+                                                  false,
+                                                  (VL_BYTESIZE % dstElementBits) != 0};
+                } else if (VN_IS(fromDtp, BasicDType)) {
                     checkCastWhole(nodep, fromDtp->width(), toDtp);
                     AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
                     // A right stream does not reorder a packed value
