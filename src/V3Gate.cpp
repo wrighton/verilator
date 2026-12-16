@@ -931,7 +931,7 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
     // STATE
     GateDedupeHash m_ghash;  // Hash used to find dupes of rhs of assign
     AstNodeAssign* m_assignp = nullptr;  // Assign found for dedupe
-    AstNodeExpr* m_ifCondp = nullptr;  // IF condition that assign is under
+    AstIf* m_ifp = nullptr;  // IF that assign is under
     bool m_always = false;  // Assign is under an always
     bool m_dedupable = true;  // Determined the assign to be dedupable
 
@@ -943,7 +943,6 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
         // non-blocking statements, but erring on side of caution here
         if (!m_assignp) {
             m_assignp = nodep;
-            m_dedupable = !nodep->exists([](AstExprStmt*) { return true; });
             return;
         }
 
@@ -955,7 +954,7 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
 
         if (!m_always) {
             m_always = true;
-            iterateAndNextConstNull(nodep->stmtsp());
+            iterateWhileDedupable(nodep->stmtsp());
             return;
         }
 
@@ -969,11 +968,10 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
     void visit(AstIf* nodep) override {
         if (!m_dedupable) return;
 
-        if (m_always && !m_ifCondp && !nodep->elsesp()) {
+        if (m_always && !m_ifp && !nodep->elsesp()) {
             // we're under an always, this is the first IF, and there's no else
-            m_ifCondp = nodep->condp();
-            m_dedupable = !m_ifCondp->exists([](AstExprStmt*) { return true; });
-            iterateAndNextConstNull(nodep->thensp());
+            m_ifp = nodep;
+            iterateWhileDedupable(nodep->thensp());
             return;
         }
 
@@ -984,28 +982,43 @@ class GateDedupeVarVisitor final : public VNVisitorConst {
     //--------------------
     void visit(AstNode*) override { m_dedupable = false; }
 
+    // Stop at the first statement making the logic not dedupable, as logic with many
+    // statements is examined once per variable it drives
+    void iterateWhileDedupable(AstNode* nodep) {
+        for (; nodep && m_dedupable; nodep = nodep->nextp()) iterateConst(nodep);
+    }
+
 public:
     // CONSTRUCTORS
     GateDedupeVarVisitor() = default;
     ~GateDedupeVarVisitor() override = default;
     // PUBLIC METHODS
-    AstNodeVarRef* findDupe(AstNode* logicp, AstVarScope* consumerVscp, AstActive* activep) {
+    // Whether the only content of the logic is an assignment to 'consumerVscp', so findDupe
+    // can look for a duplicate of it. This does not depend on the variables the logic reads.
+    bool isDedupable(AstNode* logicp, const AstVarScope* consumerVscp) {
         m_assignp = nullptr;
-        m_ifCondp = nullptr;
+        m_ifp = nullptr;
         m_always = false;
         m_dedupable = true;
+        // Check the form first, as walking the expressions of a large block is wasted when a
+        // later statement rejects it
         iterateConst(logicp);
-        if (m_dedupable && m_assignp) {
-            const AstNode* const lhsp = m_assignp->lhsp();
-            // Possible todo, handle more complex lhs expressions
-            // A logic vertex may also contain a function argument assignment.
-            const AstNodeVarRef* const lRefp = VN_CAST(lhsp, NodeVarRef);
-            if (lRefp && lRefp->varScopep() == consumerVscp) {
-                if (const AstNodeAssign* const dup
-                    = m_ghash.hashAndFindDupe(m_assignp, activep, m_ifCondp)) {
-                    return static_cast<AstNodeVarRef*>(dup->lhsp());
-                }
-            }
+        if (!m_dedupable || !m_assignp) return false;
+        const auto hasExprStmt = [](const AstNode* nodep) {
+            return nodep->exists([](const AstExprStmt*) { return true; });
+        };
+        if (hasExprStmt(m_assignp) || (m_ifp && hasExprStmt(m_ifp->condp()))) return false;
+        // Possible todo, handle more complex lhs expressions
+        // A logic vertex may also contain a function argument assignment.
+        const AstNodeVarRef* const lRefp = VN_CAST(m_assignp->lhsp(), NodeVarRef);
+        return lRefp && lRefp->varScopep() == consumerVscp;
+    }
+    // Find a duplicate of the logic isDedupable last accepted, in which variable references may
+    // have been substituted since
+    AstNodeVarRef* findDupe(AstActive* activep) {
+        AstNodeExpr* const condp = m_ifp ? m_ifp->condp() : nullptr;
+        if (const AstNodeAssign* const dup = m_ghash.hashAndFindDupe(m_assignp, activep, condp)) {
+            return static_cast<AstNodeVarRef*>(dup->lhsp());
         }
         return nullptr;
     }
@@ -1119,15 +1132,17 @@ class GateDedupe final {
             lVtxp->user(true);
         }
 
-        // Its inputs are now deduplicated, substitute them before hashing the logic
-        commitSubstitutions(lVtxp->nodep());
-
-        if (lVtxp->dedupable() && consumerVtxp->dedupable()) {
+        if (lVtxp->dedupable() && consumerVtxp->dedupable()
+            && m_varVisitor.isDedupable(lVtxp->nodep(), consumerVtxp->varScp())) {
+            // Its inputs are now deduplicated, substitute them before hashing the logic. Only
+            // when hashing it: logic reached again beyond the depth limit, after more of its
+            // inputs were deduplicated, would otherwise be walked each time.
+            commitSubstitutions(lVtxp->nodep());
             // TODO: Doing a simple pointer comparison of activep won't work
             // optimally for statements under generated clocks. Statements under
             // different generated clocks will never compare as equal, even if the
             // generated clocks are deduped into one clock.
-            return m_varVisitor.findDupe(lVtxp->nodep(), consumerVtxp->varScp(), lVtxp->activep());
+            return m_varVisitor.findDupe(lVtxp->activep());
         }
         return nullptr;
     }
@@ -1148,7 +1163,7 @@ class GateDedupe final {
                 if (vVtxp->isTop() && vVtxp->varScp()->varp()->isWritable()) visit(vVtxp);
             }
         }
-        // Substitute in the consumers not examined since
+        // Substitute in the consumers not hashed since
         for (V3GraphVertex& vtx : graph.vertices()) {
             if (GateLogicVertex* const lVtxp = vtx.cast<GateLogicVertex>()) {
                 commitSubstitutions(lVtxp->nodep());
