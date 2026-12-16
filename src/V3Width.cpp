@@ -10974,6 +10974,16 @@ class WidthVisitor final : public VNVisitor {
         }
         underp
             = VN_IS(underp, NodeExpr) ? checkCvtUS(VN_AS(underp, NodeExpr), integralOnly) : underp;
+        // A stream concatenation packs an unpacked array operand, but others are not integral
+        if (integralOnly && !m_streamConcat && underp->dtypep()->skipRefp()->isNonPackedArray()) {
+            parentp->v3error(ucfirst(parentp->prettyOperatorName())
+                             << " expects a numeric " << side << " operand, but it has data type "
+                             << underp->dtypep()->prettyDTypeNameQ() << " (IEEE 1800-2023 11.3)");
+            AstNode* const newp = new AstConst{underp->fileline(), AstConst::BitFalseErroring{}};
+            underp->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(underp), underp);
+            underp = newp;
+        }
         AstNodeDType* const expDTypep = underp->dtypep();
         underp = iterateCheck(parentp, side, underp, SELF, FINAL, expDTypep, EXTEND_EXP);
         (void)underp;  // cppcheck
