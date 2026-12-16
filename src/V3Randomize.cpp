@@ -8250,9 +8250,10 @@ class RandomizeVisitor final : public VNVisitor {
             ifsp->addElsesp(newifp);
             ifsp = newifp;
         }
+        // No branch is taken, and execution continues (IEEE 1800-2023 18.16)
         AstDisplay* const dispp = new AstDisplay{
-            fl, VDisplayType::DT_ERROR, "All randcase items had 0 weights (IEEE 1800-2023 18.16)",
-            nullptr, nullptr};
+            fl, VDisplayType::DT_WARNING,
+            "All randcase items had 0 weights (IEEE 1800-2023 18.16)", nullptr, nullptr};
         UASSERT_OBJ(m_modp, nodep, "randcase not under module");
         dispp->fmtp()->timeunit(m_modp->timeunit());
         ifsp->addElsesp(dispp);

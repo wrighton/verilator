@@ -1,0 +1,6 @@
+[0] %Warning: t_randcase_zero.v:20: top.t: All randcase items had 0 weights (IEEE 1800-2023 18.16)
+[0] %Warning: t_randcase_zero.v:33: top.t.unnamedblk1: All randcase items had 0 weights (IEEE 1800-2023 18.16)
+[0] %Warning: t_randcase_zero.v:49: top.t.unnamedblk2.unnamedblk3: All randcase items had 0 weights (IEEE 1800-2023 18.16)
+[0] %Warning: t_randcase_zero.v:49: top.t.unnamedblk2.unnamedblk3: All randcase items had 0 weights (IEEE 1800-2023 18.16)
+[0] %Warning: t_randcase_zero.v:64: top.t.__Vrs0_main: All randcase items had 0 weights (IEEE 1800-2023 18.16)
+*-* All Finished *-*
