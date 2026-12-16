@@ -1764,6 +1764,17 @@ public:
                 ->m_rejectOnFail
                 = true;
         }
+        // A match before the terminal, as on the first tick of a ranged delay, also starts it,
+        // where no composite sequence operator, whose operands are checked only at the
+        // terminal, is in the antecedent
+        if (!antExprp->exists([](const AstNodeBiop* np) {
+                return VN_IS(np, SAnd) || VN_IS(np, SIntersect) || VN_IS(np, SOr)
+                       || VN_IS(np, SThroughout) || VN_IS(np, SWithin);
+            })) {
+            for (SvaStateVertex* const midp : antResult.midSources) {
+                m_graph.addLink(midp, trigVtxp, antMatchp->cloneTreePure(false));
+            }
+        }
         m_graph.addLink(antResult.termVertexp, trigVtxp, antMatchp);
         resetScope();
 
