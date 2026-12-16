@@ -17,6 +17,12 @@ module t (
   assert property (@(posedge clk) a |-> first_match((b ##1 c) or (c ##[1:2] d)) ##1 e);
   assert property (@(posedge clk) a |-> first_match(##[1:$] (b ##1 c)) ##1 d);
   assert property (@(posedge clk) a |-> first_match((b ##[1:2] c) ##[1:$] d) ##1 e);
+  // Not after a prefix of several lengths, a ranged delay or an 'or', nor of a tail other
+  // than a repetition
+  assert property (@(posedge clk) first_match(a [* 1:2] ##1 c [* 1:3]) |-> d);
+  assert property (@(posedge clk) first_match(a ##[1:2] c [* 1:3]) |-> d);
+  assert property (@(posedge clk) first_match((a or b) ##1 c [* 1:3]) |-> d);
+  assert property (@(posedge clk) first_match(a ##1 (b ##[1:2] c)) |-> d);
   // Not reported: a declaration is lowered where it is instantiated, here ending a property
   sequence s_or;
     first_match((b ##1 c) or (c ##[1:2] d));
