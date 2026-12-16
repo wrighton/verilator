@@ -130,6 +130,44 @@ class HolderSoft;
   endfunction
 endclass
 
+// A soft dist of an object of a derived class, held by a handle of its base class, and one
+// whose soft constraints that class disables
+class DerivedSoftSum extends BaseValue;
+  bit [6:0] k = 7'd1;
+  constraint d {
+    soft (x + k) dist {
+      [101 : 111] := 1,
+      51 := 1
+    };
+  }
+endclass
+
+class DerivedSoftOff extends BaseValue;
+  bit [6:0] k = 7'd1;
+  constraint d {
+    soft (x + k) dist {
+      [101 : 111] := 1,
+      51 := 1
+    };
+  }
+  constraint ds {disable soft x;}
+endclass
+
+class HolderSoftDist;
+  rand BaseValue held;
+  rand BaseValue held_off;
+  constraint c {
+    held.x != 7'd0;
+    held_off.x != 7'd0;
+  }
+  function new;
+    DerivedSoftSum derived = new;
+    DerivedSoftOff derived_off = new;
+    held = derived;
+    held_off = derived_off;
+  endfunction
+endclass
+
 // No value of these ranges can be picked: x is 64 bits, or takes none of them
 class Wide;
   rand longint x;
@@ -242,6 +280,19 @@ module t;
     `check_range(hits[7], 0, 3);
     // The values of x in the range alike, each 1/28 of the other draws
     foreach (range_hits[i]) `check_range(range_hits[i], 6, 79);
+    begin
+      automatic HolderSoftDist holder_soft_dist = new;
+      automatic int off_hits = 0;
+      repeat (100) begin
+        randomize_result = holder_soft_dist.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(holder_soft_dist.held.x inside {7'd50, [7'd100 : 7'd110]}, 1);
+        off_hits += int'(!(holder_soft_dist.held_off.x inside {7'd50, [7'd100 : 7'd110]}));
+      end
+      // The dist disabled, 115/127 of the draws; of independent draws, this bound holds but
+      // with probability below 1e-8
+      `check_range(off_hits, 60, 100);
+    end
     begin
       automatic Wide wide = new;
       automatic Outside outside = new;

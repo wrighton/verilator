@@ -221,9 +221,6 @@
 #   value_lead       - replace the Nth model reply with an extra digit before a value
 #   value_narrow     - replace the Nth model reply with a value narrower than its variable
 #   value_wide       - replace the Nth model reply with a value wider than its variable
-#   wide_core        - answer every unsat assumptions reply with all the literals assumed, as
-#                      a solver may (cvc5 nearly does)
-#   wide_core_cut    - as wide_core, and answer the status after the first such reply unknown
 #   whole_asarray    - replace the value of d in the Nth reply asking d whole with an as-array
 #   whole_chain      - as whole_asarray, with stores written as cvc5 does, binary and no lets
 #   whole_cycle      - as whole_asarray, with lets binding names to each other
@@ -236,6 +233,9 @@
 #   whole_lets       - as whole_asarray, with stores in lets as z3 writes them
 #   whole_narrow     - as whole_asarray, with a store index narrower than the index sort
 #   whole_twice      - answer d twice in the Nth reply asking d whole
+#   wide_core        - answer every unsat assumptions reply with all the literals assumed, as
+#                      a solver may (cvc5 nearly does)
+#   wide_core_cut    - as wide_core, and answer the status after the first such reply unknown
 # TAMPER_AT: reply index to act on (default 3)
 # TAMPER_EXIT: exit status of die_assuming, die_at, die_status_at and model_trunc (default
 #   0); z3 exits with 101 when out of memory
@@ -252,6 +252,9 @@
 # that work instead
 # TAMPER_GET_UNSUPPORTED: text; answer each (get-value ...) holding it with unsupported, with
 #   any mode, as a solver may for a value it does not give
+# TAMPER_GET_MATCH, TAMPER_GET_REPLY: answer each (get-value ...) holding TAMPER_GET_MATCH
+#   with the line TAMPER_GET_REPLY, with a mode reading the commands; with TAMPER_GET_DIE 1,
+#   kill the solver at the first instead and exit, closing every pipe end, as die_assuming does
 # TAMPER_GET_AFTER_UNKNOWN: 1 to answer a (get-value ...) of one term after an unknown status,
 #   for which a solver has no model, with the term #b1, with a mode reading the commands
 # TAMPER_NAME: the name to answer (get-info :name) with, as another solver would
@@ -291,6 +294,9 @@ fresh = int(os.environ.get("TAMPER_FRESH", "0"))
 # TAMPER_BV: 1 to write every literal of the replies as bv_literals does, with any mode
 bv_replies = os.environ.get("TAMPER_BV", "") == "1"
 get_unsupported = os.environ.get("TAMPER_GET_UNSUPPORTED", "")
+get_match = os.environ.get("TAMPER_GET_MATCH", "")
+get_reply = os.environ.get("TAMPER_GET_REPLY", "")
+get_die = os.environ.get("TAMPER_GET_DIE", "") == "1"
 get_after_unknown = os.environ.get("TAMPER_GET_AFTER_UNKNOWN", "") == "1"
 solver_name = os.environ.get("TAMPER_NAME", "")
 last_status = {"status": ""}  # The last status written downstream
@@ -464,6 +470,8 @@ CUTS = {int(n) for n in os.environ.get("TAMPER_CUTS", "").split(",") if n}
 TAMPER_MARK = "vl_tamper"
 # Echoed in place of (get-unsat-assumptions) with the option off, for TAMPER_RESET_DEFAULTS
 UNSAT_MARK = "vl_tamper_unsat"
+# Echoed in place of a (get-value ...) holding TAMPER_GET_MATCH
+GET_MARK = "vl_tamper_get"
 
 
 def real_solver():
@@ -499,10 +507,20 @@ ors = types.SimpleNamespace(asserted=False, pending=False, checked=False, values
 # LIMIT_MODES: the limit the runtime last set, the limit the solver has, the (reset)s sent, and
 # of each check sent, in order, those limits and (reset)s when it was sent; unknown_limited with
 # TAMPER_LIMIT: whether a limit was set whose first status is still to be answered
-limits = types.SimpleNamespace(runtime=0, solver=0, resets=0, checks=collections.deque(),
-                               checker=None, spreading=False, scopes=[[]], depth=0,
-                               limited_at=None, since_reset=0, work=0,
-                               guarded={}, defs={}, pending=False)
+limits = types.SimpleNamespace(runtime=0,
+                               solver=0,
+                               resets=0,
+                               checks=collections.deque(),
+                               checker=None,
+                               spreading=False,
+                               scopes=[[]],
+                               depth=0,
+                               limited_at=None,
+                               since_reset=0,
+                               work=0,
+                               guarded={},
+                               defs={},
+                               pending=False)
 
 
 def note_command(text):
@@ -592,8 +610,9 @@ def feed():  # pylint: disable=too-many-branches,too-many-statements
             cmd = '(echo "' + UNSAT_MARK + '")\n'
 
         dies = mode == "die_assuming" or (mode == "die_lazy" and not sent.distinct)
-        if (dies and text.startswith("(check-sat-assuming") and match in text
-                and not (once and os.path.exists(once))):
+        dies = dies and text.startswith("(check-sat-assuming") and match in text
+        dies |= get_die and text.startswith("(get-value (") and get_match in text
+        if dies and not (once and os.path.exists(once)):
             if once:
                 with open(once, "w", encoding="utf-8"):
                     pass
@@ -650,6 +669,8 @@ def feed():  # pylint: disable=too-many-branches,too-many-statements
         note_command(text)
         if get_unsupported and text.startswith("(get-value (") and get_unsupported in text:
             cmd = '(echo "unsupported")\n'
+        if get_match and not get_die and text.startswith("(get-value (") and get_match in text:
+            cmd = '(echo "' + GET_MARK + '")\n'
         if get_after_unknown and text.startswith(
                 "(get-value (") and last_status["status"] == "unknown":
             cmd = '(echo "((' + text[len("(get-value ("):-2] + ' #b1))")\n'
@@ -783,8 +804,8 @@ poisoned = None  # cut_poisons: the (reset)s sent when the check answered unknow
 seen_unsat = False
 done = bool(once) and os.path.exists(once)
 marker_next = False  # err_marker: the next status follows an error holding the marker
-cut_next = False  # wide_core_cut: the next status is answered unknown
 junk_next = False  # whole_fail: the next reply is replaced too
+cut_next = False  # wide_core_cut: the next status is answered unknown
 whole_seen = 0  # Replies asking d whole, or g by array
 sat_scope = None  # err_cell: the scope of the last sat
 depth = 0  # Paren depth of the reply being forwarded, so wrapped ones stay intact
@@ -803,6 +824,9 @@ for line in proc.stdout:
         continue
     if line in (UNSAT_MARK, '"' + UNSAT_MARK + '"'):
         emit('(error "produce-unsat-assumptions is not set")')
+        continue
+    if line in (GET_MARK, '"' + GET_MARK + '"'):
+        emit(get_reply)
         continue
     # z3 prints an echoed string bare; SMT-LIB 2.6 section 4.2.9 keeps its quotes
     if mode in ("err_cell", "err_extra") and line == "vl_resync":
@@ -881,18 +905,6 @@ for line in proc.stdout:
         emit('(error "injected command rejected, then')
         emit("vl_resync")
         emit('in its text")')
-    # wide_core: an unsat assumptions reply names every literal assumed
-    if mode in ("wide_core", "wide_core_cut") and at_reply_start and line.startswith("(__Va"):
-        swallow(line)
-        depth, inside = 0, False
-        emit("(" + " ".join(assumed.literals) + ")")
-        cut_next = mode == "wide_core_cut" and not done
-        continue
-    if cut_next and is_status:
-        cut_next = False
-        done = True
-        emit("unknown")
-        continue
     # The Nth reply asking d whole, or g by array (every one for outer_all), among those of sizes
     if (mode in WHOLE_MODES or mode in OUTER_MODES) and counted and not done:
         whole_text = "\n".join(read_full(line))
@@ -929,6 +941,18 @@ for line in proc.stdout:
             start = -1 if done else whole_text.find("((select g #x", start + len(entry))
         emit(whole_text)
         junk_next = mode == "whole_fail"
+        continue
+    # wide_core: an unsat assumptions reply names every literal assumed
+    if mode in ("wide_core", "wide_core_cut") and at_reply_start and line.startswith("(__Va"):
+        swallow(line)
+        depth, inside = 0, False
+        emit("(" + " ".join(assumed.literals) + ")")
+        cut_next = mode == "wide_core_cut" and not done
+        continue
+    if cut_next and is_status:
+        cut_next = False
+        done = True
+        emit("unknown")
         continue
     if mode == "unknown_or" and is_status and ors.pending and not done:
         ors.pending = False
