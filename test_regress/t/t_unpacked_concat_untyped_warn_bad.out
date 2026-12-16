@@ -236,72 +236,142 @@
                                                      : ... Standard equivalent: a function returning the pattern as the array type, called as the operand
   672 |       r = {s1 ? (s2 ? '{1, 2} : q) : q, 5};
       |                       ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:683:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: a variable of the element type, assigned the pattern, used as the item
-  683 |       r = {'{default: 1'b1}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:691:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
-  691 |       r = {'{0: 1'b1, 1: 1'b1}, 3};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:702:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: s_t'{...}
-  702 |       r = {'{a: 1, b: 2}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:706:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: s_t'{...}
-  706 |       r = {'{default: 3}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:709:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: s_t'{...}
-  709 |       r = {'{int: 5}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:716:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: pa_t'{...}
-  716 |       r = {'{default: 8'h1}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:719:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: pa_t'{...}
-  719 |       r = {'{0: 8'h1, 1: 8'h2}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:723:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
-  723 |       r = {'{0: 8'h1, 1: 8'h2}, 16'h0304};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:734:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: ps_t'{...}
-  734 |       r = {'{a: 8'h1, b: 8'h2}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:737:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: ps_t'{...}
-  737 |       r = {'{default: 8'h1}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:742:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: iq_t'{...}
-  742 |       r = {'{0: 4, 1: 5}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:746:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: iq_t'{...}
-  746 |       r = {'{0: 4, 1: 5}, iq_t'{6}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:755:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: pa2_t'{...}
-  755 |       r = {'{default: 4}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:759:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: pa2_t'{...}
-  759 |       r = {'{0: 4, 1: 5}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:765:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: da_t'{...}
-  765 |       r = {'{0: 4, 1: 5}};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:779:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
-                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
-  779 |       r = {'{~c8, 5}, 3};
-      |            ^~
-%Warning-NONSTD: t/t_unpacked_concat_untyped.v:794:18: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:708:21: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[30:0]$[$]' with the pattern, of type 'logic[30:0]', as its only member
+  708 |       r = {s1 ? q : '{0: one, default: 1'b0}};
+      |                     ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:711:17: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[30:0]$[$]' with the pattern, of type 'logic[30:0]', as its only member
+  711 |       r = {s1 ? '{3: one, default: 1'b0} : q};
+      |                 ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:714:27: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
                                                      : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
-  794 |       r = {sel ? '{default: 1'b1} : {16'h1234, 16'h5678}};
+  714 |       r = {s1 ? q : (s2 ? '{default: one} : '{0: one, default: 1'b0})};
+      |                           ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:714:45: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  714 |       r = {s1 ? q : (s2 ? '{default: one} : '{0: one, default: 1'b0})};
+      |                                             ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:717:27: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[30:0]$[$]' with the pattern, of type 'logic[30:0]', as its only member
+  717 |       r = {s1 ? (s2 ? q : '{1: one, default: 1'b0}) : q};
+      |                           ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:721:22: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[0:0]$[$]' with the pattern, of type 'logic[0:0]', as its only member
+  721 |       rb = {s1 ? b : '{default: s2 ? one : 1'b0}};
+      |                      ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:725:22: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'int$[]' with the pattern, of type 'int', as its only member
+  725 |       rd = {s1 ? d : '{default: one}};
+      |                      ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:729:22: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'int$[$]' with the pattern, of type 'int', as its only member
+  729 |       f = {s1 ? iq : '{2: one, default: 1'b0}, 6};
+      |                      ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:734:23: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'bit[31:0]$[$:2]' with the pattern, of type 'int', as its only member
+  734 |       ri = {s1 ? bq : '{1: one, default: 1'b0}};
+      |                       ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:738:23: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[7:0]$[$]' with the pattern, of type 'struct t.__typeimpmod1', as its only member
+  738 |       rp = {s1 ? sv : '{f: 8'h80}};
+      |                       ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:743:26: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  743 |       ri = {1'b1 ? sq2 : '{default: one}};
+      |                          ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:746:30: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  746 |       ri = {P1 ? sq2 : (s1 ? '{default: one} : 5)};
+      |                              ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:750:30: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                     : ... note: In instance 't'
+                                                     : ... Standard equivalent: an assignment pattern of type 'shortint$[$]' with the element as its only member
+  750 |       ri = {s1 ? sq2 : (1'b0 ? '{default: one} : 5)};
+      |                              ^
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:750:32: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  750 |       ri = {s1 ? sq2 : (1'b0 ? '{default: one} : 5)};
+      |                                ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:758:29: Non-standard element as an operand of a conditional unpacked array concatenation item, whose other operand is an array (IEEE 1800-2023 11.4.11).
+                                                     : ... note: In instance 't'
+                                                     : ... Standard equivalent: an assignment pattern of type 'logic[7:0]$[$]' with the element as its only member
+  758 |       rn = {1'b0 ? qn : (s1 ? '{default: one} : ny)};
+      |                             ^
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:758:31: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  758 |       rn = {1'b0 ? qn : (s1 ? '{default: one} : ny)};
+      |                               ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:764:26: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: iq_t'{...}
+  764 |       rows = {s1 ? row : '{1, 2}};
+      |                          ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:773:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a variable of the element type, assigned the pattern, used as the item
+  773 |       r = {'{default: 1'b1}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:781:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
+  781 |       r = {'{0: 1'b1, 1: 1'b1}, 3};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:792:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: s_t'{...}
+  792 |       r = {'{a: 1, b: 2}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:796:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: s_t'{...}
+  796 |       r = {'{default: 3}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:799:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: s_t'{...}
+  799 |       r = {'{int: 5}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:806:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: pa_t'{...}
+  806 |       r = {'{default: 8'h1}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:809:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: pa_t'{...}
+  809 |       r = {'{0: 8'h1, 1: 8'h2}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:813:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
+  813 |       r = {'{0: 8'h1, 1: 8'h2}, 16'h0304};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:824:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: ps_t'{...}
+  824 |       r = {'{a: 8'h1, b: 8'h2}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:827:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: ps_t'{...}
+  827 |       r = {'{default: 8'h1}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:832:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: iq_t'{...}
+  832 |       r = {'{0: 4, 1: 5}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:836:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: iq_t'{...}
+  836 |       r = {'{0: 4, 1: 5}, iq_t'{6}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:845:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: pa2_t'{...}
+  845 |       r = {'{default: 4}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:849:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: pa2_t'{...}
+  849 |       r = {'{0: 4, 1: 5}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:855:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: da_t'{...}
+  855 |       r = {'{0: 4, 1: 5}};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:869:12: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a variable of the array type, assigned the pattern, used as the item
+  869 |       r = {'{~c8, 5}, 3};
+      |            ^~
+%Warning-NONSTD: t/t_unpacked_concat_untyped.v:884:18: Non-standard assignment pattern without a type as an unpacked array concatenation item (IEEE 1800-2023 10.10).
+                                                     : ... Standard equivalent: a function returning the pattern as the element type, called as the operand
+  884 |       r = {sel ? '{default: 1'b1} : {16'h1234, 16'h5678}};
       |                  ^~
 %Error: Exiting due to
