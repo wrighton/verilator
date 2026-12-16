@@ -29,106 +29,112 @@
                                          : ... Right-hand data type: 'class Other$[$]'
    33 |     bq = oq;
       |        ^
-%Error: t/t_class_array_assign_bad.v:41:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:39:11: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                          : ... note: In instance 't'
+                                          : ... Left-hand data type: 'class Base$[1:0]$[]'
+                                          : ... Right-hand data type: 'class Derived$[0:1]$[]'
+   39 |     brows = drows;
+      |           ^
+%Error: t/t_class_array_assign_bad.v:47:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Derived$[$]'
                                          : ... Right-hand data type: 'class Base$[$]'
-   41 |     dq = bq;
+   47 |     dq = bq;
       |        ^
-%Error: t/t_class_array_assign_bad.v:47:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:53:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[$]'
                                          : ... Right-hand data type: 'class Derived$[$:3]'
-   47 |     bq = dbq;
+   53 |     bq = dbq;
       |        ^
-%Error: t/t_class_array_assign_bad.v:55:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:61:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[int]'
                                          : ... Right-hand data type: 'class Derived$[int]'
-   55 |     ba = da;
+   61 |     ba = da;
       |        ^
-%Error: t/t_class_array_assign_bad.v:56:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:62:8: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[*]'
                                          : ... Right-hand data type: 'class Derived$[*]'
-   56 |     bw = dw;
+   62 |     bw = dw;
       |        ^
-%Error: t/t_class_array_assign_bad.v:67:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:73:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[$]$[$]'
                                          : ... Right-hand data type: 'class Derived$[$]$[$]'
-   67 |     bqq = dqq;
+   73 |     bqq = dqq;
       |         ^
-%Error: t/t_class_array_assign_bad.v:68:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:74:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[0:1]$[$]'
                                          : ... Right-hand data type: 'class Derived$[0:1]$[$]'
-   68 |     bqf = dqf;
+   74 |     bqf = dqf;
       |         ^
-%Error: t/t_class_array_assign_bad.v:69:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:75:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[$]$[0:1]'
                                          : ... Right-hand data type: 'class Derived$[0:1][0:1]'
-   69 |     bfq = dff;
+   75 |     bfq = dff;
       |         ^
-%Error: t/t_class_array_assign_bad.v:70:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:76:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[0:1][0:1]'
                                          : ... Right-hand data type: 'class Derived$[0:1]$[$]'
-   70 |     bff = dqf;
+   76 |     bff = dqf;
       |         ^
-%Error: t/t_class_array_assign_bad.v:71:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:77:9: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                          : ... note: In instance 't'
                                          : ... Left-hand data type: 'class Base$[0:1]$[$]'
                                          : ... Right-hand data type: 'class Derived$[0:1][0:1]'
-   71 |     bqf = dff;
+   77 |     bqf = dff;
       |         ^
-%Error: t/t_class_array_assign_bad.v:81:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:87:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                           : ... note: In instance 't'
                                           : ... Left-hand data type: 'class Base$[$]'
                                           : ... Right-hand data type: 'class Other$[$]'
-   81 |     bqq.push_back(oq);
+   87 |     bqq.push_back(oq);
       |                   ^~
-%Error: t/t_class_array_assign_bad.v:82:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:88:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                           : ... note: In instance 't'
                                           : ... Left-hand data type: 'class Base$[0:1]'
                                           : ... Right-hand data type: 'class Derived$[0:1]'
-   82 |     bqf.push_back(df);
+   88 |     bqf.push_back(df);
       |                   ^~
-%Error: t/t_class_array_assign_bad.v:83:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:89:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                           : ... note: In instance 't'
                                           : ... Left-hand data type: 'class Derived$[$]'
                                           : ... Right-hand data type: 'class Base$[$]'
-   83 |     dqq.insert(0, bq);
+   89 |     dqq.insert(0, bq);
       |                   ^~
-%Error: t/t_class_array_assign_bad.v:84:12: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:90:12: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                           : ... note: In instance 't'
                                           : ... Left-hand data type: 'class Derived$[$]'
                                           : ... Right-hand data type: 'class Base$[$]'
-   84 |     dqq[0] = bq;
+   90 |     dqq[0] = bq;
       |            ^
-%Error: t/t_class_array_assign_bad.v:107:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:113:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                            : ... note: In instance 't'
                                            : ... Left-hand data type: 'class Base$[0:1]'
                                            : ... Right-hand data type: 'class Derived$[0:1]'
-  107 |     rv.take(df);
+  113 |     rv.take(df);
       |             ^~
-%Error: t/t_class_array_assign_bad.v:108:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:114:17: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                            : ... note: In instance 't'
                                            : ... Left-hand data type: 'class Derived$[$]'
                                            : ... Right-hand data type: 'class Base$[$]'
-  108 |     takeDerived(bq);
+  114 |     takeDerived(bq);
       |                 ^~
-%Error: t/t_class_array_assign_bad.v:109:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:115:13: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                            : ... note: In instance 't'
                                            : ... Left-hand data type: 'class Derived$[$]'
                                            : ... Right-hand data type: 'class Base$[$]'
-  109 |     getBase(dq);
+  115 |     getBase(dq);
       |             ^~
-%Error: t/t_class_array_assign_bad.v:110:12: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+%Error: t/t_class_array_assign_bad.v:116:12: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
                                            : ... note: In instance 't'
                                            : ... Left-hand data type: 'class Base$[$]'
                                            : ... Right-hand data type: 'class Derived$[$]'
-  110 |     update(dq);
+  116 |     update(dq);
       |            ^~
 %Error: Exiting due to
