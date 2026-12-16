@@ -112,6 +112,12 @@ static constexpr uint64_t relaxWorkFactor = 4;
 // A chunk of softs is checked under its relaxation's limit times one per softModelMin softs in
 // it, at most relaxChunkCap times (see relaxSoftConstraints)
 static constexpr uint64_t relaxChunkCap = 32;
+// A soft constraint cut short alone is checked alone in a session built again under
+// relaxAloneFactor times the usual limit, at least its relaxation's, at most the solver's
+// largest: for z3, a minute or more of a small class's work, where the usual limit is seconds.
+// Once one is cut short under it, later ones are checked under the relaxation's limit, so a call
+// spends the larger limit without a decision once
+static constexpr uint64_t relaxAloneFactor = 16;
 static constexpr uint64_t workUnknown = ~0ULL;  // The solver does not report its work
 static constexpr int softModelRounds = 2;
 static constexpr size_t softModelFitShare = 8;
@@ -8238,10 +8244,13 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess,
     // stall the call beyond a multiple of the work of the constraints it must hold with. Else
     // the chunk is halved. A soft cut short alone is kept if it holds in the model of that
     // check, which shows it fits the softs kept, else checked alone first in a session built
-    // again; cut short again, it is undecided. A dist pick undecided is dropped, with the picks
-    // after it, as a dist draw cut short is (see solveDist). IEEE 1800-2023 18.5.13 drops only
-    // a soft constraint that conflicts, so for one undecided randomize() returns 0, warning of
-    // it, unless +verilator+solver+soft+drop drops it with the softs of lower priority.
+    // again under a larger limit (relaxAloneFactor); cut short again, it is undecided. A dist pick
+    // undecided is dropped, with the picks after it, as a dist draw cut short is (see solveDist).
+    // An undecided soft constraint is dropped alone, warning of it, and the softs after it relaxed
+    // as before, as the hard constraints and the softs kept hold without it, so randomize()
+    // succeeds (IEEE 1800-2023 18.5.13 drops only a soft constraint that conflicts, so this is a
+    // policy for a soft not decided in time); +verilator+solver+soft+fail has randomize() return 0
+    // instead.
     const uint64_t usualLimit = hard ? boundedLimit() : 0;
     const VlSolverLimit limit{sess, usualLimit};
     // Each check cut short is followed by relaxRebuilt, so the main check is not answered in a
@@ -8257,6 +8266,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess,
         return status;
     };
     bool firstCut = true;
+    bool aloneSpent = false;  // A soft checked alone was cut short under the larger limit
     uint64_t softLimit = usualLimit;  // That of a single soft, which relaxHard can raise
     m_relaxSlowHard = false;
     if (m_relaxCarried && usualLimit) {
@@ -8326,6 +8336,11 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess,
                 const bool pin = idIt == idOf.end();
                 const bool pick = pin || softSite(idIt->second).pick;
                 if (!pick) {
+                    if (!aloneSpent) {
+                        sess.limitChecks(
+                            std::min(std::max(softLimit, usualLimit * relaxAloneFactor),
+                                     diversityCheckLimitMax));
+                    }
                     relaxRebuilt(sess, rebuild, asserted);
                     sess.push();
                     os << "(assert (= #b1 " << *softps[done] << "))\n";
@@ -8339,23 +8354,32 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess,
                     }
                     if (status == VlSolverStatus::UNSAT) {
                         sess.pop();
-                        ++done;  // Dropped, conflicting
+                        // Dropped, conflicting: a chunk of it alone, whose rest may fit
+                        conflictEnd = done + 1;
+                        ++done;
                         continue;
                     }
                     if (status != VlSolverStatus::UNKNOWN || !sess.limited()) return status;
                     relaxRebuilt(sess, rebuild, asserted);
+                    aloneSpent = true;
+                    if (!Verilated::threadContextp()->solverSoftFail()) {
+                        warnUndecided(sess, idIt->second, true);
+                        // Dropped alone; the conflicting chunk it was in is no longer known
+                        conflictEnd = 0;
+                        ++done;
+                        continue;
+                    }
                 }
-                const bool drop = pick || Verilated::threadContextp()->solverSoftDrop();
-                if (!pin) warnUndecided(sess, idIt->second, drop);
-                // The picks of lower priority dropped with it, all after it
-                for (size_t i = done + 1; drop && i < softps.size(); ++i) {
+                if (!pin) warnUndecided(sess, idIt->second, pick);
+                // The picks of lower priority dropped with a pick, all after it
+                for (size_t i = done + 1; pick && i < softps.size(); ++i) {
                     const auto it = idOf.find(softps[i]);
                     if (it != idOf.end() && softSite(it->second).pick) {
                         warnUndecided(sess, it->second, true);
                     }
                 }
-                m_softUndecided = !drop;
-                return drop ? settled(VlSolverStatus::SAT) : VlSolverStatus::UNKNOWN;
+                m_softUndecided = !pick;
+                return pick ? settled(VlSolverStatus::SAT) : VlSolverStatus::UNKNOWN;
             }
             if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return status;
             if (status == VlSolverStatus::SAT) {
@@ -8631,13 +8655,11 @@ void VlRandomizerState::warnUndecided(VlSolverSession& sess, uint32_t id, bool d
     warnSite(sess, site.filename, site.linenum, site.column,
              site.pick ? distCutMsg
              : drop    ? "Solver took too long deciding this soft constraint, so randomize() "
-                         "dropped it and the soft constraints of lower priority, which IEEE "
-                         "1800-2023 18.5.13 drops only if they conflict; warned once per "
-                         "constraint."
+                         "dropped it, which IEEE 1800-2023 18.5.13 drops only if it conflicts; "
+                         "warned once per constraint."
                        : "Solver took too long deciding this soft constraint, so randomize() "
-                         "returns 0, as IEEE 1800-2023 18.5.13 drops a soft constraint only "
-                         "if it conflicts; +verilator+solver+soft+drop drops it instead; warned "
-                         "once per constraint.");
+                         "returns 0, as +verilator+solver+soft+fail selects; warned once per "
+                         "constraint.");
 }
 
 void VlRandomizerState::warnSite(VlSolverSession& sess, const char* filename, uint32_t linenum,
