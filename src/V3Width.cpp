@@ -16843,11 +16843,15 @@ class WidthVisitor final : public VNVisitor {
             VNRelinker relinker;
             exprp->unlinkFrBack(&relinker);
             AstNodeExpr* newp = newElementsConverted(exprp, dtypep->skipRefp()->subDTypep());
-            if (VN_IS(dtypep->skipRefp(), UnpackArrayDType)) {
-                newp = new AstCvtQueueToUnpack{newp->fileline(), newp, dtypep};
+            // Unless left unconverted, as elements of a bounded queue type are
+            if (newp != exprp) {
+                if (VN_IS(dtypep->skipRefp(), UnpackArrayDType)) {
+                    newp = new AstCvtQueueToUnpack{newp->fileline(), newp, dtypep};
+                }
+                relinker.relink(newp);
+                return newp;
             }
-            relinker.relink(newp);
-            return newp;
+            relinker.relink(exprp);
         }
         // A dynamic array or queue takes the elements in the order of an ascending fixed-size
         // array.
