@@ -1764,6 +1764,13 @@ public:
                 ->m_rejectOnFail
                 = true;
         }
+        // A match before the terminal, as on the first tick of a ranged delay, also starts it,
+        // unless a throughout's guard, which is only checked at the terminal, could have dropped
+        if (!antExprp->exists([](const AstSThroughout*) { return true; })) {
+            for (SvaStateVertex* const midp : antResult.midSources) {
+                m_graph.addLink(midp, trigVtxp, antMatchp->cloneTreePure(false));
+            }
+        }
         m_graph.addLink(antResult.termVertexp, trigVtxp, antMatchp);
         resetScope();
 
