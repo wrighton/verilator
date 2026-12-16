@@ -3398,6 +3398,15 @@ public:
     ASTGEN_MEMBERS_AstGenIf;
 };
 
+// A use of a class's qualifier V3LinkDot checks after V3Param
+struct VHidableScope final {
+    FileLine* m_flp;  // Location of the use
+    int m_level;  // Number of enclosing classes it resolved past
+    bool m_isType;  // Qualifying a type, which is not resolved otherwise
+    const char* m_hiderp;  // In a class template, what else may name it, else nullptr
+    bool m_header;  // In the header of the class, resolved from the enclosing class
+};
+
 // === AstNodeModule ===
 class AstClass final : public AstNodeModule {
     // @astgen alias op1 := membersp
@@ -3414,6 +3423,9 @@ class AstClass final : public AstNodeModule {
     bool m_covergroup = false;  // Is covergroup (TODO perhaps make a new Ast node type for CG?)
     bool m_extended = false;  // Is extension or extended by other classes
     bool m_implChecksDeferred = false;  // V3LinkDot checks implementations after V3Param
+    // Qualifiers of specializations in the class, resolved before a base class declaring the
+    // name is known
+    std::multimap<std::string, VHidableScope> m_hidableScopes;
     bool m_interfaceClass = false;  // Interface class
     bool m_needRNG = false;  // Need RNG, uses srandom/randomize
     bool m_useVirtualPublic = false;  // Subclasses need virtual public as uses interface class
@@ -3452,6 +3464,20 @@ public:
     void isExtended(bool flag) { m_extended = flag; }
     bool implChecksDeferred() const { return m_implChecksDeferred; }
     void implChecksDeferred(bool flag) { m_implChecksDeferred = flag; }
+    const std::multimap<std::string, VHidableScope>& hidableScopes() const {
+        return m_hidableScopes;
+    }
+    void addHidableScope(const string& name, const VHidableScope& scope) {
+        // One use in the header and one in the body, which resolve from different classes
+        const auto range = m_hidableScopes.equal_range(name);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second.m_header != scope.m_header) continue;
+            // A type's use is checked as such
+            if (scope.m_isType && !it->second.m_isType) it->second = scope;
+            return;
+        }
+        m_hidableScopes.emplace(name, scope);
+    }
     bool isInterfaceClass() const { return m_interfaceClass; }
     void isInterfaceClass(bool flag) { m_interfaceClass = flag; }
     bool isVirtual() const { return m_virtual; }

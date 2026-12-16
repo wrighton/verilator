@@ -2940,6 +2940,12 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
         if (!oldTdp) return;
         AstClass* const oldOwnerp = VN_CAST(V3LinkDotIfaceCapture::findOwnerModule(oldTdp), Class);
         if (!oldOwnerp) return;
+        // Qualified by a specialization, it names a member of that specialization, not of
+        // another one the owner names (IEEE 1800-2023 8.25.1)
+        if (const AstClassOrPackageRef* const classRefp
+            = VN_CAST(refp->classOrPackageOpp(), ClassOrPackageRef)) {
+            if (VN_IS(classRefp->classOrPackageSkipp(), Class)) return;
+        }
 
         ensureOwnerMap();
         if (m_origNameToClone.empty()) return;
