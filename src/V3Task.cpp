@@ -1562,8 +1562,10 @@ class TaskVisitor final : public VNVisitor {
         AstNodeFTask* const taskClonep = refp->taskp()->cloneTree(false);
         { TaskInlinedNbaVisitor{taskClonep->stmtsp()}; }
         AstVar* const fvarp = outvscp ? taskClonep->fvarp() : nullptr;
-        AstNodeStmt* const beginp
+        AstComment* const commentp
             = new AstComment{refp->fileline(), "Function: "s + refp->name(), true};
+        commentp->ftaskCall(true);
+        AstNodeStmt* const beginp = commentp;
         if (AstNode* const declsp = taskClonep->declsp()) {
             AstNode::addNext<AstNode, AstNode>(beginp, declsp->unlinkFrBackWithNext());
         }
@@ -1639,8 +1641,10 @@ class TaskVisitor final : public VNVisitor {
         AstCFunc* const cfuncp = m_statep->ftaskCFuncp(refp->taskp());
         UASSERT_OBJ(cfuncp, refp, "No non-inline task associated with this task call?");
         //
-        AstNodeStmt* const beginp
+        AstComment* const commentp
             = new AstComment{refp->fileline(), "Function: "s + refp->name(), true};
+        commentp->ftaskCall(true);
+        AstNodeStmt* const beginp = commentp;
         AstNodeCCall* ccallp;
         if (VN_IS(refp, New)) {
             AstCNew* const cnewp = new AstCNew{refp->fileline(), cfuncp};

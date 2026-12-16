@@ -1,0 +1,45 @@
+%Warning-MULTIDRIVEN: t/t_nba_blkandnblk_multi_dly.v:17:24: Bits [3:2] of signal 'v' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_nba_blkandnblk_multi_dly.v:22:22: ... Location of offending driver
+   22 |   always @(a) v[3:0] = a;
+      |                      ^
+                      t/t_nba_blkandnblk_multi_dly.v:24:20: ... Location of offending driver
+   24 |   always @* v[3:2] <= b;
+      |                    ^~
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
+%Warning-MULTIDRIVEN: t/t_nba_blkandnblk_multi_dly.v:18:24: Bits [3:2] of signal 'w' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_nba_blkandnblk_multi_dly.v:28:22: ... Location of offending driver
+   28 |   always @(a) w[3:0] = a;
+      |                      ^
+                      t/t_nba_blkandnblk_multi_dly.v:30:22: ... Location of offending driver
+   30 |   always_comb w[3:2] <= b;
+      |                      ^~
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_dly.v:17:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'v'
+   17 |     output logic [3:0] v,
+      |                        ^
+                   t/t_nba_blkandnblk_multi_dly.v:22:15: ... Location of blocking assignment (bits [3:0])
+   22 |   always @(a) v[3:0] = a;
+      |               ^
+                   t/t_nba_blkandnblk_multi_dly.v:26:25: ... Location of nonblocking assignment (bits [1:0])
+   26 |   always @(posedge clk) v[1:0] <= d;
+      |                         ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_dly.v:18:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'w'
+   18 |     output logic [3:0] w,
+      |                        ^
+                   t/t_nba_blkandnblk_multi_dly.v:28:15: ... Location of blocking assignment (bits [3:0])
+   28 |   always @(a) w[3:0] = a;
+      |               ^
+                   t/t_nba_blkandnblk_multi_dly.v:31:25: ... Location of nonblocking assignment (bits [1:0])
+   31 |   always @(posedge clk) w[1:0] <= d;
+      |                         ^
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_dly.v:19:24: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'u'
+   19 |     output logic [3:0] u
+      |                        ^
+                   t/t_nba_blkandnblk_multi_dly.v:33:22: ... Location of blocking assignment (bits [3:0])
+   33 |   always @(a) u[3:0] = a;
+      |                      ^
+                   t/t_nba_blkandnblk_multi_dly.v:36:25: ... Location of nonblocking assignment (bits [1:0])
+   36 |   always @(posedge clk) u[1:0] <= d;
+      |                         ^
+%Error: Exiting due to

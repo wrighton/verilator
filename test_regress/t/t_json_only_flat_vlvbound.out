@@ -32,7 +32,7 @@
        "blocksp": [
         {"type":"ALWAYS","addr":"(TB)","loc":"d,23:14,23:15","keyword":"cont_assign",
          "stmtsp": [
-          {"type":"COMMENT","name":"Function: foo","addr":"(UB)","loc":"d,23:16,23:19","showAt":true},
+          {"type":"COMMENT","name":"Function: foo","addr":"(UB)","loc":"d,23:16,23:19","showAt":true,"ftaskCall":true},
           {"type":"ASSIGN","addr":"(VB)","loc":"d,23:20,23:23","dtypep":"(I)",
            "rhsp": [
             {"type":"VARREF","name":"i_a","addr":"(WB)","loc":"d,23:20,23:23","dtypep":"(I)","access":"RD","varp":"(H)","varScopep":"(Q)"}
@@ -135,7 +135,7 @@
         ]},
         {"type":"ALWAYS","addr":"(PD)","loc":"d,24:14,24:15","keyword":"cont_assign",
          "stmtsp": [
-          {"type":"COMMENT","name":"Function: foo","addr":"(QD)","loc":"d,24:16,24:19","showAt":true},
+          {"type":"COMMENT","name":"Function: foo","addr":"(QD)","loc":"d,24:16,24:19","showAt":true,"ftaskCall":true},
           {"type":"ASSIGN","addr":"(RD)","loc":"d,24:20,24:23","dtypep":"(I)",
            "rhsp": [
             {"type":"VARREF","name":"i_b","addr":"(SD)","loc":"d,24:20,24:23","dtypep":"(I)","access":"RD","varp":"(J)","varScopep":"(R)"}

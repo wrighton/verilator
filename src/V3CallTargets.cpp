@@ -145,6 +145,12 @@ const std::vector<AstCFunc*>& V3CallTargets::getDynCallees(AstCFunc* const funcp
     return calleeps;
 }
 
+const std::vector<AstCFunc*>& V3CallTargets::getOverriders(const AstCFunc* const funcp) const {
+    static const std::vector<AstCFunc*> s_none;
+    const auto it = m_overriderps.find(funcp);
+    return it == m_overriderps.end() ? s_none : it->second;
+}
+
 const std::vector<AstCFunc*>& V3CallTargets::getTargets(const AstNodeCCall* const callp) const {
     return getTargets(callp->funcp(), callp->superReference());
 }
