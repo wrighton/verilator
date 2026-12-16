@@ -16,7 +16,7 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=["--stats"])
 
-test.file_grep(test.stats, r'Optimizations, Randomize wide structured domains\s+(\d+)', 5)
+test.file_grep(test.stats, r'Optimizations, Randomize wide structured domains\s+(\d+)', 9)
 
 test.execute()
 
