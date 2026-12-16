@@ -248,7 +248,8 @@
 # TAMPER_BV: 1 to write the replies' literals as indexed (_ bvX n) ones, with any mode
 # TAMPER_LIFT: 1 to answer as lift_ignored does too, with slow_match or another limit mode
 # TAMPER_WORK: N, the work of a check slow_match matches: answered unknown under a limit below
-# it, else as z3 does, adding N to :rlimit-count
+# it, else as z3 does, adding N to :rlimit-count; a TAMPER_MATCH alternative ending in @N takes
+# that work instead
 # TAMPER_GET_UNSUPPORTED: text; answer each (get-value ...) holding it with unsupported, with
 #   any mode, as a solver may for a value it does not give
 # TAMPER_GET_AFTER_UNKNOWN: 1 to answer a (get-value ...) of one term after an unknown status,
@@ -542,8 +543,8 @@ def note_command(text):
 
 def slow_text(text):
     """A command with the definitions of the functions it names, for slow_match"""
-    names = re.findall(r"__Vsoft\d+_\d+", text)
-    return text + " ".join(limits.defs.get(name, "") for name in names)
+    soft_names = re.findall(r"__Vsoft\d+_\d+", text)
+    return text + " ".join(limits.defs.get(name, "") for name in soft_names)
 
 
 def slow_feed(text):
@@ -565,16 +566,21 @@ def slow_feed(text):
 
 
 def slow_check(text):
-    """Whether a check sent holds, for slow_match, a command with TAMPER_MATCH"""
-    assumed = [limits.guarded.get(lit, lit) for lit in re.findall(r"[^\s()]+", text)[1:]]
-    held = [slow_text(t) for t in assumed + [t for scope in limits.scopes for t in scope]]
-    return any(
-        all((not any(part[1:] in t for t in held)) if part.startswith("~") else any(part in t
-                                                                                    for t in held)
-            for part in alternative.split("&")) for alternative in match.split("|"))
+    """The work of a check sent that holds, for slow_match, a command with TAMPER_MATCH, the
+    largest of the alternatives it holds; None if it holds none"""
+    assumed_terms = [limits.guarded.get(lit, lit) for lit in re.findall(r"[^\s()]+", text)[1:]]
+    held = [slow_text(t) for t in assumed_terms + [t for scope in limits.scopes for t in scope]]
+    works = []
+    for alternative in match.split("|"):
+        conds, _, work = alternative.partition("@")
+        if all((not any(part[1:] in t
+                        for t in held)) if part.startswith("~") else any(part in t for t in held)
+               for part in conds.split("&")):
+            works.append(int(work) if work else slow_work)
+    return max(works) if works else None
 
 
-def feed():
+def feed():  # pylint: disable=too-many-branches,too-many-statements
     """Pass the runtime's commands on, replacing check-sat-assuming with a marker echo
     for csa_unsupported, or the resource-limit option for limit_unsupported, and noting
     each (see note_command)"""
@@ -634,18 +640,19 @@ def feed():
             if limits.limited_at is not None and limits.depth < limits.limited_at:
                 limits.limited_at = None
         if text.startswith("(check-sat"):
-            ignored = (lift_ignored and not limits.solver and limits.limited_at is not None)
-            after = limits.spreading and text.startswith("(check-sat-assuming")
-            slow = (bool(match) and slow_check(text)
-                    and not (fresh and limits.resets >= fresh and not limits.since_reset))
-            if slow and slow_work and (not limits.solver or limits.solver >= slow_work):
-                slow = False
-                limits.work += slow_work
+            check_ignored = (lift_ignored and not limits.solver and limits.limited_at is not None)
+            check_after = limits.spreading and text.startswith("(check-sat-assuming")
+            work = slow_check(text) if match else None
+            check_slow = (work is not None
+                          and not (fresh and limits.resets >= fresh and not limits.since_reset))
+            if check_slow and work and (not limits.solver or limits.solver >= work):
+                check_slow = False
+                limits.work += work
             limits.since_reset += 1
-            slow |= bool(sizes_over and sizes_seen["seen"]
-                         and text.startswith("(check-sat-assuming") and "__Va" in text)
-            limits.checks.append(
-                (limits.runtime, limits.solver, limits.resets, after, slow, ignored))
+            check_slow |= bool(sizes_over and sizes_seen["seen"]
+                               and text.startswith("(check-sat-assuming") and "__Va" in text)
+            limits.checks.append((limits.runtime, limits.solver, limits.resets, check_after,
+                                  check_slow, check_ignored))
             limits.spreading |= limits.solver != 0
         if mode == "limit_unsupported" and text.startswith(
                 "(set-option :reproducible-resource-limit"):
@@ -689,7 +696,7 @@ def forward(text, at_start):
     # Solvers echo success per command, so never inside a wrapped S-expression
     if mode == "success" and at_start:
         emit("success")
-    if slow_work:
+    if limits.work:
         text = re.sub(r"(:rlimit-count\s+)(\d+)", lambda m: m[1] + str(int(m[2]) + limits.work),
                       text)
     if mode == "multiline" and text.startswith("(") and not text.startswith("(error"):
