@@ -6049,6 +6049,7 @@ void AstVar::dump(std::ostream& str) const {
     if (resolveWrittenInput()) str << " [RESOLVEWRITTENINPUT]";
     if (isDpiOpenArray()) str << " [DPIOPENA]";
     if (ignorePostWrite()) str << " [IGNPWR]";
+    if (blkAndNba()) str << " [BLKNBA]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
     if (ignoreSchedRead()) str << " [IGNRD]";
     if (isAssertActionPending()) str << " [ASSERTPEND]";
@@ -6128,6 +6129,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, attrSFormat);
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
+    dumpJsonBoolFuncIf(str, blkAndNba);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedRead);
     dumpJsonBoolFuncIf(str, isAssertActionPending);
