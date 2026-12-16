@@ -1055,6 +1055,10 @@ public:
     virtual bool isPredictOptimizable() const { return !isTimingControl(); }
     // Else a $display, etc, that must be ordered with other displays
     virtual bool isPure() { return true; }
+    // Purity as checks rejecting impure code, and evaluations of values that must be constant,
+    // see it: without the side effects of writes through class handles and hierarchical
+    // references, which only keep calls from being optimized away
+    bool isPureForRejects();
     // Iff the tree gives the same value when evaluated again, with no side effects; unlike
     // isPure, false with an unseeded $random, which gives a new value each evaluation
     bool isRepeatable();

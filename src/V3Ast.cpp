@@ -37,6 +37,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Check: nm -n ../bin/verilator_bin |
 //   grep -E "s_cachedCntGbl|s_editCntGbl|s_opCount|s_setCntGbl|s_userCntGbl"
 uint64_t VIsCached::s_cachedCntGbl = 0;  // Warm
+int VIsCached::s_forRejects = 0;  // Warm
 uint64_t AstNode::s_editCntGbl = 0;  // Hot, leave adjacent
 std::atomic<uint64_t> V3Global::s_opCount;  // Hot, leave adjacent
 uint64_t VIsCached::s_setCntGbl = 0;  // Warm
@@ -993,8 +994,15 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+bool AstNode::isPureForRejects() {
+    // The side effects these checks do not count only add impurity
+    if (isPure()) return true;
+    const VPurityForRejects forRejects;
+    return isPure();
+}
+
 void AstNode::purityCheck() {
-    if (VL_UNLIKELY(!isPure())) {
+    if (VL_UNLIKELY(!isPureForRejects())) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"
                          << this->warnMore()

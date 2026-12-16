@@ -12961,7 +12961,11 @@ public:
 
 void V3AssertNfa::assertNfaAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":" << endl);
-    { AssertNfaFirstMatchVisitor{nodep}; }
-    { AssertNfaVisitor{nodep}; }
+    {
+        // Its local variable checks reject impure values
+        const VPurityForRejects forRejects;
+        { AssertNfaFirstMatchVisitor{nodep}; }
+        { AssertNfaVisitor{nodep}; }
+    }
     V3Global::dumpCheckGlobalTree("assertnfa", 0, dumpTreeEitherLevel() >= 3);
 }

@@ -7190,7 +7190,7 @@ class WidthVisitor final : public VNVisitor {
         AstNodeExpr* const centerp = nodep->centerp();
         const char* unsupp = nullptr;
         // The center is copied into each bound
-        if (!centerp->isPure() || !nodep->tolerancep()->isPure()) {
+        if (!centerp->isPureForRejects() || !nodep->tolerancep()->isPureForRejects()) {
             unsupp = "Unsupported: tolerance range with side effects.";
         } else if (centerp->isDouble() != cmpDTypep->isDouble()) {
             unsupp = "Unsupported: tolerance range mixing real and integral types.";
@@ -8332,7 +8332,11 @@ class WidthVisitor final : public VNVisitor {
                                    << " (IEEE 1800-2023 11.3)");
                 } else {
                     AstNodeExpr* stepp = methodArg(nodep, 0);
-                    if (stepp->isPure()) {
+                    // A step that is not constant is rejected below unless evaluated at run time,
+                    // so then purity is as checks rejecting impure code see it
+                    const bool stepRejected
+                        = adtypep->isWide() || m_constraintp || !m_withArgps.empty();
+                    if (stepp->isPure() || (stepRejected && stepp->isPureForRejects())) {
                         VL_DO_DANGLING(V3Const::constifyParamsNoWarnEdit(stepp), stepp);
                         stepp = V3Const::constifyEdit(methodArg(nodep, 0));
                     }
@@ -9006,7 +9010,7 @@ class WidthVisitor final : public VNVisitor {
                 // All variables selected from the target must be randomizable
                 if (!randVarp->isRand()) randVarp->rand(VRandAttr::RAND_INLINE);
             }
-            if (!supported && fromp && !fromp->isPure()) {
+            if (!supported && fromp && !fromp->isPureForRejects()) {
                 // V3Randomize evaluates such a target once, so must find the copy of it that
                 // V3LinkDot put in each argument
                 nodep->v3warn(
@@ -20410,6 +20414,8 @@ void V3Width::width(AstNetlist* nodep) {
 //! Smaller step... Only do a single node for parameter propagation
 AstNode* V3Width::widthParamsEdit(AstNode* nodep) {
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // We should do it in bottom-up module order, but it works in any order.
     WidthVisitor visitor{true, false};
     nodep = visitor.mainAcceptEdit(nodep);
@@ -20435,6 +20441,8 @@ void V3Width::streamAssignLowerEdit(AstNodeAssign* nodep) {
 AstNode* V3Width::widthGenerateParamsEdit(
     AstNode* nodep) {  //!< [in] AST whose parameters widths are to be analyzed.
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // We should do it in bottom-up module order, but it works in any order.
     WidthVisitor visitor{true, true};
     nodep = visitor.mainAcceptEdit(nodep);

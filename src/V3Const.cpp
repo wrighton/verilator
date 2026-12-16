@@ -6772,6 +6772,8 @@ void V3Const::collectFixedAggregateTerms(VNDeleter& deleter, AstNodeExpr* const 
 
 //! Force this cell node's parameter list to become a constant
 void V3Const::constifyParamsEdit(AstNode* nodep) {
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // UINFOTREE(1, nodep, "", "forceConPRE");
     // Resize even if the node already has a width, because buried in the tree
     // we may have a node we just created with signing, etc, that isn't sized yet.
@@ -6794,6 +6796,8 @@ void V3Const::constifyParamsEdit(AstNode* nodep) {
 
 //! Constify this cell node's parameter list if possible
 void V3Const::constifyParamsNoWarnEdit(AstNode* nodep) {
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // UINFOTREE(1, nodep, "", "forceConPRE");
     // Resize even if the node already has a width, because buried in the tree
     // we may have a node we just created with signing, etc, that isn't sized yet.
@@ -6822,6 +6826,8 @@ void V3Const::constifyParamsNoWarnEdit(AstNode* nodep) {
 //! something a generate block can depend on, we can wait until later to do the
 //! width check.
 void V3Const::constifyGenerateParamsEdit(AstNode* nodep) {
+    // Purity as checks rejecting impure code see it, for a value that must be constant
+    const VPurityForRejects forRejects;
     // UINFOTREE(1, nodep, "", "forceConPRE:");
     // Resize even if the node already has a width, because buried in the tree
     // we may have a node we just created with signing, etc, that isn't sized
