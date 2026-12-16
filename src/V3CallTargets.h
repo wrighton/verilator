@@ -53,6 +53,10 @@ public:
     // itself first, then, unless it is a super call, which is statically dispatched, the
     // functions overriding it, depth-first.
     const std::vector<AstCFunc*>& getTargets(const AstNodeCCall* callp) const;
+    // Returns the functions directly overriding 'funcp', in any derived class, whose own
+    // overriders, recursively, make up the rest of what a dynamically dispatched call of
+    // 'funcp' may call, without building that list
+    const std::vector<AstCFunc*>& getOverriders(const AstCFunc* funcp) const;
 };
 
 #endif  // Guard
