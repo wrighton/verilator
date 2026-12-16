@@ -2922,9 +2922,14 @@ class LinkDotFindVisitor final : public VNVisitor {
             }
             m_curSymp = m_statep->getNodeSym(classp);
             upSymp = m_curSymp;
-            // Move it to proper spot under the target class
+            // Move it to its prototype, whose place in the class sets the priority of its soft
+            // constraints (IEEE 1800-2023 18.5.13.1)
             nodep->unlinkFrBack();
-            classp->addMembersp(nodep);
+            if (VSymEnt* const protoSymp = m_curSymp->findIdFlat("extern " + nodep->name())) {
+                protoSymp->nodep()->addNextHere(nodep);
+            } else {
+                classp->addMembersp(nodep);
+            }
             nodep->classOrPackagep()->unlinkFrBack()->deleteTree();
         }
         // Set the class as package for iteration
