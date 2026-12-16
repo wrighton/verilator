@@ -47,6 +47,25 @@ class Case5;
   constraint c_hard {x > 10;}
 endclass
 
+// Out-of-body blocks take the priority of their prototypes (IEEE 1800-2023 18.5.13.1)
+class CaseExtern;
+  rand bit [3:0] x;
+  constraint b0;
+  extern constraint b1;
+endclass
+
+constraint CaseExtern::b1 {soft x == 9;}
+constraint CaseExtern::b0 {soft x == 1;}
+
+// An inline constraint declared after a prototype has higher priority
+class CaseExternInline;
+  rand bit [6:0] x;
+  constraint b0;
+  constraint a {soft x == 5;}
+endclass
+
+constraint CaseExternInline::b0 {soft x == 2;}
+
 module t;
   Case1 c1;
   Case2 c2;
@@ -83,6 +102,22 @@ module t;
       rand_ok = c4.randomize();
       `checkd(rand_ok, 1)
       `check_range(c4.x, 5, 10)
+
+      // Prototype order, not out-of-body order -- b1 wins
+      begin
+        automatic CaseExtern ce = new;
+        rand_ok = ce.randomize();
+        `checkd(rand_ok, 1)
+        `checkd(ce.x, 9)
+      end
+
+      // Inline constraint after the prototype wins
+      begin
+        automatic CaseExternInline ci = new;
+        rand_ok = ci.randomize();
+        `checkd(rand_ok, 1)
+        `checkd(ci.x, 5)
+      end
 
       // Case 5: soft completely overridden by hard -- hard wins
       rand_ok = c5.randomize();
