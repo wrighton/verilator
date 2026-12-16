@@ -1,0 +1,12 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_callee.v:11:22: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'y'
+                                                    : ... note: In instance '$unit::C__Vclpkg'
+   11 |   static logic [7:0] y;
+      |                      ^
+                   t/t_nba_blkandnblk_callee.v:14:5: ... Location of blocking assignment (bits [7:0])
+   14 |     y = v;
+      |     ^
+                   t/t_nba_blkandnblk_callee.v:48:8: ... Location of nonblocking assignment (bits [7:0])
+   48 |     C::y <= 8'h44;
+      |        ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error: Exiting due to

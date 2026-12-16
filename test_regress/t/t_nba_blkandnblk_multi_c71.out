@@ -1,0 +1,11 @@
+%Error-BLKANDNBLK: t/t_nba_blkandnblk_multi_c71.v:11:15: Unsupported: Blocking and non-blocking assignments to potentially overlapping bits of same packed variable: 'top_c301_00071.v'
+   11 |   logic [7:0] v = 8'h3a;
+      |               ^
+                   t/t_nba_blkandnblk_multi_c71.v:23:12: ... Location of blocking assignment (bits [3:2])
+   23 |     v[3:2] = x ^ 2'h3;
+      |            ^
+                   t/t_nba_blkandnblk_multi_c71.v:35:5: ... Location of nonblocking assignment (bits [3:3])
+   35 |     v[3] <= x ^ 1'h0;
+      |     ^
+                   ... For error description see https://verilator.org/warn/BLKANDNBLK?v=latest
+%Error: Exiting due to

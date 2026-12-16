@@ -30,12 +30,15 @@
 
 #include "V3Active.h"
 
+#include "V3CallTargets.h"
 #include "V3Cfg.h"
 #include "V3Const.h"
 #include "V3Graph.h"
 #include "V3StaticPrefix.h"
 #include "V3Stats.h"
 
+#include <algorithm>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -519,6 +522,24 @@ public:
 };
 
 //######################################################################
+// Collect the procedures and functions of the netlist, in one pass not entering them
+
+class ActiveCollectVisitor final : public VNVisitorConst {
+public:
+    std::vector<AstNodeProcedure*> m_procps;  // All procedures
+    std::vector<AstCFunc*> m_funcps;  // All functions
+
+private:
+    void visit(AstNodeProcedure* nodep) override { m_procps.push_back(nodep); }
+    void visit(AstCFunc* nodep) override { m_funcps.push_back(nodep); }
+    void visit(AstNodeExpr*) override {}
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    explicit ActiveCollectVisitor(AstNetlist* nodep) { iterateConst(nodep); }
+};
+
+//######################################################################
 // Active class functions
 
 class ActiveVisitor final : public VNVisitor {
@@ -534,10 +555,96 @@ class ActiveVisitor final : public VNVisitor {
     // STATE
     ActiveNamer m_namer;  // Tracking of active names
     VDouble0 m_statComb;  // Number of always procedures made combinational
+    VDouble0 m_statNbaTarget;  // Number of always procedures kept, as writing NBA targets
+    mutable uint64_t m_statOverlapQueries = 0;  // Writes checked for overlapping NBA targets
+    mutable uint64_t m_statOverlapSteps = 0;  // Ranges examined checking those
+    uint64_t m_statCallEdges = 0;  // Call edges between procedures and functions deciding those
+    uint64_t m_statHandleWriterTouches = 0;  // Writers via a handle of reported members touched
     // The blocks writing each variable, until mayChange adds their writes to m_written
     std::unordered_map<AstVarScope*, std::vector<AstNode*>> m_writerps;
     // Grains of each variable the analysed blocks might write
     std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_written;
+    // Parts of a variable a write updates (see writeRange)
+    struct WriteRange final {
+        int m_lo;  // Lowest bit or element possibly updated
+        int m_hi;  // Highest bit or element possibly updated
+        bool m_exact;  // Updates exactly m_lo to m_hi, as not selected by a run-time index
+        bool m_whole;  // Updates the whole variable
+        // Its overlapping blocking writers stay combinational, so V3Delayed reports them
+        bool m_keep = false;
+    };
+    // Ranges of parts of a variable, for finding in logarithmic time whether any of them
+    // intersects a given range
+    class Intervals final {
+        std::vector<std::pair<int, int>> m_ranges;  // Low and high ends, by low end once built
+        std::vector<int> m_maxHis;  // The highest high end of each prefix of m_ranges
+
+    public:
+        void add(int lo, int hi) { m_ranges.emplace_back(lo, hi); }
+        void build() {
+            std::sort(m_ranges.begin(), m_ranges.end());
+            int maxHi = std::numeric_limits<int>::min();
+            for (const std::pair<int, int>& range : m_ranges) {
+                maxHi = std::max(maxHi, range.second);
+                m_maxHis.push_back(maxHi);
+            }
+        }
+        // Whether any of the ranges intersects 'lo' to 'hi', adding the ranges examined to
+        // 'steps'. Those starting at or below 'hi' do if any of them ends at or above 'lo'.
+        bool intersects(int lo, int hi, uint64_t& steps) const {
+            size_t n = 0;  // Number of ranges starting at or below 'hi', by binary search
+            for (size_t count = m_ranges.size(); count > 0;) {
+                ++steps;
+                const size_t half = count / 2;
+                if (m_ranges[n + half].first <= hi) {
+                    n += half + 1;
+                    count -= half + 1;
+                } else {
+                    count = half;
+                }
+            }
+            return n > 0 && m_maxHis[n - 1] >= lo;
+        }
+    };
+    // The parts of a variable nonblocking assignments write, by the writes they surely overlap
+    // (see noteOverlaps)
+    struct NbaRanges final {
+        Intervals m_all;  // All of them, which a whole write overlaps
+        Intervals m_allKeep;  // Those of m_all with WriteRange::m_keep
+        Intervals m_whole;  // Whole writes, which any write overlaps
+        Intervals m_wholeKeep;  // Those of m_whole with WriteRange::m_keep
+        Intervals m_exact;  // Exact writes, including whole ones, which an exact write overlaps
+        Intervals m_exactKeep;  // Those of m_exact with WriteRange::m_keep
+        void add(const WriteRange& range) {
+            const auto addTo = [&range](Intervals& intervals, Intervals& keepIntervals) {
+                intervals.add(range.m_lo, range.m_hi);
+                if (range.m_keep) keepIntervals.add(range.m_lo, range.m_hi);
+            };
+            addTo(m_all, m_allKeep);
+            if (range.m_whole) addTo(m_whole, m_wholeKeep);
+            if (range.m_exact) addTo(m_exact, m_exactKeep);
+        }
+        void build() {
+            for (Intervals* const intervalsp :
+                 {&m_all, &m_allKeep, &m_whole, &m_wholeKeep, &m_exact, &m_exactKeep}) {
+                intervalsp->build();
+            }
+        }
+    };
+    // Parts of variables written by nonblocking assignments via a variable reference
+    std::unordered_map<const AstVarScope*, NbaRanges> m_nbaVscpRanges;
+    // Parts of members written by nonblocking assignments via a handle, in any instance
+    std::unordered_map<const AstVar*, NbaRanges> m_nbaHandleRanges;
+    // Variables written by nonblocking assignments, in any instance
+    std::unordered_set<const AstVar*> m_nbaVarps;
+    // The instances of each variable written by nonblocking assignments via a variable reference
+    std::unordered_map<const AstVar*, std::vector<const AstVarScope*>> m_nbaVscpsOfVar;
+    // For each such variable, the parts NBAs write in any of those instances
+    std::unordered_map<const AstVar*, Intervals> m_nbaVscpUnions;
+    // Whether each 'always' with an event control is to be combinational (see decideKept)
+    std::unordered_map<const AstAlways*, bool> m_combAlwayss;
+    // The 'always' procedures kept from being combinational, as writing NBA targets
+    std::unordered_set<const AstAlways*> m_keptAlwayss;
 
     // METHODS
     // Whether the given grains of the variable might change during simulation
@@ -566,6 +673,129 @@ class ActiveVisitor final : public VNVisitor {
             m_writerps.erase(writersIt);
         }
         return !(grains.minus(m_written[vscp]) == grains);
+    }
+
+    // Whether 'nodep' is the expression a selection selects a part of
+    static bool selectedFrom(const AstNode* nodep) {
+        const AstNode* const abovep = nodep->backp();
+        return VN_IS(abovep, NodeExpr) && abovep->op1p() == nodep;
+    }
+    // The parts of variable 'varp' the write 'refp' updates: bits of a packed variable, or
+    // elements of an unpacked array, selected by a constant, or the whole variable. Anything
+    // else, as a part of an element or a member of a structure, which later passes may split
+    // into variables of their own, is a part not exactly known, which surely overlaps only a
+    // write of the whole variable.
+    static WriteRange writeRange(const AstNodeExpr* refp, const AstVar* varp) {
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+        const int size = arrayp                         ? arrayp->elementsConst()
+                         : dtypep->isIntegralOrPacked() ? varp->width()
+                                                        : std::numeric_limits<int>::max();
+        if (!selectedFrom(refp)) return {0, size - 1, true, true};
+        const WriteRange partial{0, size - 1, false, false};
+        if (selectedFrom(refp->backp())) return partial;  // A part of a part
+        if (arrayp) {
+            const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel);
+            if (!selp || !VN_IS(selp->bitp(), Const)) return partial;
+            const int idx = VN_AS(selp->bitp(), Const)->toSInt();
+            return {idx, idx, true, size == 1};
+        }
+        if (!dtypep->isIntegralOrPacked()) return partial;
+        const AstSel* const selp = VN_CAST(refp->backp(), Sel);
+        if (!selp || !VN_IS(selp->lsbp(), Const)) return partial;
+        const int lsb = selp->lsbConst();
+        const int msb = selp->msbConst();
+        return {lsb, msb, true, lsb == 0 && msb == size - 1};
+    }
+    // Note in 'overlap' if 'range' surely overlaps any of 'ranges', also once V3Const resolved
+    // more indices, and in 'keep' if that is one with WriteRange::m_keep. Two writes surely
+    // overlap if their parts intersect, and either is whole, or both are exact.
+    void noteOverlaps(const WriteRange& range, const NbaRanges& ranges, bool& overlap,
+                      bool& keep) const {
+        const Intervals& intervals = range.m_whole   ? ranges.m_all
+                                     : range.m_exact ? ranges.m_exact
+                                                     : ranges.m_whole;
+        const Intervals& keepIntervals = range.m_whole   ? ranges.m_allKeep
+                                         : range.m_exact ? ranges.m_exactKeep
+                                                         : ranges.m_wholeKeep;
+        ++m_statOverlapQueries;
+        if (intervals.intersects(range.m_lo, range.m_hi, m_statOverlapSteps)) overlap = true;
+        if (keepIntervals.intersects(range.m_lo, range.m_hi, m_statOverlapSteps)) keep = true;
+    }
+    // Whether the write 'refp' is by a nonblocking assignment
+    static bool isNbaWrite(const AstNodeExpr* refp) {
+        const AstNode* exprp = refp;
+        while (VN_IS(exprp->backp(), NodeExpr)) exprp = exprp->backp();
+        const AstAssignDly* const assignp = VN_CAST(exprp->backp(), AssignDly);
+        return assignp && assignp->lhsp() == exprp;
+    }
+    // Whether the write 'refp' is of the handle a member is selected through, not a target
+    static bool isHandleWrite(const AstNodeExpr* refp) {
+        const AstNode* exprp = refp;
+        while (true) {
+            const AstNode* const abovep = exprp->backp();
+            if (const AstNodeSel* const selp = VN_CAST(abovep, NodeSel)) {
+                if (selp->fromp() != exprp) return false;
+            } else if (const AstSel* const selp = VN_CAST(abovep, Sel)) {
+                if (selp->fromp() != exprp) return false;
+            } else {
+                const AstMemberRef* const memberRefp = VN_CAST(abovep, MemberRef);
+                return memberRefp && memberRefp->fromp() == exprp;
+            }
+            exprp = abovep;
+        }
+    }
+    // Whether the handle 'exprp' selects the instance written through it in a way that NBAs
+    // are lowered reliably for: a variable, a member, or an element at a constant index
+    static bool simpleHandle(const AstNodeExpr* exprp) {
+        while (true) {
+            if (VN_IS(exprp, VarRef)) return true;
+            if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                exprp = refp->fromp();
+            } else if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                if (!VN_IS(selp->bitp(), Const)) return false;
+                exprp = selp->fromp();
+            } else {
+                return false;
+            }
+        }
+    }
+
+    // Whether the procedure has a blocking write V3Delayed would report as BLKANDNBLK if the
+    // procedure were combinational: one to parts of a variable a nonblocking assignment may
+    // also update. Such a procedure must run only when its event control triggers: a
+    // combinational process may run again with no change of its inputs, and overwrite the
+    // update of the nonblocking assignment (IEEE 1800-2023 4.9.3, 4.9.4). Disjoint parts are
+    // not affected.
+    bool writesNbaTarget(AstNode* nodep) const {
+        if (m_nbaVscpRanges.empty() && m_nbaHandleRanges.empty()) return false;
+        // Not yet supported with multiple threads, where V3Order's edges might not order
+        // the blocking writes before the commit
+        if (v3Global.opt.threads() > 1) return false;
+        // Blocking writes via a handle are not ordered against the commit by V3Order, so those
+        // stay combinational, and are reported by V3Delayed. So do those overlapping what an
+        // 'always_ff' writes, which no other process may write (IEEE 1800-2023 9.2.2.4), or
+        // what an NBA writes through a handle selected at a run-time index, as such NBAs are
+        // not yet lowered reliably.
+        bool overlap = false;
+        bool keep = false;
+        nodep->foreach([&](const AstMemberRef* refp) {
+            if (!refp->access().isReadOnly() && m_nbaVarps.count(refp->varp())) keep = true;
+        });
+        if (keep) return false;
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isReadOnly() || isHandleWrite(refp)) return;
+            const WriteRange range = writeRange(refp, refp->varp());
+            const auto vscpIt = m_nbaVscpRanges.find(refp->varScopep());
+            if (vscpIt != m_nbaVscpRanges.end()) {
+                noteOverlaps(range, vscpIt->second, overlap, keep);
+            }
+            const auto varIt = m_nbaHandleRanges.find(refp->varp());
+            if (varIt != m_nbaHandleRanges.end()) {
+                noteOverlaps(range, varIt->second, overlap, keep);
+            }
+        });
+        return overlap && !keep;
     }
 
     // Whether an 'always' procedure can be turned into a combinational process
@@ -598,7 +828,334 @@ class ActiveVisitor final : public VNVisitor {
         }
         // A change of a variable in the list that the process does not read also runs it. That
         // only matters if it reads something other than referenced variables, e.g. $time.
-        return nLiveSenVscps == nSenVscps || contents.noExtRead();
+        if (nLiveSenVscps != nSenVscps && !contents.noExtRead()) return false;
+        return true;
+    }
+
+    // A procedure or function, for deciding which procedures to keep from being combinational
+    struct Unit final {
+        bool m_exclusive = false;  // What it writes no other process may write, as in V3Delayed
+        bool m_comb = false;  // Combinational logic, or called by it, as in V3Delayed
+        bool m_kept = false;  // A procedure to keep from being combinational
+        bool m_touches = false;  // Writes a reported target, or calls a function that does
+        bool m_queued = false;  // Its writes and callees are being or have been visited
+        bool m_multi = false;  // Writes a part another procedure writes by blocking assignment
+        bool m_callsNbaWriter = false;  // Calls a function writing an NBA target, maybe indirectly
+        // Is a function, or has a call, maybe inlined, so combinational logic it is may re-run
+        // on changes to variables only the called code reads
+        bool m_hasCall = false;
+        std::vector<const AstNodeExpr*> m_wrps;  // Its write references
+        std::vector<Unit*> m_calleeps;  // Functions it may call
+        std::vector<Unit*> m_callerps;  // Procedures and functions that may call it
+    };
+    // The targets V3Delayed records the write 'refp' as updating, other than the instances of
+    // a member a handle may select, which are summarized by the member: the variable written
+    // by a variable reference, and its member if not 'exclusive', or the member written via a
+    // handle
+    static void writeTargets(const AstNodeExpr* refp, bool exclusive,
+                             std::vector<const AstNode*>& targets) {
+        targets.clear();
+        if (const AstVarRef* const vrefp = VN_CAST(refp, VarRef)) {
+            targets.push_back(vrefp->varScopep());
+            if (!exclusive) targets.push_back(vrefp->varp());
+        } else {
+            targets.push_back(VN_AS(refp, MemberRef)->varp());
+        }
+    }
+    // The variable the write 'refp' updates, or the member via a handle
+    static const AstVar* writtenVarp(const AstNodeExpr* refp) {
+        const AstVarRef* const vrefp = VN_CAST(refp, VarRef);
+        return vrefp ? vrefp->varp() : VN_AS(refp, MemberRef)->varp();
+    }
+    // Whether the write 'refp' may overlap what 'intervals' holds
+    bool mayOverlap(const AstNodeExpr* refp, const Intervals& intervals) const {
+        const WriteRange range = writeRange(refp, writtenVarp(refp));
+        ++m_statOverlapQueries;
+        return intervals.intersects(range.m_lo, range.m_hi, m_statOverlapSteps);
+    }
+    // Whether the write 'refp' may overlap what NBAs to 'targetp' write, as V3Delayed's
+    // BLKANDNBLK check considers them
+    bool mayOverlap(const AstNodeExpr* refp, const AstNode* targetp) const {
+        if (const AstVarScope* const vscp = VN_CAST(targetp, VarScope)) {
+            const auto it = m_nbaVscpRanges.find(vscp);
+            return it != m_nbaVscpRanges.end() && mayOverlap(refp, it->second.m_all);
+        }
+        const auto it = m_nbaHandleRanges.find(VN_AS(targetp, Var));
+        return it != m_nbaHandleRanges.end() && mayOverlap(refp, it->second.m_all);
+    }
+    // Mark in Unit::m_callsNbaWriter the procedures and functions among 'unitBlocks' calling a
+    // function that writes a variable an NBA writes, maybe through other functions
+    void markCallsNbaWriter(const std::vector<std::pair<AstNode*, Unit*>>& unitBlocks) const {
+        std::vector<Unit*> workList;
+        for (const std::pair<AstNode*, Unit*>& block : unitBlocks) {
+            if (!VN_IS(block.first, CFunc)) continue;
+            Unit* const unitp = block.second;
+            for (const AstNodeExpr* const refp : unitp->m_wrps) {
+                if (!m_nbaVarps.count(writtenVarp(refp)) || isNbaWrite(refp)) continue;
+                workList.push_back(unitp);
+                break;
+            }
+        }
+        while (!workList.empty()) {
+            const Unit* const calleep = workList.back();
+            workList.pop_back();
+            for (Unit* const callerp : calleep->m_callerps) {
+                if (callerp->m_callsNbaWriter) continue;
+                callerp->m_callsNbaWriter = true;
+                workList.push_back(callerp);
+            }
+        }
+    }
+    // Mark in Unit::m_multi the procedures and functions among 'unitBlocks' writing by a blocking
+    // assignment a part of a variable another of them also writes, as V3Delayed may consider the
+    // parts, in time n log n in the number of writes
+    void markMultiWriters(const std::vector<std::pair<AstNode*, Unit*>>& unitBlocks) const {
+        struct Write final {
+            int m_lo;  // Lowest bit or element possibly written
+            int m_hi;  // Highest bit or element possibly written
+            Unit* m_unitp;  // The procedure writing it
+        };
+        std::unordered_map<const AstNode*, std::vector<Write>> writes;  // Writes of each target
+        std::vector<const AstNode*> targets;
+        for (const std::pair<AstNode*, Unit*>& block : unitBlocks) {
+            Unit* const unitp = block.second;
+            for (const AstNodeExpr* const refp : unitp->m_wrps) {
+                if (isNbaWrite(refp)) continue;
+                const WriteRange range = writeRange(refp, writtenVarp(refp));
+                writeTargets(refp, unitp->m_exclusive, targets);
+                for (const AstNode* const targetp : targets) {
+                    writes[targetp].push_back({range.m_lo, range.m_hi, unitp});
+                }
+            }
+        }
+        for (auto& pair : writes) {
+            std::vector<Write>& ws = pair.second;
+            if (ws.size() < 2) continue;
+            // Combinational logic with a call may re-run when it should not (as on a change to a
+            // variable only a task it calls reads, IEEE 1800-2023 9.2.2.2.2), so a variable it
+            // writes is reported as before
+            if (std::any_of(ws.begin(), ws.end(), [](const Write& w) {
+                    return w.m_unitp->m_hasCall && !w.m_unitp->m_kept;
+                })) {
+                for (const Write& w : ws) {
+                    ++m_statOverlapSteps;
+                    w.m_unitp->m_multi = true;
+                }
+                continue;
+            }
+            std::stable_sort(ws.begin(), ws.end(),
+                             [](const Write& a, const Write& b) { return a.m_lo < b.m_lo; });
+            // Each write overlaps an earlier one by another procedure if the earlier one reaching
+            // highest of those by another procedure reaches it
+            const Write* highestp = nullptr;  // The earlier write reaching highest
+            const Write* otherp = nullptr;  // That of those by another procedure than highestp's
+            for (const Write& w : ws) {
+                ++m_statOverlapSteps;
+                const Write* const earlierp
+                    = highestp && highestp->m_unitp != w.m_unitp ? highestp : otherp;
+                if (earlierp && earlierp->m_hi >= w.m_lo) w.m_unitp->m_multi = true;
+                if (!highestp || w.m_hi > highestp->m_hi) {
+                    if (highestp && highestp->m_unitp != w.m_unitp) otherp = highestp;
+                    highestp = &w;
+                } else if (w.m_unitp != highestp->m_unitp && (!otherp || w.m_hi > otherp->m_hi)) {
+                    otherp = &w;
+                }
+            }
+            // And a later one by another procedure if the first of those starts within it. The
+            // first write after write i by another procedure is i + 1 if by another procedure,
+            // else the first after i + 1 by another procedure than that of i + 1.
+            size_t nextOther = ws.size();  // That for the write after the current one
+            for (size_t i = ws.size() - 1; i-- > 0;) {
+                ++m_statOverlapSteps;
+                if (ws[i + 1].m_unitp != ws[i].m_unitp) nextOther = i + 1;
+                if (nextOther < ws.size() && ws[nextOther].m_lo <= ws[i].m_hi) {
+                    ws[i].m_unitp->m_multi = true;
+                }
+            }
+        }
+    }
+    // Decide which procedures that would be combinational to keep under their event control,
+    // as their blocking writes surely overlap what NBAs write (see writesNbaTarget), and record
+    // whether each of those is combinational in m_combAlwayss. A procedure is kept only if no
+    // logic that stays combinational, nor a function it calls, writes a variable it writes in
+    // a way V3Delayed reports. Otherwise BLKANDNBLK is reported for that variable as before,
+    // so all its writers stay as they were, for the same report as before.
+    void decideKept(const ActiveCollectVisitor& blocks, const V3CallTargets& callTargets,
+                    const std::vector<AstCFunc*>& dpiExportps) {
+        std::unordered_map<const AstNode*, Unit> units;  // Procedures and functions
+        Unit dpiExports;  // Calls each DPI export, so is called by each context DPI import
+        std::vector<Unit*> combps;  // Procedures that stay combinational
+        std::vector<std::pair<AstNode*, Unit*>> unitBlocks;  // Units by procedure or function
+        bool anyKept = false;  // Whether any procedure might be kept
+        for (AstNodeProcedure* const procp : blocks.m_procps) {
+            AstAlways* const alwaysp = VN_CAST(procp, Always);
+            if (!alwaysp || !alwaysp->stmtsp()) continue;
+            const VAlwaysKwd kwd = alwaysp->keyword();
+            bool comb = false;
+            bool kept = false;
+            if (kwd == VAlwaysKwd::ALWAYS_COMB || kwd == VAlwaysKwd::ALWAYS_LATCH
+                || kwd == VAlwaysKwd::CONT_ASSIGN || kwd == VAlwaysKwd::COVER_TOGGLE) {
+                comb = true;
+            } else if (kwd == VAlwaysKwd::ALWAYS_STAR) {
+                comb = !ActiveHasTimingVisitor::apply(alwaysp);
+            } else if (kwd == VAlwaysKwd::ALWAYS && alwaysp->sentreep()) {
+                comb = canBeComb(alwaysp);
+                kept = comb && writesNbaTarget(alwaysp);
+                comb = comb && !kept;
+                m_combAlwayss.emplace(alwaysp, comb || kept);
+            }
+            if (!comb && !kept) continue;
+            anyKept |= kept;
+            Unit& unit = units[alwaysp];
+            unit.m_exclusive = kwd != VAlwaysKwd::ALWAYS && kwd != VAlwaysKwd::ALWAYS_STAR;
+            unit.m_kept = kept;
+            if (comb) combps.push_back(&unit);
+            unitBlocks.emplace_back(alwaysp, &unit);
+        }
+        if (!anyKept) return;
+        for (AstCFunc* const funcp : blocks.m_funcps) {
+            Unit& unit = units[funcp];
+            unit.m_hasCall = true;
+            unitBlocks.emplace_back(funcp, &unit);
+        }
+        // The writes and calls of each, and the writers of each target. Those writing a member
+        // via a handle are writers of each instance of it, so are listed once for the member.
+        std::unordered_map<const AstNode*, std::vector<Unit*>> writerps;
+        std::unordered_map<const AstVar*, std::vector<Unit*>> handleWriterps;
+        const auto addWriter = [](std::vector<Unit*>& writers, Unit* unitp) {
+            if (writers.empty() || writers.back() != unitp) writers.push_back(unitp);
+        };
+        std::vector<const AstNode*> targets;
+        for (const std::pair<AstNode*, Unit*>& block : unitBlocks) {
+            Unit* const unitp = block.second;
+            block.first->foreach([&](const AstNodeExpr* exprp) {
+                if (VN_IS(exprp, VarRef) || VN_IS(exprp, MemberRef)) {
+                    const AstNodeVarRef* const vrefp = VN_CAST(exprp, NodeVarRef);
+                    const AstMemberRef* const mrefp = VN_CAST(exprp, MemberRef);
+                    if (vrefp ? vrefp->access().isReadOnly() : mrefp->access().isReadOnly()) {
+                        return;
+                    }
+                    if (isHandleWrite(exprp)) return;
+                    unitp->m_wrps.push_back(exprp);
+                    writeTargets(exprp, unitp->m_exclusive, targets);
+                    for (const AstNode* const targetp : targets) {
+                        addWriter(writerps[targetp], unitp);
+                    }
+                    if (mrefp) addWriter(handleWriterps[mrefp->varp()], unitp);
+                } else if (const AstNodeCCall* const callp = VN_CAST(exprp, NodeCCall)) {
+                    for (const AstCFunc* const calleep : callTargets.getTargets(callp)) {
+                        unitp->m_calleeps.push_back(&units.at(calleep));
+                    }
+                }
+            });
+            // V3Task leaves this comment where it inlined a call, or made a call
+            unitp->m_hasCall |= block.first->exists([](const AstComment* commentp) {
+                return VString::startsWith(commentp->name(), "Function: ");
+            });
+            // A context DPI import may call any DPI export, through the one unit calling them all
+            if (const AstCFunc* const funcp = VN_CAST(block.first, CFunc)) {
+                if (funcp->dpiImportWrapper() && funcp->dpiContext() && !dpiExportps.empty()) {
+                    unitp->m_calleeps.push_back(&dpiExports);
+                }
+            }
+            for (Unit* const calleep : unitp->m_calleeps) calleep->m_callerps.push_back(unitp);
+            m_statCallEdges += unitp->m_calleeps.size();
+        }
+        for (const AstCFunc* const exportp : dpiExportps) {
+            Unit* const calleep = &units.at(exportp);
+            dpiExports.m_calleeps.push_back(calleep);
+            calleep->m_callerps.push_back(&dpiExports);
+        }
+        m_statCallEdges += dpiExports.m_calleeps.size();
+        // Propagate to a fixed point: combinational logic calls functions that are
+        // combinational, and reports the targets it writes overlapping NBAs, whose writers,
+        // and the callers of those, are not kept
+        std::vector<Unit*> workList;
+        const auto makeComb = [&](Unit* unitp) {
+            unitp->m_comb = true;
+            unitp->m_kept = false;
+            if (!unitp->m_queued) {
+                unitp->m_queued = true;
+                workList.push_back(unitp);
+            }
+        };
+        std::vector<Unit*> touchList;
+        const auto touch = [&](Unit* unitp) {
+            if (unitp->m_touches) return;
+            unitp->m_touches = true;
+            touchList.push_back(unitp);
+            while (!touchList.empty()) {
+                Unit* const touchp = touchList.back();
+                touchList.pop_back();
+                if (touchp->m_kept) makeComb(touchp);
+                for (Unit* const callerp : touchp->m_callerps) {
+                    if (callerp->m_touches) continue;
+                    callerp->m_touches = true;
+                    touchList.push_back(callerp);
+                }
+            }
+        };
+        std::unordered_set<const AstNode*> reported;  // Targets reported
+        // Members whose writers via a handle were touched, each once for all its instances
+        std::unordered_set<const AstVar*> handleMembersReported;
+        // Report 'targetp', so no writer of it is kept
+        const auto report = [&](const AstNode* targetp) {
+            if (!reported.insert(targetp).second) return;
+            for (Unit* const writerp : writerps[targetp]) touch(writerp);
+            if (const AstVarScope* const vscp = VN_CAST(targetp, VarScope)) {
+                if (!handleMembersReported.insert(vscp->varp()).second) return;
+                const auto it = handleWriterps.find(vscp->varp());
+                if (it == handleWriterps.end()) return;
+                for (Unit* const writerp : it->second) {
+                    ++m_statHandleWriterTouches;
+                    touch(writerp);
+                }
+            }
+        };
+        // Members whose instances written via a handle have been considered, each once: all
+        // of them are taken as reported if the write overlaps what an NBA writes in any
+        std::unordered_set<const AstVar*> groupsReported;
+        for (Unit* const unitp : combps) makeComb(unitp);
+        // A procedure writing a part of a variable another one combinational or kept also writes
+        // by a blocking assignment is not kept, so the variable is reported as before
+        markMultiWriters(unitBlocks);
+        // Nor one calling a function writing an NBA target, as V3Order does not see its writes
+        markCallsNbaWriter(unitBlocks);
+        for (const std::pair<AstNode*, Unit*>& block : unitBlocks) {
+            Unit* const unitp = block.second;
+            if (unitp->m_kept && (unitp->m_multi || unitp->m_callsNbaWriter)) makeComb(unitp);
+        }
+        while (!workList.empty()) {
+            const Unit* const unitp = workList.back();
+            workList.pop_back();
+            for (Unit* const calleep : unitp->m_calleeps) {
+                if (!calleep->m_comb) makeComb(calleep);
+            }
+            for (const AstNodeExpr* const refp : unitp->m_wrps) {
+                writeTargets(refp, unitp->m_exclusive, targets);
+                for (const AstNode* const targetp : targets) {
+                    if (!reported.count(targetp) && mayOverlap(refp, targetp)) report(targetp);
+                }
+                const AstMemberRef* const mrefp = VN_CAST(refp, MemberRef);
+                if (!mrefp || groupsReported.count(mrefp->varp())) continue;
+                const auto unionIt = m_nbaVscpUnions.find(mrefp->varp());
+                if (unionIt == m_nbaVscpUnions.end() || !mayOverlap(refp, unionIt->second)) {
+                    continue;
+                }
+                groupsReported.insert(mrefp->varp());
+                for (const AstVarScope* const vscp : m_nbaVscpsOfVar.at(mrefp->varp())) {
+                    ++m_statOverlapSteps;
+                    report(vscp);
+                }
+            }
+        }
+        for (std::pair<const AstAlways* const, bool>& pair : m_combAlwayss) {
+            const auto it = units.find(pair.first);
+            if (it != units.end() && it->second.m_kept) {
+                pair.second = false;
+                m_keptAlwayss.insert(pair.first);
+            }
+        }
     }
 
     template <typename T>
@@ -678,7 +1235,12 @@ class ActiveVisitor final : public VNVisitor {
                 break;
             }
             // Turn the process into a comb process if equivalent, e.g.: 'always @(a) b = a;'
-            if (canBeComb(nodep)) {
+            if (m_keptAlwayss.count(nodep)) {
+                ++m_statNbaTarget;
+                // V3Delayed reports what it would have reported for it if it were combinational
+                nodep->keptForNba(true);
+            }
+            if (m_combAlwayss.at(nodep)) {
                 ++m_statComb;
                 moveUnderSpecial<AstSenItem::Combo>(nodep);
             } else {
@@ -731,6 +1293,84 @@ public:
                 });
             }
         };
+        // Record the targets of nonblocking assignments, except of those combinational logic
+        // turns into blocking assignments (see ActiveDlyVisitor)
+        const auto recordNbas = [&](AstNode* blockp, bool alwaysFf) {
+            blockp->foreach([&](const AstAssignDly* assignp) {
+                assignp->lhsp()->foreach([&](const AstNodeExpr* exprp) {
+                    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                        if (refp->access().isReadOnly() || isHandleWrite(refp)) return;
+                        WriteRange range = writeRange(refp, refp->varp());
+                        range.m_keep = alwaysFf;
+                        m_nbaVscpRanges[refp->varScopep()].add(range);
+                        m_nbaVscpUnions[refp->varp()].add(range.m_lo, range.m_hi);
+                        m_nbaVarps.insert(refp->varp());
+                    } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                        if (refp->access().isReadOnly() || isHandleWrite(refp)) return;
+                        WriteRange range = writeRange(refp, refp->varp());
+                        range.m_keep = alwaysFf || !simpleHandle(refp->fromp());
+                        m_nbaHandleRanges[refp->varp()].add(range);
+                        m_nbaVarps.insert(refp->varp());
+                    }
+                });
+            });
+        };
+        const ActiveCollectVisitor blocks{nodep};
+        for (AstNodeProcedure* const procp : blocks.m_procps) {
+            if (VN_IS(procp, Final)) continue;
+            if (const AstAlways* const alwaysp = VN_CAST(procp, Always)) {
+                const VAlwaysKwd kwd = alwaysp->keyword();
+                if (kwd == VAlwaysKwd::ALWAYS_COMB || kwd == VAlwaysKwd::ALWAYS_LATCH
+                    || kwd == VAlwaysKwd::ALWAYS_STAR || kwd == VAlwaysKwd::CONT_ASSIGN) {
+                    continue;
+                }
+            }
+            const AstAlways* const alwaysp = VN_CAST(procp, Always);
+            recordNbas(procp, alwaysp && alwaysp->keyword() == VAlwaysKwd::ALWAYS_FF);
+        }
+        // Those in functions an 'always_ff' may call are its, as in V3Delayed's call graph:
+        // through the possible targets of each call, and from a context DPI import to any DPI
+        // export
+        std::unordered_set<const AstCFunc*> ffFuncps;
+        const std::unique_ptr<V3CallTargets> callTargetsp = V3CallTargets::build();
+        std::vector<AstCFunc*> dpiExportps;
+        for (AstCFunc* const funcp : blocks.m_funcps) {
+            if (funcp->dpiExportImpl()) dpiExportps.push_back(funcp);
+        }
+        {
+            std::vector<AstCFunc*> workList;
+            const auto addCallee = [&](AstCFunc* funcp) {
+                if (ffFuncps.insert(funcp).second) workList.push_back(funcp);
+            };
+            const auto addCallees = [&](AstNode* blockp) {
+                blockp->foreach([&](const AstNodeCCall* callp) {
+                    for (AstCFunc* const funcp : callTargetsp->getTargets(callp)) {
+                        addCallee(funcp);
+                    }
+                });
+            };
+            for (AstNodeProcedure* const procp : blocks.m_procps) {
+                AstAlways* const alwaysp = VN_CAST(procp, Always);
+                if (alwaysp && alwaysp->keyword() == VAlwaysKwd::ALWAYS_FF) addCallees(alwaysp);
+            }
+            bool exportsAdded = false;  // Whether each DPI export was added
+            while (!workList.empty()) {
+                AstCFunc* const funcp = workList.back();
+                workList.pop_back();
+                if (funcp->dpiImportWrapper() && funcp->dpiContext() && !exportsAdded) {
+                    exportsAdded = true;
+                    for (AstCFunc* const exportp : dpiExportps) addCallee(exportp);
+                }
+                addCallees(funcp);
+            }
+        }
+        for (AstCFunc* const funcp : blocks.m_funcps) recordNbas(funcp, ffFuncps.count(funcp));
+        for (auto& pair : m_nbaVscpRanges) {
+            pair.second.build();
+            m_nbaVscpsOfVar[pair.first->varp()].push_back(pair.first);
+        }
+        for (auto& pair : m_nbaVscpUnions) pair.second.build();
+        for (auto& pair : m_nbaHandleRanges) pair.second.build();
         // The top scope is under the AstTopScope, the others are under their modules
         addWriters(nodep->topScopep()->scopep());
         for (AstNodeModule* const modp : nodep->modulespList()) {
@@ -738,10 +1378,17 @@ public:
                 if (AstScope* const scopep = VN_CAST(stmtp, Scope)) addWriters(scopep);
             }
         }
+        decideKept(blocks, *callTargetsp, dpiExportps);
         iterate(nodep);
     }
     ~ActiveVisitor() override {
         V3Stats::addStat("Optimizations, Active, always made combinational", m_statComb);
+        V3Stats::addStat("Active, always not combinational, writes NBA target", m_statNbaTarget);
+        V3Stats::addStat("Active, NBA target overlap queries", m_statOverlapQueries);
+        V3Stats::addStat("Active, NBA target overlap search steps", m_statOverlapSteps);
+        V3Stats::addStat("Active, call edges deciding which to keep", m_statCallEdges);
+        V3Stats::addStat("Active, writers via a handle of reported members touched",
+                         m_statHandleWriterTouches);
     }
 };
 
