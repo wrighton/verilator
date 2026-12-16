@@ -25,8 +25,6 @@ if not shutil.which('z3'):
 
 test.compile(verilator_flags2=['-CFLAGS -DVL_DEBUG'])
 
-
-
 # The runs warned, once, that a solution is not spread: their hard constraints are slow under
 # every limit, as the tamper solver makes them, the spreading's too
 NOT_SPREAD = ('sim_directsolve.log', 'sim_twice_persist.log', 'sim_mergeholds.log',
@@ -39,6 +37,7 @@ def no_warning(path):
     spread = 1 if os.path.basename(path) in NOT_SPREAD else 0
     test.file_grep_count(path, r'%Warning', spread)
     test.file_grep_count(path, r'Solver took too long spreading the solution', spread)
+
 
 def same_as_golden(path, golden):
     """The log matches the golden but for the three warnings that a solution is not spread, of
@@ -100,6 +99,7 @@ def unlimited_at_level0(path, fallback=False):
     if fallback and not fell_back:
         test.error(path + ": no check without a limit at level 0 after a limited check")
 
+
 # The tamper solver answers unknown to a check under a resource limit that holds one of these,
 # then to every check until a (reset), as z3 may
 slow = [
@@ -153,8 +153,9 @@ test.execute(logfile=test.obj_dir + '/sim_slowhard.log',
              "TAMPER=slow_match TAMPER_MATCH='#x00000123' TAMPER_WORK=100000000")
 # The chunk of the soft is cut short in each call, then decided under the limit sized from the
 # work
-test.file_grep_count(solver_log, r'^  \(assert \(= #b1 \(__Vbv \(= c #x00004444\)\)\)\)\n'
-                     r'  \(check-sat\)\n< unknown$', 9)
+test.file_grep_count(
+    solver_log, r'^  \(assert \(= #b1 \(__Vbv \(= c #x00004444\)\)\)\)\n'
+    r'  \(check-sat\)\n< unknown$', 9)
 
 # Hard constraints slow by themselves, and dists on the elements of a sum, drawn first after the
 # relaxation: their check, with assumptions, is made in the relaxation's session, the soft kept
@@ -167,9 +168,10 @@ test.execute(logfile=test.obj_dir + '/sim_slowfree.log',
              "TAMPER=slow_match TAMPER_MATCH='#x00000246' TAMPER_WORK=100000000")
 test.file_grep_count(test.obj_dir + '/sim_slowfree.log', r'%Warning', 1)
 test.file_grep(test.obj_dir + '/sim_slowfree.log', r'Solver took too long spreading the solution')
-test.file_grep(solver_log, r'  \(push 1\)\n  \(assert \(= #b1 \(__Vbv \(= c #x00004545\)\)\)\)\n'
-               r'  \(set-option :reproducible-resource-limit [1-9]\d{8,}\)\n'
-               r'((?!  \(check)[^\n]*\n)*?  \(assert __Vpre0\)\n  \(check-sat\)\n< sat$')
+test.file_grep(
+    solver_log, r'  \(push 1\)\n  \(assert \(= #b1 \(__Vbv \(= c #x00004545\)\)\)\)\n'
+    r'  \(set-option :reproducible-resource-limit [1-9]\d{8,}\)\n'
+    r'((?!  \(check)[^\n]*\n)*?  \(assert __Vpre0\)\n  \(check-sat\)\n< sat$')
 
 # MergePins, the check of the sum drawn first cut short too (the fourth limited check): the
 # sum asserted at level 0 of the session built again, checked without a limit, is kept
@@ -178,9 +180,10 @@ test.execute(logfile=test.obj_dir + '/sim_mergepins_cut.log',
              all_run_flags=['+MERGEPINS', '+verilator+solver+file+' + pin_cut_log],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              'TAMPER=cut_at TAMPER_CUTS=1,2,4')
-test.file_grep(pin_cut_log, r'  \(assert __Vpre0\)\n  \(check-sat\)\n< unknown\n'
-               r'((?!  \(check)[^\n]*\n)*?  \(reset\)\n((?!  \(push|  \(check)[^\n]*\n)*?'
-               r'  \(assert __Vpre0\)\n  \(check-sat\)\n< sat$')
+test.file_grep(
+    pin_cut_log, r'  \(assert __Vpre0\)\n  \(check-sat\)\n< unknown\n'
+    r'((?!  \(check)[^\n]*\n)*?  \(reset\)\n((?!  \(push|  \(check)[^\n]*\n)*?'
+    r'  \(assert __Vpre0\)\n  \(check-sat\)\n< sat$')
 
 # A uniqueness constraint alone is a hard constraint: the soft is checked under the limit, and,
 # slow, is undecided
@@ -207,9 +210,9 @@ unlimited_at_level0(phased_drop_log)
 for flags, name, env in (([], 'phaseunsat', 'VERILATOR_SOLVER="z3 --in"'),
                          ([], 'phaseunsat_cut', 'TAMPER=cut_at TAMPER_CUTS=2'),
                          (['+verilator+solver+persist'], 'phaseunsat_persist',
-                          'VERILATOR_SOLVER="z3 --in"'),
-                         (['+verilator+solver+persist'], 'phaseunsat_persist_cut',
-                          'TAMPER=cut_at TAMPER_CUTS=2')):
+                          'VERILATOR_SOLVER="z3 --in"'), (['+verilator+solver+persist'
+                                                           ], 'phaseunsat_persist_cut',
+                                                          'TAMPER=cut_at TAMPER_CUTS=2')):
     unsat_log = test.obj_dir + '/solver_' + name + '.log'
     if env.startswith('TAMPER'):
         env = 'VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' + env
@@ -246,8 +249,10 @@ for flags in ([], ['+verilator+rand+sampler+solver']):
 # with no scope pushed since a (reset)
 pins_own_log = test.obj_dir + '/solver_pinsown.log'
 test.execute(logfile=test.obj_dir + '/sim_pinsown.log',
-             all_run_flags=['+PINSOWN', '+verilator+rand+sampler+solver',
-                            '+verilator+solver+file+' + pins_own_log],
+             all_run_flags=[
+                 '+PINSOWN', '+verilator+rand+sampler+solver',
+                 '+verilator+solver+file+' + pins_own_log
+             ],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              'TAMPER=cut_at TAMPER_CUTS=1,2')
 checks = solver_checks(pins_own_log)
@@ -310,16 +315,18 @@ for flags, name, env in ((['+MERGEPINS'], 'mergepins', 'TAMPER=cut_at TAMPER_CUT
 # shows no size fails to fit it
 size_log = test.obj_dir + '/solver_sizecut.log'
 test.execute(logfile=test.obj_dir + '/sim_sizecut.log',
-             all_run_flags=['+SIZECUT', '+verilator+rand+array+max+9',
-                            '+verilator+solver+file+' + size_log],
+             all_run_flags=[
+                 '+SIZECUT', '+verilator+rand+array+max+9', '+verilator+solver+file+' + size_log
+             ],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              "TAMPER=cut_at TAMPER_CUTS=1,2,9 " +
              "TAMPER_SIZES_OVER='__Vx_size|__Vy_size=#x00000400'")
 no_warning(test.obj_dir + '/sim_sizecut.log')
 test.file_grep_count(size_log, r'^  \(get-info :all-statistics\)$', 2)
-test.file_grep(size_log, r'  \(check-sat-assuming \(__Vsz0\)\)\n< unknown\n'
-               r'((?!  \(check)[^\n]*\n)*?  \(reset\)\n((?!  \(check)[^\n]*\n)*?'
-               r'  \(check-sat-assuming \(__Vsz0\)\)\n< sat$')
+test.file_grep(
+    size_log, r'  \(check-sat-assuming \(__Vsz0\)\)\n< unknown\n'
+    r'((?!  \(check)[^\n]*\n)*?  \(reset\)\n((?!  \(check)[^\n]*\n)*?'
+    r'  \(check-sat-assuming \(__Vsz0\)\)\n< sat$')
 # The same with a later check cut short (the fourteenth), after the size checks: no check
 # follows in the session cut short
 test.execute(logfile=test.obj_dir + '/sim_sizecut_late.log',
@@ -341,9 +348,10 @@ test.execute(logfile=test.obj_dir + '/sim_pinheld.log',
 # The check of the sum drawn first, asserted, satisfied, is the solve's: no check of the same
 # assertions follows it
 test.file_grep_count(pin_log, r'^  \(assert __Vpre0\)\n  \(check-sat\)\n< sat$', 1)
-test.file_grep_not(pin_log, r'  \(assert __Vpre0\)\n  \(check-sat\)\n< sat\n'
-                   r'((?!  \(check|  \(assert|  \(reset)[^\n]*\n)*'
-                   r'  \(check-sat(-assuming \( *(__Vpre0)?\))?\)\n')
+test.file_grep_not(
+    pin_log, r'  \(assert __Vpre0\)\n  \(check-sat\)\n< sat\n'
+    r'((?!  \(check|  \(assert|  \(reset)[^\n]*\n)*'
+    r'  \(check-sat(-assuming \( *(__Vpre0)?\))?\)\n')
 with open(pin_log, encoding='utf-8') as fh:
     pinned = re.findall(r'\(= d__Vs0000000\d \(_ bv(\d+) 4\)\)',
                         re.search(r'\(assert \(=> __Vpre0 [^\n]*', fh.read()).group(0))
@@ -357,8 +365,11 @@ test.execute(logfile=test.obj_dir + '/sim_freeheld.log',
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              'TAMPER=cut_at TAMPER_CUTS=1,2')
 with open(free_log, encoding='utf-8') as fh:
-    tied = {int(m.group(1), 16): int(m.group(2), 2) for m in re.finditer(
-        r'\(assert \(= __Va\d+ \(= f__Vs0000000(\d) #b([01]+)\)\)\)', fh.read())}
+    tied = {
+        int(m.group(1), 16): int(m.group(2), 2)
+        for m in re.finditer(r'\(assert \(= __Va\d+ \(= f__Vs0000000(\d) #b([01]+)\)\)\)',
+                             fh.read())
+    }
 with open(test.obj_dir + '/sim_freeheld.log', encoding='utf-8') as fh:
     m = re.search(r'F1=(\d+) F2=(\d+)', fh.read())
 if [int(m.group(1)), int(m.group(2))] != [tied.get(1), tied.get(2)]:
@@ -445,8 +456,9 @@ test.execute(logfile=test.obj_dir + '/sim_manychunk.log',
              all_run_flags=['+MANYCHUNK', '+verilator+solver+file+' + chunk_log],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              "TAMPER=slow_match TAMPER_MATCH='d__Vs00000081' TAMPER_WORK=30000000")
-test.file_grep(chunk_log, r'  \(assert \(= #b1 __Vsoft0_0\)\)\n((?!  \(check)[^\n]*\n)*?'
-               r'  \(check-sat\)\n< sat$')
+test.file_grep(
+    chunk_log, r'  \(assert \(= #b1 __Vsoft0_0\)\)\n((?!  \(check)[^\n]*\n)*?'
+    r'  \(check-sat\)\n< sat$')
 
 # A soft the hard constraints force, kept, and another, slow to decide: the soft kept is checked
 # again with the hard constraints, slow, under the raised limit, cut short too, and kept all
@@ -477,8 +489,10 @@ test.execute(logfile=test.obj_dir + '/sim_keptcal_named.log',
              all_run_flags=['+KEPTCAL', '+verilator+solver+file+' + named_log],
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
              'TAMPER=cut_at TAMPER_CUTS=1,4,5 TAMPER_NAME=tamper')
-plain = [len([c for c in solver_checks(log) if c[4] == '  (check-sat)'])
-         for log in (kept_log, named_log)]
+plain = [
+    len([c for c in solver_checks(log) if c[4] == '  (check-sat)'])
+    for log in (kept_log, named_log)
+]
 if plain[1] != plain[0] + 1:
     test.error("Checks with a solver other than z3: %d against %d" % (plain[1], plain[0]))
 
@@ -560,19 +574,21 @@ for bv in ('', 'TAMPER_BV=1 '):
 # solution starts from its, keep the soft it kept
 # no check without a limit after a check cut short is made in a scope
 phased_log = test.obj_dir + '/solver_phased.log'
-test.execute(logfile=test.obj_dir + '/sim_phased.log',
-             all_run_flags=['+PHASED', '+verilator+solver+file+' + phased_log],
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00000d0d&~(= a #|#x00002c2c'")
+test.execute(
+    logfile=test.obj_dir + '/sim_phased.log',
+    all_run_flags=['+PHASED', '+verilator+solver+file+' + phased_log],
+    run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+    "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00000d0d&~(= a #|#x00002c2c'")
 no_warning(test.obj_dir + '/sim_phased.log')
 unlimited_at_level0(phased_log)
 # The same with the solver's sampling, whose phases are built with a solver seed: the session
 # built again at level 0 after the relaxation, for the phase's check of its free elements,
 # replays the seed of the phase in progress
-test.execute(logfile=test.obj_dir + '/sim_phased_sampled.log',
-             all_run_flags=['+PHASED', '+verilator+rand+sampler+solver'],
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00000d0d&~(= a #|#x00002c2c'")
+test.execute(
+    logfile=test.obj_dir + '/sim_phased_sampled.log',
+    all_run_flags=['+PHASED', '+verilator+rand+sampler+solver'],
+    run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
+    "TAMPER=slow_match TAMPER_WORK=100000000 TAMPER_MATCH='#x00000d0d&~(= a #|#x00002c2c'")
 no_warning(test.obj_dir + '/sim_phased_sampled.log')
 # Also with the soft slow only once a is pinned, in the later phase alone
 test.execute(logfile=test.obj_dir + '/sim_phased_pinned.log',
