@@ -1166,7 +1166,7 @@ class TristateForceUnmodeledVisitor final : public VNVisitorConst {
         std::vector<const AstVar*> readps;
         nodep->rhsp()->foreach([&](const AstNode* np) {
             const AstSel* const selp = VN_CAST(np, Sel);
-            if (selp && !selp->lsbp()->isPure()
+            if (selp && !selp->lsbp()->isPureForRejects()
                 && selp->fromp()->exists([](const AstNodeVarRef* refp) {
                        return refp->varp()->isNet() || refp->varp()->isIO();
                    })) {
@@ -3514,7 +3514,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                       checkVarSel(condp->thenp(), portp);
                       checkVarSel(condp->elsep(), portp);
                   } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-                      if (!VN_IS(selp->lsbp(), Const) && selp->lsbp()->isPure()
+                      if (!VN_IS(selp->lsbp(), Const) && selp->lsbp()->isPureForRejects()
                           && selp->fromp()->exists([&](const AstNodeVarRef* refp) {
                                  return refp->varp()->isIO() && zCapable(refp->varp());
                              })) {
@@ -3596,7 +3596,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodes.foreach([&](const AstSel* selp) {
             const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef);
             if (refp && refp->access().isReadOnly() && refp->varp()->isInout()
-                && liveForcedps.count(refp->varp()) && !selp->lsbp()->isPure()) {
+                && liveForcedps.count(refp->varp()) && !selp->lsbp()->isPureForRejects()) {
                 reject(selp, "through a select with a side effect", refp->varp());
             }
         });
