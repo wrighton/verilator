@@ -2684,6 +2684,9 @@ IData VL_ATOI_N(const std::string& str, int base) VL_PURE {
     std::string str_mod = str;
     // IEEE 1800-2023 6.16.9 says '_' may exist.
     str_mod.erase(std::remove(str_mod.begin(), str_mod.end(), '_'), str_mod.end());
+    // Only digits are scanned, so a leading space, or any character below it, gives zero
+    // (strtol would skip leading white space)
+    if (static_cast<unsigned char>(str_mod[0]) <= ' ') return 0;
 
     errno = 0;
     auto v = std::strtol(str_mod.c_str(), nullptr, base);
