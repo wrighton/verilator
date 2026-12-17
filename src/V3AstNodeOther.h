@@ -2873,6 +2873,10 @@ public:
         m_tristate = false;
         m_direction = VDirection::INPUT;
     }
+    void varType2NonPort() {  // No longer a port, nor an inout's tristate
+        m_tristate = false;
+        m_direction = VDirection::NONE;
+    }
     string scType() const;  // Return SysC type: bool, uint32_t, uint64_t, sc_bv
     // Return C /*public*/ type for argument: bool, uint32_t, uint64_t, etc.
     string cPubArgType(bool named, bool forReturn) const;

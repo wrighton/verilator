@@ -394,6 +394,9 @@ class BeginVisitor final : public VNVisitor {
                                                       new AstVarRef{flp, portp, VAccess::WRITE},
                                                       new AstVarRef{flp, nodep, VAccess::READ}});
                 }
+
+                // The static variable is no longer a port
+                nodep->varType2NonPort();
             } else {
                 nodep->unlinkFrBack();
             }
