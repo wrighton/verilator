@@ -35,7 +35,231 @@ module pull_mid (
   pull_o u_pull (.o(o));
 endmodule
 
+module case_leaf (
+    input logic e
+);
+  wire [6:0] n;
+  assign n = e ? 7'h00 : 'z;
+endmodule
+
+module case_src (
+    output wire [6:0] o
+);
+  assign o = 7'h00;
+endmodule
+
+// An input port as an item
+module case_port (
+    input wire [6:0] p,
+    input logic en,
+    output int r
+);
+  wire [6:0] a = en ? 7'h00 : 'z;
+  always_comb
+    case (a)
+      p: r = 1;
+      default: r = 2;
+    endcase
+endmodule
+
 module t;
+  // Test: items that are not constants. The expression is evaluated once, before the items,
+  // which are evaluated in order until one matches, and compared by case equality (IEEE
+  // 1800-2023 12.5): an item reading a net matches z only with z, and a function item is
+  // evaluated even where the expression has z; in casez and casex, z in an item matches any bit.
+  // A two-state item holds no z, and the port and hierarchical reference items here are driven.
+  // A function item whose result would be z (as fid(nb) with nb z) is checked only for being
+  // evaluated. Rows marked (2s) need z kept distinct from 0.
+  wire [6:0] na;
+  wire [6:0] nb;
+  wire [6:0] ns;
+  logic na_en = 0;
+  logic nb_en = 0;
+  logic ns_en = 0;
+  logic [6:0] na_dv = 7'h11;
+  logic [6:0] nb_dv = 7'h00;
+  logic [6:0] sv;
+  typedef bit [6:0] bit7_t;
+  localparam logic [6:0] K0 = 7'h00;
+  localparam logic [6:0] K5 = 7'h05;
+  localparam logic [6:0] K11 = 7'h11;
+  case_leaf u_leaf (1'b1);
+  wire [6:0] src_o;
+  int port_r;
+  int idx_calls = 0;
+  wire [13:0] src_w = {src_o, src_o};
+  function automatic int idx(input int k);
+    ++idx_calls;
+    return k;
+  endfunction
+  case_src u_src (src_o);
+  // The connection's index has side effects
+  case_port u_port (
+      src_w[idx(0)+:7],
+      na_en,
+      port_r
+  );
+  assign na = na_en ? na_dv : 'z;
+  assign nb = nb_en ? nb_dv : 'z;
+  assign ns = ns_en ? 7'h00 : 'z;
+  int n_calls = 0;
+  function automatic logic [6:0] fid(input logic [6:0] x);
+    ++n_calls;
+    return x;
+  endfunction
+  // Drives the expression of the case statement it is an item of
+  function automatic logic [6:0] drive_ns();
+    ++n_calls;
+    ns_en = 1;
+    return 7'h00;
+  endfunction
+  function automatic logic [6:0] set_sv();
+    ++n_calls;
+    sv = 7'h00;
+    return 7'h00;
+  endfunction
+  // A case statement in a function
+  function automatic int case_in_fn(input logic [6:0] k);
+    int r;
+    case (na)
+      fid(k): r = 1;
+      default: r = 2;
+    endcase
+    return r;
+  endfunction
+  initial begin
+    int r;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    n_calls = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      fid(K5): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      7'bzzzzzzz: r = 1;
+      fid(K0): r = 2;
+      default: r = 3;
+    endcase
+    `checkd(r, 1);  // (2s)
+    `checkd(n_calls, 0);  // (2s)
+    n_calls = 0;
+    case (ns)
+      drive_ns(): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    sv = 7'bzzzzzzz;
+    n_calls = 0;
+    case (sv)
+      set_sv(): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    r = case_in_fn(K0);
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    r = 0;
+    case (na)
+      u_leaf.n: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    r = 0;
+    case (na)
+      bit7_t'(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(port_r, 2);  // (2s)
+    na_en = 1;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      fid(K11): r = 2;
+      default: r = 3;
+    endcase
+    `checkd(r, 2);
+    `checkd(n_calls, 2);
+    r = 0;
+    casez (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);  // (2s)
+    r = 0;
+    casex (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);  // (2s)
+    na_dv = 7'h00;
+    nb_en = 1;
+    #1;
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    r = case_in_fn(K0);
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+    r = 0;
+    case (na)
+      u_leaf.n: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(port_r, 1);
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    n_calls = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+  end
+
   logic [3:0] vz;  // Procedurally high impedance
   logic [3:0] vp;  // Never high impedance
   logic [3:0] item;

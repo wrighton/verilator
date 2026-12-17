@@ -4226,6 +4226,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Case equalities and case statements reading interface variables, by the variable they
     // read, to compare its enable when it is resolved (compareIfaceCaseEnables)
     std::unordered_map<const AstNode*, AstVar*> m_ifaceCaseVarps;
+    bool m_caseItemEns = true;  // Case items' enables can be read in m_modp (newCaseItemEnp)
+    AstNodeFTask* m_caseFtaskp = nullptr;  // Task or function of the case statements compared
     std::unordered_map<const AstNodeFTask*, bool> m_forceFuncNoZ;  // Cached return-state proofs
 
     // STATS
@@ -10389,6 +10391,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 casesps.push_back(casep);
             }
         });
+        VL_RESTORER(m_caseFtaskp);
+        m_caseFtaskp = nodep;
         for (AstCase* const casep : casesps) compareCaseEnables(casep, false);
     }
     // Record for compareIfaceCaseEnables the case equalities and case statements under 'nodep',
@@ -10436,9 +10440,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Whether the item condition 'condp' of case statement 'nodep' matches its expression
     // 'exprp' with enable 'enp' (IEEE 1800-2023 12.5): in a case statement, z matches only z, so
     // an item with z needs '(en == bits not z) && ((value & bits not z) == item with z as 0)',
-    // another '(en == all ones) && (value == item)', and one with x never matches; in casez or
-    // casex, z in either matches any bit, and in casex x too, so an item needs
-    // '((((value ^ item bits) & bits not x or z) | x bits in casez) & en) == 0'.
+    // an item whose enable is known (newCaseItemEnp) '(en == item en) && (value == item)',
+    // another '(en == all ones) && (value == item)', or, if it has side effects, so evaluated
+    // whenever reached, '(value == item) & (en == all ones)' (except where compared by
+    // compareIfaceCaseEnables, as m_caseItemEns says), and one with x never matches; in
+    // casez or casex, z in either matches any bit, and in casex x too, so an item needs
+    // '((((value ^ item bits) & bits not x or z & item en) | x bits in casez) & en) == 0'.
     AstNodeExpr* newCaseMatchp(const AstCase* nodep, AstNodeExpr* exprp, AstNodeExpr* enp,
                                AstNodeExpr* condp) {
         FileLine* const flp = condp->fileline();
@@ -10467,7 +10474,13 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
                 VL_DO_DANGLING(pushDeletep(condp), condp);
             } else {
-                diffp = new AstXor{flp, exprp->cloneTreePure(false), condp};
+                // z in the item matches any bit too
+                if (AstNodeExpr* const condEnp = newCaseItemEnp(condp)) {
+                    diffp = new AstAnd{flp, new AstXor{flp, exprp->cloneTreePure(false), condp},
+                                       condEnp};
+                } else {
+                    diffp = new AstXor{flp, exprp->cloneTreePure(false), condp};
+                }
             }
             return new AstEq{flp, newAllZerosOrOnes(exprp, false),
                              new AstAnd{flp, diffp, enp->cloneTreePure(false)}};
@@ -10486,9 +10499,25 @@ class TristateVisitor final : public TristateBaseVisitor {
                 new AstEq{flp, new AstConst{flp, valueNum},
                           new AstAnd{flp, exprp->cloneTreePure(false), maskp->cloneTree(false)}}};
         }
-        return new AstLogAnd{
-            flp, new AstEq{flp, newAllZerosOrOnes(condp, true), enp->cloneTreePure(false)},
-            AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
+        if (!condp->isPure() && m_caseItemEns) {
+            // Evaluated once if reached, before the enable is compared
+            return new AstAnd{
+                flp, AstEq::newTyped(flp, exprp->cloneTreePure(false), condp),
+                new AstEq{flp, newAllZerosOrOnes(condp, true), enp->cloneTreePure(false)}};
+        }
+        AstNodeExpr* condEnp = newCaseItemEnp(condp);
+        if (!condEnp) condEnp = newAllZerosOrOnes(condp, true);
+        return new AstLogAnd{flp, new AstEq{flp, condEnp, enp->cloneTreePure(false)},
+                             AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
+    }
+    // The enable of four-state case item 'condp', if it reads, through selects and extensions, a
+    // tristate variable of this module that is not a port, as for '===' (readsTristateVar); else
+    // nullptr, as for a value that holds no z
+    AstNodeExpr* newCaseItemEnp(AstNodeExpr* condp) {
+        if (!m_caseItemEns || !condp->isPure() || !condp->dtypep()->isFourstate()) return nullptr;
+        const AstVarRef* const refp = VN_CAST(selectBasep(condp), VarRef);
+        if (!refp || refp->varp()->isIO() || !readsTristateVar(condp, false)) return nullptr;
+        return getEnExprBasedOnOriginalp(condp);
     }
     // The expression a select or extension, or a chain of them, reads
     static AstNodeExpr* selectBasep(AstNodeExpr* exprp) {
@@ -10572,7 +10601,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         UINFO(9, "       case on tristate " << nodep);
         // Warn of the items as V3Case would, before they become conditions
         V3Case::caseLint(nodep);
-        AstNodeExpr* const enp = getEnExprBasedOnOriginalp(exprp);
+        AstNodeExpr* enp = getEnExprBasedOnOriginalp(exprp);
         if (const AstConst* const enConstp = VN_CAST(enp, Const)) {
             // Never z, as a variable of another module that is not tristate
             if (enConstp->num().isEqAllOnes()) {
@@ -10580,7 +10609,42 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;
             }
         }
+        if (!caseItemsPure(nodep)) {
+            // The expression is evaluated once, before the items, which are evaluated in order
+            // (IEEE 1800-2023 12.5): its value and enable are, into temporaries
+            nodep->exprp(newCaseTempRefp(nodep, exprp->unlinkFrBack(), "__Vvalue"));
+            enp = newCaseTempRefp(nodep, enp, "__Ven");
+        }
         compareCaseEnablesWith(nodep, enp, graphed);
+    }
+    // Whether no item of a case statement has side effects
+    static bool caseItemsPure(AstCase* nodep) {
+        for (AstCaseItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            for (AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
+                if (!condp->isPure()) return false;
+            }
+        }
+        return true;
+    }
+    // Evaluate 'exprp' into a new temporary before case statement 'casep', of m_caseFtaskp or
+    // else m_modp, and return a read of the temporary
+    AstVarRef* newCaseTempRefp(AstCase* casep, AstNodeExpr* exprp, const string& suffix) {
+        FileLine* const flp = exprp->fileline();
+        const string name = "__VtriCase" + std::to_string(m_unique++) + suffix;
+        AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP, name, exprp->dtypep()};
+        casep->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp});
+        if (m_caseFtaskp) {
+            varp->funcLocal(true);
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            m_caseFtaskp->prependDeclsp(varp);
+        } else {
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->prependStmtsp(varp);
+        }
+        VIsCached::clearCacheTree();
+        return new AstVarRef{flp, varp, VAccess::READ};
     }
     // Whether each item of a case statement has its expression's width
     static bool caseItemsMatchWidth(const AstCase* nodep) {
@@ -10887,6 +10951,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 ++m_statIfaceCaseEnables;
                 UINFO(9, "       case on interface tristate " << casep);
                 V3Case::caseLint(casep);
+                // Its items are of another module than m_modp, so compared by value
+                VL_RESTORER(m_caseItemEns);
+                m_caseItemEns = false;
                 compareCaseEnablesWith(casep, newIfaceEnp(casep->exprp(), envarp), false);
                 continue;
             }
