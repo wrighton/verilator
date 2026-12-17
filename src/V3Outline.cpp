@@ -240,7 +240,7 @@ class OutlineVisitor final : public VNVisitor {
         AstCCall* const callp = new AstCCall{flp, subFuncp};
         callp->dtypeSetVoid();
         if (VN_IS(scopep->modp(), Class)) {
-            subFuncp->argTypes(EmitCUtil::symClassVar());
+            subFuncp->argTypes(EmitCUtil::symClassVarOf(m_funcp));
             callp->argTypes("vlSymsp");
         }
 
