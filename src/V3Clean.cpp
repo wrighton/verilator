@@ -225,6 +225,11 @@ class CleanVisitor final : public VNVisitor {
         setClean(nodep, true);
     }
     // Constructor values are stored, so must be clean
+    void visit(AstConsArray* nodep) override {
+        iterateChildren(nodep);
+        if (nodep->defaultp()) ensureClean(nodep->defaultp());
+        setClean(nodep, true);
+    }
     void visit(AstConsAssoc* nodep) override {
         iterateChildren(nodep);
         if (nodep->defaultp()) ensureClean(nodep->defaultp());
