@@ -3833,6 +3833,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             return object;
         }
         VerilatedVpiImp::evalNeeded(true);
+        ++baseSignalVop->scopep()->symsp()->__Vm_vpiWriteEpoch;
         const int varBits = baseSignalVop->bitSize();
 
         const auto forceControlSignals
@@ -4748,6 +4749,7 @@ void vpi_put_value_array(vpiHandle object, p_vpi_arrayvalue arrayvalue_p, PLI_IN
     }
     if (num == 0) return;
     vl_put_value_array(object, arrayvalue_p, index_p, num);
+    ++vop->scopep()->symsp()->__Vm_vpiWriteEpoch;
 }
 
 // time processing

@@ -495,6 +495,8 @@ private:
     bool m_fSubstConst;  // main switch: -fno-subst-const: final constant substitution
     bool m_fTable;       // main switch: -fno-table: lookup table creation
     bool m_fTaskifyAll = false;  // main switch: --ftaskify-all-forked
+    // main switch: -fvpi-write-invalidation: readers of VPI-written variables after VPI writes
+    bool m_fVpiWriteInvalidation = false;
     // clang-format on
 
     bool m_available = false;  // Set to true at the end of option parsing
@@ -858,6 +860,8 @@ public:
     bool fSubstConst() const { return m_fSubstConst; }
     bool fTable() const { return m_fTable; }
     bool fTaskifyAll() const { return m_fTaskifyAll; }
+    // Whether -fvpi-write-invalidation applies: with --vpi
+    bool vpiWriteInvalidation() const { return vpi() && m_fVpiWriteInvalidation; }
 
     std::vector<std::string> traceFormatsU() const VL_MT_SAFE;
     std::vector<std::string> traceSourceBases() const VL_MT_SAFE;
