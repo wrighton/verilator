@@ -46,7 +46,7 @@ module t;
     Cls cls_arr[0:2];
     ClsExt cls_ext;
     ClsParam__Tz7d09f080_P2 cls_param;
-    ClsParam2__Tzc7cce3e0_P1_PB2 cls_param2;
+    ClsParam2__Tz1265c3b6_P1_PB2 cls_param2;
     VDer vder;
     integer i1;
     int array[0:2];
@@ -1824,7 +1824,7 @@ class ClsParam__Tz7d09f080_P2;
     function new();
     endfunction
 endclass
-class ClsParam2__Tzc7cce3e0_P1_PB2;
+class ClsParam2__Tz1265c3b6_P1_PB2;
     byte a;
     bit b;
     int c;
@@ -1849,7 +1849,7 @@ class ClsParamExt extends ClsParam__Tz7d09f080_P2;
         new();
     endfunction
 endclass
-class \Cls.c__Tzc7cce3e0_P2 ;
+class \Cls.c__Tz1265c3b6_P2 ;
     byte \m.m ;
     task \t.k (input int \a.a );
         \m.m  = $unsigned(8'((\a.a  + \P.p )));
@@ -1953,7 +1953,7 @@ module escapes;
     struct {
         logic \m.x ;
     } esc_st;
-    \Cls.c__Tzc7cce3e0_P2  esc_cls;
+    \Cls.c__Tz1265c3b6_P2  esc_cls;
     byte esc_mem;
     int esc_q[$];
     int esc_dpi_out;
@@ -2072,7 +2072,7 @@ endmodule
 package p;
     logic pkgvar;
 endpackage
-module param_mod__Tzc7cce3e0_P3;
+module param_mod__Tz1265c3b6_P3;
     parameter int PW = 32'sh3;
     input byte pin;
     output logic [2:0]  pout;

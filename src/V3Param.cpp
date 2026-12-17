@@ -464,8 +464,16 @@ class ParamProcessor final {
             key += " ";
             key += paramValueString(dtypep->subDTypep());
         } else if (const AstBasicDType* const dtypep = VN_CAST(nodep, BasicDType)) {
+            // Matching types are the same value (IEEE 1800-2023 6.22.1): name an integer type of
+            // predefined width as the simple bit vector it matches
+            const bool predefined = dtypep->keyword().isPredefinedInteger();
+            if (predefined || dtypep->keyword() == VBasicDTypeKwd::LOGIC_IMPLICIT) {
+                key = dtypep->keyword().matchingType().ascii();
+            }
             if (dtypep->isSigned()) key += " signed";
-            if (dtypep->isRanged()) {
+            if (predefined) {
+                key += "[" + std::to_string(dtypep->width() - 1) + ":0]";
+            } else if (dtypep->isRanged()) {
                 key += "[" + cvtToStr(dtypep->left()) + ":" + cvtToStr(dtypep->right()) + "]";
             }
         } else if (const AstPackArrayDType* const dtypep = VN_CAST(nodep, PackArrayDType)) {
@@ -1888,7 +1896,21 @@ private:
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)) {
+                // A vector default with constant bounds, not yet widthed in the template, is
+                // compared widthed, so a pin of a matching type names the default
+                AstNodeDType* widthedp = nullptr;
+                if (AstBasicDType* const basicp
+                    = VN_CAST(modvarp->skipRefToNonRefp(), BasicDType)) {
+                    const AstRange* const rangep = basicp->rangep();
+                    if (rangep && VN_IS(rangep->leftp(), Const)
+                        && VN_IS(rangep->rightp(), Const)) {
+                        widthedp
+                            = VN_AS(V3Width::widthParamsEdit(basicp->cloneTree(false)), NodeDType);
+                    }
+                }
+                const bool isDefault = exprp->matchingDType(widthedp ? widthedp : origp);
+                if (widthedp) VL_DO_DANGLING(widthedp->deleteTree(), widthedp);
+                if (isDefault || classTypeMatchesDefaultClone(exprp, origp)) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
