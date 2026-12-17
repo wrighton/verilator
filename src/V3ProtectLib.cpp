@@ -327,6 +327,9 @@ class ProtectVisitor final : public VNVisitor {
             fl, dpiImport(s_comboUpdateSuffix, "longint unsigned") + "\n", ", ",
             v3Global.libComboCache() ? ") /*verilator dpi_cache*/;\n\n" : ");\n\n"};
         m_comboPortsp->add("chandle handle__V\n");
+        if (v3Global.opt.vpiWriteInvalidation()) {
+            m_comboPortsp->add("input int " + m_vpiWritesName + "\n");
+        }
         txtp->add(m_comboPortsp);
         seqComment(txtp, fl);
         if (m_hasSeqUpdate) {
@@ -405,6 +408,7 @@ class ProtectVisitor final : public VNVisitor {
         m_comboParamsp = new AstTextBlock{
             fl, m_lastComboName + " = " + dpiName(s_comboUpdateSuffix) + "(\n", ",\n", "\n);\n"};
         m_comboParamsp->add("handle__V");
+        if (v3Global.opt.vpiWriteInvalidation()) { m_comboParamsp->add(m_vpiWritesName); }
         txtp->add(m_comboParamsp);
         txtp->add("end\n\n");
 
@@ -615,6 +619,9 @@ class ProtectVisitor final : public VNVisitor {
         m_cComboParamsp = new AstTextBlock{
             fl, "unsigned long long " + m_libName + s_comboUpdateSuffix + "(\n", ",\n", "\n) {\n"};
         m_cComboParamsp->add("void* vhandlep__V");
+        if (v3Global.opt.vpiWriteInvalidation()) {
+            m_cComboParamsp->add("int /*" + m_vpiWritesName + "*/");
+        }
         txtp->add(m_cComboParamsp);
         m_cComboInsp = new AstTextBlock{fl};
         castPtr(fl, m_cComboInsp);

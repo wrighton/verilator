@@ -480,6 +480,7 @@ detailed descriptions of these arguments.
     --future0 <option>          Ignore an option for compatibility
     --future1 <option>          Ignore an option with argument for compatibility
      -fno-<optimization>        Disable internal optimization stage
+     -fvpi-write-invalidation   Evaluate readers of VPI-written signals after VPI writes
      -G<name>=<value>           Overwrite top-level parameter
     --gate-stmts <value>        Tune gate optimizer depth
     --gdb                       Run Verilator under GDB interactively

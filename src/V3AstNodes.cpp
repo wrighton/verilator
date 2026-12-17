@@ -5907,6 +5907,8 @@ void AstVar::combineType(const AstVar* otherp) {
     combineType(otherp->varType());
     if (otherp->isSigPublic()) sigPublic(true);
     if (otherp->isSigModPublic()) sigModPublic(true);
+    if (otherp->isSigCppPublic()) sigCppPublic(true);
+    if (otherp->isSigFlatRWPublic()) sigFlatRWPublic(true);
     if (otherp->isSigUserRdPublic()) sigUserRdPublic(true);
     if (otherp->isSigUserRWPublic()) sigUserRWPublic(true);
     if (otherp->varType() == VVarType::PORT) {
