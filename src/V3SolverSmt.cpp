@@ -5200,20 +5200,6 @@ private:
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
-    std::set<std::string> m_foldSizeGuardVars;  // Auxiliary names carried by a folded constraint
-    std::set<std::string>* m_sizeGuardVarsp = nullptr;  // Not part of soft payload identity
-    // Condition that the arrays reduced in the current constraint keep their current sizes
-    AstNodeExpr* m_sizeGatep = nullptr;
-    bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
-    StagedFieldGroup* m_stagedFieldsp = nullptr;
-    bool m_stagingField = false;  // Canonical name is being lowered for a staged member
-    bool m_inFuncArg = false;  // Registering the random variables of a function argument
-    bool m_funcArgSizing = false;  // The function argument is an array of a size the solve
-                                   // chooses
-    std::set<std::string> m_funcArgNames;  // Random function arguments in the current item
-    std::set<std::string> m_funcArgSized;  // Of m_funcArgNames, where m_funcArgSizing was set
-    std::set<std::string> m_itemVarNames;  // Other random variables in the current item
-    std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
     // Solver names of the fields of objects in arrays that a constraint payload names,
     // formatted as createWriteVarForClassFields registers them. Collected like
     // m_constraintVars, which has only the names of the arrays.
@@ -5226,9 +5212,23 @@ private:
     };
     ElemNames m_foldElemNames;  // Of a fold, until its taker takes them over
     ElemNames* m_elemNamesp = nullptr;  // Where the current constraint records them
+    bool m_inFuncArg = false;  // Registering the random variables of a function argument
+    bool m_funcArgSizing = false;  // The function argument is an array of a size the solve
+                                   // chooses
+    std::set<std::string> m_funcArgNames;  // Random function arguments in the current item
+    std::set<std::string> m_funcArgSized;  // Of m_funcArgNames, where m_funcArgSizing was set
+    std::set<std::string> m_itemVarNames;  // Other random variables in the current item
+    std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
+    // Condition that the arrays reduced in the current constraint keep their current sizes
+    AstNodeExpr* m_sizeGatep = nullptr;
     bool m_overLimit = false;  // Constraint being formatted reduces a random array over the limit
     std::string m_overLimitNote;  // Why the constraint emitted next fails, if it reduces one
+    bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
     AstBegin* m_valuePreparationp = nullptr;  // Owns preparation before an expression's use
+    StagedFieldGroup* m_stagedFieldsp = nullptr;
+    bool m_stagingField = false;  // Canonical name is being lowered for a staged member
+    std::set<std::string> m_foldSizeGuardVars;  // Auxiliary names carried by a folded constraint
+    std::set<std::string>* m_sizeGuardVarsp = nullptr;  // Not part of soft payload identity
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -12789,15 +12789,24 @@ private:
                 rootNodep = memberRefp->fromp();
             }
 
-            // A direct dynamic-array or queue element is handled below.
-            AstNodeSel* arraySelp = VN_CAST(rootNodep, ArraySel);
-            if (!arraySelp) arraySelp = VN_CAST(rootNodep, AssocSel);
-            if (!arraySelp && isFrontElementSel(rootNodep) && nodep->fromp() != rootNodep) {
-                arraySelp = VN_AS(rootNodep, NodeSel);
+            // Element select at the root, and the array it selects from. A field of the object
+            // of a dynamic array or queue element is handled below, unless deeper in it.
+            AstNodeExpr* arraySelp = nullptr;
+            AstNodeExpr* selArrayp = nullptr;
+            if (AstNodeSel* const nodeSelp = VN_CAST(rootNodep, ArraySel)) {
+                arraySelp = nodeSelp;
+                selArrayp = nodeSelp->fromp();
+            } else if (AstNodeSel* const assocSelp = VN_CAST(rootNodep, AssocSel)) {
+                arraySelp = assocSelp;
+                selArrayp = assocSelp->fromp();
+            } else if (AstNodeSel* const atp = frontElemSelp(rootNodep)) {
+                if (nodep->fromp() != rootNodep) {
+                    arraySelp = atp;
+                    selArrayp = atp->fromp();
+                }
             }
 
             if (arraySelp) {
-                AstNodeExpr* const selArrayp = arraySelp->fromp();
                 AstNodeDType* const arrayDtp = selArrayp->dtypep()->skipRefp();
                 AstNodeDType* const elemDtp
                     = arrayDtp->subDTypep() ? arrayDtp->subDTypep()->skipRefp() : nullptr;
@@ -14774,9 +14783,9 @@ private:
     void visit(AstConstraintExpr* nodep) override {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph, lowered to a void RANDOMIZER_DISABLE_SOFT
-        // call.  Conditional occurrences (if / foreach / implication body)
-        // are rewritten by extractConditionalDisableSofts() before this
-        // visitor runs, so anything we see here is unconditional.
+        // call.  Conditional occurrences (if / implication body) are moved out
+        // of the folded 'if' by hoistGuardedSofts(), so anything seen here is
+        // unconditional.
         VL_RESTORER(m_guardItemp);
         VL_RESTORER(m_inSoftItem);
         m_inSoftItem = nodep->isSoft();
@@ -14881,8 +14890,33 @@ private:
         if (!m_wantSingle && !foldTaker) m_overLimit = false;
         m_layoutRootp = nodep->isSoft() ? nullptr : nodep->exprp();
         m_ignoreConstraint = false;
+        // Of the arrays enclosing foreaches iterate, those the item reads, as an element or its
+        // size, which those reads gate as they need
+        std::unordered_map<const AstVar*, bool> readsArray;
+        // A true constant, as a dist an item was lowered to (see visit(AstDist)), holds anyway
+        const AstConst* const constp = VN_CAST(nodep->exprp(), Const);
+        const bool constant = constp && constp->num().isNeqZero();
+        if (!m_foreachDims.empty()) {
+            nodep->exprp()->foreach(
+                [&](const AstNodeVarRef* refp) { readsArray[refp->varp()] = true; });
+        }
         nodep->exprp(formatValueRegion(nodep->exprp()));
         m_layoutRootp = nullptr;
+        // An item of a foreach over an array of this object the solve sizes holds once for each
+        // element the array has when the constraints are set up, whatever it reads, so likewise
+        // holds only in a solve that keeps that size (see gateOnCurrentSize); one reading an
+        // element of the array by the foreach's index is gated by that read already
+        if (!m_sizeGatep && !constant) {
+            for (const auto& entry : m_foreachDims) {
+                const AstVarRef* const arrayRefp = VN_CAST(entry.second.arrayp, VarRef);
+                if (entry.second.dim != 0 || !arrayRefp || !arrayRefp->varp()->user4p()
+                    || arrayRefp->varp()->isStdRandomizeArg() || readsArray[arrayRefp->varp()]
+                    || readsArray[VN_CAST(arrayRefp->varp()->user4p(), Var)]) {
+                    continue;
+                }
+                gateOnCurrentSize(const_cast<AstVarRef*>(arrayRefp));
+            }
+        }
         if (m_overLimit && !m_wantSingle) {
             m_overLimit = false;
             pushDeletep(nodep->exprp()->unlinkFrBack());
@@ -15221,7 +15255,7 @@ private:
             AstVar* const textVarp = newTextVarp(nodep);
             AstVar* const countVarp = newTermCountVarp(nodep);
             AstNodeStmt* const appendp = newTermAppendp(
-                fl, textVarp, countVarp, VN_AS(iterateSubtreeReturnEdits(itemp), NodeExpr));
+                fl, textVarp, countVarp, formatCarrierValue(VN_AS(itemp, NodeExpr)));
             nodep->replaceWith(
                 newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
                               newTextApplyp(fl, textVarp, countVarp, "bvor", "#b0"), countVarp));
@@ -15735,63 +15769,6 @@ private:
         return stmtsp->nextp()
                    ? new AstBegin{fl, m_uniqueNames.get("__VdisableSoft"), stmtsp, true}
                    : stmtsp;
-    }
-
-    // Pre-pass: for every AstConstraintExpr(isDisableSoft) nested inside an
-    // AstConstraintIf subtree (any depth), return a list of runtime AstIf
-    // statements `if (accumulated_cond) randomizer.disable_soft(var);` where
-    // accumulated_cond AND-folds the enclosing then/else branch conditions.
-    // The original ConstraintExpr is replaced with `1'b1` so editSingle()
-    // folds the surrounding boolean cleanly.  Caller appends the returned
-    // list to the constraint-items chain; that chain becomes the setup task
-    // body, which runs before the solver on every randomize() call -- giving
-    // disable-soft real conditional semantics per IEEE 1800-2023 18.5.13.
-    AstNode* extractConditionalDisableSofts(AstNode* itemsp, AstNodeExpr* outerCondp) {
-        AstNode* hoistListp = nullptr;
-        for (AstNode* const stmtp : VNList<AstNode>{itemsp}) {
-            if (AstConstraintIf* const ifp = VN_CAST(stmtp, ConstraintIf)) {
-                // then branch: accumulated = outer && this.cond
-                AstNodeExpr* const thenCondp
-                    = newGuardAnd(outerCondp, ifp->condp()->cloneTreePure(false));
-                if (AstNode* const thenHoistp
-                    = extractConditionalDisableSofts(ifp->thensp(), thenCondp)) {
-                    hoistListp
-                        = hoistListp ? AstNode::addNext(hoistListp, thenHoistp) : thenHoistp;
-                }
-                VL_DO_DANGLING(thenCondp->deleteTree(), thenCondp);
-                if (ifp->elsesp()) {
-                    // else branch: accumulated = outer && !this.cond
-                    AstNodeExpr* const elseCondp = newGuardAnd(outerCondp, newNotCond(ifp));
-                    if (AstNode* const elseHoistp
-                        = extractConditionalDisableSofts(ifp->elsesp(), elseCondp)) {
-                        hoistListp
-                            = hoistListp ? AstNode::addNext(hoistListp, elseHoistp) : elseHoistp;
-                    }
-                    VL_DO_DANGLING(elseCondp->deleteTree(), elseCondp);
-                }
-            } else if (AstConstraintExpr* const exprp = VN_CAST(stmtp, ConstraintExpr)) {
-                if (exprp->isDisableSoft() && outerCondp) {
-                    FileLine* const fl = exprp->fileline();
-                    if (AstNodeStmt* const callp = buildDisableSoftCallStmt(exprp)) {
-                        AstIf* const hoistIfp
-                            = new AstIf{fl, outerCondp->cloneTreePure(false), callp, nullptr};
-                        hoistListp = hoistListp ? AstNode::addNext(hoistListp,
-                                                                   static_cast<AstNode*>(hoistIfp))
-                                                : static_cast<AstNode*>(hoistIfp);
-                    }
-                    // Replace in-tree disable-soft with a no-op boolean
-                    // constraint so editSingle() folds cleanly.
-                    AstConstraintExpr* const truep
-                        = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}};
-                    exprp->replaceWith(truep);
-                    VL_DO_DANGLING(exprp->deleteTree(), exprp);
-                }
-            }
-            // foreach/unique bodies are left untouched: disable-soft inside
-            // a foreach would need per-iteration condition support, and
-            // unique cannot legally contain disable-soft.
-        }
-        return hoistListp;
     }
 
     // Whether the handles on the path objp have rand_mode on (if modes) and are not null (if
@@ -22120,13 +22097,15 @@ public:
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* beginValp = nullptr;
         bool sizePhase = false;  // Sizes are solved and arrays resized before the final solve
+        // A constraint is lowered once, into the setup of its declaring class that each class
+        // inheriting it runs, so it can only rely on the paths that class's constraints size
+        std::map<AstClass*, std::set<std::string>> memberSizePaths;
         AstNodeStmt* roundsFirstp = nullptr;  // First statement of the solve
         StagedFieldGroup& staged = stagedFields(nodep);
         AstVar* priorPhasep = nullptr;
         AstNodeStmt* undoResizep = nullptr;  // Assigns back the arrays the size phase resizes
         AstVar* genp = SmtUtil::getRandomGenerator(nodep);
         if (genp) {
-            std::map<AstClass*, std::set<std::string>> memberSizePaths;
             // Phase 1: Process all constraints (create tasks, run ConstraintExprVisitor)
             // Setup task refs are NOT added to setupAllTaskp here -- done in phase 2
             AstTask* const prepareArraysTaskp = createPrepareConstrainedArraysTask(nodep);
@@ -22188,6 +22167,8 @@ public:
                 }
                 VInsertionSet<AstVar*>& sizeArrays = m_sizeConstrainedArrays[classp];
                 if (constrp->itemsp()) {
+                    // Lowered in taskp, so its messages name the instance, then placed after
+                    // the registrations it makes there
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
                     taskp->addStmtsp(holderp);
@@ -24011,6 +23992,18 @@ public:
         FileLine* const fl = classp->fileline();
         AstVar* const classGenp = SmtUtil::getRandomGenerator(classp);
         if (!classGenp) return new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
+        StagedFieldGroup& staged = stagedFields(classp);
+        AstVar* priorPhasep = nullptr;
+        if (staged.phasep) {
+            priorPhasep = new AstVar{fl, VVarType::BLOCKTEMP,
+                                     m_uniqueNames.get("__Vprior_check_field_phase"),
+                                     funcp->findBitDType()};
+            priorPhasep->funcLocal(true);
+            funcp->addDeclsp(priorPhasep);
+            funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, priorPhasep, VAccess::WRITE},
+                                           newStagedRefp(fl, staged.phasep, VAccess::READ)});
+            setStagedPhase(funcp, staged, staged.phasep);
+        }
         // Register the variables as the setup of the object and randomize() do, so arrays have
         // their current elements, and set the size variables the solver checks array sizes with
         VInsertionSet<AstVar*> sizedArrays;
@@ -24038,6 +24031,7 @@ public:
         solverCallp->add(new AstVarRef{fl, genModp, classGenp, VAccess::READWRITE});
         solverCallp->add(".next_check_only(__Vm_rng)");
         classp->needRNG(true);
+        setStagedPhase(funcp, staged, priorPhasep);
         return solverCallp;
     }
 };
