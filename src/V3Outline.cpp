@@ -789,7 +789,8 @@ class OutlineVisitor final : public VNVisitor {
         AstCCall* const callp = new AstCCall{flp, subFuncp};
         callp->dtypeSetVoid();
         // Not all class methods take vlSymsp, and DPI exports, which are static, take it
-        if (m_funcp->argTypes() == EmitCUtil::symClassVar()) {
+        if (m_funcp->argTypes() == EmitCUtil::symClassVar()
+            || m_funcp->argTypes() == EmitCUtil::symClassVarAliased()) {
             subFuncp->argTypes(m_funcp->argTypes());
             callp->argTypes("vlSymsp");
         }
