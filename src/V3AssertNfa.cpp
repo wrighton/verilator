@@ -5508,8 +5508,8 @@ struct SvaGroupProperty final {
     // The consequent is negated: an obligation fails on its first match, and succeeds when no
     // thread of it is left (IEEE 1800-2023 16.12.3)
     bool m_negated = false;
-    // A negation of only a sequence, not of a consequent, whose attempts pending at the end of
-    // simulation do not fail, as for the merged automaton
+    // A negation of only a sequence, also in a consequent, whose attempts pending at the end of
+    // simulation do not fail, by the fork's end-of-simulation exception for it
     bool m_negatedSequence = false;
     // Of a cover sequence: an obligation passes on each tick it matches, and ends without an
     // outcome, so each match of each attempt counts (IEEE 1800-2023 16.14.3)
@@ -8440,6 +8440,59 @@ private:
         }
     }
 
+    // True if an attempt of node pending at the end of simulation holds there, as its operators
+    // are weak (IEEE 1800-2023 F.5.3), a negation of a sequence by the fork's exception for it;
+    // not a followed-by, which fails there (IEEE 1800-2023 16.12.9), a negation of a property,
+    // or a reject_on, whose abort between the last tick and the end is not seen. Sets property
+    // if node is a property operator, so not a sequence, whose negation holds there.
+    static bool holdsPendingAtEnd(const SvaAttemptNode& node, bool& property) {
+        using Kind = SvaAttemptNode::Kind;
+        switch (node.kind) {
+        case Kind::SEQUENCE: return true;
+        case Kind::IMPLICATION:
+            property = true;
+            return !node.followedBy && holdsPendingAtEnd(*node.lhsp, property);
+        case Kind::ACCEPT: property = true; return holdsPendingAtEnd(*node.lhsp, property);
+        case Kind::NOT: property = true; return node.lhsp->kind == Kind::SEQUENCE;
+        case Kind::AND:
+        case Kind::OR:
+            return holdsPendingAtEnd(*node.lhsp, property)
+                   && holdsPendingAtEnd(*node.rhsp, property);
+        default: return false;
+        }
+    }
+    // Run the fail action of an assertion at the end of simulation once for each attempt in
+    // flight in the vector register regp, not of the attempts an $assertkill since the last tick
+    // ends; an $assertoff leaves the attempts in flight (IEEE 1800-2023 20.11)
+    void addPendingFailsAtEnd(AstNodeCoverOrAssert* assertp, LowerCtx& c, AstVar* regp) {
+        FileLine* const flp = c.flp;
+        AstVar* const pendingp
+            = new AstVar{flp, VVarType::MODULETEMP, regp->name() + "__pending", m_u32DTypep};
+        pendingp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(pendingp);
+        AstNodeStmt* stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                            new AstCountOnes{flp, new AstVarRef{flp, regp, VAccess::READ}}};
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp,
+                            new AstNeq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                       newTypedConstp(flp, m_u32DTypep, 0)}});
+        loopp->addStmtsp(newFinalFailp(assertp));
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                       new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                                  newTypedConstp(flp, m_u32DTypep, 1)}});
+        stmtsp->addNext(loopp);
+        // A disable rising after the last tick has cleared the register (see newAttemptRegp)
+        if (c.killVarp) {
+            stmtsp = new AstIf{
+                flp,
+                new AstEq{flp, new AstVarRef{flp, c.killVarp, VAccess::READ}, newKillCountp(c)},
+                stmtsp};
+        }
+        m_modp->addStmtsp(new AstFinal{flp, stmtsp});
+    }
+
 public:
     // Lower a property per attempt: each operand of it resolves within a fixed number of ticks
     // of the attempt start, so its attempts in flight are kept as vectors by start tick.
@@ -8489,10 +8542,19 @@ public:
             = newAttemptTempp(a, disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
                                                     flp, disableExprp->cloneTreePure(false)})
                                               : new AstConst{flp, AstConst::BitTrue{}});
-        const AttemptEvents events = lowerAttempt(
-            a, tree, 0,
-            new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
-                          new AstVarRef{flp, okVarp, VAccess::READ}});
+        // A negation of a weak property fails each attempt pending at the end of simulation, as
+        // its operand holds there (IEEE 1800-2023 16.12.3, F.5.3), so the attempts in flight,
+        // started and not yet passed or failed, are kept; a strong asserted property is not
+        // supported
+        bool property = false;
+        const bool failsAtEnd = VN_IS(assertp, Assert) && tree.kind == SvaAttemptNode::Kind::NOT
+                                && holdsPendingAtEnd(*tree.lhsp, property) && property;
+        AstNodeExpr* startp
+            = new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+                            new AstVarRef{flp, okVarp, VAccess::READ}};
+        AstVar* const startVarp = failsAtEnd ? newAttemptTempp(a, startp) : nullptr;
+        if (startVarp) startp = new AstVarRef{flp, startVarp, VAccess::READ};
+        const AttemptEvents events = lowerAttempt(a, tree, 0, startp);
         const auto newOutcomep = [&](AstVar* vacp, AstVar* nonvacp) {
             AstVar* const allp = newAttemptOrp(a, vacp, nonvacp);
             return newAttemptTempp(
@@ -8502,6 +8564,17 @@ public:
         AstVar* const failsp = newOutcomep(events.failVacp, events.failp);
         AstVar* const passesp = newOutcomep(events.succVacp, events.succp);
         AstVar* const nonvacPassesp = newOutcomep(nullptr, events.succp);
+        AstVar* pendingRegp = nullptr;
+        if (failsAtEnd) {
+            pendingRegp = newAttemptRegp(a, a.vecDTypep);
+            AstNodeExpr* const decidedp
+                = new AstOr{flp, newAttemptRefp(a, failsp), newAttemptRefp(a, passesp)};
+            setAttemptRegp(a, pendingRegp,
+                           new AstAnd{flp,
+                                      new AstOr{flp, newAttemptRefp(a, pendingRegp),
+                                                newAttemptStartp(a, 0, startVarp)},
+                                      new AstNot{flp, decidedp}});
+        }
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, a.combsp));
         if (a.regsp) addStateAlways(c, a.regsp, a.clearsp);
         emitKillAckNba(c);
@@ -8515,6 +8588,7 @@ public:
                                              new AstVarRef{flp, a.eosRegp, VAccess::READ}},
                                newFinalFailp(assertp)}});
         }
+        if (pendingRegp) addPendingFailsAtEnd(assertp, c, a.regps.at(pendingRegp));
         V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
         V3Stats::addStatSum("Assertions, NFA per-attempt register bits", a.regBits);
 
@@ -12799,10 +12873,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         SvaGroupProperty prop;
         prop.m_negated = negated;
-        prop.m_negatedSequence
-            = negated && !parts.hasImplication && !bodyp->exists([](const AstNodeExpr* np) {
-                  return VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, Implication);
-              });
+        prop.m_negatedSequence = negated && !bodyp->exists([](const AstNodeExpr* np) {
+            return VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, Implication);
+        });
         prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp, flatAborts ? &flatp->aborts : nullptr)) {
