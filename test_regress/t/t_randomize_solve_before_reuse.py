@@ -115,12 +115,21 @@ run('early', (3 * 100, 3 * 100 + 40), flags=['+early=100'], regexp=TRIAL)
 # most 32 more (over 7 standard deviations)
 run('wideeq', (2 * 100, 2 * 100 + 32), flags=['+wideeq=50'], regexp=TRIAL)
 
+# Each call of a new object, held to a value of the calling object, pins fa in one trial and fb in
+# trials fitting 15 in 16 times, with len at its value: 100 calls take 200 trials and about 7
+# more, so at most 32 more (over 9 standard deviations)
+run('caller', (2 * 100, 2 * 100 + 32), flags=['+caller=100'], regexp=TRIAL)
+
+# A variable held whole in a phase before the phase of a variable reading it takes its value
+# there; with its constraint turned off it is no longer held
+test.execute(logfile=test.obj_dir + '/sim_heldearly.log', all_run_flags=['+heldearly=20'])
+
 # A variable held whole is not pinned by a trial, as its constraint holds it in each: no trial of
 # the 20 calls sends the 8192 bits of w
 run('widehold', 0, flags=['+widehold=20'], regexp=r'\(assert \(= w #b')
 
 # The classes with an order of their own or in a randomize() with, and those related to them,
 # not StdOrders
-test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 21)
+test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 23)
 
 test.passes()
