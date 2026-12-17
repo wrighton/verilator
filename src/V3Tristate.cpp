@@ -3975,6 +3975,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                     // connection driving the outside net
         VStrength outStrength0 = VStrength::STRONG;  // Its strength for 0s, if unequal
         VStrength outStrength1 = VStrength::STRONG;  // Its strength for 1s, if unequal
+        bool strongDrivers = true;  // A port whose own drivers all drive with strong strength
+        bool wiredConnection = false;  // A port an instance connects to a wired net
+        AstAssignW* resolvedAssignp = nullptr;  // Assignment of its resolved value or enable
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
         bool assigned = false;  // Written as a whole other than by a cell's port connection
@@ -4220,6 +4223,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // A contribution an own driver of the whole net cannot disconnect: one that is no
         // continuous assignment of the whole net without delay
         bool fixedContrib = false;
+        bool pinContrib = false;  // Driven by a port connection's output through a reference
         bool converted = false;  // Its own drivers were made contributions
     };
     std::unordered_map<const AstVar*, IfaceOwn> m_ifaceOwn;  // Per interface net
@@ -4238,6 +4242,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     VDouble0 m_statValueNetReads;  // Stat: nets read by those, found tristate one by one
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
     VDouble0 m_statIfaceOwnContribs;  // Stat: own drivers of interface nets made contributions
+    VDouble0 m_statIfacePortContribs;  // Stat: interface inout ports driven through references
     VDouble0 m_statIfaceCaseEnables;  // Stat: interface variable enables compared
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
     VDouble0 m_statForceDomainPins;  // Stat: pins sharing a force domain with their connection
@@ -6444,12 +6449,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 = new AstAssignW{fl, new AstVarRef{fl, envarp, VAccess::WRITE}, enValuep};
             UINFOTREE(9, enAssp, "", "enAssp");
             modp->addStmtsp(new AstAlways{enAssp});
+            m_varAux(envarp).resolvedAssignp = enAssp;
         }
         AstAssignW* const assp
             = new AstAssignW{fl, new AstVarRef{fl, lhsp, VAccess::WRITE}, valuep};
         assp->user2Or(U2_BOTH);  // Don't process further; already resolved
         UINFOTREE(9, assp, "", "lhsp-eqn");
         modp->addStmtsp(new AstAlways{assp});
+        m_varAux(lhsp).resolvedAssignp = assp;
     }
 
     // Whether the drivers of varp, a net of packed bits, can split by value
@@ -6576,6 +6583,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                     = m_varAux(invarp).bitPulls;  // Per-bit pull propagation
                 m_varAux(outvarp).pullStrength = m_varAux(invarp).pullStrength;
                 m_varAux(invarp).outStrength = commonStrength(*refsp);
+                m_varAux(invarp).strongDrivers
+                    = std::all_of(refsp->begin(), refsp->end(), [](const RefStrength& ref) {
+                          return ref.m_strength0 == VStrength::STRONG
+                                 && ref.m_strength1 == VStrength::STRONG;
+                      });
                 if (!m_varAux(invarp).pullp && !hasPerBitPulls(invarp) && packedNet(invarp)) {
                     noteUnequalStrengths(m_varAux(invarp), *refsp);
                 }
@@ -9540,6 +9552,14 @@ class TristateVisitor final : public TristateBaseVisitor {
     //     const inout  Spec says illegal
     //     const output Unsupported; Illegal?
     void visit(AstPin* nodep) override {
+        // A port an instance connects to a wired net, which resolves its drivers with its function
+        if (nodep->modVarp() && nodep->exprp()) {
+            const AstNodeVarRef* const refp
+                = VN_CAST(selectBasep(VN_AS(nodep->exprp(), NodeExpr)), NodeVarRef);
+            if (refp && refp->varp()->isWiredNet()) {
+                m_varAux(nodep->modVarp()).wiredConnection = true;
+            }
+        }
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
             nodep->user2Or(U2_GRAPHING);
@@ -10079,6 +10099,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                || (m_assignp->user2() & U2_PIN_ASSIGN)) {
                         own.fixedContrib = true;
                     }
+                    if (m_assignp && (m_assignp->user2() & U2_PIN_ASSIGN)) own.pinContrib = true;
                 }
             }
             // Detect all var lhs drivers and adds them to the
@@ -11038,6 +11059,19 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             AstVar* const envarp = getCreateIfaceEnVarp(ifaceModp, netp);
 
+            // An inout port whose own drivers are strong drives its connection with them and
+            // the contributions, the enabled contributions winning, and reads the net its
+            // connection resolves to; a wired port's would resolve with its function
+            AstVar* const outVarp = m_varAux(invarp).outVarp;
+            const auto ownIt = m_ifaceOwn.find(invarp);
+            if (outVarp && m_varAux(invarp).strongDrivers && !invarp->isWiredNet()
+                && !m_varAux(invarp).wiredConnection
+                && (ownIt == m_ifaceOwn.end() || !ownIt->second.pinContrib)) {
+                mergePortContribs(outVarp, envarp, enp, orp);
+                ++m_statIfacePortContribs;
+                continue;
+            }
+
             // Pull resolution
             const AstPull* const pullp = m_varAux(invarp).pullp;
             const bool pull1 = pullp && pullp->direction() == 1;  // Else default is down
@@ -11051,6 +11085,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             addResolvedAssigns(ifaceModp, invarp, envarp, enp, netp, orp);
         }
         compareIfaceCaseEnables();
+    }
+    // Drive the connection of the inout port of outVarp with the contributions 'orp', zero where
+    // not enabled ('enp'), else with the port's own drivers
+    void mergePortContribs(AstVar* outVarp, AstVar* envarp, AstNodeExpr* enp, AstNodeExpr* orp) {
+        FileLine* const fl = outVarp->fileline();
+        AstAssignW* const outAssp = m_varAux(outVarp).resolvedAssignp;
+        AstAssignW* const enAssp = m_varAux(envarp).resolvedAssignp;
+        UASSERT_OBJ(outAssp, outVarp, "Inout port without the assignment of its drivers");
+        UASSERT_OBJ(enAssp, envarp, "Inout port without the assignment of its enable");
+        outAssp->rhsp(new AstOr{fl, orp,
+                                new AstAnd{fl, outAssp->rhsp()->unlinkFrBack(),
+                                           new AstNot{fl, enp->cloneTreePure(false)}}});
+        enAssp->rhsp(new AstOr{fl, enp, enAssp->rhsp()->unlinkFrBack()});
     }
     // An input port driven across hierarchy, driven by its connection, is a strong driver of
     // the net it resolves to, enabled where the connection's enable is, if it has one (see
@@ -11421,6 +11468,8 @@ public:
         V3Stats::addStat("Tristate, External interface rank pairs", m_statIfacePairs);
         V3Stats::addStat("Tristate, Interface own drivers as contributions",
                          m_statIfaceOwnContribs);
+        V3Stats::addStat("Tristate, Interface inout ports driven through references",
+                         m_statIfacePortContribs);
         V3Stats::addStat("Tristate, Interface enables compared", m_statIfaceCaseEnables);
         V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
         V3Stats::addStat("Tristate, Force domain pins", m_statForceDomainPins);
