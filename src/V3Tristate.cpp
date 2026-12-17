@@ -2361,7 +2361,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct RefStrength final {
         AstNodeVarRef* m_varrefp;  // Variable reference this strength/enable info was found on
         AstNodeAssign* m_assignp;  // Assignment containing m_varrefp
-        const AstNodeProcedure* m_procedurep;  // Process containing m_assignp, if procedural
+        AstNodeProcedure* m_procedurep;  // Process containing m_assignp, if procedural
         AstNodeExpr* m_enLhsp;  // Procedural enable LHS with same footprint as m_varrefp
         AstNodeVarRef* m_enVarrefp;  // Variable reference within m_enLhsp to retarget
         AstNodeExpr* m_enRhsp;  // Procedural enable value matching m_enLhsp
@@ -2369,10 +2369,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength m_strength0;  // Source strength for zero, before retargeting
         VStrength m_strength1;  // Source strength for one, before retargeting
         AstDelay* m_delayp;  // Explicit delay on the continuous assignment
-        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp,
-                    const AstNodeProcedure* procedurep, AstNodeExpr* enLhsp,
-                    AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp, VStrength strength,
-                    AstDelay* delayp)
+        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp, AstNodeProcedure* procedurep,
+                    AstNodeExpr* enLhsp, AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp,
+                    VStrength strength, AstDelay* delayp)
             : m_varrefp{varrefp}
             , m_assignp{assignp}
             , m_procedurep{procedurep}
@@ -2505,7 +2504,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstDelay* m_currentDelayp = nullptr;  // Delay of assignment currently collecting LHS drivers
     const AstNode* m_logicp = nullptr;  // Current logic being built
     AstNodeAssign* m_assignp = nullptr;  // Current assignment
-    const AstNodeProcedure* m_procedurep = nullptr;  // Current procedural process
+    AstNodeProcedure* m_procedurep = nullptr;  // Current procedural process
     TristateGraph m_tgraph;  // Logic graph
     struct IfaceRankBucket final {
         AstNodeExpr* datap = nullptr;  // Scratch roots consumed by the rank assignments
@@ -3965,7 +3964,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // established per-assignment path until procedural coalescing provides that
         // representation.
         const bool canCombineProcedural = !VN_IS(keyp->dtypep()->skipRefp(), NodeUOrStructDType);
-        const AstNodeProcedure* const procedurep
+        AstNodeProcedure* const procedurep
             = enIt != m_assignEnps.end() && canCombineProcedural ? m_procedurep : nullptr;
         if (procedurep) {
             LhsProjection projection
@@ -4380,16 +4379,23 @@ class TristateVisitor final : public TristateBaseVisitor {
         return newConcat(fl, partps, 0, partps.size());
     }
 
-    void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
-                                  RefStrengthVec::iterator beginStrength,
-                                  RefStrengthVec::iterator endStrength,
-                                  IfaceExportContext* const ifacep = nullptr,
-                                  bool wiredAnd = false) {
+    // A process that is the only driver of a variable, and its data and enable variables
+    struct ProceduralDriver final {
+        AstNodeProcedure* m_procedurep = nullptr;
+        AstVar* m_outp = nullptr;
+        AstVar* m_enp = nullptr;
+    };
+    ProceduralDriver aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp,
+                                              AstVar* const envarp,
+                                              RefStrengthVec::iterator beginStrength,
+                                              RefStrengthVec::iterator endStrength,
+                                              IfaceExportContext* const ifacep = nullptr,
+                                              bool wiredAnd = false) {
         // Separate procedural processes are independent drivers, but ordered assignments within
         // one process form a single driver. Create data and enable variables for each driver, then
         // aggregate independent drivers using | to form assignments to varp and envarp.
         struct DriverGroup final {
-            const AstNodeProcedure* m_procedurep;  // Process owning these assignments
+            AstNodeProcedure* m_procedurep;  // Process owning these assignments
             std::vector<RefStrength*> m_refsp;  // Ordered assignments in this driver
         };
         std::vector<DriverGroup> drivers;
@@ -4407,6 +4413,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        ProceduralDriver onlyDriver;
         std::vector<AstSel*> selps;  // Select each driver shares a bin by, if any
         for (const DriverGroup& driver : drivers) {
             selps.push_back(driver.m_procedurep || ifacep ? nullptr
@@ -4528,6 +4535,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 ++m_statSharedDrivers;
                 continue;  // Already in the resolution logic
             }
+            if (drivers.size() == 1) onlyDriver = {driver.m_procedurep, newLhsp, newEnLhsp};
             // Append this driver to the resolution logic.
             FileLine* const fl = driver.m_refsp.front()->m_varrefp->fileline();
             AstNodeExpr* const ref1p = new AstVarRef{fl, newLhsp, VAccess::READ};
@@ -4546,7 +4554,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const ref3p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
             enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
         }
-        if (ifacep) return;  // Interface drivers already have separate rank contributions.
+        if (ifacep) return {};  // Interface drivers already have separate rank contributions.
         // Bits no driver of a wand drives are z, so 0 as those of other nets
         if (wiredAnd) orp = new AstAnd{orp->fileline(), orp, enp->cloneTreePure(false)};
         for (const SelDriverBin& bin : bins) {
@@ -4564,6 +4572,29 @@ class TristateVisitor final : public TristateBaseVisitor {
             envarp->fileline(), new AstVarRef{envarp->fileline(), envarp, VAccess::WRITE}, enp};
         UINFO(9, "       newenassp " << enAssp);
         nodep->addStmtsp(new AstAlways{enAssp});
+        return onlyDriver;
+    }
+    // A variable driven only by one process holds the value it last wrote, also within that
+    // process, so its reads there read the process's data and enable variables, not the
+    // variable, which is resolved from them only after the process (IEEE 1800-2023 6.5)
+    void readOnlyDriver(const ProceduralDriver& driver, AstVar* varp, AstVar* envarp) {
+        driver.m_procedurep->foreach([&](AstVarRef* refp) {
+            if (!refp->access().isReadOnly()) return;
+            FileLine* const fl = refp->fileline();
+            AstNodeExpr* newp;
+            if (refp->varp() == varp) {
+                // Read for the variable, so may be 'z as it may
+                m_varAux(driver.m_outp).zSource = true;
+                newp = new AstAnd{fl, new AstVarRef{fl, driver.m_outp, VAccess::READ},
+                                  new AstVarRef{fl, driver.m_enp, VAccess::READ}};
+            } else if (envarp && refp->varp() == envarp) {
+                newp = new AstVarRef{fl, driver.m_enp, VAccess::READ};
+            } else {
+                return;
+            }
+            refp->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(refp), refp);
+        });
     }
 
     // Whether a procedural assignment samples data and enables into a temporary
@@ -4931,6 +4962,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const VStrength pullStrength = m_varAux(lhsp).pullStrength;
         bool pullApplied = false;
         AstNodeExpr* maskEnp = nullptr;  // Enable of the stronger drivers and the pull, if any
+        ProceduralDriver onlyDriver;
         RefStrengthVec::iterator beginStrength = refsp->begin();
         std::vector<StrengthTerm>::iterator termIt = unequalTerms.begin();
         while (beginStrength != unequalBegin || termIt != unequalTerms.end()) {
@@ -4983,9 +5015,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFO(9, "       newenstrength " << enVarStrengthp);
                 nodep->addStmtsp(enVarStrengthp);
 
-                aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                         endStrength, nullptr,
-                                         invarp->isWiredNet() && !invarp->isWor());
+                onlyDriver = aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp,
+                                                      beginStrength, endStrength, nullptr,
+                                                      invarp->isWiredNet() && !invarp->isWor());
+                if (beginStrength != refsp->begin() || endStrength != refsp->end()) {
+                    onlyDriver = {};
+                }
                 valuep = new AstVarRef{fl, varStrengthp, VAccess::READ};
                 strengthEnp = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
             }
@@ -5020,6 +5055,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (isIfaceTri) {
             flushIfaceRanks(ctx);  // Export at most one pair per actual rank in this partition.
             return;
+        }
+        if (onlyDriver.m_procedurep && !outvarp && !hasPull) {
+            readOnlyDriver(onlyDriver, invarp, envarp);
         }
 
         // Apply pull formula: final = orp | (~enp & pull_value)
