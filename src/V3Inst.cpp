@@ -544,6 +544,10 @@ public:
             // Done. Interface
         } else if (!alwaysCvt && connectXRefp && connectXRefp->varp()
                    && connectXRefp->varp()->isIfaceRef()) {
+        } else if (!alwaysCvt && connectRefp && pinVarp->isRef()
+                   && pinDTypep->isIntegralOrPacked()) {
+            // Done. tryAliasPin makes the ref port an alias of the connected variable, which
+            // V3Width checked is of an equivalent type, so of the same packed representation
         } else if (!alwaysCvt && connBasicp && pinBasicp
                    && connBasicp->width() == pinBasicp->width()
                    && connBasicp->lo() == pinBasicp->lo()
