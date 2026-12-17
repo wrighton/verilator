@@ -212,6 +212,7 @@ class GateBuildVisitor final : public VNVisitorConst {
     bool m_inStaticActive = false;  // Underneath static active
     bool m_inInitialActive = false;  // Underneath initial active
     bool m_inSenItem = false;  // Underneath AstSenItem; any varrefs are clocks
+    const AstNode* m_handleRefp = nullptr;  // Handle variable of the current member write
 
     // METHODS
     void checkNode(AstNode* nodep) {
@@ -322,17 +323,22 @@ class GateBuildVisitor final : public VNVisitorConst {
             }
         }
 
+        // A member write reads its handle, though the reference is marked written
+        if (nodep == m_handleRefp) vVtxp->setConsumed("Handle");
         // We use weight of one; if we ref the var more than once, when we simplify,
         // the weight will increase
         if (nodep->access().isWriteOrRW()) m_graphp->addEdge(m_logicVertexp, vVtxp, 1);
         if (nodep->access().isReadOrRW()) m_graphp->addEdge(vVtxp, m_logicVertexp, 1);
     }
     void visit(AstMemberRef* nodep) override {
+        VL_RESTORER(m_handleRefp);
         // A write through a class handle or a virtual interface, as of a member or by
         // triggering an event member, is an effect others see, though it writes no variable here
         if (nodep->access().isWriteOrRW()) {
             UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
             m_logicVertexp->setConsumed("ClassWrite");
+            // It reads the variable holding the handle
+            m_handleRefp = nodep->fromp()->getVAccessTargetRecurse();
         }
         visit(static_cast<AstNode*>(nodep));
     }
