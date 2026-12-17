@@ -103,6 +103,47 @@ class ClsEnum;
 
 endclass
 
+class ClsPacked;
+  typedef struct packed {
+    bit [3:0] p;
+    bit [2:0] q;
+  } struct_t;
+  typedef union packed {
+    bit [4:0] a;
+    struct packed {
+      bit x;
+      bit [3:0] y;
+    } s;
+  } union_t;
+
+  randc struct_t m_struct;
+  randc union_t m_union;
+
+  function void test;
+    automatic bit seen_struct[2**$bits(struct_t)];
+    automatic bit seen_union[2**$bits(union_t)];
+    automatic int randomize_result;
+    $display("Test %m");
+    // Each cycle of 2**width calls gives every value once (IEEE 1800-2023 18.4.2)
+    for (int trial = 0; trial < 3 * 2 ** $bits(struct_t); ++trial) begin
+      if (trial % 2 ** $bits(struct_t) == 0) seen_struct = '{default: 0};
+      if (trial % 2 ** $bits(union_t) == 0) seen_union = '{default: 0};
+      randomize_result = randomize();
+      if (randomize_result !== 1) $stop;
+`ifdef TEST_VERBOSE
+      $display("wp i=%0d m_struct=%x m_union=%x", trial, m_struct, m_union);
+`endif
+`ifndef TEST_IGNORE_RANDC
+      if (seen_struct[m_struct]) $stop;
+      if (seen_union[m_union]) $stop;
+`endif
+      seen_struct[m_struct] = 1;
+      seen_union[m_union] = 1;
+    end
+  endfunction
+
+endclass
+
 module t;
 
   ClsNarrow #(1) c1;  // Degenerate case
@@ -113,6 +154,7 @@ module t;
   ClsWide #(31) c31;
   ClsWide #(32) c32;
   ClsEnum ce;
+  ClsPacked cp;
 
   initial begin
     c1 = new;
@@ -131,6 +173,8 @@ module t;
     c32.test();
     ce = new;
     ce.test();
+    cp = new;
+    cp.test();
     $write("*-* All Finished *-*\n");
     $finish();
   end

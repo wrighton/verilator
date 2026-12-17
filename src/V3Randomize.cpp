@@ -1742,7 +1742,9 @@ class RandomizeVisitor final : public VNVisitor {
                                AstMemberDType* memberp = nullptr) {
         AstNodeDType* const memberDtp
             = memberp ? memberp->subDTypep()->skipRefp() : exprp->dtypep()->skipRefp();
-        if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
+        // A randc packed struct or union cycles through its values as one integral value
+        // (IEEE 1800-2023 18.4), so only a rand one is randomized member by member
+        if (const auto* const structDtp = randcVarp ? nullptr : VN_CAST(memberDtp, StructDType)) {
             AstNodeStmt* stmtsp = nullptr;
             if (structDtp->packed()) offset += memberp ? memberp->lsb() : 0;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
@@ -1760,7 +1762,8 @@ class RandomizeVisitor final : public VNVisitor {
                 stmtsp = AstNode::addNextNull(stmtsp, randp);
             }
             return stmtsp;
-        } else if (const auto* const unionDtp = VN_CAST(memberDtp, UnionDType)) {
+        } else if (const auto* const unionDtp
+                   = randcVarp ? nullptr : VN_CAST(memberDtp, UnionDType)) {
             // Illegal for rand/randc, rejected by type upstream for every such
             // case; nothing valid to build a randomize statement for here.
             if (!unionDtp->packed()) return nullptr;
