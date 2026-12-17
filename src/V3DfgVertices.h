@@ -131,6 +131,10 @@ public:
         nodep->user1(nodep->user1() | 0x04);
     }
 
+    // Variable written while the simulation runs, see V3DfgOptimizer
+    static bool hasRunWrRefs(const AstVar* nodep) { return nodep->user1() & 0x04; }
+    static void setHasRunWrRefs(AstVar* nodep) { nodep->user1(nodep->user1() | 0x04); }
+
     // Variable referenced via READWRITE references
     static bool hasRWRefs(const AstVarScope* nodep) { return nodep->user1() & 0x10; }
     static void setHasRWRefs(AstVarScope* nodep) { nodep->user1(nodep->user1() | 0x10); }
@@ -246,13 +250,16 @@ class DfgAstRd final : public DfgVertexAst {
     const bool m_inSenItem;  // Reference is in a sensitivity list
     const bool m_inLoop;  // Reference is in a loop
     const bool m_inClocked;  // Reference is in clocked logic
+    AstAlways* const m_combAlwaysp;  // Combinational process containing the reference, if any
 
 public:
-    DfgAstRd(DfgGraph& dfg, AstNodeExpr* exprp, bool inSenItem, bool inLoop, bool inClocked)
+    DfgAstRd(DfgGraph& dfg, AstNodeExpr* exprp, bool inSenItem, bool inLoop, bool inClocked,
+             AstAlways* combAlwaysp)
         : DfgVertexAst{dfg, dfgType(), exprp, m_inputs.m_edges, 1}
         , m_inSenItem{inSenItem}
         , m_inLoop{inLoop}
-        , m_inClocked{inClocked} {}
+        , m_inClocked{inClocked}
+        , m_combAlwaysp{combAlwaysp} {}
     ASTGEN_MEMBERS_DfgAstRd;
 
     DfgVertex* srcp() const { return inputp(0); }
@@ -261,6 +268,7 @@ public:
     bool inSenItem() const { return m_inSenItem; }
     bool inLoop() const { return m_inLoop; }
     bool inClocked() const { return m_inClocked; }
+    AstAlways* combAlwaysp() const { return m_combAlwaysp; }
 };
 
 //------------------------------------------------------------------------------
