@@ -144,6 +144,47 @@ class WideHeld;
   constraint c_ab {fb == fa + 1;}
 endclass
 
+// Variables a hard constraint equates to a function of others of their phase or of an earlier
+// one follow them, so each trial fits as often as the others' constraints allow
+class Derived;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [5:0] z;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+  constraint c_z {z == {2'b0, a} + 6'd2;}
+endclass
+
+// A variable equal to an element, which it is solved before, so not following it; and variables
+// following others, one of which follows one too
+class ArrayEq;
+  rand bit [3:0] y;
+  rand bit [3:0] ar[1];
+  constraint c {
+    solve y before ar[0];
+    y == ar[0];
+  }
+endclass
+
+class DerivedChain;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [6:0] z;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+  constraint c_z {z == 7'(y) + 7'(x);}
+endclass
+
 // Ordering only the arguments of a std::randomize(), never the class
 class StdOrders;
   int sa;
@@ -258,6 +299,43 @@ module t;
         `checkd(&h.w, 1'b1);
         `checkd(h.fb, 4'(h.fa + 1));
       end
+    end
+    else if ($value$plusargs("derived=%d", calls)) begin
+      Derived d;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        d = new;
+        rc = d.randomize();
+        `checkd(rc, 1);
+        `checkd(d.x < 12 && d.x != d.a, 1'b1);
+        `checkd(d.y, 5'(d.x + 1));
+        `checkd(d.z, 6'(d.a + 2));
+      end
+    end
+    else if ($value$plusargs("spread=%d", calls)) begin
+      // Chi-squared of the values over calls, each of the bins equally likely (IEEE 1800-2023
+      // 18.5.9): below the bound for one in a million, with 15 and 11 degrees of freedom
+      automatic ArrayEq ae = new;
+      automatic DerivedChain dc = new;
+      automatic int ny[16];
+      automatic int nx[12];
+      automatic real chi;
+      for (int i = 0; i < calls; ++i) begin
+        `checkd(ae.randomize(), 1);
+        `checkd(ae.y, ae.ar[0]);
+        ny[ae.y]++;
+        `checkd(dc.randomize(), 1);
+        `checkd(dc.x < 12 && dc.x != dc.a, 1'b1);
+        `checkd(dc.y, 5'(dc.x + 1));
+        `checkd(dc.z, 7'(dc.y + dc.x));
+        nx[dc.x]++;
+      end
+      chi = 0;
+      foreach (ny[v]) chi += (ny[v] - calls / 16.0) ** 2 / (calls / 16.0);
+      `checkd(chi < 53.0, 1'b1);
+      chi = 0;
+      foreach (nx[v]) chi += (nx[v] - calls / 12.0) ** 2 / (calls / 12.0);
+      `checkd(chi < 46.0, 1'b1);
     end
     else if ($value$plusargs("ranged=%d", calls)) begin
       NarrowRanged n;
