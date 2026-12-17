@@ -491,7 +491,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1dd, SUB_B, 2'h1);
+                               32'sh1de, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1825,6 +1825,30 @@ module t;
             join_none
         end
     end
+    wire logic dump_net;
+    assign dump_net = (clk ? in : 1'bz);
+    assign __Vcellinp__dump_value__p = in;
+    logic __Vcellinp__dump_value__p;
+    wire logic dump_forced_net;
+    wire logic [1:0]  dump_force_bus;
+    assign dump_force_bus = {32'h1{{clk, in}}};
+    assign emitv_shared_d.ha.i.vld = 2'h1;
+    initial begin
+        force dump_forced.p = 1'h0;
+    end
+    assert property (@(posedge clk) first_match(in##
+                                                1 sum[0])##
+                     1 in
+    ) begin
+    end
+    else begin
+    end
+    initial begin
+        __VdisableCount_assert_observed_deferred_immediate__0 = (
+                                                                 __VdisableCount_assert_observed_deferred_immediate__0 
+                                                                 + 
+                                                                 32'h1);
+    end
     initial begin
         begin : unnamedblk8
             string repl;
@@ -1868,29 +1892,19 @@ module t;
     always @( ev_iff_n iff ((ev_iff_n > 32'sh2))) begin
         ev_iff_m = ev_iff_n;
     end
-    wire logic dump_net;
-    assign dump_net = (clk ? in : 1'bz);
-    assign __Vcellinp__dump_value__p = in;
-    logic __Vcellinp__dump_value__p;
-    wire logic dump_forced_net;
-    wire logic [1:0]  dump_force_bus;
-    assign dump_force_bus = {32'h1{{clk, in}}};
-    assign emitv_shared_d.ha.i.vld = 2'h1;
+    bit [3:0]  ev_ud[];
+    int ev_pa[0:1];
+    logic [63:0]  ev_pw;
+    typedef logic [63:0]  ev_w_t;
     initial begin
-        force dump_forced.p = 1'h0;
-    end
-    assert property (@(posedge clk) first_match(in##
-                                                1 sum[0])##
-                     1 in
-    ) begin
-    end
-    else begin
-    end
-    initial begin
-        __VdisableCount_assert_observed_deferred_immediate__0 = (
-                                                                 __VdisableCount_assert_observed_deferred_immediate__0 
-                                                                 + 
-                                                                 32'h1);
+        begin
+            $stream_check(q);
+            { << 32'sh3 {ev_ud} } = q;
+            ev_pw = $unsigned(64'({(ev_pa[32'h0]), 
+                                  (ev_pa[32'h1])}));
+            ev_pw = logic [63:0] '(int[$]'($_CVTARRAY(
+                                                      q)));
+        end
     end
     int ev_dn[];
     int ev_nn;
@@ -1918,20 +1932,6 @@ module t;
         begin
             ev_aa = int[string]'{default: 32'sh4};
             ev_wd = int[*]'{"\001": 32'sh5, default: 32'sh6};
-        end
-    end
-    bit [3:0]  ev_ud[];
-    int ev_pa[0:1];
-    logic [63:0]  ev_pw;
-    typedef logic [63:0]  ev_w_t;
-    initial begin
-        begin
-            $stream_check(q);
-            { << 32'sh3 {ev_ud} } = q;
-            ev_pw = $unsigned(64'({(ev_pa[32'h0]), 
-                                  (ev_pa[32'h1])}));
-            ev_pw = logic [63:0] '(int[$]'($_CVTARRAY(
-                                                      q)));
         end
     end
     Iface bound_iface ();
@@ -2258,6 +2258,13 @@ process __VprocessQueue_named__0[$];
 package __Vconstpool;
     const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE"};
 endpackage
+module noparens_call;
+    noparens_if i ();
+    int v;
+    initial begin
+        v = i.value();
+    end
+endmodule
 module seq_event;
     input logic clk;
     bit a;
@@ -2463,14 +2470,14 @@ module dump_value_input;
     input logic p;
     input logic value;
 endmodule
+module dump_forced_inout;
+    inout logic p;
+    assign p = 1'h1;
+endmodule
 module emitv_shared_dut;
     input logic [1:0]  req;
     emitv_shared_ha ha ();
     emitv_shared_hb hb ();
-endmodule
-module dump_forced_inout;
-    inout logic p;
-    assign p = 1'h1;
 endmodule
 module sub__Zz461fae86;
     input logic clk;
@@ -2809,6 +2816,15 @@ endmodule
 module defparam_leaf;
     parameter bit signed [31:0]  P = 32'sh1;
 endmodule
+interface noparens_if;
+    function int value();
+        begin : label24
+            value = /*CRESET*/;
+            value = 32'sh3;
+            disable label24;
+        end
+    endfunction
+endinterface
 module \esc.sub ;
     \esc.ifc  \port.p  (????);
     logic \sub.sig ;

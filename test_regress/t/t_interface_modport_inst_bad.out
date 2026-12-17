@@ -1,0 +1,10 @@
+%Error: t/t_interface_modport_inst_bad.v:32:11: Found definition of 'x' as a VAR but expected a task/function
+                                              : ... note: In instance 't.u'
+   32 |     y = p.x();
+      |           ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_modport_inst_bad.v:31:7: Attempt to drive input-only modport: 'x'
+                                             : ... note: In instance 't.u'
+   31 |     p.x = 4;
+      |       ^
+%Error: Exiting due to
