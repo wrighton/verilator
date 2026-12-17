@@ -23,6 +23,8 @@
 //          OPTIMIZE: When support async clocks, fold into that active if possible
 //      INITIAL: Move into IACTIVE
 //      WIRE: Move into SACTIVE(combo)
+//   With -findexed-nba, fold banks of single-bit always_ff processes into
+//      indexed nonblocking assignments, see ActiveIndexedNbaVisitor
 //
 //*************************************************************************
 
@@ -911,11 +913,291 @@ public:
 };
 
 //######################################################################
+// Fold a bank of decoded bit writes into indexed nonblocking assignments.
+//
+// A bank is a run of always_ff processes in one AstActive, where process 'i'
+// assigns only bit 'i' of each destination, and every process has the same
+// reset and update logic modulo that bit number, such as:
+//   if (rst) b[i] <= 0; else if (en && id == i) b[i] <= d;
+// A reset level is an 'if' on a scalar that clears bits in one branch, or
+// assigns nothing in its 'else', ahead of the updates.
+// Each destination is a packed vector of at least MIN_BITS bits written by no
+// other reference, the index covers it exactly, and the bank is complete, so
+// the run is replaced with one process that resets whole vectors and assigns
+// b[id]. Each update branch becomes one guarded NBA, ordered so that the
+// highest-priority matching branch issues the last NBA to its bit. Conditions,
+// indices and values are only reads of variables, constant selects of them
+// and constants, so duplicating or eliding them loses no side effect. Any
+// other shape is left unchanged.
+
+class ActiveIndexedNbaVisitor final : public VNVisitor {
+    static constexpr int MIN_BITS = 64;  // Narrowest bank folded
+    struct Reset final {
+        AstNodeExpr* condp;  // Reset condition
+        bool onTrue;  // Reset is in the 'then' branch
+    };
+    struct Write final {
+        AstVarScope* dstp;  // Destination vector
+        AstNodeExpr* indexp;  // Variable compared with the bit number
+        AstNodeExpr* valuep;  // Value assigned
+        std::vector<AstNodeExpr*> enables;  // Other factors of the condition
+    };
+    struct Lane final {
+        std::vector<Reset> resets;  // Reset levels, outermost first, possibly none
+        std::vector<AstVarScope*> targets;  // Vectors each reset level clears
+        std::vector<Write> writes;  // Updates, lowest priority first
+        std::vector<AstVarScope*> drivers;  // Every destination written, with repeats
+        int width = 0;  // Width of every destination
+    };
+    struct Bank final {
+        AstNode* firstp;  // First process of the bank
+        AstNode* endp;  // Process after the bank, or nullptr
+        Lane lane;  // Parse of the first process
+    };
+
+    std::unordered_map<const AstVarScope*, size_t> m_writes;  // Write references per variable
+    std::unordered_set<const AstVar*> m_memberWritten;  // Written through a member reference
+    std::unordered_set<const AstVarScope*>
+        m_wholeRefd;  // Referenced other than by a constant select
+    bool m_constSel = false;  // Under a constant select of a variable
+    std::vector<Bank> m_banks;  // Banks found
+    VDouble0 m_statLanes;  // Statistic tracking
+
+    static bool literal(const AstNodeExpr* nodep, int value) {
+        const AstConst* const constp = VN_CAST(nodep, Const);
+        return constp && !constp->num().isFourState() && constp->num().fitsInUInt()
+               && constp->toUInt() == static_cast<uint32_t>(value);
+    }
+    static bool signal(const AstNodeExpr* nodep) {
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+            if (!VN_IS(selp->lsbp(), Const)) return false;
+            nodep = selp->fromp();
+        }
+        return VN_IS(nodep, VarRef);
+    }
+    static bool flag(const AstNodeExpr* nodep) {
+        if (const AstNot* const notp = VN_CAST(nodep, Not)) nodep = notp->lhsp();
+        return signal(nodep);
+    }
+    static AstVarScope* destination(Lane& lane, const AstAssignDly* assignp, int bit) {
+        if (!assignp || assignp->timingControlp()) return nullptr;
+        const AstSel* const selp = VN_CAST(assignp->lhsp(), Sel);
+        if (!selp || selp->widthConst() != 1 || !literal(selp->lsbp(), bit)) return nullptr;
+        const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+        if (!refp || refp->varp()->isForced() || refp->varp()->isSigUserRWPublic()
+            || refp->varp()->attrSplitVar() || !VN_IS(refp->dtypep()->skipRefp(), BasicDType)) {
+            return nullptr;
+        }
+        const int width = refp->width();
+        if (width < MIN_BITS || (lane.width && lane.width != width)) return nullptr;
+        lane.width = width;
+        lane.drivers.push_back(refp->varScopep());
+        return refp->varScopep();
+    }
+    // Each product term has exactly one equality with the bit number; other
+    // factors are scalar enables
+    static bool product(Write& write, AstNodeExpr* exprp, int bit, int width) {
+        if (const AstAnd* const andp = VN_CAST(exprp, And)) {
+            return product(write, andp->lhsp(), bit, width)
+                   && product(write, andp->rhsp(), bit, width);
+        }
+        if (AstEq* const eqp = VN_CAST(exprp, Eq)) {
+            AstNodeExpr* const indexp = eqp->rhsp();
+            // Index width is limited so the shift is defined
+            if (write.indexp || indexp->width() >= 31 || (1 << indexp->width()) != width
+                || indexp->isSigned() || !signal(indexp) || !literal(eqp->lhsp(), bit)) {
+                return false;
+            }
+            write.indexp = indexp;
+            return true;
+        }
+        if (!flag(exprp)) return false;
+        write.enables.push_back(exprp);
+        return true;
+    }
+    static bool decode(Lane& lane, AstNodeExpr* exprp, AstVarScope* dstp, AstNodeExpr* valuep,
+                       int bit) {
+        if (const AstOr* const orp = VN_CAST(exprp, Or)) {
+            return decode(lane, orp->lhsp(), dstp, valuep, bit)
+                   && decode(lane, orp->rhsp(), dstp, valuep, bit);
+        }
+        lane.writes.push_back({dstp, nullptr, valuep, {}});
+        Write& write = lane.writes.back();
+        return product(write, exprp, bit, lane.width) && write.indexp;
+    }
+    static bool update(Lane& lane, AstIf* ifp, int bit, const AstVarScope* expectedp = nullptr) {
+        if (!ifp) return false;
+        AstAssignDly* const assignp = VN_CAST(ifp->thensp(), AssignDly);
+        AstVarScope* const dstp = destination(lane, assignp, bit);
+        if (!dstp || assignp->nextp() || (expectedp && dstp != expectedp)) return false;
+        AstNodeExpr* const valuep = assignp->rhsp();
+        if (!VN_IS(valuep, Const) && !flag(valuep)) return false;
+        // The highest-priority matching branch must issue the last NBA to this bit
+        if (AstNodeStmt* const elsep = ifp->elsesp()) {
+            if (elsep->nextp() || !update(lane, VN_CAST(elsep, If), bit, dstp)) return false;
+        }
+        return decode(lane, ifp->condp(), dstp, valuep, bit);
+    }
+    static bool parse(Lane& lane, const AstAlways* procp, int bit) {
+        if (!procp || procp->keyword() != VAlwaysKwd::ALWAYS_FF) return false;
+        AstNodeStmt* bodyp = procp->stmtsp();
+        while (AstIf* const ifp = VN_CAST(bodyp, If)) {
+            if (ifp->nextp() || !flag(ifp->condp())) break;
+            const bool onTrue = VN_IS(ifp->thensp(), AssignDly);
+            std::vector<AstVarScope*> targets;
+            for (AstNodeStmt* const stmtp :
+                 VNList<AstNodeStmt>{onTrue ? ifp->thensp() : ifp->elsesp()}) {
+                const AstAssignDly* const assignp = VN_CAST(stmtp, AssignDly);
+                AstVarScope* const dstp = destination(lane, assignp, bit);
+                if (!dstp || !literal(assignp->rhsp(), 0)) return false;
+                targets.push_back(dstp);
+            }
+            if (!lane.resets.empty() && lane.targets != targets) return false;
+            lane.targets = std::move(targets);
+            lane.resets.push_back({ifp->condp(), onTrue});
+            bodyp = onTrue ? ifp->elsesp() : ifp->thensp();
+            if (!bodyp) return false;
+        }
+        for (AstNodeStmt* const stmtp : VNList<AstNodeStmt>{bodyp}) {
+            if (!update(lane, VN_CAST(stmtp, If), bit)) return false;
+        }
+        return true;
+    }
+    static bool matches(const Lane& a, const Lane& b) {
+        if (a.targets != b.targets || a.drivers != b.drivers || a.resets.size() != b.resets.size()
+            || a.writes.size() != b.writes.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.resets.size(); ++i) {
+            const Reset& x = a.resets[i];
+            const Reset& y = b.resets[i];
+            if (x.onTrue != y.onTrue || !x.condp->sameTree(y.condp)) return false;
+        }
+        for (size_t i = 0; i < a.writes.size(); ++i) {
+            const Write& x = a.writes[i];
+            const Write& y = b.writes[i];
+            if (x.dstp != y.dstp || !x.indexp->sameTree(y.indexp) || !x.valuep->sameTree(y.valuep)
+                || x.enables.size() != y.enables.size()) {
+                return false;
+            }
+            for (size_t j = 0; j < x.enables.size(); ++j) {
+                if (!x.enables[j]->sameTree(y.enables[j])) return false;
+            }
+        }
+        return true;
+    }
+    // No other reference may write a destination. Folding also must not stop
+    // V3BitBlast splitting a destination referenced only by constant selects, as
+    // that can change its initial value.
+    bool foldable(const Lane& lane) const {
+        std::unordered_map<const AstVarScope*, size_t> writers;
+        for (const AstVarScope* const dstp : lane.drivers) writers[dstp] += lane.width;
+        for (const auto& item : writers) {
+            const AstVar* const varp = item.first->varp();
+            if (m_writes.at(item.first) != item.second) return false;
+            if (m_memberWritten.count(varp)) return false;
+            if (!varp->cannotSplitKindReason() && !m_wholeRefd.count(item.first)) return false;
+        }
+        return true;
+    }
+    static AstNodeStmt* newBody(FileLine* fl, const Lane& lane) {
+        AstNodeStmt* bodyp = nullptr;
+        for (const Write& write : lane.writes) {
+            AstNodeExpr* const lhsp = new AstSel{fl, new AstVarRef{fl, write.dstp, VAccess::WRITE},
+                                                 write.indexp->cloneTree(false), 1};
+            AstNodeStmt* stmtp = new AstAssignDly{fl, lhsp, write.valuep->cloneTree(false)};
+            for (AstNodeExpr* const enablep : write.enables) {
+                stmtp = new AstIf{fl, enablep->cloneTree(false), stmtp};
+            }
+            bodyp = AstNode::addNext(bodyp, stmtp);
+        }
+        for (auto it = lane.resets.rbegin(); it != lane.resets.rend(); ++it) {
+            AstNodeStmt* resetp = nullptr;
+            for (AstVarScope* const dstp : lane.targets) {
+                AstNodeStmt* const clearp = new AstAssignDly{
+                    fl, new AstVarRef{fl, dstp, VAccess::WRITE},
+                    new AstConst{fl, AstConst::DTyped{}, dstp->dtypep()->skipRefp()}};
+                resetp = AstNode::addNext(resetp, clearp);
+            }
+            bodyp = new AstIf{fl, it->condp->cloneTree(false), it->onTrue ? resetp : bodyp,
+                              it->onTrue ? bodyp : resetp};
+        }
+        return bodyp;
+    }
+    void fold(const Bank& bank) {
+        FileLine* const fl = bank.firstp->fileline();
+        AstAlways* const newp
+            = new AstAlways{fl, VAlwaysKwd::ALWAYS_FF, nullptr, newBody(fl, bank.lane)};
+        AstNode* firstp = bank.firstp;
+        AstNode* procp = firstp->nextp();
+        firstp->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(firstp), firstp);
+        while (procp != bank.endp) {
+            AstNode* const nextp = procp->nextp();
+            VL_DO_DANGLING(pushDeletep(procp->unlinkFrBack()), procp);
+            procp = nextp;
+        }
+        m_statLanes += bank.lane.width;
+    }
+
+    void visit(AstActive* nodep) override {
+        if (nodep->hasClocked()) {
+            AstNode* firstp = nodep->procsp();
+            while (firstp) {
+                Lane first;
+                if (!parse(first, VN_CAST(firstp, Always), 0)) {
+                    firstp = firstp->nextp();
+                    continue;
+                }
+                AstNode* endp = firstp->nextp();
+                int bit = 1;
+                for (; bit < first.width && endp; ++bit) {
+                    Lane other;
+                    if (!parse(other, VN_CAST(endp, Always), bit) || !matches(first, other)) break;
+                    endp = endp->nextp();
+                }
+                if (bit == first.width) m_banks.push_back({firstp, endp, std::move(first)});
+                // Processes inside a partial run write a nonzero bit, so cannot start a bank
+                firstp = endp;
+            }
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstSel* nodep) override {
+        VL_RESTORER(m_constSel);
+        m_constSel = VN_IS(nodep->fromp(), VarRef) && VN_IS(nodep->lsbp(), Const);
+        iterateChildren(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) ++m_writes[nodep->varScopep()];
+        if (!m_constSel) m_wholeRefd.emplace(nodep->varScopep());
+    }
+    void visit(AstRtmdVar*) override {}  // Not a reference to V3BitBlast either
+    void visit(AstMemberRef* nodep) override {
+        if (nodep->access().isWriteOrRW()) m_memberWritten.emplace(nodep->varp());
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit ActiveIndexedNbaVisitor(AstNetlist* nodep) {
+        iterate(nodep);
+        for (const Bank& bank : m_banks) {
+            if (foldable(bank.lane)) fold(bank);
+        }
+        V3Stats::addStat("Optimizations, Active, indexed NBA lanes", m_statLanes);
+    }
+    ~ActiveIndexedNbaVisitor() override = default;
+};
+
+//######################################################################
 // Active class functions
 
 void V3Active::activeAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { ActiveVisitor{nodep}; }  // Destruct before checking
+    if (v3Global.opt.fIndexedNba()) { ActiveIndexedNbaVisitor{nodep}; }
     if (v3Global.useCovergroup()) {
         // Add automatic covergroup sampling in two focused passes.
         // user1p/user2p on AstClass span both passes; guards must outlive both visitors.
