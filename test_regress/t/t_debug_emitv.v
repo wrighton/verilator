@@ -351,6 +351,7 @@ module t (/*AUTOARG*/
 
   sub sub(.*);
   seq_event seq_event(.*);
+  noparens_call noparens_call ();
   defparam_gen dpg();
 
   logic [2:0] pm_out;
@@ -863,6 +864,24 @@ module t (/*AUTOARG*/
     join_none
   end
 
+  // Exercise source replication and the different return routes on a written input.
+  wire dump_net = clk ? in : 1'bz;
+  dump_value_input dump_return (.p({dump_net}), .value(in));
+  dump_value_input dump_value (.p({1{in}}), .value(in));
+  wire dump_forced_net;
+  wire [1:0] dump_force_bus = {clk, in};
+  dump_forced_inout dump_forced (.p(dump_forced_net));
+  // Input ports written by their module sharing a net, the net driven by each
+  emitv_shared_dut emitv_shared_d (.req());
+  assign emitv_shared_d.ha.i.vld = 2'b01;
+  dump_forced_inout dump_selected (.p(dump_force_bus[1]));
+  dump_forced_inout dump_open (.p());
+  initial force dump_forced.p = 1'b0;
+
+  assert property (@(posedge clk) first_match(in ##[1:$] sum[0]) ##1 in);
+
+  initial disable assert_observed_deferred_immediate;
+
   initial begin
     string repl;
     repl = {sum{"x"}};  // AstReplicateN
@@ -891,23 +910,17 @@ module t (/*AUTOARG*/
   int ev_iff_m;
   always @(ev_iff_n iff (ev_iff_n > 2)) ev_iff_m = ev_iff_n;
 
-  // Exercise source replication and the different return routes on a written input.
-  wire dump_net = clk ? in : 1'bz;
-  dump_value_input dump_return (.p({dump_net}), .value(in));
-  dump_value_input dump_value (.p({1{in}}), .value(in));
-  wire dump_forced_net;
-  wire [1:0] dump_force_bus = {clk, in};
-  dump_forced_inout dump_forced (.p(dump_forced_net));
-  // Input ports written by their module sharing a net, the net driven by each
-  emitv_shared_dut emitv_shared_d (.req());
-  assign emitv_shared_d.ha.i.vld = 2'b01;
-  dump_forced_inout dump_selected (.p(dump_force_bus[1]));
-  dump_forced_inout dump_open (.p());
-  initial force dump_forced.p = 1'b0;
-
-  assert property (@(posedge clk) first_match(in ##[1:$] sum[0]) ##1 in);
-
-  initial disable assert_observed_deferred_immediate;
+  // Bit-stream conversions: unpacking into a left stream of a dynamic array, and packing an
+  // unpacked array
+  bit [3:0] ev_ud[];
+  int ev_pa[2];
+  logic [63:0] ev_pw;
+  typedef logic [63:0] ev_w_t;
+  initial begin
+    {<<3{ev_ud}} = q;
+    ev_pw = ev_w_t'(ev_pa);
+    ev_pw = ev_w_t'(q);
+  end
 
   // A dynamic array's keyed initializer of new[], sized by new[] or by its largest index
   int ev_dn[];
@@ -931,18 +944,6 @@ module t (/*AUTOARG*/
   initial begin
     ev_aa = '{default: 4};
     ev_wd = '{1: 5, default: 6};
-  end
-
-  // Bit-stream conversions: unpacking into a left stream of a dynamic array, and packing an
-  // unpacked array
-  bit [3:0] ev_ud[];
-  int ev_pa[2];
-  logic [63:0] ev_pw;
-  typedef logic [63:0] ev_w_t;
-  initial begin
-    {<<3{ev_ud}} = q;
-    ev_pw = ev_w_t'(ev_pa);
-    ev_pw = ev_w_t'(q);
   end
 endmodule
 
@@ -1005,6 +1006,18 @@ endmodule
 
 module defparam_leaf;
   parameter P = 1;
+endmodule
+
+interface noparens_if;
+  function automatic int value();
+    return 3;
+  endfunction
+endinterface
+
+module noparens_call;
+  noparens_if i ();
+  int v;
+  initial v = i.value;
 endmodule
 
 module seq_event(input logic clk);
@@ -1169,6 +1182,10 @@ function int rand_size(ClsSize obj);
   return obj.randomize();
 endfunction
 
+module dump_forced_inout(inout wire p);
+  assign p = 1'b1;
+endmodule
+
 // The shared net's connections warn though its own warnings are off
 /* verilator lint_off MULTIDRIVEN */
 /* verilator lint_off UNOPTFLAT */
@@ -1199,10 +1216,6 @@ class ClsForkLocal;
     join_none
   endtask
 endclass
-
-module dump_forced_inout(inout wire p);
-  assign p = 1'b1;
-endmodule
 
 `verilator_config
 threads_group -module "sub"

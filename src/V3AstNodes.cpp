@@ -4243,6 +4243,7 @@ void AstNodeFTaskRef::dump(std::ostream& str) const {
     if (superReference()) str << " [SUPERREF]";
     if (inAssertAction()) str << " [ASSERTACTION]";
     if (upward()) str << " [UPWARD]";
+    if (noParens()) str << " [NOPARENS]";
     str << " -> ";
     if (dotted() != "") str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
@@ -4258,6 +4259,7 @@ void AstNodeFTaskRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, superReference);
     dumpJsonBoolFuncIf(str, inAssertAction);
     dumpJsonBoolFuncIf(str, upward);
+    dumpJsonBoolFuncIf(str, noParens);
     dumpJsonStrFunc(str, dotted);
     dumpJsonStrFunc(str, inlinedDots);
     dumpJsonGen(str);

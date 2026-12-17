@@ -63,6 +63,9 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
                 seen.add(kind)
             elif kind == 'ASSERTCTLREAD':
                 queries.add(node.get('query'))
+            elif kind == 'FUNCREF':
+                if node.get('noParens'):
+                    seen.add('no_parens')
             elif kind == 'IFACEREFDTYPE':
                 if node.get('connModport'):
                     seen.add('conn_modport')
@@ -74,7 +77,7 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
             pending.extend(node.values())
 required = {
     'scoped', 'instance_dependent', 'ASSERTCTLTARGET', 'ordinal', 'module_relative',
-    'ASSERTCTLAPPLY', 'modport', 'conn_modport'
+    'ASSERTCTLAPPLY', 'modport', 'conn_modport', 'no_parens'
 }
 if not required <= seen:
     test.error('Missing assertion-control JSON fields: ' + str(sorted(required - seen)))
@@ -82,7 +85,8 @@ required_queries = {
     'ASSERT_CTL_ON', 'ASSERT_CTL_KILL', 'ASSERT_CTL_PASS_ON_NONVACUOUS', 'ASSERT_CTL_FAIL_ON'
 }
 if not required_queries <= queries:
-    test.error('Missing assertion-control JSON queries: ' + str(sorted(required_queries - queries)))
+    test.error('Missing assertion-control JSON queries: ' +
+               str(sorted(required_queries - queries)))
 required_force_pins = {'ALIAS', 'UNSUPPORTED_CONNECTION', 'UNSUPPORTED_OPEN_DRIVER'}
 if force_pins != required_force_pins:
     test.error('Unexpected force pin JSON statuses: ' + str(sorted(force_pins)))
@@ -101,6 +105,12 @@ if test.verbose:
         verilator_run=True,
     )
 
+# A hierarchical reference into another instance is marked so in the tree dumps
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
+                   r'VARXREF .* \[VIAINST\]')
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
+    r'"type":"VARXREF"[^}]*"viaInstance":true')
 # A tolerance range, as parsed, before it is made a range
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_linkparse.tree.v"),
                    r"\['sh14 \+/- 'sh2\]")
@@ -115,12 +125,6 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widt
 test.file_grep_any(
     test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
     r'"type":"ASSOCSEL"[^}]*"refCopySite":1')
-# A hierarchical reference into another instance is marked so in the tree dumps
-test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
-                   r'VARXREF .* \[VIAINST\]')
-test.file_grep_any(
-    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
-    r'"type":"VARXREF"[^}]*"viaInstance":true')
 # The size check of an unpacked array concatenation of a fixed-size target
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
                    r'CVTQUEUETOUNPACK .* \[SIZECHECKED\]')
