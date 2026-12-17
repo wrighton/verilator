@@ -74,6 +74,10 @@ class BeginVisitor final : public VNVisitor {
     std::string m_ftaskName;  // Current function/task's name, as declared
     // Blocks of the current function/task each of its variables is declared in
     std::unordered_map<const AstVar*, std::string> m_ftaskVarScopes;
+    // References in the current function/task to a variable not declared in it before them,
+    // decided at its end, as the variable may be declared in it after them; not in the
+    // variable's blocks, which declare their variables before their statements
+    std::vector<AstVarXRef*> m_ftaskLaterRefps;
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
     AstNode* m_liftedp = nullptr;  // Local nodes we are lifting into m_ftaskp
     string m_displayScope;  // Name of %m in $display/AstScopeName
@@ -231,6 +235,7 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_ftaskName);
         m_ftaskName = nodep->name();
         VL_RESTORER_CLEAR(m_ftaskVarScopes);
+        VL_RESTORER_CLEAR(m_ftaskLaterRefps);
         // %m uses the original name; m_displayScope already has the enclosing blocks
         VL_RESTORER_COPY(m_displayScope);
         if (nodep->forkBranch()) {
@@ -263,6 +268,7 @@ class BeginVisitor final : public VNVisitor {
         m_inPersistentRhs = false;
         m_liftedp = nullptr;
         iterateChildren(nodep);
+        for (AstVarXRef* const refp : m_ftaskLaterRefps) visitXRef(refp);
         nodep->foreach([&](AstInitialStatic* const initp) {
             initp->unlinkFrBack();
             m_ftaskp->addHereThisAsNext(initp);
@@ -487,6 +493,13 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstVarXRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_ftaskp && !m_ftaskVarScopes.count(nodep->varp())) {
+            m_ftaskLaterRefps.push_back(nodep);
+            return;
+        }
+        visitXRef(nodep);
+    }
+    void visitXRef(AstVarXRef* nodep) {
         if (m_ftaskp && isFTaskLocalPath(nodep)) {
             // The variable itself, as it is in the same function/task
             AstVarRef* const newp
