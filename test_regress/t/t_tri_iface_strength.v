@@ -274,6 +274,43 @@ module port_shadow (
   end
 endmodule
 
+// A pulled net of an interface driven through interface references, strongly by one module
+// and weakly by another, which the pull beats
+interface pulled_down;
+  tri0 [6:0] d;
+endinterface
+interface pulled_up;
+  tri1 [6:0] d;
+endinterface
+module pull_strong_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+module pull_weak_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (weak0, weak1) i.d = en ? v : 7'bz;
+endmodule
+module pull_strong_up (
+    pulled_up i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+module pull_weak_up (
+    pulled_up i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (weak0, weak1) i.d = en ? v : 7'bz;
+endmodule
+
 module t;
   default_zero high_override ();
   default_zero idle_zero ();
@@ -673,5 +710,47 @@ module t;
     end
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+  // Test: pulled interface nets driven strongly and weakly through interface references
+  pulled_down pdn ();
+  pulled_up pup ();
+  logic pull_se = 1'b0;
+  logic pull_we = 1'b0;
+  pull_strong_dn u_pull_sdn (
+      .i(pdn),
+      .en(pull_se),
+      .v(7'h2b)
+  );
+  pull_weak_dn u_pull_wdn (
+      .i(pdn),
+      .en(pull_we),
+      .v(7'h55)
+  );
+  pull_strong_up u_pull_sup (
+      .i(pup),
+      .en(pull_se),
+      .v(7'h2b)
+  );
+  pull_weak_up u_pull_wup (
+      .i(pup),
+      .en(pull_we),
+      .v(7'h55)
+  );
+  initial begin
+    #1;
+    `checkh(pdn.d, 7'h00);
+    `checkh(pup.d, 7'h7f);
+    pull_we = 1'b1;
+    #1;
+    `checkh(pdn.d, 7'h00);
+    `checkh(pup.d, 7'h7f);
+    pull_se = 1'b1;
+    #1;
+    `checkh(pdn.d, 7'h2b);
+    `checkh(pup.d, 7'h2b);
+    pull_we = 1'b0;
+    #1;
+    `checkh(pdn.d, 7'h2b);
+    `checkh(pup.d, 7'h2b);
   end
 endmodule

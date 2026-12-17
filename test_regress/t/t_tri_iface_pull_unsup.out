@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_tri_iface_pull_unsup.v:11:14: Unsupported: Driver across hierarchy, of the strength of its pull, of a pulled net: 'd'
+                                                    : ... note: In instance 't.u_pull'
+   11 |   tri0 [1:0] d;
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

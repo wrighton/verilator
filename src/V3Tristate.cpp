@@ -9362,10 +9362,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             for (const IfaceContribution& contrib : contribs) {
                 ranks[contrib.strength].push_back(&contrib);
             }
+            // The pull of the net beats its weaker drivers (IEEE 1800-2023 28.12.1); one of its
+            // strength is not resolved with it
+            const AstPull* const pullp = m_varAux(invarp).pullp;
+            if (pullp && !ranks[VStrength::PULL].empty()) {
+                invarp->v3warn(E_UNSUPPORTED,
+                               "Unsupported: Driver across hierarchy, of the strength of its"
+                               " pull, of a pulled net: "
+                                   << invarp->prettyNameQ());
+            }
             AstNodeExpr* orp = nullptr;
             AstVar* seenVarp = nullptr;
             for (int rank = VStrength::SUPPLY; rank >= VStrength::HIGHZ; --rank) {
-                if (ranks[rank].empty()) continue;
+                if (ranks[rank].empty() || (pullp && rank < VStrength::PULL)) continue;
                 AstNodeExpr* rankDatap = nullptr;
                 AstNodeExpr* rankEnp = nullptr;
                 for (const IfaceContribution* const contribp : ranks[rank]) {
@@ -9393,18 +9402,19 @@ class TristateVisitor final : public TristateBaseVisitor {
                 seenAssp->user2Or(U2_BOTH);
                 ifaceModp->addStmtsp(new AstAlways{seenAssp});
             }
-            AstNodeExpr* const enp = new AstVarRef{fl, seenVarp, VAccess::READ};
+            AstNodeExpr* const enp
+                = seenVarp ? static_cast<AstNodeExpr*>(new AstVarRef{fl, seenVarp, VAccess::READ})
+                           : newAllZerosOrOnes(invarp, false);
 
             AstVar* const envarp = getCreateIfaceEnVarp(ifaceModp, netp);
 
             // Pull resolution
-            const AstPull* const pullp = m_varAux(invarp).pullp;
             const bool pull1 = pullp && pullp->direction() == 1;  // Else default is down
 
             // Not envarp, which the net delay delays
             AstNodeExpr* undrivenp = new AstNot{fl, enp->cloneTreePure(false)};
             undrivenp = new AstAnd{fl, undrivenp, newAllZerosOrOnes(invarp, pull1)};
-            orp = new AstOr{fl, orp, undrivenp};
+            orp = orp ? new AstOr{fl, orp, undrivenp} : undrivenp;
 
             // Assign combined enable and final value to invarp
             addResolvedAssigns(ifaceModp, invarp, envarp, enp, netp, orp);
