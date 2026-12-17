@@ -45,6 +45,10 @@ package hp;
     int a;
     logic [3:0] b;
   } cnt_t;
+  typedef struct {
+    logic [14:0] a;
+    int b;
+  } ctx_t;
 endpackage
 
 // Nested patterns whose inner types depend on an overridden parameter
@@ -183,6 +187,27 @@ module m_struct;
   parameter s_t S = '{a: 0, b: 0};
   localparam int BITS = $bits(S);
 endmodule
+
+// Members take their element types (IEEE 1800-2023 10.9)
+module m_ctx #(
+    parameter logic [14:0] A[0:1] = '{default: 0},
+    parameter logic [14:0] AA[2][2] = '{default: 0},
+    parameter hp::ctx_t S = '{a: 0, b: 0}
+);
+endmodule
+
+interface i_ctx #(
+    parameter logic [14:0] A[2] = '{default: 0}
+);
+endinterface
+
+class C_ctx #(
+    logic [14:0] A[0:1] = '{0, 0}
+);
+  static function int a1();
+    return int'(A[1]);
+  endfunction
+endclass
 
 class C_t #(  // Type parameter and pattern
     type T = logic [3:0],
@@ -384,6 +409,14 @@ module t;
       .AA('{'{4'd1, 4'd2, 4'd3}, '{4'd4, 4'd5, 4'd6}}),
       .ML('{l0: LEAF, l1: '{k: hp::FmtA, v: 4'(N)}, tag: 3'd2})
   ) u_nest ();
+  m_ctx #(
+      .A('{~'0, 15'd5}),
+      .AA('{'{~'0, 15'd3}, '{default: ~'0}}),
+      .S('{a: ~'0, b: 5})
+  ) u_ctx ();
+  m_ctx u_ctx_defparam ();
+  defparam u_ctx_defparam.A = '{default: ~'0};
+  i_ctx #(.A('{15'd6, ~'0})) i_ctx1 ();
   m_elem #(
       .P(1'b1),
       .V('{5})
@@ -475,6 +508,16 @@ module t;
     `checkd(u_nest.ML.l1.v, 3);
     `checkd((C#(8, '{8'd3, 8'd200})::a1()), 200);
     `checkd((C#(8, '{8'd3, 8'd200})::bits()), 8);
+    `checkd(u_ctx.A[0], 32767);
+    `checkd(u_ctx.A[1], 5);
+    `checkd(u_ctx.AA[0][0], 32767);
+    `checkd(u_ctx.AA[0][1], 3);
+    `checkd(u_ctx.AA[1][1], 32767);
+    `checkd(u_ctx.S.a, 32767);
+    `checkd(u_ctx.S.b, 5);
+    `checkd(u_ctx_defparam.A[1], 32767);
+    `checkd(i_ctx1.A[1], 32767);
+    `checkd((C_ctx#('{15'd6, ~'0})::a1()), 32767);
     `checkd(u_elem.BITS, 1);
     `checkd(u_elem.P, 1);
     `checkd(u_elem.V[0], 5);
