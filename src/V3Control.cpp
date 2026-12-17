@@ -860,9 +860,10 @@ class V3ControlResolver final {
         m_profileData;  // Access to profile_data records
     uint8_t m_mode = NONE;  // Kind of profile_data records is currently active
     std::unordered_map<string, V3ControlResolverHierWorkerEntry> m_hierWorkers;
-    // Exact-name eval effect summary for verilator_lib modules; 0xFF marks explicit unknown
-    static constexpr uint8_t LIB_EFFECT_UNKNOWN_SENTINEL = 0xFF;
-    std::unordered_map<string, uint8_t> m_verilatorLibEffects;
+    // Exact-name eval effect summary for verilator_lib modules; a value above any mask marks
+    // explicit unknown
+    static constexpr uint16_t LIB_EFFECT_UNKNOWN_SENTINEL = 0x100;
+    std::unordered_map<string, uint16_t> m_verilatorLibEffects;
     FileLine* m_profileFileLine = nullptr;  // Location profile_data was read from
 
     V3ControlResolver() = default;
@@ -914,7 +915,7 @@ public:
         m_verilatorLibEffects[module] = LIB_EFFECT_UNKNOWN_SENTINEL;
     }
     void addVerilatorLibEffects(const string& module, uint8_t effects) {
-        uint8_t& slot = m_verilatorLibEffects[module];
+        uint16_t& slot = m_verilatorLibEffects[module];
         if (slot == LIB_EFFECT_UNKNOWN_SENTINEL) return;
         slot |= effects;
     }
@@ -923,7 +924,7 @@ public:
         if (it == m_verilatorLibEffects.cend() || it->second == LIB_EFFECT_UNKNOWN_SENTINEL) {
             return 0;
         }
-        return it->second;
+        return static_cast<uint8_t>(it->second);
     }
     uint64_t getProfileData(const string& model, const string& key) const {
         const auto mit = m_profileData.find(model);

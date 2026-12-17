@@ -15,7 +15,8 @@ test.compile(verilator_flags2=['--binary', '--timing', '--hierarchical', '--stat
              threads=(2 if test.vltmt else 1))
 
 stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt"
-test.file_grep(stats, r'Scheduling, zero delay, logic pinned, VPI-public access\s+(\d+)', 6)
+test.file_grep(stats, r'Scheduling, zero delay, logic pinned, VPI-public access\s+(\d+)', 3)
+test.file_grep(stats, r'Scheduling, zero delay, logic pinned, ends time step\s+(\d+)', 3)
 test.file_grep(stats, r'Scheduling, zero delay, logic pinned, side effect\s+(\d+)', 0)
 
 test.execute()

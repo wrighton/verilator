@@ -78,8 +78,8 @@ module t;
   );
 
   // Post-#0 public variable access with NO post-#0 side effect:
-  // sub_foreign (FOREIGN) and sub_fin (may call $finish) must be pinned for
-  // VPI-public access,
+  // sub_foreign (FOREIGN) must be pinned for VPI-public access, and sub_fin
+  // (may call $finish) as the public write is observable once it finishes,
   // while sub_disp (SIDE_EFFECT only, not FOREIGN) must NOT be pinned.
   initial begin
     @(posedge clk);
