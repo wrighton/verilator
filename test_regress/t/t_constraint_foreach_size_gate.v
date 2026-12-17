@@ -125,6 +125,72 @@ class Rows;
   }
 endclass
 
+// Items reading neither the array nor the index, or only the index, which hold once for each
+// element the array is given (IEEE 1800-2023 18.5.7.1); under a condition, soft, and over a
+// dynamic array
+class UnreadItem;
+  rand bit [7:0] q[$];
+  rand bit [7:0] w;
+  constraint c_size {q.size() inside {[0 : 2]};}
+  constraint c_each {foreach (q[i]) w == 5;}
+endclass
+
+class IndexItem;
+  rand bit [7:0] q[$];
+  rand int v;
+  constraint c_size {q.size() inside {[0 : 3]};}
+  constraint c_each {
+    v inside {[0 : 9]};
+    foreach (q[i]) v > i;
+  }
+endclass
+
+class CondItem;
+  rand bit [7:0] q[$];
+  rand bit [7:0] w;
+  bit en;
+  constraint c_size {q.size() inside {[0 : 2]};}
+  constraint c_each {
+    if (en) {
+      foreach (q[i]) w == 5;
+    }
+  }
+endclass
+
+class ImplItem;
+  rand bit [7:0] q[$];
+  rand bit [7:0] w;
+  rand bit en;
+  constraint c_size {q.size() inside {[0 : 2]};}
+  constraint c_each {
+    en -> {
+      foreach (q[i]) w == 5;
+    }
+  }
+endclass
+
+class ItemKinds;
+  rand bit [7:0] q[$];
+  rand bit [7:0] d[];
+  rand bit [7:0] w;
+  rand bit [7:0] x;
+  rand bit [7:0] y;
+  rand bit [7:0] s;
+  rand bit [7:0] e;
+  bit en = 1'b1;
+  constraint c_size {
+    q.size() inside {[0 : 2]};
+    d.size() inside {[0 : 2]};
+  }
+  constraint c_each {
+    if (en) {foreach (q[i]) w == 5;}
+    if (!en) {x == 0;} else {foreach (q[i]) x == 3;}
+    en -> {foreach (q[i]) y == 4;}
+    foreach (q[i]) soft s == 7;
+    foreach (d[i]) e == 9;
+  }
+endclass
+
 module t;
   initial begin
     automatic StateGuard sg = new;
@@ -139,6 +205,12 @@ module t;
     automatic bit [30:0] sq[$];
     automatic bit [6:0] blank[$];
     automatic int ok;
+    automatic UnreadItem ui = new;
+    automatic IndexItem ii = new;
+    automatic ItemKinds ik = new;
+    automatic CondItem ci = new;
+    automatic ImplItem mi = new;
+    automatic int unheld = 0;
     for (int k = 0; k < 16; ++k) begin
       sg.en = k[0];
       sg.target = 4 + k % 8;
@@ -216,6 +288,33 @@ module t;
       `checkd(rw.dd.size(), 1);
       `checkd(rw.dd[0].size(), 0);
     end
+    for (int i = 0; i < 200; ++i) begin
+      ok = ui.randomize();
+      `checkd(ok, 1);
+      if (ui.q.size() != 0) `checkd(ui.w, 5)
+      else if (ui.w != 5)++unheld;
+      ok = ii.randomize();
+      `checkd(ok, 1);
+      if (ii.q.size() != 0) `checkd(ii.v >= ii.q.size(), 1'b1)
+      ok = ik.randomize();
+      `checkd(ok, 1);
+      if (ik.q.size() != 0) begin
+        `checkd(ik.w, 5);
+        `checkd(ik.x, 3);
+        `checkd(ik.y, 4);
+        `checkd(ik.s, 7);
+      end
+      if (ik.d.size() != 0) `checkd(ik.e, 9)
+      ci.en = 1'b1;
+      ok = ci.randomize();
+      `checkd(ok, 1);
+      if (ci.q.size() != 0) `checkd(ci.w, 5)
+      ok = mi.randomize();
+      `checkd(ok, 1);
+      if (mi.en && mi.q.size() != 0) `checkd(mi.w, 5)
+    end
+    // With no element, the items hold for none, so do not hold the values
+    `checkd(unheld > 0, 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end
