@@ -67,6 +67,10 @@ struct SvaAttemptLocal final {
 using SvaAttemptLocals = std::unordered_map<const AstVar*, SvaAttemptLocal>;
 // Of the pass, null outside it
 SvaAttemptLocals* s_attemptLocalsp = nullptr;
+// One more than the simulation time of the last assertion control call, so zero before any,
+// if the design has one, which the assertions lowered per attempt then read, see
+// SvaNfaLowering::newAdmittedOutcomep
+AstVar* s_ctlTimep = nullptr;
 // Whether nodep reads a local variable per attempt
 bool readsAttemptLocal(const AstNode* nodep) {
     if (!s_attemptLocalsp || s_attemptLocalsp->empty()) return false;
@@ -391,6 +395,16 @@ static AstNodeExpr* sampledConjunction(FileLine* flp, const std::vector<AstNodeE
 
 static VAssertCtlQuery assertPassOnQuery(bool vacuous) {
     return vacuous ? VAssertCtlQuery::PASS_VACUOUS : VAssertCtlQuery::PASS_NONVACUOUS;
+}
+
+// The simulation time, in the units of the context, which every module reads alike
+static AstNodeExpr* newContextTimep(FileLine* flp) {
+    return new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->time()", 64};
+}
+
+// One more than the simulation time, as of a control call, see s_ctlTimep
+static AstNodeExpr* newCtlTimep(FileLine* flp) {
+    return new AstAdd{flp, newContextTimep(flp), new AstConst{flp, AstConst::Unsized64{}, 1}};
 }
 
 static AstNodeExpr* assertOnCond(AstVar* statep, FileLine* flp, VAssertType type,
@@ -5588,6 +5602,8 @@ static bool countsMatches(const AstNodeCoverOrAssert* assertp) {
 
 class SvaNfaLowering final {
     AstNodeModule* const m_modp;  // Module to add state vars and always blocks to
+    std::unordered_set<const AstVar*> m_fixedVars;  // See fixedVars
+    bool m_fixedVarsDone = false;  // m_fixedVars is computed
     AstNodeDType* const m_u32DTypep;  // Shared unsigned counter dtype
     V3UniqueNames m_names{"__Vnfa"};  // Unique names for generated variables
     V3UniqueNames& m_actionNames;  // Automatics of cloned actions
@@ -6572,6 +6588,7 @@ private:
         // end of simulation, and the register of the attempt waiting for it
         const SvaAttemptNode* eosNodep = nullptr;
         AstVar* eosRegp = nullptr;
+        int eosAge = 0;  // Ticks from the start of the attempt eosRegp is of to its setting
     };
     AstVar* newAttemptVar(AttemptCtx& a, AstNodeDType* dtypep) {
         AstVar* const varp = new AstVar{a.c.flp, VVarType::MODULETEMP,
@@ -6999,7 +7016,10 @@ private:
             AstVar* const regp = newAttemptRegp(a, m_modp->findBitDType());
             setAttemptRegp(a, regp, consStartp);
             consStartp = new AstVarRef{flp, regp, VAccess::READ};
-            if (&node == a.eosNodep) a.eosRegp = a.regps.at(regp);
+            if (&node == a.eosNodep) {
+                a.eosRegp = a.regps.at(regp);
+                a.eosAge = startOffset + node.antLen;
+            }
         }
         AttemptEvents events
             = lowerAttempt(a, *node.lhsp, startOffset + node.antLen + node.delay, consStartp);
@@ -7029,7 +7049,10 @@ private:
             AstVar* const regp = newAttemptRegp(a, m_modp->findBitDType());
             setAttemptRegp(a, regp, consStartp);
             consStartp = new AstVarRef{flp, regp, VAccess::READ};
-            if (&node == a.eosNodep) a.eosRegp = a.regps.at(regp);
+            if (&node == a.eosNodep) {
+                a.eosRegp = a.regps.at(regp);
+                a.eosAge = startOffset;
+            }
         }
         AttemptEvents events = lowerAttempt(a, *node.lhsp, startOffset + node.delay, consStartp);
         // Nonvacuous with its antecedent if its consequent is (16.14.8 h-k)
@@ -8440,6 +8463,161 @@ private:
         }
     }
 
+    // Add to literalsr the variables the Boolean condp reads, true if negated, and return true
+    // if condp is a conjunction of literals, each a variable, or constant bits of one, or its
+    // negation, which hold together unless one variable is both; false if it is not
+    static bool addLiterals(const AstNodeExpr* condp, std::map<const AstVar*, int>& literalsr) {
+        if (const AstConst* const constp = VN_CAST(condp, Const)) return !constp->isZero();
+        if (const AstLogAnd* const andp = VN_CAST(condp, LogAnd)) {
+            return addLiterals(andp->lhsp(), literalsr) && addLiterals(andp->rhsp(), literalsr);
+        }
+        bool negated = false;
+        if (const AstLogNot* const notp = VN_CAST(condp, LogNot)) {
+            condp = notp->lhsp();
+            negated = true;
+        }
+        // Of a variable, or a constant selection of its bits
+        if (const AstSel* const selp = VN_CAST(condp, Sel)) {
+            if (!VN_IS(selp->lsbp(), Const)) return false;
+            condp = selp->fromp();
+        }
+        const AstVarRef* const refp = VN_CAST(condp, VarRef);
+        if (!refp || refp->varp()->isClassMember() || refp->varp()->isParam()) return false;
+        // Not of a fixed value, see fixedVars
+        return literalsr.emplace(refp->varp(), negated).first->second == negated;
+    }
+    // True if seq can still match on some continuation of the simulation, as its Boolean
+    // conditions are literals of which none holds both ways (see addLiterals) in seq, nor the
+    // rest of the property, and it pairs no sequences, as 'and', 'intersect' or 'within'
+    static bool canMatch(const SvaAttemptSeq& seq, std::map<const AstVar*, int>& literalsr) {
+        using Kind = SvaAttemptSeq::Kind;
+        if (seq.kind == Kind::AND || seq.kind == Kind::INTERSECT) return false;
+        if (seq.condp && !addLiterals(seq.condp, literalsr)) return false;
+        return (!seq.lhsp || canMatch(*seq.lhsp, literalsr))
+               && (!seq.rhsp || canMatch(*seq.rhsp, literalsr));
+    }
+    // True if an attempt of node pending at the end of simulation holds there, as its operators
+    // are weak (IEEE 1800-2023 F.5.3) and the sequences of its consequents can still match, so
+    // it is not decided as failing; not a followed-by, which fails there by the fork's
+    // end-of-simulation rule, a negation, which fails there where its operand holds (IEEE
+    // 1800-2023 16.12.3), or a reject_on, which this does not model. Sets property if node is a
+    // property operator, so not a sequence.
+    static bool holdsPendingAtEnd(const SvaAttemptNode& node, bool& property,
+                                  std::map<const AstVar*, int>& literalsr) {
+        using Kind = SvaAttemptNode::Kind;
+        switch (node.kind) {
+        case Kind::SEQUENCE: {
+            if (node.seqp) return canMatch(*node.seqp, literalsr);
+            for (const auto& it : node.checks) {
+                for (const AstNodeExpr* const condp : it.second) {
+                    if (!addLiterals(condp, literalsr)) return false;
+                }
+            }
+            return true;
+        }
+        case Kind::IMPLICATION:
+            property = true;
+            return !node.followedBy && holdsPendingAtEnd(*node.lhsp, property, literalsr);
+        case Kind::ACCEPT:
+            property = true;
+            return holdsPendingAtEnd(*node.lhsp, property, literalsr);
+        case Kind::NOT: property = true; return false;
+        case Kind::AND:
+        case Kind::OR:
+            return holdsPendingAtEnd(*node.lhsp, property, literalsr)
+                   && holdsPendingAtEnd(*node.rhsp, property, literalsr);
+        default: return false;
+        }
+    }
+    // The nets of the module a continuous assignment drives to a constant, as of 'wire w = 0'
+    const std::unordered_set<const AstVar*>& fixedVars() {
+        if (!m_fixedVarsDone) {
+            m_fixedVarsDone = true;
+            m_modp->foreach([&](const AstAssignW* assignp) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+                if (refp && VN_IS(assignp->rhsp(), Const)) m_fixedVars.emplace(refp->varp());
+            });
+        }
+        return m_fixedVars;
+    }
+    // A static variable of the module, named after base
+    AstVar* newModuleVarp(const std::string& base, AstNodeDType* dtypep) {
+        AstVar* const varp
+            = new AstVar{m_modp->fileline(), VVarType::MODULETEMP, m_names.get(base), dtypep};
+        varp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(varp);
+        return varp;
+    }
+    // The attempts of the last ticks an assertion control admits, by the controls in the
+    // Observed region of their tick (IEEE 1800-2023 20.11), as the vector of the attempt
+    // registers: from that region on, its bit 0 is the attempt of this tick. queryp gives the
+    // controls admitting an attempt.
+    // It holds those not admitted, so before a tick, as at the start of simulation, all are, as
+    // assertions are on then (IEEE 1800-2023 20.11); see newAdmittedRefp.
+    AstVar* newAdmittedp(AttemptCtx& a, AstNodeExpr* queryp) {
+        FileLine* const flp = a.c.flp;
+        AstVar* const admp = newModuleVarp("__unadmitted", a.vecDTypep);
+        AstNodeExpr* const nextp
+            = new AstOr{flp,
+                        new AstShiftL{flp, new AstVarRef{flp, admp, VAccess::READ},
+                                      new AstConst{flp, 1}, a.width},
+                        new AstExtend{flp, new AstLogNot{flp, queryp}, a.width}};
+        m_modp->addStmtsp(new AstAlwaysObserved{
+            flp, a.c.senTreep->cloneTree(false),
+            new AstAssign{flp, new AstVarRef{flp, admp, VAccess::WRITE}, nextp}});
+        return admp;
+    }
+    // The attempts the vector of an outcome of an assertion on this tick has, of those admp
+    // admits (see newAdmittedp): before the Observed region, as of the tick before for those
+    // started on earlier ticks. Of the one of this tick, not known before that region, as the
+    // controls are at its evaluation, and, after a control called in its time step, as they
+    // also were in that region of the tick before, see s_ctlTimep.
+    // The vector of the attempts admp admits, see newAdmittedp
+    static AstNodeExpr* newAdmittedRefp(FileLine* flp, AstVar* admp) {
+        return new AstNot{flp, new AstVarRef{flp, admp, VAccess::READ}};
+    }
+    AstNodeExpr* newAdmittedOutcomep(const AttemptCtx& a, AstVar* outcomep, AstVar* admp) {
+        FileLine* const flp = a.c.flp;
+        AstVarRef* const timeRefp = new AstVarRef{flp, s_ctlTimep, VAccess::READ};
+        timeRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+        AstNodeExpr* const thisp
+            = new AstLogAnd{flp,
+                            new AstLogOr{flp, new AstNeq{flp, timeRefp, newCtlTimep(flp)},
+                                         new AstSel{flp, newAdmittedRefp(flp, admp), 0, 1}},
+                            assertOnCond(a.c.controlVarp, flp, a.c.assertType, a.c.directiveType)};
+        AstNodeExpr* const maskp = new AstOr{
+            flp, new AstShiftL{flp, newAdmittedRefp(flp, admp), new AstConst{flp, 1}, a.width},
+            new AstExtend{flp, thisp, a.width}};
+        return new AstAnd{flp, newAttemptRefp(a, outcomep), maskp};
+    }
+    // Run the fail action of an assertion at the end of simulation once for each attempt in
+    // flight in the vector regp, which holds those started with the fail action on, not of the
+    // attempts an $assertkill since the last tick ends, or a disable since then clears (see
+    // newAttemptRegp); an $assertoff leaves the attempts in flight (IEEE 1800-2023 20.11)
+    void addPendingFailsAtEnd(AstNodeCoverOrAssert* assertp, LowerCtx& c, AstNodeExpr* regp) {
+        FileLine* const flp = c.flp;
+        AstVar* const pendingp = newModuleVarp("__pending", m_u32DTypep);
+        AstNodeStmt* stmtsp = new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                            new AstCountOnes{flp, regp}};
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp,
+                            new AstNeq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                       newTypedConstp(flp, m_u32DTypep, 0)}});
+        loopp->addStmtsp(newFinalFailp(assertp, /*failOnNow=*/false, /*perAttempt=*/true));
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                       new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                                  newTypedConstp(flp, m_u32DTypep, 1)}});
+        stmtsp->addNext(loopp);
+        if (c.killVarp) {
+            stmtsp = new AstIf{
+                flp,
+                new AstEq{flp, new AstVarRef{flp, c.killVarp, VAccess::READ}, newKillCountp(c)},
+                stmtsp};
+        }
+        m_modp->addStmtsp(new AstFinal{flp, stmtsp});
+    }
+
 public:
     // Lower a property per attempt: each operand of it resolves within a fixed number of ticks
     // of the attempt start, so its attempts in flight are kept as vectors by start tick.
@@ -8484,15 +8662,34 @@ public:
             && !eosNodep->lhsp->latency) {
             a.eosNodep = eosNodep;
         }
-        // Attempts start while the assertion is on, and not disabled
+        // A negation of a weak property fails each attempt pending at the end of simulation, as
+        // its operand holds there (IEEE 1800-2023 16.12.3, F.5.3), so the attempts in flight,
+        // started and not yet passed or failed, are kept; a strong asserted property is not
+        // supported
+        bool property = false;
+        // Of fixed value, which never matches both ways, see addLiterals
+        std::map<const AstVar*, int> literals;
+        if (VN_IS(assertp, Assert) && tree.kind == SvaAttemptNode::Kind::NOT) {
+            for (const AstVar* const varp : fixedVars()) literals.emplace(varp, -1);
+        }
+        // Not with a disable reading a sampled value, which does not clear the attempts in
+        // flight on holding between ticks, see newAttemptRegp
+        const bool failsAtEnd
+            = VN_IS(assertp, Assert) && tree.kind == SvaAttemptNode::Kind::NOT
+              && !(disableExprp && !isAsyncDisable(disableExprp) && !VN_IS(disableExprp, Const))
+              && holdsPendingAtEnd(*tree.lhsp, property, literals) && property;
+        // Attempts start while the assertion is on, and not disabled. If the design calls an
+        // assertion control, each starts, and the controls admit it, see newAdmittedp.
         AstVar* const okVarp
             = newAttemptTempp(a, disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
                                                     flp, disableExprp->cloneTreePure(false)})
                                               : new AstConst{flp, AstConst::BitTrue{}});
-        const AttemptEvents events = lowerAttempt(
-            a, tree, 0,
-            new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
-                          new AstVarRef{flp, okVarp, VAccess::READ}});
+        AstNodeExpr* startp = new AstVarRef{flp, okVarp, VAccess::READ};
+        if (!s_ctlTimep) {
+            startp = new AstLogAnd{
+                flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType), startp};
+        }
+        const AttemptEvents events = lowerAttempt(a, tree, 0, startp->cloneTreePure(false));
         const auto newOutcomep = [&](AstVar* vacp, AstVar* nonvacp) {
             AstVar* const allp = newAttemptOrp(a, vacp, nonvacp);
             return newAttemptTempp(
@@ -8502,6 +8699,26 @@ public:
         AstVar* const failsp = newOutcomep(events.failVacp, events.failp);
         AstVar* const passesp = newOutcomep(events.succVacp, events.succp);
         AstVar* const nonvacPassesp = newOutcomep(nullptr, events.succp);
+        AstVar* const admp = s_ctlTimep
+                                 ? newAdmittedp(a, assertOnCond(c.controlVarp, flp, c.assertType,
+                                                                c.directiveType))
+                                 : nullptr;
+        AstVar* pendingRegp = nullptr;
+        if (failsAtEnd) {
+            // The attempts in flight, of which those admitted with the fail action on are
+            // pending at the end
+            pendingRegp = newAttemptRegp(a, a.vecDTypep);
+            AstNodeExpr* const decidedp
+                = new AstOr{flp, newAttemptRefp(a, failsp), newAttemptRefp(a, passesp)};
+            setAttemptRegp(a, pendingRegp,
+                           new AstAnd{flp,
+                                      new AstOr{flp, newAttemptRefp(a, pendingRegp),
+                                                new AstAnd{flp, newAttemptBitp(a, 0),
+                                                           newAttemptAllp(a, startp)}},
+                                      new AstNot{flp, decidedp}});
+        } else {
+            VL_DO_DANGLING(startp->deleteTree(), startp);
+        }
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, a.combsp));
         if (a.regsp) addStateAlways(c, a.regsp, a.clearsp);
         emitKillAckNba(c);
@@ -8509,21 +8726,50 @@ public:
             AstCExpr* const assertOnp
                 = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
             assertOnp->assertCtl(true);
-            m_modp->addStmtsp(new AstFinal{
-                flp, new AstIf{flp,
-                               new AstLogAnd{flp, assertOnp,
-                                             new AstVarRef{flp, a.eosRegp, VAccess::READ}},
-                               newFinalFailp(assertp)}});
+            AstNodeExpr* condp
+                = new AstLogAnd{flp, assertOnp, new AstVarRef{flp, a.eosRegp, VAccess::READ}};
+            // Of an attempt the controls admitted, see newAdmittedp
+            if (admp) {
+                condp = new AstLogAnd{flp, condp,
+                                      new AstSel{flp, newAdmittedRefp(flp, admp), a.eosAge, 1}};
+            }
+            // Not of an attempt an $assertkill since the last tick ends
+            if (c.killVarp) {
+                condp = new AstLogAnd{
+                    flp, condp,
+                    new AstEq{flp, new AstVarRef{flp, c.killVarp, VAccess::READ},
+                              newKillCountp(c)}};
+            }
+            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, condp, newFinalFailp(assertp)}});
+        }
+        if (pendingRegp) {
+            // Of the register, one tick older than the attempts of the controls (see
+            // newAdmittedp), those admitted with the fail action on
+            AstNodeExpr* const queryp = new AstLogAnd{
+                flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+                assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType)};
+            AstVar* const admFailp = s_ctlTimep ? newAdmittedp(a, queryp) : nullptr;
+            AstNodeExpr* const failOnp
+                = admFailp
+                      ? static_cast<AstNodeExpr*>(new AstShiftL{
+                            flp, newAdmittedRefp(flp, admFailp), new AstConst{flp, 1}, a.width})
+                      : newAttemptAllp(a, queryp);
+            addPendingFailsAtEnd(
+                assertp, c,
+                new AstAnd{flp, new AstVarRef{flp, a.regps.at(pendingRegp), VAccess::READ},
+                           failOnp});
         }
         V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
         V3Stats::addStatSum("Assertions, NFA per-attempt register bits", a.regBits);
 
+        const auto newSigp = [&](AstVar* outcomep) {
+            return admp ? newAdmittedOutcomep(a, outcomep, admp) : newAttemptRefp(a, outcomep);
+        };
         SignalSet sigs;
-        sigs.requiredStepRejectp
-            = new AstNeq{flp, newAttemptRefp(a, failsp), newAttemptBitp(a, -1)};
-        sigs.threadFailCountp = new AstCountOnes{flp, newAttemptRefp(a, failsp)};
-        sigs.attemptPassCountp = new AstCountOnes{flp, newAttemptRefp(a, passesp)};
-        sigs.attemptNonvacuousPassCountp = new AstCountOnes{flp, newAttemptRefp(a, nonvacPassesp)};
+        sigs.requiredStepRejectp = new AstNeq{flp, newSigp(failsp), newAttemptBitp(a, -1)};
+        sigs.threadFailCountp = new AstCountOnes{flp, newSigp(failsp)};
+        sigs.attemptPassCountp = new AstCountOnes{flp, newSigp(passesp)};
+        sigs.attemptNonvacuousPassCountp = new AstCountOnes{flp, newSigp(nonvacPassesp)};
         return sigs;
     }
 
@@ -8895,28 +9141,65 @@ public:
         V3Stats::addStatSum("Assertions, NFA link signals in temporaries", m_statLinkHoists);
     }
 
+    // Whether the statements stmtsp have a timing control or a statement of a process, or call a
+    // task or function that has one, or a nonblocking assignment or event trigger, which a final
+    // block rejects there
+    static bool callsMaySuspend(const AstNode* stmtsp,
+                                std::unordered_set<const AstNodeFTask*>& visitedr,
+                                bool called = false) {
+        return stmtsp->existsAndNext([&](const AstNode* np) {
+            if (np->isTimingControl()) return true;
+            // A statement of the process, which a final block is not
+            if (VN_IS(np, DisableFork) || VN_IS(np, WaitFork)) return true;
+            const AstFork* const forkp = VN_CAST(np, Fork);
+            if (forkp && forkp->joinType() != VJoinType::JOIN) return true;
+            if (called && VN_IS(np, AssignDly)) return true;
+            const AstFireEvent* const firep = VN_CAST(np, FireEvent);
+            if (called && firep && firep->isDelayed()) return true;
+            const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+            const AstNodeFTask* const taskp = refp ? refp->taskp() : nullptr;
+            if (!taskp) return false;
+            // A virtual method may run any method of its name, of a class extending its own
+            if (taskp->isVirtual()) {
+                return v3Global.rootp()->exists([&](const AstNodeFTask* otherp) -> bool {
+                    return otherp->classMethod() && otherp->name() == taskp->name()
+                           && otherp->stmtsp() && visitedr.insert(otherp).second
+                           && callsMaySuspend(otherp->stmtsp(), visitedr, true);
+                });
+            }
+            return taskp->stmtsp() && visitedr.insert(taskp).second
+                   && callsMaySuspend(taskp->stmtsp(), visitedr, true);
+        });
+    }
     // Return the statements run by an assertion failing at end of simulation
     // The fail action at the end of simulation, subject to the fail action control there if
     // failOnNow, as of attempts whose start the merged automaton does not tell apart
-    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp, bool failOnNow = true) {
+    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp, bool failOnNow = true,
+                               bool perAttempt = false) {
         FileLine* const flp = assertp->fileline();
         // The fail action replaces the default error (IEEE 1800-2023 16.14.1), unless it has a
         // timing control, which could not resume in a final block (IEEE 1800-2023 9.2.3). A task
         // it calls runs up to its own timing control, which is not checked for, and stops the
-        // remaining attempts there.
+        // remaining attempts there; so for each of several attempts perAttempt, a task with
+        // one, or with a nonblocking assignment a final block rejects, is not called.
         AstNodeStmt* const failsp = VN_AS(assertp, Assert)->failsp();
-        const bool hasTimingControl = failsp && failsp->existsAndNext([](const AstNode* np) {
-            return np->isTimingControl();
-        });
+        std::unordered_set<const AstNodeFTask*> visited;
+        const bool hasTimingControl
+            = failsp
+              && (perAttempt ? callsMaySuspend(failsp, visited)
+                             : failsp->existsAndNext(
+                                   [](const AstNode* np) { return np->isTimingControl(); }));
         AstNodeStmt* stmtsp;
         if (failsp && !hasTimingControl) {
             stmtsp = V3AssertCommon::cloneAction(failsp, m_actionNames);
-            // An NBA, legal in an action block, executes as a blocking assignment in a final
-            // block, so FINALDLY does not apply
-            stmtsp->foreachAndNext([](AstAssignDly* const dlyp) {
-                FileLine* const newfl = new FileLine{dlyp->fileline()};
+            // An NBA or a nonblocking event trigger, legal in an action block, executes as a
+            // blocking one in a final block, so FINALDLY does not apply
+            stmtsp->foreachAndNext([](AstNodeStmt* const stmtp) {
+                const AstFireEvent* const firep = VN_CAST(stmtp, FireEvent);
+                if (!VN_IS(stmtp, AssignDly) && !(firep && firep->isDelayed())) return;
+                FileLine* const newfl = new FileLine{stmtp->fileline()};
                 newfl->warnOff(V3ErrorCode::FINALDLY, true);
-                dlyp->fileline(newfl);
+                stmtp->fileline(newfl);
             });
         } else {
             // V3Assert turns the DT_ERROR display into the standard "Assertion failed in %m"
@@ -11176,6 +11459,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // The count of the calls that may kill assertions, in $unit, if the design has one: the
     // logic of the assertions reads it, so it runs again on a call
     AstVar* m_killEpochp = nullptr;
+    bool m_inFinal = false;  // Under a final block, where a kill ends no attempt
     // An $assertkill may end the attempts of the assertions. One of another model may end
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
@@ -14532,6 +14816,8 @@ class AssertNfaVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_namedBeginps);
         VL_RESTORER(m_procSuspends);
         m_procSuspends = V3AssertCommon::procSuspends(nodep->stmtsp());
+        VL_RESTORER(m_inFinal);
+        m_inFinal = VN_IS(nodep, Final);
         iterateChildren(nodep);
     }
     // A fork branch is a process of its own, which also suspends if its own statements may
@@ -14570,22 +14856,40 @@ class AssertNfaVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(ctlp->controlTypep(), Const);
         return !constp || constp->toUInt() == VAssertCtlType::KILL;
     }
+    static AstNodeExpr* newIncrementp(FileLine* flp, AstVar* epochp) {
+        AstVarRef* const readp = new AstVarRef{flp, epochp, VAccess::READ};
+        readp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+        return new AstAdd{flp, readp, new AstConst{flp, AstConst::WidthedValue{}, 32, 1}};
+    }
+    static AstVarRef* newEpochWritep(FileLine* flp, AstVar* epochp) {
+        AstVarRef* const writep = new AstVarRef{flp, epochp, VAccess::WRITE};
+        writep->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+        return writep;
+    }
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
-        if (!mayKill(nodep)) return;
         FileLine* const flp = nodep->fileline();
-        AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
-        AstVarRef* const writep = new AstVarRef{flp, m_killEpochp, VAccess::WRITE};
-        writep->classOrPackagep(unitp);
-        AstVarRef* const readp = new AstVarRef{flp, m_killEpochp, VAccess::READ};
-        readp->classOrPackagep(unitp);
-        nodep->addNextHere(new AstAssignDly{
-            flp, writep,
-            new AstAdd{flp, readp, new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+        if (s_ctlTimep) {
+            nodep->addNextHere(
+                new AstAssign{flp, newEpochWritep(flp, s_ctlTimep), newCtlTimep(flp)});
+        }
+        if (m_killEpochp && !m_inFinal && mayKill(nodep)) {
+            nodep->addNextHere(new AstAssignDly{flp, newEpochWritep(flp, m_killEpochp),
+                                                newIncrementp(flp, m_killEpochp)});
+        }
     }
 
 public:
     explicit AssertNfaVisitor(AstNetlist* nodep) {
+        // Only concurrent assertions read the time
+        if (nodep->exists([](const AstPropSpec*) { return true; })
+            && nodep->exists([](const AstAssertCtl*) { return true; })) {
+            s_ctlTimep = new AstVar{nodep->fileline(), VVarType::MODULETEMP, "__VassertCtlTime",
+                                    nodep->findUInt64DType()};
+            s_ctlTimep->isInternal(true);
+            s_ctlTimep->lifetime(VLifetime::STATIC_EXPLICIT);
+            nodep->dollarUnitPkgp()->addStmtsp(s_ctlTimep);
+        }
         if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
             AstVar* const epochp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
                                               "__VassertKillEpoch", nodep->findUInt32DType()};
@@ -14607,6 +14911,7 @@ public:
     }
     ~AssertNfaVisitor() override {
         s_attemptLocalsp = nullptr;
+        s_ctlTimep = nullptr;
         V3Stats::addStatSum("Assertions, local variable state summaries over limit",
                             m_ftaskInfo.statStateVarsUnknown);
         V3Stats::addStatSum("Assertions, NFA 'and' operand repetitions shortened",
