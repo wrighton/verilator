@@ -7681,6 +7681,73 @@ class RandomizeVisitor final : public VNVisitor {
         refp->name(varp->name());
         refp->dtypep(varp->dtypep());
     }
+    // Statement for rand_mode(on) of an element of array arrVarp, reached through arrayp (read
+    // more than once, so without side effects), to run before the element's own mode is set: if on
+    // is nonzero while the whole array is off, the array is turned on with each of its elements
+    // off, so the element alone becomes active (IEEE 1800-2023 18.8). The element modes only
+    // refine the array's mode, which stays the mode of its size and of its elements without one of
+    // their own.
+    AstNodeStmt* newElemOnWholeOffp(AstNodeFTaskRef* const nodep, AstNodeExpr* const arrayp,
+                                    AstVar* const arrVarp) {
+        FileLine* const fl = nodep->fileline();
+        const RandomizeMode randMode = {.asUQuad = arrVarp->user1()};
+        // The argument is read more than once
+        AstNodeExpr* onp = nodep->argsp()->exprp();
+        const AstConst* const onConstp = VN_CAST(onp, Const);
+        if (onConstp && onConstp->isZero()) return nullptr;
+        if (!onConstp) onp = makeModeTempRefp(onp);
+        AstVar* const modesVarp = elemModeVarp(arrVarp);
+        AstVar* const slotsVarp = RandModeVars::randModeVarp(VN_AS(arrVarp->user2p(), Class));
+        const auto newSlotp = [&](VAccess access) {
+            AstNodeExpr* const slotsp = arrayp->cloneTree(false);
+            retargetMemberRef(slotsp, slotsVarp);
+            if (AstMemberRef* const memberRefp = VN_CAST(slotsp, MemberRef)) {
+                memberRefp->access(access);
+            } else {
+                VN_AS(slotsp, VarRef)->access(access);
+            }
+            AstDynArraySel* const slotp
+                = new AstDynArraySel{fl, slotsp, new AstConst{fl, randMode.index}};
+            slotp->dtypeSetUInt32();
+            return slotp;
+        };
+        AstNodeExpr* condp = new AstEq{fl, newSlotp(VAccess::READ), new AstConst{fl, 0}};
+        if (!onConstp) {
+            condp = new AstLogAnd{
+                fl,
+                new AstNeq{fl, onp->cloneTree(false),
+                           new AstConst{fl, AstConst::WidthedValue{}, onp->width(), 0}},
+                condp};
+            condp->dtypeSetBit();
+        }
+        // Each element off, by its offset, as the element modes are kept
+        AstVar* const idxVarp = new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
+                                           arrVarp->findUInt32DType()};
+        AstNodeExpr* const modesp = arrayp->cloneTree(false);
+        retargetMemberRef(modesp, modesVarp);
+        if (AstMemberRef* const memberRefp = VN_CAST(modesp, MemberRef)) {
+            memberRefp->access(VAccess::WRITE);
+        } else {
+            VN_AS(modesp, VarRef)->access(VAccess::WRITE);
+        }
+        AstAssocSel* const elemOffp = new AstAssocSel{
+            fl, modesp,
+            RandomizeUtil::newElemOffsetp(fl, arrVarp->dtypep(),
+                                          new AstVarRef{fl, idxVarp, VAccess::READ})};
+        elemOffp->dtypeSetBit();
+        AstNodeExpr* const loopArrayp = arrayp->cloneTree(false);
+        loopArrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
+        if (AstMemberRef* const memberRefp = VN_CAST(loopArrayp, MemberRef)) {
+            memberRefp->access(VAccess::READ);
+        }
+        AstNodeStmt* const thensp = new AstBegin{
+            fl, m_uniqueNames.get("__VrandBlock"),
+            new AstForeach{fl, new AstForeachHeader{fl, loopArrayp, idxVarp},
+                           new AstAssign{fl, elemOffp, new AstConst{fl, AstConst::BitTrue{}}}},
+            false};
+        thensp->addNext(new AstAssign{fl, newSlotp(VAccess::WRITE), new AstConst{fl, 1}});
+        return new AstIf{fl, condp, thensp};
+    }
     // Replace an array element's rand_mode() call with an access to the array's element modes
     void replaceWithElemModeAccess(AstNodeFTaskRef* const nodep, AstNodeExpr* const fromp,
                                    AstVar* const arrVarp) {
@@ -7695,9 +7762,29 @@ class RandomizeVisitor final : public VNVisitor {
             indexp = selp->bitp()->unlinkFrBack();
             modesp = selp->fromp()->unlinkFrBack();
         }
-        retargetMemberRef(modesp, elemModeVarp(arrVarp));
+        const RandomizeMode randMode = {.asUQuad = arrVarp->user1()};
         if (nodep->argsp()) {
             UASSERT_OBJ(VN_IS(nodep->backp(), StmtExpr), nodep, "Should be a statement");
+            AstNodeStmt* onWholeOffp = nullptr;
+            if (randMode.usesMode) {
+                // The object holding the array, and the index, are evaluated once, in order,
+                // before any mode changes
+                if (AstMemberRef* const memberRefp = VN_CAST(modesp, MemberRef)) {
+                    if (!memberRefp->fromp()->isPure()) makeModeTempRefp(memberRefp->fromp());
+                }
+                if (!indexp->isPure()) {
+                    AstVar* const idxVarp = new AstVar{
+                        fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vmode"), indexp->dtypep()};
+                    idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                    idxVarp->noSubst(true);
+                    addTempVarsp(idxVarp);
+                    m_stmtp->addHereThisAsNext(
+                        new AstAssign{fl, new AstVarRef{fl, idxVarp, VAccess::WRITE}, indexp});
+                    indexp = new AstVarRef{fl, idxVarp, VAccess::READ};
+                }
+                onWholeOffp = newElemOnWholeOffp(nodep, modesp, arrVarp);
+            }
+            retargetMemberRef(modesp, elemModeVarp(arrVarp));
             // The modes are written, the handles leading to them are only read
             if (AstMemberRef* const memberRefp = VN_CAST(modesp, MemberRef)) {
                 memberRefp->access(VAccess::WRITE);
@@ -7709,11 +7796,12 @@ class RandomizeVisitor final : public VNVisitor {
             setp->dtypeSetBit();
             AstNodeExpr* const offp
                 = new AstEq{fl, onp, new AstConst{fl, AstConst::WidthedValue{}, onp->width(), 0}};
-            m_stmtp->replaceWith(new AstAssign{fl, setp, offp});
+            m_stmtp->replaceWith(AstNode::addNextNull<AstNode, AstNode>(
+                onWholeOffp, new AstAssign{fl, setp, offp}));
             VL_DO_CLEAR(pushDeletep(m_stmtp), m_stmtp = nullptr);
             return;
         }
-        const RandomizeMode randMode = {.asUQuad = arrVarp->user1()};
+        retargetMemberRef(modesp, elemModeVarp(arrVarp));
         AstNodeExpr* const slotsp = randMode.usesMode ? modesp->cloneTreePure(false) : nullptr;
         AstAssocSel* const atp = new AstAssocSel{fl, modesp, indexp};
         atp->dtypeSetUInt32();
@@ -7842,6 +7930,31 @@ class RandomizeVisitor final : public VNVisitor {
             UASSERT_OBJ(commonPrefixp != exprp, nodep,
                         "Common prefix should be different than pin");
             FileLine* const fl = argp->fileline();
+            // All elements of an array named are random for the call (IEEE 1800-2023 18.11), so
+            // its element modes are saved and cleared, and restored after it
+            if (AstVar* const modesVarp = VN_IS(exprp, MemberRef) || VN_IS(exprp, VarRef)
+                                              ? elemModeVarp(getVarFromRef(exprp))
+                                              : nullptr) {
+                AstVar* const tmpVarp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, m_modeUniqueNames.get(modesVarp),
+                                 modesVarp->dtypep()};
+                tmpVarp->funcLocal(m_ftaskp);
+                tmpVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                tmpVarps = AstNode::addNext(tmpVarps, tmpVarp);
+                storeStmtsp = AstNode::addNext(
+                    storeStmtsp, new AstAssign{fl, new AstVarRef{fl, tmpVarp, VAccess::WRITE},
+                                               makeModeVarRef(exprp, modesVarp, VAccess::READ)});
+                AstCMethodHard* const clearp
+                    = new AstCMethodHard{fl, makeModeVarRef(exprp, modesVarp, VAccess::WRITE),
+                                         VCMethod::ASSOC_CLEAR, nullptr};
+                clearp->dtypeSetVoid();
+                storeStmtsp = AstNode::addNext(storeStmtsp, clearp->makeStmt());
+                AstNodeStmt* const restorep
+                    = new AstAssign{fl, makeModeVarRef(exprp, modesVarp, VAccess::WRITE),
+                                    new AstVarRef{fl, tmpVarp, VAccess::READ}};
+                if (restoreStmtsp) restorep->addNext(restoreStmtsp);
+                restoreStmtsp = restorep;
+            }
             while (exprp) {
                 if (commonPrefixp == exprp) break;
                 AstVar* const randVarp = getVarFromRef(exprp);
