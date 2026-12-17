@@ -1159,8 +1159,8 @@ void processMTaskBodies(AstExecGraph* const execGraphp) {
             args += "\"";
             addCStmt("VL_EXEC_TRACE_ADD_RECORD(vlSymsp).mtaskBegin(" + args + ");");
         }
-        // Set mtask ID in the run-time system
-        addCStmt("Verilated::mtaskId(" + std::to_string(mtaskp->id()) + ");");
+        // Set mtask ID in the run-time system, offset by one as 0 means outside any mtask
+        addCStmt("Verilated::mtaskId(" + std::to_string(mtaskp->id() + 1) + ");");
         // Add back the body
         funcp->addStmtsp(stmtsp);
         // Flush message queue

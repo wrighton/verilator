@@ -215,11 +215,18 @@ void vl_fatal(const char* filename, int linenum, const char* hier, const char* m
     // Callbacks prior to termination
     Verilated::runExitCallbacks();
 
-    // Stop the worker threads, as std::exit's static destruction would otherwise race with them
-    Verilated::threadContextp()->threadPoolShutdown();
+    // Stop the worker threads, as std::exit's static destruction would otherwise race with them.
+    // Inside an mtask (see Verilated::nullPointerError) they may be waiting on this thread, so
+    // leave them running, and exit without static destruction.
+    const bool inMTask = Verilated::mtaskId() != 0;
+    if (!inMTask) Verilated::threadContextp()->threadPoolShutdown();
 
     if (Verilated::debug()) {
         std::abort();
+    } else if (inMTask) {
+        std::fflush(nullptr);  // Unlike std::exit, std::_Exit closes no files
+        VL_GCOV_DUMP();
+        std::_Exit(1);  // LCOV_EXCL_LINE
     } else {
         std::exit(1);
     }
@@ -5151,7 +5158,11 @@ const char* Verilated::productVersion() VL_PURE { return VERILATOR_VERSION; }
 void Verilated::nullPointerError(const char* filename, int linenum) VL_MT_SAFE {
     // Slowpath - Called only on error
     VL_FATAL_MT(filename, linenum, "", "Null pointer dereferenced");
-    VL_UNREACHABLE;
+    // Inside an mtask the error was queued, but the caller cannot continue, so the first thread
+    // to get here runs its queue at once, ending with the error; any other waits for the exit
+    static VerilatedMutex s_mutex;
+    const VerilatedLockGuard lock{s_mutex};
+    VerilatedThreadMsgQueue::runFatal();
 }
 
 void Verilated::overWidthError(const char* signame) VL_MT_SAFE {
