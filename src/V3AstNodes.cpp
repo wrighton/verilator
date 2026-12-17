@@ -864,7 +864,7 @@ void AstArg::dumpJson(std::ostream& str) const {
 }
 const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
-    BROKEN_RTN(writer());  // Only of dynamically sized arrays
+    BROKEN_RTN(writer() || refPin());  // Only of dynamically sized arrays
     return nullptr;
 }
 void AstAssert::selfTest() {
@@ -1081,17 +1081,6 @@ string AstAssocArrayDType::prettyDTypeName(bool full) const {
 const char* AstAssocSel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), AssocArrayDType));
     return nullptr;
-}
-void AstAssocSel::dump(std::ostream& str) const {
-    Super::dump(str);
-    if (refPin()) str << " [REFPIN]";
-}
-void AstAssocSel::dumpJson(std::ostream& str) const {
-    dumpJsonBoolFuncIf(str, writer);
-    dumpJsonBoolFuncIf(str, writerPure);
-    dumpJsonBoolFuncIf(str, refPin);
-    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
-    dumpJsonGen(str);
 }
 void AstAttrOf::dump(std::ostream& str) const {
     Super::dump(str);
@@ -2470,15 +2459,6 @@ string AstDynArrayDType::prettyDTypeName(bool full) const {
 const char* AstDynArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), DynArrayDType));
     return nullptr;
-}
-void AstDynArraySel::dump(std::ostream& str) const {
-    Super::dump(str);
-    if (refPin()) str << " [REFPIN]";
-}
-void AstDynArraySel::dumpJson(std::ostream& str) const {
-    dumpJsonBoolFuncIf(str, refPin);
-    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
-    dumpJsonGen(str);
 }
 void AstElabDisplay::dump(std::ostream& str) const {
     Super::dump(str);
@@ -4407,11 +4387,13 @@ void AstNodeReadWriteMem::dumpJson(std::ostream& str) const {
 void AstNodeSel::dump(std::ostream& str) const {
     Super::dump(str);
     if (writer()) str << (writerPure() ? " [WRITERPURE]" : " [WRITER]");
+    if (refPin()) str << " [REFPIN]";
     if (refCopySite()) str << " [REFCOPY" << refCopySite() << "]";
 }
 void AstNodeSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writer);
     dumpJsonBoolFuncIf(str, writerPure);
+    dumpJsonBoolFuncIf(str, refPin);
     if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
@@ -4827,12 +4809,9 @@ const char* AstQueueSel::broken() const {
 void AstQueueSel::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromBack()) str << " [BACK]";
-    if (refPin()) str << " [REFPIN]";
 }
 void AstQueueSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromBack);
-    dumpJsonBoolFuncIf(str, refPin);
-    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
     dumpJsonGen(str);
 }
 void AstRSProdList::dump(std::ostream& str) const {
@@ -6501,17 +6480,6 @@ bool AstWildcardArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
 const char* AstWildcardSel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), WildcardArrayDType));
     return nullptr;
-}
-void AstWildcardSel::dump(std::ostream& str) const {
-    Super::dump(str);
-    if (refPin()) str << " [REFPIN]";
-}
-void AstWildcardSel::dumpJson(std::ostream& str) const {
-    dumpJsonBoolFuncIf(str, writer);
-    dumpJsonBoolFuncIf(str, writerPure);
-    dumpJsonBoolFuncIf(str, refPin);
-    if (refCopySite()) dumpJsonNumFunc(str, refCopySite);
-    dumpJsonGen(str);
 }
 void AstWith::dump(std::ostream& str) const {
     Super::dump(str);

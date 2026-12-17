@@ -14746,7 +14746,7 @@ class WidthVisitor final : public VNVisitor {
         while (true) {
             if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
                 if ((VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel))
-                    && !selp->isLValue()) {
+                    && !selp->writesAccessor()) {
                     return true;
                 }
                 exprp = selp->fromp();

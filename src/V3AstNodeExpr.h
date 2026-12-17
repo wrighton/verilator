@@ -191,6 +191,7 @@ class AstNodeSel VL_NOT_FINAL : public AstNodeBiop {
     // QueueSel, WildcardSel), otherwise by the access of the reference only
     bool m_writer = false;  // Writable accessor although only read, e.g. creating an element
     bool m_writerPure = false;  // m_writer cannot insert, or only V3Task makes it impure
+    bool m_refPin = false;  // Element passed to a ref argument, accessed through a pin
     // Nonzero, the number of the source line, as V3Global::refCopySite, warning at run time of a
     // missing element this select pins, or one it is selected from, read as a copy
     uint32_t m_refCopySite = 0;
@@ -199,10 +200,11 @@ protected:
     AstNodeSel(VNType t, FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : AstNodeBiop{t, fl, fromp, bitp} {}
     bool sameAccessor(const AstNodeSel* samep) const {
-        return m_writer == samep->m_writer && m_writerPure == samep->m_writerPure;
+        return m_writer == samep->m_writer && m_writerPure == samep->m_writerPure
+               && m_refPin == samep->m_refPin && m_refCopySite == samep->m_refCopySite;
     }
-    // Whether the accessor may insert an element, so is impure
-    bool impureAccessor() const { return m_writer && !m_writerPure; }
+    // Whether the accessor may insert or pin an element, so is impure
+    bool impureAccessor() const { return m_refPin || (m_writer && !m_writerPure); }
 
 public:
     ASTGEN_MEMBERS_AstNodeSel;
@@ -215,6 +217,8 @@ public:
         m_writer = flag;
         m_writerPure = flag && pure;
     }
+    bool refPin() const { return m_refPin; }
+    void refPin(bool flag) { m_refPin = flag; }
     uint32_t refCopySite() const { return m_refCopySite; }
     void refCopySite(uint32_t site) { m_refCopySite = site; }
     // Whether the writable accessor is used
@@ -5508,16 +5512,12 @@ public:
     int instrCount() const override { return widthInstrs(); }
 };
 class AstAssocSel final : public AstNodeSel {
-    bool m_refPin = false;  // Keep the element alive while a reference argument is in use
-
 public:
     AstAssocSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : ASTGEN_SUPER_AssocSel(fl, fromp, bitp) {
         dtypeFrom(VN_AS(fromp->dtypep()->skipRefp(), AssocArrayDType)->subDTypep());
     }
     ASTGEN_MEMBERS_AstAssocSel;
-    void dump(std::ostream& str) const override;
-    void dumpJson(std::ostream& str) const override;
     const char* broken() const override;
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
@@ -5529,27 +5529,17 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     // Writes can insert
-    bool isGateOptimizable() const override {
-        return !m_refPin && !isLValue() && !impureAccessor();
-    }
+    bool isGateOptimizable() const override { return !isLValue() && !impureAccessor(); }
     bool isPredictOptimizable() const override { return false; }
     // Writing a missing element creates it
-    bool isPure() override {
-        return !m_refPin && AstNodeSel::isPure() && !isLValue() && !impureAccessor();
-    }
+    bool isPure() override { return AstNodeSel::isPure() && !isLValue() && !impureAccessor(); }
     bool sameNode(const AstNode* samep) const override {
-        return m_refPin == VN_DBG_AS(samep, AssocSel)->m_refPin
-               && refCopySite() == VN_DBG_AS(samep, AssocSel)->refCopySite()
-               && sameAccessor(VN_DBG_AS(samep, AssocSel));
+        return sameAccessor(VN_DBG_AS(samep, AssocSel));
     }
-    bool refPin() const { return m_refPin; }
-    void refPin(bool flag) { m_refPin = flag; }
     int instrCount() const override { return widthInstrs(); }
 };
 class AstDynArraySel final : public AstNodeSel {
     // Element of a dynamic array
-    bool m_refPin = false;  // Passed by reference as a pin, keeping the element for the call
-
 public:
     AstDynArraySel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : ASTGEN_SUPER_DynArraySel(fl, fromp, bitp) {
@@ -5557,8 +5547,6 @@ public:
     }
     ASTGEN_MEMBERS_AstDynArraySel;
     const char* broken() const override;
-    void dump(std::ostream& str) const override;
-    void dumpJson(std::ostream& str) const override;
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }  // Special cased
@@ -5571,18 +5559,13 @@ public:
     bool isPredictOptimizable() const override { return false; }
     bool isPure() override { return AstNodeSel::isPure() && !impureAccessor(); }
     bool sameNode(const AstNode* samep) const override {
-        return m_refPin == VN_DBG_AS(samep, DynArraySel)->m_refPin
-               && refCopySite() == VN_DBG_AS(samep, DynArraySel)->refCopySite()
-               && sameAccessor(VN_DBG_AS(samep, DynArraySel));
+        return sameAccessor(VN_DBG_AS(samep, DynArraySel));
     }
     int instrCount() const override { return widthInstrs(); }
-    bool refPin() const { return m_refPin; }
-    void refPin(bool flag) { m_refPin = flag; }
 };
 class AstQueueSel final : public AstNodeSel {
     // Element of a queue
     const bool m_fromBack;  // Index counts back from the last element, as in 'q[$ - index]'
-    bool m_refPin = false;  // Passed by reference as a pin, keeping the element for the call
 
 public:
     AstQueueSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp, bool fromBack = false)
@@ -5609,26 +5592,18 @@ public:
     bool isPure() override { return AstNodeSel::isPure() && !isLValue() && !impureAccessor(); }
     bool sameNode(const AstNode* samep) const override {
         return m_fromBack == VN_DBG_AS(samep, QueueSel)->m_fromBack
-               && m_refPin == VN_DBG_AS(samep, QueueSel)->m_refPin
-               && refCopySite() == VN_DBG_AS(samep, QueueSel)->refCopySite()
                && sameAccessor(VN_DBG_AS(samep, QueueSel));
     }
     int instrCount() const override { return widthInstrs(); }
     bool fromBack() const { return m_fromBack; }
-    bool refPin() const { return m_refPin; }
-    void refPin(bool flag) { m_refPin = flag; }
 };
 class AstWildcardSel final : public AstNodeSel {
-    bool m_refPin = false;  // Keep the element alive while a reference argument is in use
-
 public:
     AstWildcardSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : ASTGEN_SUPER_WildcardSel(fl, fromp, bitp) {
         dtypeFrom(VN_AS(fromp->dtypep()->skipRefp(), WildcardArrayDType)->subDTypep());
     }
     ASTGEN_MEMBERS_AstWildcardSel;
-    void dump(std::ostream& str) const override;
-    void dumpJson(std::ostream& str) const override;
     const char* broken() const override;
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
@@ -5640,21 +5615,13 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     // Writes can insert
-    bool isGateOptimizable() const override {
-        return !m_refPin && !isLValue() && !impureAccessor();
-    }
+    bool isGateOptimizable() const override { return !isLValue() && !impureAccessor(); }
     bool isPredictOptimizable() const override { return false; }
     // Writing a missing element creates it
-    bool isPure() override {
-        return !m_refPin && AstNodeSel::isPure() && !isLValue() && !impureAccessor();
-    }
+    bool isPure() override { return AstNodeSel::isPure() && !isLValue() && !impureAccessor(); }
     bool sameNode(const AstNode* samep) const override {
-        return m_refPin == VN_DBG_AS(samep, WildcardSel)->m_refPin
-               && refCopySite() == VN_DBG_AS(samep, WildcardSel)->refCopySite()
-               && sameAccessor(VN_DBG_AS(samep, WildcardSel));
+        return sameAccessor(VN_DBG_AS(samep, WildcardSel));
     }
-    bool refPin() const { return m_refPin; }
-    void refPin(bool flag) { m_refPin = flag; }
     int instrCount() const override { return widthInstrs(); }
 };
 class AstWordSel final : public AstNodeSel {

@@ -953,6 +953,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     /*    id,                                 method,                   pure,   clean,  awaitable,  args */ \
     macro(_NONE,                              "_none",                  false,  CLEAN,  false,      "") \
     macro(ARRAY_AT_DEFAULT,                   "atDefault",              PURE,   CLEAN,  false,      "") \
+    macro(ARRAY_ELEM_REF,                     "elem",                   false,  CLEAN,  false,      "") \
     macro(ARRAY_FIND,                         "find",                   PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST,                   "find_first",             PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST_INDEX,             "find_first_index",       PURE,   CLEAN,  false,      "") \
@@ -1291,6 +1292,8 @@ public:
     explicit VCMethod(int _e)
         : m_e(static_cast<en>(_e)) {}  // Need () or GCC 4.8 false warning
     constexpr operator en() const { return m_e; }
+    // Element access through a pin, for an element passed to a ref argument
+    bool isRefElementAccess() const VL_PURE { return m_e == ARRAY_ELEM_REF; }
     const char* ascii() const VL_PURE {
         static constexpr const char* const values[] = {
 #define VL_CMETHOD_NAME(id, method, pure, clean, awaitable, args) method,

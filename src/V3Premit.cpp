@@ -454,6 +454,8 @@ class PremitVisitor final : public VNVisitor {
     }
     void visit(AstCMethodHard* nodep) override {
         iterateChildren(nodep);
+        // An element passed by reference must not be copied
+        if (nodep->method().isRefElementAccess()) return;
         checkNode(nodep);
     }
     void visit(AstNodeCCall* nodep) override {
@@ -487,7 +489,7 @@ class PremitVisitor final : public VNVisitor {
                 if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
                     const bool inserts = VN_IS(selp, QueueSel) ? selp->isLValue()
                                          : VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel)
-                                             ? selp->isLValue()
+                                             ? selp->writesAccessor()
                                              : false;
                     if (inserts) {
                         if (const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef)) {
@@ -571,7 +573,7 @@ class PremitVisitor final : public VNVisitor {
         // ArraySel are just pointer arithmetic and should never be replaced
     }
     void visit(AstNodeSel* nodep) override {
-        // Associative, wildcard and word selects
+        // Associative, dynamic array, queue, wildcard and word selects
         iterateAndNextNull(nodep->fromp());
         {  // Only the 'from' is part of the assignment LHS
             VL_RESTORER(m_assignLhs);
@@ -579,9 +581,7 @@ class PremitVisitor final : public VNVisitor {
             iterateAndNextNull(nodep->bitp());
         }
         // An element passed by reference must not be copied
-        const AstDynArraySel* const dynSelp = VN_CAST(nodep, DynArraySel);
-        const AstQueueSel* const queueSelp = VN_CAST(nodep, QueueSel);
-        if ((dynSelp && dynSelp->refPin()) || (queueSelp && queueSelp->refPin())) return;
+        if (nodep->refPin()) return;
         checkNode(nodep);
     }
     void visit(AstNodeCons* nodep) override {
