@@ -144,6 +144,162 @@ class WideHeld;
   constraint c_ab {fb == fa + 1;}
 endclass
 
+// Variables a hard constraint equates to a function of others of their phase or of an earlier
+// one follow them, so each trial fits as often as the others' constraints allow
+class Derived;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [5:0] z;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+  constraint c_z {z == {2'b0, a} + 6'd2;}
+endclass
+
+// A variable equal to an element, which it is solved before, so not following it; and variables
+// following others, one of which follows one too
+class ArrayEq;
+  rand bit [3:0] y;
+  rand bit [3:0] k;
+  rand bit [3:0] ar[1];
+  constraint c {
+    solve y, k before ar[0];
+    y == ar[0] + k;
+  }
+endclass
+
+class DerivedChain;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [6:0] z;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+  constraint c_z {z == 7'(y) + 7'(x);}
+endclass
+
+// A chain of variables each following the one before, its constraints in either order
+class ChainFwd;
+  rand bit [3:0] a;
+  rand bit [3:0] c0;
+  rand bit [3:0] c1;
+  rand bit [3:0] c2;
+  rand bit [3:0] c3;
+  rand bit [3:0] c4;
+  constraint c_order {solve a before c0;}
+  constraint c_c0 {
+    c0 < 12;
+    c0 != a;
+  }
+  constraint c_chain {
+    c1 == c0 + 1;
+    c2 == c1 + 1;
+    c3 == c2 + 1;
+    c4 == c3 + 1;
+  }
+endclass
+
+class ChainRev;
+  rand bit [3:0] a;
+  rand bit [3:0] c0;
+  rand bit [3:0] c1;
+  rand bit [3:0] c2;
+  rand bit [3:0] c3;
+  rand bit [3:0] c4;
+  constraint c_order {solve a before c0;}
+  constraint c_c0 {
+    c0 < 12;
+    c0 != a;
+  }
+  constraint c_chain {
+    c4 == c3 + 1;
+    c3 == c2 + 1;
+    c2 == c1 + 1;
+    c1 == c0 + 1;
+  }
+endclass
+
+// Variables following each other, so neither does; one following another only while its
+// constraint is on; and one following another in a phase before a later one reading it
+class CycleEq;
+  rand bit [3:0] a;
+  rand bit [4:0] x;
+  rand bit [4:0] y;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != 5'(a);
+  }
+  constraint c_xy {
+    y == x + 1;
+    x == y - 1;
+  }
+endclass
+
+class FollowOff;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+endclass
+
+class FollowEarly;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [4:0] w;
+  constraint c_order {
+    solve a before x, y;
+    solve x, y before w;
+  }
+  constraint c_x {
+    x < 12;
+    x != a;
+  }
+  constraint c_y {y == x + 1;}
+  constraint c_w {w != y;}
+endclass
+
+// A variable equal to a wider one, which follows it, in either order
+/* verilator lint_off WIDTHEXPAND */
+class WideEq;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [6:0] y;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+    x == y;
+  }
+endclass
+
+class WideEqRev;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [6:0] y;
+  constraint c_order {solve a before x;}
+  constraint c_x {
+    x < 12;
+    x != a;
+    y == x;
+  }
+endclass
+/* verilator lint_on WIDTHEXPAND */
+
 // Ordering only the arguments of a std::randomize(), never the class
 class StdOrders;
   int sa;
@@ -257,6 +413,113 @@ module t;
         `checkd(rc, 1);
         `checkd(&h.w, 1'b1);
         `checkd(h.fb, 4'(h.fa + 1));
+      end
+    end
+    else if ($value$plusargs("derived=%d", calls)) begin
+      Derived d;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        d = new;
+        rc = d.randomize();
+        `checkd(rc, 1);
+        `checkd(d.x < 12 && d.x != d.a, 1'b1);
+        `checkd(d.y, 5'(d.x + 1));
+        `checkd(d.z, 6'(d.a + 2));
+      end
+    end
+    else if ($value$plusargs("spread=%d", calls)) begin
+      // Chi-squared of the values over calls, each of the bins equally likely (IEEE 1800-2023
+      // 18.5.9), below bounds uniform values exceed with chance under 2e-5, with 15, 11 and 31
+      // degrees of freedom. The variables of the cycle are not followed, so sampled as before,
+      // not uniformly: their bound only checks that they are not left to the solver, which
+      // would give one value nearly always.
+      automatic ArrayEq ae = new;
+      automatic DerivedChain dc = new;
+      automatic CycleEq ce = new;
+      automatic FollowOff fo = new;
+      automatic int ny[16];
+      automatic int nx[12];
+      automatic int nc[12];
+      automatic int no[32];
+      automatic int rc;
+      automatic real chi;
+      repeat (3) begin
+        rc = fo.randomize();
+        `checkd(rc, 1);
+        `checkd(fo.y, 5'(fo.x + 1));
+      end
+      fo.c_y.constraint_mode(0);
+      for (int i = 0; i < calls; ++i) begin
+        rc = ae.randomize();
+        `checkd(rc, 1);
+        `checkd(ae.y, 4'(ae.ar[0] + ae.k));
+        ny[ae.y]++;
+        rc = dc.randomize();
+        `checkd(rc, 1);
+        `checkd(dc.x < 12 && dc.x != dc.a, 1'b1);
+        `checkd(dc.y, 5'(dc.x + 1));
+        `checkd(dc.z, 7'(dc.y + dc.x));
+        nx[dc.x]++;
+        rc = ce.randomize();
+        `checkd(rc, 1);
+        `checkd(ce.y, 5'(ce.x + 1));
+        nc[4'(ce.x)]++;
+        rc = fo.randomize();
+        `checkd(rc, 1);
+        no[fo.y]++;
+      end
+      chi = 0;
+      foreach (ny[v]) chi += (ny[v] - calls / 16.0) ** 2 / (calls / 16.0);
+      `checkd(chi < 53.0, 1'b1);
+      chi = 0;
+      foreach (nx[v]) chi += (nx[v] - calls / 12.0) ** 2 / (calls / 12.0);
+      `checkd(chi < 46.0, 1'b1);
+      chi = 0;
+      foreach (nc[v]) chi += (nc[v] - calls / 12.0) ** 2 / (calls / 12.0);
+      `checkd(chi < 46.0, 1'b1);
+      chi = 0;
+      foreach (no[v]) chi += (no[v] - calls / 32.0) ** 2 / (calls / 32.0);
+      `checkd(chi < 75.0, 1'b1);
+    end
+    else if ($value$plusargs("wideeq=%d", calls)) begin
+      WideEq f;
+      WideEqRev r;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        f = new;
+        rc = f.randomize();
+        `checkd(rc, 1);
+        `checkd(f.y, 7'(f.x));
+        r = new;
+        rc = r.randomize();
+        `checkd(rc, 1);
+        `checkd(r.y, 7'(r.x));
+      end
+    end
+    else if ($value$plusargs("early=%d", calls)) begin
+      FollowEarly e;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        e = new;
+        rc = e.randomize();
+        `checkd(rc, 1);
+        `checkd(e.y, 5'(e.x + 1));
+        `checkd(e.w != e.y, 1'b1);
+      end
+    end
+    else if ($value$plusargs("chain=%d", calls)) begin
+      ChainFwd f;
+      ChainRev r;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        f = new;
+        rc = f.randomize();
+        `checkd(rc, 1);
+        `checkd(f.c4, 4'(f.c0 + 4));
+        r = new;
+        rc = r.randomize();
+        `checkd(rc, 1);
+        `checkd(r.c4, 4'(r.c0 + 4));
       end
     end
     else if ($value$plusargs("ranged=%d", calls)) begin
