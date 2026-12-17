@@ -216,6 +216,9 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
     // statement list.
     std::vector<V3DupFinder> m_stack;
     StmtProperties* m_propsp = nullptr;  // StmtProperties structure of current AstNodeStmt
+    // An argument passed by reference of the function, which stands for every variable any such
+    // argument may alias (see analyzeAccess); nullptr if it has none
+    const AstVar* const m_aliasVarp;
 
     // Extract condition expression from a mergeable conditional statement, if any
     static AstNodeExpr* extractCondition(const AstNodeStmt* nodep) {
@@ -286,12 +289,22 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
 
     // Gather an access to a variable, directly or through a class handle or virtual interface
     void analyzeAccess(const AstVar* varp, VAccess access) {
-        if (access.isReadOrRW()) m_refs.m_reads[varp].push_back(m_refs.m_refs.size());
-        if (access.isWriteOrRW()) m_refs.m_writes[varp].push_back(m_refs.m_refs.size());
-        m_refs.m_refs.emplace_back(varp, access);
+        recordAccess(varp, access);
         if (varp->isSigPublic() || varp->isWrittenByDpi() || varp->isReadByDpi()) {
             m_propsp->m_explPubRef = true;
         }
+        // An argument passed by reference may alias any other such argument and any variable not
+        // local to the function (IEEE 1800-2023 13.5.2): an access to either is also one to
+        // m_aliasVarp, so statements accessing both do not move across each other
+        if (m_aliasVarp && varp != m_aliasVarp
+            && (varp->isRef() || varp->isConstRef() || !varp->isFuncLocal())) {
+            recordAccess(m_aliasVarp, access);
+        }
+    }
+    void recordAccess(const AstVar* varp, VAccess access) {
+        if (access.isReadOrRW()) m_refs.m_reads[varp].push_back(m_refs.m_refs.size());
+        if (access.isWriteOrRW()) m_refs.m_writes[varp].push_back(m_refs.m_refs.size());
+        m_refs.m_refs.emplace_back(varp, access);
     }
 
     void checkProperties(AstNode* nodep) {
@@ -363,17 +376,19 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
 
     // CONSTRUCTOR
     CodeMotionAnalysisVisitor(AstNode* nodep, StmtPropertiesAllocator& stmtProperties,
-                              StmtVarRefs& refs)
+                              StmtVarRefs& refs, const AstVar* aliasVarp)
         : m_stmtProperties{stmtProperties}
-        , m_refs{refs} {
+        , m_refs{refs}
+        , m_aliasVarp{aliasVarp} {
         iterateAndNextConstNull(nodep);
     }
 
 public:
     // Analyze the statement list starting at nodep, filling in stmtProperties and refs.
-    static void analyze(AstNode* nodep, StmtPropertiesAllocator& stmtProperties,
-                        StmtVarRefs& refs) {
-        CodeMotionAnalysisVisitor{nodep, stmtProperties, refs};
+    // aliasVarp: see m_aliasVarp
+    static void analyze(AstNode* nodep, StmtPropertiesAllocator& stmtProperties, StmtVarRefs& refs,
+                        const AstVar* aliasVarp) {
+        CodeMotionAnalysisVisitor{nodep, stmtProperties, refs, aliasVarp};
     }
 };
 
@@ -556,6 +571,8 @@ class MergeCondVisitor final : public VNVisitor {
     // Statement properties for code motion and merging
     StmtPropertiesAllocator* m_stmtPropertiesp = nullptr;
     const StmtVarRefs* m_refsp = nullptr;  // References under the statements
+    // The first argument passed by reference of the function, see CodeMotionAnalysisVisitor
+    const AstVar* m_aliasVarp = nullptr;
     std::vector<const AstVar*> m_mgCondVarps;  // Variables of m_mgCondp
 
     // METHODS
@@ -584,7 +601,7 @@ class MergeCondVisitor final : public VNVisitor {
             m_workQueuep->pop();
 
             // Analyze sub-tree list for code motion and conditional merging
-            CodeMotionAnalysisVisitor::analyze(currp, stmtProperties, refs);
+            CodeMotionAnalysisVisitor::analyze(currp, stmtProperties, refs, m_aliasVarp);
             // Perform the code motion within the whole sub-tree list
             if (v3Global.opt.fMergeCondMotion()) {
                 currp = CodeMotionOptimizeVisitor::optimize(currp, stmtProperties, refs);
@@ -1009,6 +1026,15 @@ class MergeCondVisitor final : public VNVisitor {
     }
 
     void visit(AstCFunc* nodep) override {
+        // The first argument passed by reference of a function made from a task or function,
+        // if any (see CodeMotionAnalysisVisitor)
+        VL_RESTORER(m_aliasVarp);
+        m_aliasVarp = nullptr;
+        for (const AstNode* argp = nodep->fromFTask() ? nodep->argsp() : nullptr;
+             argp && !m_aliasVarp; argp = argp->nextp()) {
+            const AstVar* const varp = VN_CAST(argp, Var);
+            if (varp && (varp->isRef() || varp->isConstRef())) m_aliasVarp = varp;
+        }
         // Merge function body
         if (nodep->stmtsp()) process(nodep->stmtsp());
     }
