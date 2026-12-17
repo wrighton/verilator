@@ -1,0 +1,97 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+// A value assigned to an argument passed by reference, or to a variable one aliases, is read
+// through another reference to it before it is assigned again (IEEE 1800-2023 13.5.2)
+class Holder;
+  int f;
+  function int refThenMember(ref int r);
+    r = 41;
+    refThenMember = f;
+    r = 43;
+  endfunction
+endclass
+
+class Statics;
+  static int sg;
+  static function int readVia(const ref int r);
+    sg = 5;
+    readVia = r;
+    sg = 7;
+  endfunction
+  static function int writeVia(ref int r);
+    sg = 25;
+    r = 26;
+    writeVia = sg;
+  endfunction
+  static function int writeUnder(ref int r, input bit c);
+    sg = 35;
+    if (c) r[1] = 1'b0;
+    writeUnder = sg;
+  endfunction
+  static function int elseRead(const ref int r, input bit c);
+    sg = 45;
+    if (c) begin
+      elseRead = 0;
+      sg = 46;
+    end
+    else begin
+      if (!c) elseRead = r;
+      sg = 47;
+    end
+  endfunction
+  static function int readUnder(const ref int r, input bit c);
+    sg = 15;
+    if (c) begin
+      readUnder = r;
+      sg = 16;
+    end
+    else begin
+      readUnder = 0;
+      sg = 17;
+    end
+  endfunction
+endclass
+
+module t;
+  int q[$];
+  int seen;
+  task automatic change(ref int x, ref int u[$], output int s);
+    x = 51;
+    s = u[0];
+    x = 53;
+  endtask
+  initial begin
+    q.push_back(42);
+    change(q[0], q, seen);
+    `checkd(seen, 51);
+    `checkd(q[0], 53);
+    seen = Statics::readVia(Statics::sg);
+    `checkd(seen, 5);
+    `checkd(Statics::sg, 7);
+    seen = Statics::readUnder(Statics::sg, 1'b1);
+    `checkd(seen, 15);
+    seen = Statics::writeVia(Statics::sg);
+    `checkd(seen, 26);
+    seen = Statics::writeUnder(Statics::sg, 1'b1);
+    `checkd(seen, 33);
+    seen = Statics::elseRead(Statics::sg, 1'b0);
+    `checkd(seen, 45);
+    begin
+      automatic Holder h = new;
+      h.f = 42;
+      seen = h.refThenMember(h.f);
+      `checkd(seen, 41);
+    end
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+endmodule
