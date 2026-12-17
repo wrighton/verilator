@@ -1244,6 +1244,9 @@ class RandomizeVisitor final : public VNVisitor {
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
+    // Per hierarchy root: 1 for each __Vrandmode slot of a rand/randc member, 0 for a
+    // non-rand member named in randomize() arguments, which rand_mode() must not enable
+    std::unordered_map<const AstClass*, AstVar*> m_randModeMaskVars;
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
 
     // METHODS
@@ -1343,6 +1346,24 @@ class RandomizeVisitor final : public VNVisitor {
     AstVar* getStaticRandModeVar(AstClass* const classp) {
         return m_modeVars.staticRandModeVarp(classp);
     }
+    AstVar* getRandModeMaskVar(const AstClass* classp) const {
+        while (classp) {
+            const auto it = m_randModeMaskVars.find(classp);
+            if (it != m_randModeMaskVars.end()) return it->second;
+            const AstClassExtends* const extendsp = classp->extendsp();
+            classp = extendsp ? extendsp->classp() : nullptr;
+        }
+        return nullptr;
+    }
+    static AstClass* rootClassOf(AstClass* classp) {
+        while (AstClassExtends* const extendsp = classp->extendsp()) classp = extendsp->classp();
+        return classp;
+    }
+    // Whether a per-instance rand mode slot belongs to a member that is not rand/randc
+    static bool isNonRandModeSlot(const AstVar* varp) {
+        const RandomizeMode randMode = {.asUQuad = varp->user1()};
+        return randMode.usesMode && !varp->rand().isRand() && !varp->lifetime().isStatic();
+    }
     AstVar* createModeVar(AstClass* const classp, const char* const name) {
         FileLine* const fl = classp->fileline();
         if (!m_dynarrayDtp) {
@@ -1382,6 +1403,17 @@ class RandomizeVisitor final : public VNVisitor {
         // Defer init to one emission per root with max descendant count;
         // super.new() runs Base ctor before Derived can resize the static array.
         std::map<AstClass*, uint32_t> rootStaticRandModeCount;
+        // Hierarchies whose rand mode array has slots for non-rand members (named in
+        // randomize() arguments) get a mask, so object-wide rand_mode() does not turn them on.
+        // It is per object, as the class of the object decides which slots are of such members.
+        netlistp->foreach([&](AstClass* const classp) {
+            classp->foreachMember([&](AstClass*, AstVar* varp) {
+                if (!isNonRandModeSlot(varp)) return;
+                AstClass* const rootp = rootClassOf(classp);
+                if (m_randModeMaskVars.count(rootp)) return;
+                m_randModeMaskVars.emplace(rootp, createModeVar(rootp, "__Vrandmodemask"));
+            });
+        });
         netlistp->foreach([this, &rootStaticRandModeCount](AstClass* const classp) {
             bool hasConstraints = false;
             uint32_t randModeCount = 0;
@@ -1459,7 +1491,15 @@ class RandomizeVisitor final : public VNVisitor {
             if (hasConstraints) m_solverp->prepareClass(classp);
             if (randModeCount > 0) {
                 AstVar* const randModeVarp = getCreateRandModeVar(classp);
-                makeModeInit(randModeVarp, classp, randModeCount);
+                // A non-rand member is random only in randomize() naming it (IEEE 1800-2023
+                // 18.11), so its slots are off before the statements of the constructor
+                AstVar* const maskVarp = getRandModeMaskVar(classp);
+                makeModeInit(randModeVarp, classp, randModeCount,
+                             maskVarp ? makeNonRandModeClears(classp, randModeVarp) : nullptr);
+                if (maskVarp) {
+                    makeModeInit(maskVarp, classp, randModeCount,
+                                 makeNonRandModeClears(classp, maskVarp));
+                }
             }
             if (constraintModeCount > 0) {
                 AstVar* const constraintModeVarp = getCreateConstraintModeVar(classp);
@@ -1471,9 +1511,7 @@ class RandomizeVisitor final : public VNVisitor {
             }
             if (staticRandModeCount > 0) {
                 getCreateStaticRandModeVar(classp);
-                AstClass* rootp = classp;
-                while (AstClassExtends* const ep = rootp->extendsp()) rootp = ep->classp();
-                uint32_t& slot = rootStaticRandModeCount[rootp];
+                uint32_t& slot = rootStaticRandModeCount[rootClassOf(classp)];
                 if (staticRandModeCount > slot) slot = staticRandModeCount;
             }
         });
@@ -1484,7 +1522,25 @@ class RandomizeVisitor final : public VNVisitor {
         UASSERT_OBJ(staticRandModeVarp, rootp, "Root must have a static rand-mode var");
         makeStaticModeInit(staticRandModeVarp, rootp, count);
     }
-    void makeModeInit(AstVar* modeVarp, AstClass* classp, uint32_t modeCount) {
+    // Statements clearing the slots, in a mode or mask array, of the non-rand members visible
+    // in a class
+    static AstNodeStmt* makeNonRandModeClears(AstClass* const classp, AstVar* const modeVarp) {
+        AstNodeStmt* stmtsp = nullptr;
+        classp->foreachMember([&](AstClass*, AstVar* varp) {
+            if (!isNonRandModeSlot(varp)) return;
+            FileLine* const fl = varp->fileline();
+            const RandomizeMode randMode = {.asUQuad = varp->user1()};
+            AstDynArraySel* const selp = new AstDynArraySel{
+                fl,
+                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::WRITE},
+                new AstConst{fl, randMode.index}};
+            selp->dtypeSetUInt32();
+            stmtsp = AstNode::addNext(stmtsp, new AstAssign{fl, selp, new AstConst{fl, 0}});
+        });
+        return stmtsp;
+    }
+    void makeModeInit(AstVar* modeVarp, AstClass* classp, uint32_t modeCount,
+                      AstNodeStmt* extraStmtsp = nullptr) {
         AstNodeModule* const modeVarModp = VN_AS(modeVarp->user2p(), NodeModule);
         FileLine* const fl = modeVarp->fileline();
         AstVar* const oldSizeVarp = new AstVar{
@@ -1509,6 +1565,7 @@ class RandomizeVisitor final : public VNVisitor {
         initFirstp->addNext(makeModeSetLoop(
             fl, new AstVarRef{fl, modeVarModp, modeVarp, VAccess::WRITE}, new AstConst{fl, 1},
             true, new AstVarRef{fl, oldSizeVarp, VAccess::READ}));
+        if (extraStmtsp) initFirstp->addNext(extraStmtsp);
         // Prepend init code before user statements in constructor body, but after
         // super.new(). This ensures that user's constraint_mode() or rand_mode() calls in the
         // constructor execute after mode arrays are initialized.
@@ -1555,7 +1612,8 @@ class RandomizeVisitor final : public VNVisitor {
         newp->addStmtsp(ifp);
     }
     AstBegin* makeModeSetLoop(FileLine* const fl, AstNodeExpr* const lhsp, AstNodeExpr* const rhsp,
-                              bool inTask, AstNodeExpr* const startp = nullptr) {
+                              bool inTask, AstNodeExpr* const startp = nullptr,
+                              AstNodeExpr* const maskp = nullptr) {
         AstVar* const iterVarp = new AstVar{fl, VVarType::BLOCKTEMP, "i", lhsp->findUInt32DType()};
         iterVarp->funcLocal(inTask);
         iterVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -1571,7 +1629,19 @@ class RandomizeVisitor final : public VNVisitor {
         stmtsp->addNext(loopp);
         loopp->addStmtsp(new AstLoopTest{
             fl, loopp, new AstLt{fl, new AstVarRef{fl, iterVarp, VAccess::READ}, sizep}});
-        loopp->addStmtsp(new AstAssign{fl, setp, rhsp});
+        if (maskp) {
+            // Turn on only the slots the mask has on; turn off any. The mode is pure here.
+            AstDynArraySel* const maskSelp
+                = new AstDynArraySel{fl, maskp, new AstVarRef{fl, iterVarp, VAccess::READ}};
+            maskSelp->dtypeSetUInt32();
+            AstNodeExpr* const offp = rhsp->cloneTreePure(false);
+            AstNodeExpr* const condp = new AstLogOr{
+                fl, new AstNeq{fl, maskSelp, new AstConst{fl, 0}},
+                new AstEq{fl, offp, new AstConst{fl, AstConst::WidthedValue{}, offp->width(), 0}}};
+            loopp->addStmtsp(new AstIf{fl, condp, new AstAssign{fl, setp, rhsp}});
+        } else {
+            loopp->addStmtsp(new AstAssign{fl, setp, rhsp});
+        }
         loopp->addStmtsp(new AstAssign{
             fl, new AstVarRef{fl, iterVarp, VAccess::WRITE},
             new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, iterVarp, VAccess::READ}}});
@@ -2213,6 +2283,33 @@ class RandomizeVisitor final : public VNVisitor {
             return memberRefp;
         }
     }
+    // Replace exprp by a reference to a temporary assigned it before the current statement
+    AstVarRef* makeModeTempRefp(AstNodeExpr* const exprp, AstNodeDType* const dtypep) {
+        FileLine* const flp = exprp->fileline();
+        AstVar* const varp
+            = new AstVar{flp, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vmode"), dtypep};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        varp->noSubst(true);
+        addTempVarsp(varp);
+        AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::READ};
+        exprp->replaceWith(refp);
+        m_stmtp->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp});
+        return refp;
+    }
+    // Reference to the rand mode mask of the object a mode variable reference selects
+    static AstNodeExpr* makeModeMaskRef(const AstNodeExpr* const modeRefp,
+                                        AstVar* const maskVarp) {
+        FileLine* const fl = modeRefp->fileline();
+        if (const AstMemberRef* const memberRefp = VN_CAST(modeRefp, MemberRef)) {
+            AstMemberRef* const maskRefp
+                = new AstMemberRef{fl, memberRefp->fromp()->cloneTree(false), maskVarp};
+            maskRefp->access(VAccess::READ);
+            return maskRefp;
+        }
+        UASSERT_OBJ(VN_IS(modeRefp, VarRef), modeRefp, "Unexpected rand mode reference");
+        return new AstVarRef{fl, VN_AS(maskVarp->user2p(), NodeModule), maskVarp, VAccess::READ};
+    }
     // Replace the node with an assignment to the mode variable. Called by visit(AstNodeFTaskRef*)
     void replaceWithModeAssign(AstNodeFTaskRef* const ftaskRefp, AstNode* const receiverp,
                                AstNodeExpr* const lhsp) {
@@ -2220,7 +2317,8 @@ class RandomizeVisitor final : public VNVisitor {
     }
     // Append BEFORE swap; backp()/nextp() unreliable after replaceWith.
     void replaceWithModeAssignAndAppend(AstNodeFTaskRef* const ftaskRefp, AstNode* const receiverp,
-                                        AstNodeExpr* const lhsp, AstNode* const appendStmtp) {
+                                        AstNodeExpr* const lhsp, AstNode* const appendStmtp,
+                                        AstNodeExpr* const maskp = nullptr) {
         FileLine* const fl = ftaskRefp->fileline();
         if (ftaskRefp->argsp()) {
             UASSERT_OBJ(VN_IS(ftaskRefp->backp(), StmtExpr), ftaskRefp, "Should be a statement");
@@ -2239,7 +2337,7 @@ class RandomizeVisitor final : public VNVisitor {
                 // For rand_mode: Called on 'this' or a non-rand class instance.
                 // For constraint_mode: Called on a class instance.
                 // Set the rand mode of all members
-                newStmtp = makeModeSetLoop(fl, lhsp, rhsp, m_ftaskp);
+                newStmtp = makeModeSetLoop(fl, lhsp, rhsp, m_ftaskp, nullptr, maskp);
             }
             if (appendStmtp) newStmtp->addNext(appendStmtp);
             m_stmtp->replaceWith(newStmtp);
@@ -2569,6 +2667,15 @@ class RandomizeVisitor final : public VNVisitor {
                         "Should have checked in RandomizeMarkVisitor");
             AstVar* const receiverp = randModeTarget.receiverp;
             const bool isClassLevel = !(receiverp && receiverp->rand().isRand());
+            AstNodeExpr* modeFromp = randModeTarget.fromp;
+            if (isClassLevel && nodep->argsp()) {
+                // The object and the mode are evaluated once (IEEE 1800-2023 13.5)
+                if (modeFromp && !VN_IS(modeFromp, VarRef)) {
+                    modeFromp = makeModeTempRefp(modeFromp, modeFromp->dtypep());
+                }
+                AstNodeExpr* const onp = nodep->argsp()->exprp();
+                if (!VN_IS(onp, Const)) makeModeTempRefp(onp, onp->findUInt32DType());
+            }
             // Class-level rand_mode(N) must also flush the shared static array.
             AstNode* classLevelStaticLoopp = nullptr;
             if (isClassLevel && nodep->argsp()) {
@@ -2593,11 +2700,16 @@ class RandomizeVisitor final : public VNVisitor {
                 VL_DO_CLEAR(pushDeletep(m_stmtp), m_stmtp = nullptr);
                 return;
             }
+            // IEEE 1800-2023 18.8: an object-wide rand_mode() acts on random variables only
+            AstVar* const maskVarp = isClassLevel && nodep->argsp()
+                                         ? getRandModeMaskVar(randModeTarget.classp)
+                                         : nullptr;
             AstNodeExpr* const lhsp = makeModeAssignLhs(nodep->fileline(), randModeTarget.classp,
-                                                        randModeTarget.fromp, randModeVarp);
+                                                        modeFromp, randModeVarp);
+            AstNodeExpr* const maskp = maskVarp ? makeModeMaskRef(lhsp, maskVarp) : nullptr;
             replaceWithModeAssignAndAppend(
                 nodep, receiverp && receiverp->rand().isRand() ? receiverp : nullptr, lhsp,
-                classLevelStaticLoopp);
+                classLevelStaticLoopp, maskp);
             return;
         }
 
