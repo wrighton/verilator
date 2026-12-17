@@ -255,6 +255,27 @@ class TaskStateVisitor final : public VNVisitor {
     VDouble0 m_statInitCalls;  // Statistic tracking
     bool m_underPortVar = false;  // Visiting under a port AstVar; any expression there
                                   // is a default value, evaluated at call sites only
+    // Variables of the model the calls of each task bind to each of its arguments passed by
+    // reference; nullptr stands for any variable (see refArgsMayAlias)
+    std::unordered_map<const AstVar*, std::unordered_set<const AstVar*>> m_refBound;
+    std::set<std::string> m_modelKinds;  // Kinds of storage of the variables of the model
+    // The variables of the model each task accesses itself, the tasks it calls, and whether it
+    // calls one whose accesses are not known, as a virtual one, as before any task is changed
+    struct TaskAccesses final {
+        std::unordered_set<const AstVar*> m_varps;  // Variables of the model it accesses itself
+        std::vector<const AstNodeFTask*> m_calleeps;  // Tasks it calls
+        bool m_unknown = false;  // Whether it calls one whose accesses are not known
+    };
+    std::unordered_map<const AstNodeFTask*, TaskAccesses> m_taskAccesses;
+    // What a task and the tasks it calls, directly or not, access, made once for each task
+    struct TaskSummary final {
+        std::set<std::string> m_kinds;  // Kinds of storage of the variables of the model
+        bool m_unknown = false;  // Whether one of them calls one whose accesses are not known
+        bool m_started = false;  // Being made, or made
+        bool m_done = false;  // Made
+    };
+    mutable std::unordered_map<const AstNodeFTask*, TaskSummary> m_summaries;
+    mutable VDouble0 m_statSummaries;  // Summaries made, to check each task is summarized once
     // Instances of each interface
     std::map<const AstIface*, std::vector<AstScope*>> m_ifaceScopes;
     // Copies of the tasks of interfaces, by instance and name
@@ -328,6 +349,144 @@ public:
     }
     void remapFuncClassp(AstNodeFTask* nodep, AstNodeFTask* newp) {
         m_funcToClassMap[newp] = getClassp(nodep);
+    }
+    // Whether refp is to a variable of the model, reached through its symbol table: not an
+    // automatic variable, nor a member of an object
+    static bool isModelVar(const AstVarRef* refp) {
+        const AstVar* const varp = refp->varp();
+        if (varp->isFuncLocal() && !varp->lifetime().isStatic()) return false;
+        return !VN_IS(refp->varScopep()->scopep()->modp(), Class);
+    }
+    // The kinds of storage of a value of dtypep, of each element of an array or member of a
+    // struct, as C++ accesses them: storage of one kind is not accessed as of another
+    static void storageKinds(const AstNodeDType* dtypep, std::set<std::string>& kinds) {
+        dtypep = dtypep->skipRefp();
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            if (!sdtypep->packed()) {
+                for (const AstMemberDType* memberp = sdtypep->membersp(); memberp;
+                     memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                    storageKinds(memberp->subDTypep(), kinds);
+                }
+                return;
+            }
+        }
+        if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+            || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
+            || VN_IS(dtypep, WildcardArrayDType)) {
+            storageKinds(dtypep->subDTypep(), kinds);
+            kinds.insert(dtypep->typeName());  // The container itself
+        } else if (dtypep->isString()) {
+            kinds.insert("string");
+        } else if (dtypep->isDouble()) {
+            kinds.insert("double");
+        } else if (VN_IS(dtypep, BasicDType) || dtypep->isIntegralOrPacked()) {
+            const int width = dtypep->widthMin();
+            kinds.insert(width <= 8    ? "C"
+                         : width <= 16 ? "S"
+                         : width <= 32 ? "I"
+                         : width <= 64 ? "Q"
+                                       : "W");
+        } else {
+            kinds.insert(dtypep->typeName());
+        }
+    }
+    // Into varps, the variables of the model taskp accesses, directly or in the tasks it calls,
+    // visited once; whether it may also call one whose accesses are not known, as a virtual one
+    // The summary of taskp, made once; a task calling itself, directly or not, is taken as
+    // calling one whose accesses are not known
+    const TaskSummary& summary(const AstNodeFTask* taskp) const {
+        static const TaskSummary s_unknown{{}, true, true, true};
+        TaskSummary& summ = m_summaries[taskp];
+        if (summ.m_done) return summ;
+        if (summ.m_started) return s_unknown;
+        summ.m_started = true;
+        ++m_statSummaries;
+        const auto it = m_taskAccesses.find(taskp);
+        if (it == m_taskAccesses.end()) {
+            summ.m_unknown = true;
+        } else {
+            for (const AstVar* const varp : it->second.m_varps) {
+                storageKinds(varp->dtypep(), summ.m_kinds);
+            }
+            summ.m_unknown = it->second.m_unknown;
+            for (const AstNodeFTask* const calleep : it->second.m_calleeps) {
+                const TaskSummary& callee = summary(calleep);
+                summ.m_kinds.insert(callee.m_kinds.begin(), callee.m_kinds.end());
+                summ.m_unknown |= callee.m_unknown;
+            }
+        }
+        summ.m_done = true;
+        return summ;
+    }
+    // Whether an argument of taskp passed by reference may refer to storage of the model that
+    // its body, or a task it calls, also accesses through the model's symbol table, so that
+    // table cannot be declared __restrict (IEEE 1800-2023 13.5.2). Such an argument is bound to
+    // the variables of the calls seen, unless taskp may be called otherwise, as a virtual,
+    // exported or public task, or a call binds another argument passed by reference; then to
+    // any variable of the model of its kinds of storage.
+    bool refArgsMayAlias(const AstNodeFTask* taskp) const {
+        std::vector<const AstVar*> portps;
+        for (const AstNode* declp = taskp->declsp(); declp; declp = declp->nextp()) {
+            const AstVar* const portp = VN_CAST(declp, Var);
+            if (portp && portp->isIO() && (portp->isRef() || portp->isConstRef())) {
+                portps.push_back(portp);
+            }
+        }
+        if (portps.empty()) return false;
+        // A method of a derived class may override one called through a handle of its base
+        const AstScope* const scopep = VN_CAST(taskp->user3p(), Scope);
+        const AstClass* const classp = scopep ? VN_CAST(scopep->modp(), Class) : nullptr;
+        const bool anyCaller = taskp->isVirtual() || taskp->pureVirtual() || taskp->dpiExport()
+                               || taskp->taskPublic()
+                               || m_vifTaskps.count(const_cast<AstNodeFTask*>(taskp))
+                               || (classp && classp->extendsp() && !taskp->isStatic());
+        // What the task accesses itself, and what the tasks it calls may
+        const TaskAccesses& accesses = m_taskAccesses.at(taskp);
+        std::set<std::string> calleeKinds;
+        bool unknown = accesses.m_unknown;
+        for (const AstNodeFTask* const calleep : accesses.m_calleeps) {
+            const TaskSummary& callee = summary(calleep);
+            calleeKinds.insert(callee.m_kinds.begin(), callee.m_kinds.end());
+            unknown |= callee.m_unknown;
+        }
+        const auto sharesKind = [&](const std::set<std::string>& kinds) {
+            for (const std::string& kind : kinds) {
+                if (calleeKinds.count(kind)) return true;
+            }
+            for (const AstVar* const varp : accesses.m_varps) {
+                std::set<std::string> varKinds;
+                storageKinds(varp->dtypep(), varKinds);
+                for (const std::string& kind : varKinds) {
+                    if (kinds.count(kind)) return true;
+                }
+            }
+            return false;
+        };
+        for (const AstVar* const portp : portps) {
+            const auto itBound = m_refBound.find(portp);
+            const bool anyBound
+                = anyCaller || (itBound != m_refBound.end() && itBound->second.count(nullptr));
+            if (anyBound) {
+                // Bound to any variable of the model of its kinds
+                std::set<std::string> portKinds;
+                storageKinds(portp->dtypep(), portKinds);
+                bool modelKind = false;
+                for (const std::string& kind : portKinds) modelKind |= m_modelKinds.count(kind);
+                if (!modelKind) continue;
+                if (unknown || sharesKind(portKinds)) return true;
+            } else if (itBound != m_refBound.end()) {
+                // Bound to these variables, which a task it calls may access if of a kind it does
+                for (const AstVar* const varp : itBound->second) {
+                    if (unknown || accesses.m_varps.count(varp)) return true;
+                    std::set<std::string> varKinds;
+                    storageKinds(varp->dtypep(), varKinds);
+                    for (const std::string& kind : varKinds) {
+                        if (calleeKinds.count(kind)) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
     bool ftaskNoInline(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->noInline(); }
     bool ftaskNeedsNonInlineCFunc(AstNodeFTask* nodep) {
@@ -649,6 +808,8 @@ private:
                     || varp->lifetime().isAutomatic()) {
                     UINFO(9, "   funcvsc " << vscp);
                     m_varToScopeMap.emplace(std::make_pair(nodep, varp), vscp);
+                } else if (!VN_IS(nodep->modp(), Class)) {
+                    storageKinds(varp->dtypep(), m_modelKinds);
                 }
             }
         }
@@ -676,6 +837,34 @@ private:
         }
         // Do we have to disable inlining the function?
         const V3TaskConnects tconnects = V3Task::taskConnects(nodep, nodep->taskp()->declsp());
+        for (const auto& itr : tconnects) {
+            const AstVar* const portp = itr.first;
+            if (!portp->isRef() && !portp->isConstRef()) continue;
+            const AstNodeExpr* pinp = itr.second->exprp();
+            std::unordered_set<const AstVar*>& bound = m_refBound[portp];
+            // The variable whose storage the argument refers to, if a variable of the model
+            while (pinp) {
+                if (const AstNodeSel* const selp = VN_CAST(pinp, NodeSel)) {
+                    pinp = selp->fromp();
+                } else if (const AstSel* const selp = VN_CAST(pinp, Sel)) {
+                    pinp = selp->fromp();
+                } else if (const AstStructSel* const selp = VN_CAST(pinp, StructSel)) {
+                    pinp = selp->fromp();
+                } else {
+                    break;
+                }
+            }
+            if (const AstVarRef* const refp = VN_CAST(pinp, VarRef)) {
+                const AstVar* const varp = refp->varp();
+                if (varp->isRef() || varp->isConstRef()) {
+                    bound.insert(nullptr);  // Itself bound to any variable
+                } else if (isModelVar(refp)) {
+                    bound.insert(varp);
+                }
+            } else if (!VN_IS(pinp, MemberRef)) {
+                bound.insert(nullptr);
+            }
+        }
         if (!taskVtxp->noInline()) {  // Else short-circuit below
             ElementRefCall call;
             call.m_refp = nodep;
@@ -806,6 +995,32 @@ public:
         m_curVxp = new TaskCodeVertex{&m_callGraph};
         //
         iterate(nodep);
+        nodep->foreach([&](const AstNodeFTask* taskp) {
+            TaskAccesses& accesses = m_taskAccesses[taskp];
+            const auto collect = [&](const AstNode* subp) {
+                if (const AstVarRef* const refp = VN_CAST(subp, VarRef)) {
+                    if (isModelVar(refp)) accesses.m_varps.insert(refp->varp());
+                } else if (const AstNodeFTaskRef* const callp = VN_CAST(subp, NodeFTaskRef)) {
+                    const AstNodeFTask* const calleep = callp->taskp();
+                    if (!calleep || calleep->isVirtual() || calleep->pureVirtual()
+                        || calleep->dpiImport()) {
+                        accesses.m_unknown = true;
+                    } else {
+                        accesses.m_calleeps.push_back(calleep);
+                    }
+                } else if (VN_IS(subp, NodeCCall)) {
+                    accesses.m_unknown = true;
+                }
+            };
+            // The default value of an argument is evaluated by each call, not in the task
+            for (const AstNode* declp = taskp->declsp(); declp; declp = declp->nextp()) {
+                const AstVar* const varp = VN_CAST(declp, Var);
+                if (!varp || !varp->isIO()) declp->foreach(collect);
+            }
+            for (const AstNode* stmtp = taskp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                stmtp->foreach(collect);
+            }
+        });
         // A call through a virtual interface calls the copy of the task of the instance the
         // handle selects (see TaskVisitor::vifDispatchMethodp), so each copy needs a CFunc
         for (AstNodeFTask* const taskp : m_vifTaskps) {
@@ -824,6 +1039,7 @@ public:
         if (dumpGraphLevel()) m_callGraph.dumpDotFilePrefixed("task_call");
     }
     ~TaskStateVisitor() override {
+        V3Stats::addStat("Tasks, Reference argument alias summaries", m_statSummaries);
         V3Stats::addStat("Optimizations, Functions not inlined as too large to copy",
                          m_statCopiesNotInlined);
         V3Stats::addStat("Optimizations, Function ref arguments of array elements keeping shape",
@@ -1050,6 +1266,7 @@ class TaskVisitor final : public VNVisitor {
 
     // STATE
     TaskStateVisitor* const m_statep;  // Common state between visitors
+    bool m_refAliased = false;  // The task made a function may alias through a ref argument
     AstNodeModule* m_modp = nullptr;  // Current module
     AstCFunc* m_cfuncp = nullptr;  // Current function made from a task or function
     AstForkItem* m_forkItemp = nullptr;  // Current fork item, whose processes make the calls
@@ -2803,6 +3020,12 @@ class TaskVisitor final : public VNVisitor {
         // Mark the fact that this function is std::process::kill()
         if (nodep->isProcessKill()) cfuncp->isProcessKill(true);
 
+        // An argument passed by reference may refer to the model's state the function also
+        // reaches through vlSymsp, which is then not declared __restrict
+        if (m_refAliased && cfuncp->argTypes() == EmitCUtil::symClassVar()) {
+            cfuncp->argTypes(EmitCUtil::symClassVarAliased());
+        }
+
         // Delete rest of cloned task and return new func
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         UINFOTREE(9, cfuncp, "", "userFunc");
@@ -3267,6 +3490,8 @@ class TaskVisitor final : public VNVisitor {
                 // the original version.
                 AstNodeFTask* const clonedFuncp = nodep->cloneTree(false);
                 if (nodep->isConstructor()) m_statep->remapFuncClassp(nodep, clonedFuncp);
+                VL_RESTORER(m_refAliased);
+                m_refAliased = m_statep->refArgsMayAlias(nodep);
                 const bool makeNonInlineFunc = noInline || needsNonInlineCFunc;
                 if (AstCFunc* const cfuncp = makeUserFunc(clonedFuncp, makeNonInlineFunc)) {
                     nodep->addNextHere(cfuncp);
