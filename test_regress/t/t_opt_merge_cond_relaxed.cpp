@@ -9,14 +9,14 @@
 //
 //*************************************************************************
 
-#include "svdpi.h"
+#include "verilated.h"
 
-#include <iostream>
+#include "svdpi.h"
 
 extern "C" void setDpi(int value);
 
 extern "C" void setViaDpi(int value) {
-    std::cout << "setViaDpi " << value << std::endl;
+    VL_PRINTF_MT("setViaDpi %d\n", value);
     setDpi(value);
 }
 
@@ -24,6 +24,6 @@ extern "C" int getDpi();
 
 extern "C" int getViaDpi() {
     const int value = getDpi();
-    std::cout << "getViaDpi " << value << std::endl;
+    VL_PRINTF_MT("getViaDpi %d\n", value);
     return value;
 }

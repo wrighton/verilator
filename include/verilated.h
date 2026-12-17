@@ -1135,7 +1135,7 @@ class Verilated final {
 
         // Fast path
         VerilatedContext* t_contextp = nullptr;  // Thread's context
-        uint32_t t_mtaskId = 0;  // mtask# executing on this thread
+        uint32_t t_mtaskId = 0;  // mtask# + 1 executing on this thread, 0 if none
         // Messages maybe pending on thread, needs end-of-eval calls
         uint32_t t_endOfEvalReqd = 0;
         const VerilatedScope* t_dpiScopep = nullptr;  // DPI context scope

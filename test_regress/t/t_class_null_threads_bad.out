@@ -1,0 +1,3 @@
+Accessing
+%Error: t/t_class_null_threads_bad.v:39: Null pointer dereferenced
+Aborting...

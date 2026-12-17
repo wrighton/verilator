@@ -166,6 +166,18 @@ public:
             threadton().m_queue.push(msg);  // Pass by value to copy the message into queue
         }
     }
+    // Run all messages at once, in order, the last being a fatal error. Unlike when processed
+    // at the end of the evaluation, they run on this worker thread, while other workers may
+    // still run, so only one thread at a time may call this (see Verilated::nullPointerError).
+    [[noreturn]] static void runFatal() VL_MT_SAFE_PRETEND {
+        while (!threadton().m_queue.empty()) {
+            const VerilatedMsg msg = threadton().m_queue.front();
+            threadton().m_queue.pop();
+            Verilated::endOfEvalReqdDec();
+            msg.run();
+        }
+        VL_UNREACHABLE;
+    }
     // Push all messages to the eval's queue
     static void flush(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE {
         while (!threadton().m_queue.empty()) {
