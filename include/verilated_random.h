@@ -1214,6 +1214,7 @@ class VlRandomizerState VL_NOT_FINAL {
         bool alias;  // It equals readps' only variable
     };
     std::vector<Defined> m_defined;  // See spread_defined
+    std::vector<Defined> m_follows;  // See follows
     struct Held final {
         const void* varp;  // The variable
         int varWidth;  // Its width
@@ -1834,9 +1835,15 @@ class VlRandomizerState VL_NOT_FINAL {
     // Of each variable of a phase sampled, its bits a hard constraint holds equal to a value
     // (see held), as '0' or '1' from the most significant, else 'x'
     std::vector<std::string> phaseHeldBits(const std::vector<std::string>& phaseVars);
+    // Of each variable of a phase sampled, whether a trial leaves it to follow the variables it
+    // is a function of (see follows), all of the phase or of earlier phases
+    std::vector<bool> phaseDerived(const std::vector<std::string>& phaseVars,
+                                   const std::vector<std::string>& heldBits,
+                                   const std::map<std::string, std::string>& solved);
     // Rejection-sample a phase's scalars from the kept solver base
     VlSolverStatus sampleLayer(VlSolverSession& sess, VlRNG& rngr,
                                const std::vector<std::string>& phaseVars,
+                               const std::map<std::string, std::string>& solved,
                                std::map<std::string, std::string>* valuesp);
     // Phased solve: trials a kept base makes per phase before building a fresh one
     static constexpr int phaseSampleTries = 32;
@@ -1934,6 +1941,10 @@ public:
     /// Mark var, a random variable a hard constraint equates to a value read through a handle or
     /// a function call, which may read any variable: then spreading leaves no variable reading
     /// it, directly or through others, to follow (see definedVars)
+    template <typename T>
+    void spread_opaque(const T& var) {
+        m_opaque.push_back(&var);
+    }
     /// Of an unconditional hard constraint holding the width bits of var, a random variable of
     /// varWidth bits, from its bit lsb, equal to value, which reads no random value: a trial
     /// sampling a phase of var takes those bits from value (see sampleLayer)
@@ -1942,9 +1953,12 @@ public:
         m_held.push_back({static_cast<const void*>(&var), static_cast<int>(varWidth),
                           static_cast<int>(lsb), static_cast<int>(width), heldWords(value)});
     }
-    template <typename T>
-    void spread_opaque(const T& var) {
-        m_opaque.push_back(&var);
+    /// Mark var, a random variable a hard constraint equates, possibly extended, to a function
+    /// of random values that are all of the random variables reads: a trial sampling a phase of
+    /// var need not pin it (see phaseDerived), as it has one value given them, if any
+    template <typename T, typename... T_Reads>
+    void follows(const T& var, const T_Reads&... reads) {
+        m_follows.push_back({&var, {static_cast<const void*>(&reads)...}, false});
     }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
@@ -3443,6 +3457,7 @@ public:
     VL_RANDOMIZER_FORWARD(fast_dist_pick)
     VL_RANDOMIZER_FORWARD(fast_queue)
     VL_RANDOMIZER_FORWARD(fast_range)
+    VL_RANDOMIZER_FORWARD(follows)
     VL_RANDOMIZER_FORWARD(fresh_const)
     VL_RANDOMIZER_FORWARD(func_round_final)
     VL_RANDOMIZER_FORWARD(hold_softs)
