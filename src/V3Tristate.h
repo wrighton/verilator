@@ -20,7 +20,13 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 class AstNetlist;
 class AstVar;
@@ -36,6 +42,23 @@ public:
     std::unordered_set<const AstVar*> inputps;
     std::unordered_set<const AstVar*> inoutps;
     std::unordered_set<const AstVar*> sideps;  // Of those, kept off by a side effect select
+    // Input ports whose force value may change with the nets they would be one net with
+    std::unordered_set<const AstVar*> feedbackps;
+    // When their force values were checked: the number of plain connections of input and inout
+    // ports, as port and net; the number of force values of input ports, as port, variable, and
+    // hierarchical path and place of the force; and the forced nets and their connections
+    std::map<std::pair<const AstVar*, const AstVar*>, size_t> plainPins;
+    std::map<std::tuple<const AstVar*, const AstVar*, std::string>, size_t> forceValues;
+    std::unordered_set<const AstVar*> forcedNets;
+    // Connections marked forced only for the forces of ports eligible before constant folding
+    std::unordered_set<AstVar*> markedps;
+    // The variables each check of the force values of an input port relied on not depending
+    // on the nets, in sets checks of one force value share; the code reading each variable, by
+    // number; and what each code writes
+    using VarSets = std::vector<std::shared_ptr<const std::unordered_set<const AstVar*>>>;
+    std::unordered_map<const AstVar*, VarSets> queried;
+    std::unordered_map<const AstVar*, std::vector<size_t>> readerCodes;
+    std::vector<std::vector<const AstVar*>> codeWrites;
 };
 
 //============================================================================
