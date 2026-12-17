@@ -776,6 +776,7 @@ class OutlineVisitor final : public VNVisitor {
         subFuncp->isLoose(m_funcp->isLoose());
         subFuncp->slow(m_funcp->slow());
         subFuncp->isOutlinePart(true);
+        subFuncp->partOfFTask(m_funcp->fromFTask() || m_funcp->partOfFTask());
         if (m_funcp->needsVlProcess()) subFuncp->setNeedsVlProcess();
         // Move the statements one by one, as unlinking with the rest of a list takes time linear
         // in the length of the rest
