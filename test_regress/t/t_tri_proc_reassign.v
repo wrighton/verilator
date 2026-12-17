@@ -14,6 +14,18 @@ interface tri_proc_if;
   logic [3:0] partial_result;
 endinterface
 
+// A port driven here, and by a pull in the parent
+module own_port (
+    input clk,
+    output logic [3:0] p,
+    input int cyc
+);
+  always @(posedge clk) begin
+    if (cyc != 0) `checkh(p, 4'b1011);
+    p = 4'bzz11;
+  end
+endmodule
+
 module t (
     input clk
 );
@@ -80,6 +92,48 @@ module t (
   always_comb begin
     proc_if.partial_result = 'z;
     if (enable_lo) proc_if.partial_result[2:1] = 2'b10;
+  end
+
+  // Reads before the block's own assignment read the variable resolved with its other drivers
+  // verilator lint_off MULTIDRIVEN
+  logic [3:0] weak_result;
+  // verilator lint_on MULTIDRIVEN
+  assign (weak0, weak1) weak_result = 4'b0110;
+  logic [3:0] pull_result;
+  pullup (pull_result[3]);
+  wire [3:0] port_net;
+  pullup (port_net[3]);
+  own_port u_own_port (
+      .clk,
+      .p(port_net),
+      .cyc
+  );
+  always @(posedge clk) begin
+    if (cyc != 0) begin
+      `checkh(weak_result, 4'b0111);
+      `checkh(pull_result, 4'b1011);
+    end
+    weak_result = 4'bzz11;
+    pull_result = 4'bzz11;
+  end
+
+  // Reads after the block's own assignment, also of a casez, read the value it assigned
+  logic [3:0] own_result;
+  logic own_match;
+  always @(posedge clk) begin
+    if (cyc[0]) begin
+      own_result = 4'b10z1;
+      `checkh(own_result, 4'b10z1);
+    end
+    else begin
+      own_result = 4'(cyc);
+      `checkh(own_result, 4'(cyc));
+    end
+    casez (own_result)
+      4'b?001: own_match = 1'b1;
+      default: own_match = 1'b0;
+    endcase
+    `checkh(own_match, cyc[0]);
   end
 
   always @(posedge clk) begin
