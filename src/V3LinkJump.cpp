@@ -60,6 +60,7 @@ class LinkJumpVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     AstNode* m_loopp = nullptr;  // Current loop
+    AstNodeProcedure* m_procp = nullptr;  // Current initial or always process, not a final
     AstRandSequence* m_randsequencep = nullptr;  // Current randsequence
     bool m_loopInc = false;  // In loop increment
     bool m_inFork = false;  // Under fork
@@ -109,6 +110,9 @@ class LinkJumpVisitor final : public VNVisitor {
                 underp = nodep;
                 under_and_next = false;  // IE we skip the entire foreach
             }
+        } else if (AstNodeProcedure* const procp = VN_CAST(nodep, NodeProcedure)) {
+            UASSERT_OBJ(!endOfIter, nodep, "No endOfIter for process");
+            underp = procp->stmtsp();
         } else if (AstLoop* const loopp = VN_CAST(nodep, Loop)) {
             if (endOfIter) {
                 underp = loopp->stmtsp();
@@ -408,6 +412,28 @@ class LinkJumpVisitor final : public VNVisitor {
         m_modRepeatNum = 0;
         iterateChildren(nodep);
     }
+    // Whether a later statement of the process would run after the $finish nodep, under
+    // statements of the process kept in it, not as an action of an assertion, so it is to jump
+    // to the end of the process
+    bool endsProcess(AstNode* nodep) const {
+        bool later = false;
+        for (AstNode* stmtp = nodep; stmtp != m_procp; stmtp = stmtp->aboveLoopp()) {
+            const AstNode* const abovep = stmtp->aboveLoopp();
+            if (abovep != m_procp && !VN_IS(abovep, Begin) && !VN_IS(abovep, If)
+                && !VN_IS(abovep, Case) && !VN_IS(abovep, CaseItem) && !VN_IS(abovep, Loop)
+                && !VN_IS(abovep, Foreach) && !VN_IS(abovep, Repeat) && !VN_IS(abovep, JumpBlock)
+                && !VN_IS(abovep, Delay) && !VN_IS(abovep, EventControl)) {
+                return false;
+            }
+            later = later || stmtp->nextp();
+        }
+        return later;
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_procp);
+        m_procp = VN_IS(nodep, Final) ? nullptr : nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
         m_ftaskp = nodep;
@@ -648,6 +674,10 @@ class LinkJumpVisitor final : public VNVisitor {
         if (m_inFork) {
             nodep->replaceWith(new AstFinishFork{nodep->fileline()});
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        } else if (m_procp && !m_ftaskp && endsProcess(nodep)) {
+            // The process ends at the $finish (IEEE 1800-2023 20.2), so nothing of it after runs
+            AstJumpBlock* const blockp = getJumpBlock(m_procp, false);
+            nodep->addNextHere(new AstJumpGo{nodep->fileline(), blockp});
         } else if (m_loopp) {
             // Jump to the end of the loop (post-finish)
             AstJumpBlock* const blockp = getJumpBlock(m_loopp, false);

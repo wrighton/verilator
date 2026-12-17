@@ -1,5 +1,5 @@
-t#(-100).cg.cp.maxv: 2
+t#(-100).cg.cp.maxv: 1
 t#(-100).cg.cp.minv: 1
 t#(-100).cg.cp.negative: 1
-t#(-100).cg.cp.positive: 3
+t#(-100).cg.cp.positive: 2
 t#(-100).cg.cp.zero: 1
