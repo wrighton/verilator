@@ -6328,6 +6328,7 @@ class WidthVisitor final : public VNVisitor {
                 // UINFOTREE(1, nodep, "", "final");
                 // AstPattern requires assignments to pass datatype on PRELIM
                 userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
+                replaceAggregateInitialValue(nodep);
                 if (VN_IS(nodep->valuep(), NodeStream)
                     && VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
                     // A stream into an unpacked array, e.g. the value of a parameter (a Verilator
@@ -16543,6 +16544,35 @@ class WidthVisitor final : public VNVisitor {
         return "\n" + nodep->warnMore() + "... " + lhsName
                + " data type: " + lhsDtp->prettyDTypeNameQ() + lhsState + "\n" + nodep->warnMore()
                + "... " + rhsName + " data type: " + rhsDtp->prettyDTypeNameQ() + rhsState;
+    }
+    // Report an unpacked aggregate value of a variable or parameter of an integral, real or
+    // string type, as of an unpacked array parameter, which is not assignment compatible
+    // with it (IEEE 1800-2023 6.22.3, 7.6). Replace it by a zero of the declared type, so
+    // later steps see a value of that type.
+    void replaceAggregateInitialValue(AstVar* nodep) {
+        // A data type given as the value is reported by iterateCheckAssign
+        AstNodeExpr* const valuep = VN_CAST(nodep->valuep(), NodeExpr);
+        if (!valuep) return;
+        const AstNodeDType* const lhsDtp = nodep->dtypep()->skipRefp();
+        const AstNodeDType* const rhsDtp = valuep->dtypep()->skipRefp();
+        if (!rhsDtp->isAggregateType()) return;
+        const AstBasicDType* const basicp = VN_CAST(lhsDtp, BasicDType);
+        const bool isDouble = basicp && basicp->isDouble();
+        const bool isString = basicp && basicp->isString();
+        if (!lhsDtp->isIntegralOrPacked() && !isDouble && !isString) return;
+        const string hint = VN_IS(rhsDtp, UnpackArrayDType)
+                                ? "\n" + V3Error::warnMore() + "... Array needs an array index"
+                                : string{};
+        valuep->v3error(
+            "Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)"
+            << hint << warnDTypes(valuep, lhsDtp, rhsDtp));
+        FileLine* const flp = valuep->fileline();
+        AstConst* const newp = isDouble   ? new AstConst{flp, AstConst::RealDouble{}, 0.0}
+                               : isString ? new AstConst{flp, AstConst::String{}, ""}
+                                          : new AstConst{flp, AstConst::DTyped{}, nodep->dtypep()};
+        newp->dtypep(nodep->dtypep());
+        valuep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(valuep), valuep);
     }
     // Fixed-size unpacked arrays are assignment compatible only with the same number of
     // elements in each dimension (IEEE 1800-2023 7.6); dynamically sized ones always are

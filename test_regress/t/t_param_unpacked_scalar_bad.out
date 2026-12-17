@@ -1,0 +1,97 @@
+%Error: t/t_param_unpacked_scalar_bad.v:55:26: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   55 |   localparam int L_FIX = FIX;
+      |                          ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_param_unpacked_scalar_bad.v:56:35: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'logic[62:0]' (4-state)
+                                             : ... Right-hand data type: 'int$[]' (2-state)
+   56 |   localparam logic [62:0] L_DYN = DYN;
+      |                                   ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:57:32: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'bit[6:0]'
+                                             : ... Right-hand data type: 'int$[$]'
+   57 |   localparam bit [6:0] L_QUE = QUE;
+      |                                ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:58:28: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[int]'
+   58 |   localparam int_t L_ASC = ASC;
+      |                            ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:59:26: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'struct $unit::s_t'
+   59 |   localparam int L_STR = STR;
+      |                          ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:60:32: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'string'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   60 |   localparam string L_STRING = FIX;
+      |                                ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:61:28: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'real'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   61 |   localparam real L_REAL = FIX;
+      |                            ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:62:27: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   62 |   localparam e_t L_ENUM = FIX;
+      |                           ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:73:27: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'struct $unit::s_t'
+   73 |   localparam int L_FUNC = mk(2);
+      |                           ^~
+%Error: t/t_param_unpacked_scalar_bad.v:74:26: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'union $unit::u_t'
+   74 |   localparam int L_UNI = mku(3);
+      |                          ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:81:12: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't.u_ifc'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[]'
+   81 |   ifc #(.P(DYN)) u_ifc ();
+      |            ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:78:10: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't.u_sub'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   78 |       .P(FIX),
+      |          ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:79:10: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't.u_sub'
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[$]'
+   79 |       .T(QUE)
+      |          ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:86:22: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't.u_def'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   86 |   defparam u_def.P = FIX;
+      |                      ^~~
+%Error: t/t_param_unpacked_scalar_bad.v:82:32: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'struct $unit::s_t'
+   82 |   initial $display("%0d", Cls#(STR)::get());
+      |                                ^~~
+%Error: Exiting due to

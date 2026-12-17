@@ -1,0 +1,16 @@
+%Error: t/t_func_default_unpacked_bad.v:13:36: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'int'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   13 |   function automatic int f(int a = FIX);
+      |                                    ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_default_unpacked_bad.v:17:36: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+        ... Array needs an array index
+                                             : ... Left-hand data type: 'real'
+                                             : ... Right-hand data type: 'int$[3:1]'
+   17 |   task automatic tk(input real r = FIX);
+      |                                    ^~~
+%Error: Exiting due to
