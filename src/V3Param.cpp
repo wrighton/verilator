@@ -578,7 +578,9 @@ class ParamProcessor final {
         } else if (const AstNodeDType* const dtypep = VN_CAST(nodep, NodeDType)) {
             key += dtypep->prettyDTypeName(true);
         }
-        UASSERT_OBJ(!key.empty(), nodep, "Parameter yielded no value string");
+        // A value that is not constant was reported
+        UASSERT_OBJ(!key.empty() || V3Error::errorCount(), nodep,
+                    "Parameter yielded no value string");
         return key;
     }
     // As paramValueString(), for the element or key type of a container
@@ -1640,7 +1642,7 @@ private:
                         if (pp->modVarp() == targetp) {
                             // A pattern or array override names the value too
                             if (VN_IS(pp->exprp(), Const) || VN_IS(pp->exprp(), Pattern)
-                                || VN_IS(pp->exprp(), ConsArray)) {
+                                || VN_IS(pp->exprp(), NodeCons)) {
                                 replacep = pp->exprp()->cloneTree(false);
                             }
                             break;
@@ -2667,6 +2669,30 @@ public:
         DeferredResolverVisitor{*this, rootp};
     }
 
+    // Return the parameter assignments of a node that nodeDeparam specializes
+    static AstPin* paramsOf(AstNode* nodep) {
+        if (AstCell* const cellp = VN_CAST(nodep, Cell)) return cellp->paramsp();
+        if (AstIfaceRefDType* const refp = VN_CAST(nodep, IfaceRefDType)) return refp->paramsp();
+        if (AstClassRefDType* const refp = VN_CAST(nodep, ClassRefDType)) return refp->paramsp();
+        return VN_AS(nodep, ClassOrPackageRef)->paramsp();
+    }
+    // True if a parameter type of template 'srcModp' may differ between its specializations,
+    // or can't be evaluated outside it
+    static bool dependsOnInstance(const AstNodeDType* dtypep, const AstNodeModule* srcModp) {
+        return dtypep->exists([&](const AstNode* np) {
+            if (VN_IS(np, NodeVarRef) || VN_IS(np, NodeFTaskRef) || VN_IS(np, Dot)) return true;
+            if (const AstEnumItemRef* const itemRefp = VN_CAST(np, EnumItemRef)) {
+                return V3LinkDotIfaceCapture::findOwnerModule(itemRefp->itemp()) == srcModp;
+            }
+            const AstRefDType* const refp = VN_CAST(np, RefDType);
+            if (!refp) return false;
+            AstNodeDType* const targetp = refp->subDTypep();
+            return !targetp || VN_IS(refp->refDTypep(), ParamTypeDType)
+                   || VN_IS(targetp, ParamTypeDType)
+                   || V3LinkDotIfaceCapture::findOwnerModule(targetp) == srcModp;
+        });
+    }
+
     AstNodeModule* nodeDeparam(AstNode* nodep, AstNodeModule* srcModp, AstNodeModule* modp,
                                const string& someInstanceName) {
         // Return new or reused de-parameterized module
@@ -2720,6 +2746,23 @@ public:
         // Resolve `class::member` Dots in pin values, and in any deferred
         // lparam reachable from the pin tree, so constify sees Consts.
         resolveDeferredDotsReachableFrom(nodep, modp);
+        // An override pattern takes its parameter's type, so its members fold in their element
+        // types (IEEE 1800-2023 10.9). Type it now if it has an operator, as a constant or a
+        // parameter extends alike either way, unless the type is the specialization's own.
+        if (!srcModp->hierBlock()) {
+            for (AstPin* const pinp : VNList<AstPin>{paramsOf(nodep)}) {
+                AstPattern* const patternp = VN_CAST(pinp->exprp(), Pattern);
+                if (!patternp || patternp->childDTypep() || !pinp->modVarp()) continue;
+                const bool anyOperator = patternp->exists([](const AstNode* np) {
+                    return VN_IS(np, NodeExpr) && !VN_IS(np, Const) && !VN_IS(np, NodeVarRef)
+                           && !VN_IS(np, Pattern);
+                });
+                AstNodeDType* const dtypep = pinp->modVarp()->childDTypep();
+                if (anyOperator && dtypep && !dependsOnInstance(dtypep, srcModp)) {
+                    patternp->childDTypep(dtypep->cloneTree(false));
+                }
+            }
+        }
         // Evaluate all module constants
         V3Const::constifyParamsEdit(nodep);
         // Set name for warnings for when we param propagate the module
