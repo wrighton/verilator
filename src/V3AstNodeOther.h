@@ -644,6 +644,7 @@ class AstCFunc final : public AstNode {
     bool m_funcPublic : 1;  // From user public task/function
     bool m_fromFTask : 1;  // From user task/function, other than a DPI import
     bool m_isOutlinePart : 1;  // Outline part: statements of another function, moved by V3Outline
+    bool m_partOfFTask : 1;  // Outline part of a function from a user task/function
     bool m_isConstructor : 1;  // Is C class constructor
     bool m_isDestructor : 1;  // Is C class destructor
     bool m_isMethod : 1;  // Is inside a class definition
@@ -685,6 +686,7 @@ public:
         m_funcPublic = false;
         m_fromFTask = false;
         m_isOutlinePart = false;
+        m_partOfFTask = false;
         m_isConstructor = false;
         m_isDestructor = false;
         m_isMethod = true;
@@ -751,6 +753,8 @@ public:
     void fromFTask(bool flag) { m_fromFTask = flag; }
     bool isOutlinePart() const { return m_isOutlinePart; }
     void isOutlinePart(bool flag) { m_isOutlinePart = flag; }
+    bool partOfFTask() const { return m_partOfFTask; }
+    void partOfFTask(bool flag) { m_partOfFTask = flag; }
     void argTypes(const string& str) { m_argTypes = str; }
     string argTypes() const { return m_argTypes; }
     void ifdef(const string& str) { m_ifdef = str; }
