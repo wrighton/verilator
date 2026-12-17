@@ -1,0 +1,14 @@
+%Error: t/t_func_upward_auto_bad.v:11:30: Automatic variable 'loc' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                        : ... note: In instance 't.u'
+   11 |   initial $display("%0d", at.loc);   
+      |                              ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_upward_auto_bad.v:13:30: Automatic variable 'a' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                        : ... note: In instance 't.u'
+   13 |   initial $display("%0d", at.a);   
+      |                              ^
+%Error: t/t_func_upward_auto_bad.v:15:30: Automatic variable 'va' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                        : ... note: In instance 't.u'
+   15 |   initial $display("%0d", sf.va);   
+      |                              ^~
+%Error: Exiting due to
