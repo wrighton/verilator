@@ -89,6 +89,19 @@ endclass
 class ItemsY extends ItemsBase;
 endclass
 
+// A randc packed struct cycles as one integral value, as a member or as array elements
+typedef struct packed {
+  bit p;
+  bit q;
+} pair_t;
+
+typedef struct {randc pair_t pair;} packed_item_t;
+
+class PackedItems;
+  rand packed_item_t item;
+  randc pair_t fixed[2];
+endclass
+
 module t;
   // Values of a window of draws of one cycle, by instance
   bit seen[8][4];
@@ -220,6 +233,20 @@ module t;
           randomize_result = items_y.randomize();
           `checkd(randomize_result, 1);
           see(1, items_y.item.cyc);
+        end
+      end
+      `checkd(repeats, 0);
+    end
+
+    begin
+      automatic PackedItems packed_items = new;
+      repeat (6) begin
+        seen = '{default: 0};
+        repeat (4) begin
+          randomize_result = packed_items.randomize();
+          `checkd(randomize_result, 1);
+          see(0, packed_items.item.pair);
+          foreach (packed_items.fixed[i]) see(1 + i, packed_items.fixed[i]);
         end
       end
       `checkd(repeats, 0);

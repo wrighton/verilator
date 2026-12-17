@@ -5211,7 +5211,11 @@ class RandomizeVisitor final : public VNVisitor {
         if (!fieldDtp) fieldDtp = exprp->dtypep();
         AstNodeDType* const memberDtp = fieldDtp->skipRefp();
         const AstPackArrayDType* const packArrayDtp = VN_CAST(memberDtp, PackArrayDType);
-        if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
+        // A randc packed struct or union cycles through its values as one integral value
+        // (IEEE 1800-2023 18.4), so only a rand one is randomized member by member
+        const AstNodeUOrStructDType* const aggregateDtp = VN_CAST(memberDtp, NodeUOrStructDType);
+        const bool wholeRandc = randcVarp && aggregateDtp && aggregateDtp->packed();
+        if (const auto* const structDtp = wholeRandc ? nullptr : VN_CAST(memberDtp, StructDType)) {
             if (structDtp->packed() && m_handlesOnly) return nullptr;
             VL_RESTORER(m_inRandStruct);
             m_inRandStruct = !structDtp->packed();
@@ -5236,7 +5240,8 @@ class RandomizeVisitor final : public VNVisitor {
                 stmtsp = AstNode::addNextNull(stmtsp, randp);
             }
             return stmtsp;
-        } else if (const auto* const unionDtp = VN_CAST(memberDtp, UnionDType)) {
+        } else if (const auto* const unionDtp
+                   = wholeRandc ? nullptr : VN_CAST(memberDtp, UnionDType)) {
             // Illegal for rand/randc, rejected by type upstream for every such
             // case; nothing valid to build a randomize statement for here.
             if (!unionDtp->packed()) return nullptr;
