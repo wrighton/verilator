@@ -18,8 +18,34 @@ package test_pkg;
   endclass
 endpackage
 
+// A static variable of a function of the compilation unit, referenced from a module
+function int unit_func();
+  static int cnt;
+  ++cnt;
+  return cnt;
+endfunction
+
 module t;
+  int r;
+  // A static variable of a function in a generate block, from within the block
+  if (1) begin : g
+    function int gf();
+      static int n;
+      ++n;
+      return n;
+    endfunction
+    function int gn();
+      return gf.n;
+    endfunction
+  end
+
   initial begin
+    r = unit_func();
+    r = unit_func();
+    if (unit_func.cnt !== 2) $stop;
+    r = g.gf();
+    r = g.gf();
+    if (g.gn() !== 2) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end
