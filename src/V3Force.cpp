@@ -326,6 +326,9 @@ private:
     std::unordered_map<const AstVar*, ForcePaths> m_sharedPaths;  // Of m_memberReadVars
     std::unordered_map<const AstVarScope*, ForcePaths> m_scopePaths;  // Of other variables
     std::unordered_set<AstVar*> m_clockedWrites;
+    // Keys of the parts of variables continuously assigned (see partKey), ordered to find the
+    // keys starting with a key
+    std::unordered_map<const AstVarScope*, std::set<std::string>> m_contParts;
     std::unordered_map<AstVar*, std::vector<ForceInfo*>> m_rhsDepToForces;
     std::unordered_map<AstScope*, ScopeVarCache> m_scopeVarCaches;
     bool m_doingAssign = false;  // If true, we're processing procedural continuous assign
@@ -333,6 +336,7 @@ private:
     ProtectedVarRefSet& m_permanentlyProtected;
     BuiltVarScopeSet& m_forceRdUpdateBuilt;
     VDouble0 m_statSyncedForceVars;  // Statistic tracking
+    mutable VDouble0 m_statContPartLookups;  // Statistic tracking
 
 public:
     ForceState(bool doingAssign, ForceHelperVarsByVar& forceHelperVarsByVar,
@@ -345,6 +349,7 @@ public:
         if (!m_doingAssign) {
             V3Stats::addStat("Force, public values synced with forces in code",
                              m_statSyncedForceVars);
+            V3Stats::addStat("Force, continuously assigned part lookups", m_statContPartLookups);
         }
     }
     VL_UNCOPYABLE(ForceState);
@@ -879,6 +884,64 @@ public:
 
     void markClockedWrite(AstVar* varp) { m_clockedWrites.insert(varp); }
     bool hasClockedWrite(AstVar* varp) const { return m_clockedWrites.count(varp); }
+
+    // The key of the part 'exprp' of the variable 'refp', of its selections of elements and
+    // members, each ending with ';', so the key of a part within another starts with the other's
+    // key. False if a selection is not constant, or not of an element or a member.
+    static bool partKey(const AstNodeExpr* exprp, const AstNodeVarRef* refp, std::string& key) {
+        // Bits of a value are a part of it
+        while (const AstSel* const selp = VN_CAST(exprp, Sel)) exprp = selp->fromp();
+        key.clear();
+        while (exprp != refp) {
+            if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                const AstConst* const indexp = VN_CAST(selp->bitp(), Const);
+                if (!indexp) return false;
+                key.insert(0, "A" + std::to_string(indexp->toSInt()) + ";");
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                key.insert(0, "T" + selp->name() + ";");
+                exprp = selp->fromp();
+            } else {
+                // Defensive: no target is known to reach here, as V3Const and V3Slice split
+                // other selections first; the caller then takes the whole variable
+                return false;
+            }
+        }
+        return true;
+    }
+    // Record that a continuous assignment to 'lhsp' writes the variable 'refp' within it
+    void markContinuousWrite(const AstNodeExpr* lhsp, const AstNodeVarRef* refp) {
+        std::string key;  // The whole variable, unless the target is a constant part of it
+        if (!partKey(lhsp, refp, key)) key.clear();
+        m_contParts[refp->varScopep()].emplace(key);
+    }
+    // Whether one of the parts 'drivenKeys' contains the part 'key', or is within it, in time
+    // logarithmic in their number
+    bool isPartDriven(const std::set<std::string>& drivenKeys, const std::string& key) const {
+        // A part containing it has the key of one of its selections
+        for (std::size_t end = 0;; end = key.find(';', end) + 1) {
+            ++m_statContPartLookups;
+            if (drivenKeys.count(key.substr(0, end))) return true;
+            if (end == key.size()) break;
+        }
+        // A part within it has a key starting with its key
+        const auto it = drivenKeys.upper_bound(key);
+        return it != drivenKeys.end() && it->compare(0, key.size(), key) == 0;
+    }
+    // Whether a release of 'lhsp', a part of the variable of 'refp', keeps its forced value
+    // until the next procedural assignment, as no continuous assignment drives the part (see
+    // ForceConvertVisitor::visit(AstRelease*))
+    bool releaseKeeps(const AstNodeExpr* lhsp, const AstNodeVarRef* refp) const {
+        if (!refp->varp()->isContinuously()) return true;
+        // Released bits of a net take the value of its drivers, as do those of a variable
+        // driven where it is not known
+        const auto it = m_contParts.find(refp->varScopep());
+        if (refp->varp()->isNet() || it == m_contParts.end()) return false;
+        std::string key;
+        const bool constant = partKey(lhsp, refp, key);
+        UASSERT_OBJ(constant, lhsp, "Release of a part that is not constant");
+        return !isPartDriven(it->second, key);
+    }
 
     bool doingAssign() const { return m_doingAssign; }
 
@@ -1617,6 +1680,7 @@ public:
 class ForceDiscoveryVisitor final : public VNVisitorConst {
     ForceState& m_state;  // Force state shared across passes
     bool m_inClockedActive = false;  // Under a clocked always block
+    const AstAssignW* m_contAssignp = nullptr;  // Continuous assignment whose LHS is iterated
 
     void buildForceableUnpackedArray(AstVarScope* const nodep,
                                      AstUnpackArrayDType* const arrDtypep) {
@@ -1697,6 +1761,23 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
 
         m_state.addForceAssignment(forcedVarp, lhsVarRefp->varScopep(), rhsExprp, nodep, rangeInfo,
                                    rangeInfo.m_hasArraySel);
+    }
+
+    void visit(AstAssignW* nodep) override {
+        iterateAndNextConstNull(nodep->rhsp());
+        {
+            VL_RESTORER(m_contAssignp);
+            m_contAssignp = nodep;
+            iterateAndNextConstNull(nodep->lhsp());
+        }
+        iterateAndNextConstNull(nodep->timingControlp());
+        iterateAndNextConstNull(nodep->strengthSpecp());
+    }
+
+    void visit(AstNodeVarRef* nodep) override {
+        if (m_contAssignp && nodep->access().isWriteOrRW()) {
+            m_state.markContinuousWrite(m_contAssignp->lhsp(), nodep);
+        }
     }
 
     void visit(AstAssign* nodep) override {
@@ -2062,12 +2143,20 @@ class ForceConvertVisitor final : public VNVisitor {
             stmtListp = ownerp;
         }
 
-        // IEEE 1800-2023 10.6.2: When released, if the variable is not continuously driven,
-        // it maintains its current value until the next procedural assignment.
+        // IEEE 1800-2023 10.6.2: "When released, then if the variable is not driven by a
+        // continuous assignment and does not currently have an active assign procedural
+        // continuous assignment, the variable shall not immediately change value and shall
+        // maintain its current value until the next procedural assignment". A force or release
+        // "shall not be applied to a variable that is being assigned by a mixture of continuous
+        // and procedural assignments". 6.5 makes "a mixture of procedural and continuous
+        // assignments writing to any term in the expansion of" a written longest static prefix
+        // an error, so the disjoint longest static prefixes of a variable are assigned apart:
+        // the variable these rules mean is the released prefix, which keeps its value if no
+        // continuous assignment drives any of it.
         const bool fullBitwiseRelease
             = ForceState::isBitwiseDType(releasedVarp) && !rangeInfo.m_hasArraySel && !selp
               && rangeInfo.m_rangeLsb == 0 && rangeInfo.m_rangeMsb == releasedVarp->width() - 1;
-        if (!releasedVarp->isContinuously()
+        if (m_state.releaseKeeps(lhsp, lhsVarRefp)
             && !(m_state.doingAssign() && m_state.hasClockedWrite(releasedVarp)
                  && fullBitwiseRelease)) {
             // Member/struct paths on non-bitwise types do not lower to a plain VarRef/bit range,
