@@ -6058,6 +6058,27 @@ class TristateVisitor final : public TristateBaseVisitor {
         associateLogic(nodep->rhsp(), nodep);
         associateLogic(nodep, nodep->lhsp());
     }
+    // The bits of valuep that driven has set, high impedance in the others
+    static AstNodeExpr* newDrivenBits(FileLine* fl, AstNodeExpr* valuep, const V3Number& driven) {
+        std::vector<AstNodeExpr*> partps;  // Least significant first
+        const int width = driven.width();
+        int lsb = 0;
+        while (lsb < width) {
+            const bool isDriven = driven.bitIs1(lsb);
+            int msbP1 = lsb + 1;
+            while (msbP1 < width && driven.bitIs1(msbP1) == isDriven) ++msbP1;
+            if (isDriven) {
+                partps.push_back(new AstSel{fl, valuep->cloneTreePure(false), lsb, msbP1 - lsb});
+            } else {
+                V3Number allZ{fl, msbP1 - lsb, 0};
+                allZ.setAllBitsZ();
+                partps.push_back(new AstConst{fl, allZ});
+            }
+            lsb = msbP1;
+        }
+        VL_DO_DANGLING(valuep->deleteTree(), valuep);
+        return newConcat(fl, partps, 0, partps.size());
+    }
     void mergeWiredNetsAssignments() {
         // Support for WOR/TRIOR/WAND/TRIAND, by merging the Assignments for the
         // same Net (merge by or for WOR/TIOR and merge by and for WAND/TRIAND), or the same
@@ -6120,8 +6141,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 mergeps.push_back(termp);
             }
             AstNodeExpr* wExp = newMergeExpr(mergeps, fl, varp->isWor());
-            // Undriven bits of an and are not driven to 1
-            if (!varp->isWor() && !driven.isEqAllOnes()) {
+            if (!driven.isEqAllOnes() && elemAssigns.first.second.empty()) {
+                // Bits no driver drives are high impedance, so a pull of them decides them
+                wExp = newDrivenBits(fl, wExp, driven);
+            } else if (!varp->isWor() && !driven.isEqAllOnes()) {
+                // Undriven bits of an and of an element of an array are not driven to 1
                 wExp = new AstAnd{fl, wExp, new AstConst{fl, driven}};
                 wExp->user2Or(U2_WIRED_PART);
             }
