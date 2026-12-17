@@ -1,0 +1,3 @@
+[1] %Error: t_finish_stop_same_step_bad.v:18: Assertion failed in t: 'assert' failed.
+%Error: t/t_finish_stop_same_step_bad.v:18: Verilog $stop
+Aborting...
