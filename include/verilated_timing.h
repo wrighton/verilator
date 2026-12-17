@@ -382,7 +382,8 @@ class VlDelayScheduler final {
     // to enqueue to its NBA queue when due (see delayedNba), or the coroutine of the update, to
     // resume when due (see delayNba)
     struct NbaUpdate final {
-        void (*m_funcp)(const NbaUpdate& update, NbaAction action);  // Acts on the update
+        // Acts on the update, of the scheduler
+        void (*m_funcp)(VlDelayScheduler& sched, const NbaUpdate& update, NbaAction action);
         void* m_queuep;  // The NBA queue of the closure
         void* m_poolp;  // The pool the closure was taken from
         void* m_closurep;  // The closure, or the VlCoroutineHandle of the coroutine
@@ -438,6 +439,7 @@ class VlDelayScheduler final {
     // Forked processes queued to start when the process forking them returns
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStarts;
     bool m_collectForkStarts = false;  // Forked processes start when the forking one returns
+    bool m_programs = false;  // Program threads started (see reactive)
     std::vector<VlDelayedCoroutineQueue::iterator> m_forkStartsSwap;  // Being started now
     // Coroutines that waited for #0 and are being resumed now. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_zeroDelayesSwap;
@@ -447,6 +449,9 @@ class VlDelayScheduler final {
     std::vector<VlCoroutineHandle> m_reInactive;
     // Program threads being resumed in the Reactive region. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_reactiveSwap;
+    // Updates of nonblocking assignments with an intra-assignment delay executed by program
+    // threads, due now, to enqueue in the Reactive region (see reactiveClosureNba)
+    std::vector<NbaUpdate> m_reactiveNbas;
     std::vector<VlCoroutineHandle>
         m_forevered;  // Coroutines that never resume (wait(0), delay past max time), to be freed.
     // Their callers are freed recursively through m_continuation.
@@ -488,14 +493,18 @@ public:
     // Are there coroutines to resume in the inactive region after a #0 delay?
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }
     // Are there program threads to resume in the Reactive region?
-    bool awaitingReactive() const { return !m_context.gotFinish() && !m_reactive.empty(); }
+    // Or updates of program threads due there?
+    bool awaitingReactive() const {
+        return !m_context.gotFinish() && (!m_reactive.empty() || !m_reactiveNbas.empty());
+    }
     // Are there program threads waiting after a #0 for the Re-Inactive region?
     bool awaitingReInactive() const { return !m_context.gotFinish() && !m_reInactive.empty(); }
     // Free the coroutines that never resume, and once $finish was called, the pending NBA updates
     void cleanupForevered() {
         m_forevered.clear();
         if (m_keptNbaSlots) keepNbaTimeSlots();
-        if (VL_UNLIKELY(m_context.gotFinish()) && (!m_nbaQueue.empty() || !m_nbaFree.empty())) {
+        if (VL_UNLIKELY(m_context.gotFinish())
+            && (!m_nbaQueue.empty() || !m_nbaFree.empty() || !m_reactiveNbas.empty())) {
             dropNbaUpdates();
         }
     };
@@ -529,7 +538,7 @@ private:
         return !m_nbaQueue.empty() && m_nbaQueue.cbegin()->first <= m_context.time();
     }
     template <typename T_Queue, typename T_Pool, typename T_Closure>
-    static void closureNba(const NbaUpdate& update, NbaAction action) {
+    static void closureNba(VlDelayScheduler&, const NbaUpdate& update, NbaAction action) {
         T_Closure* const closurep = static_cast<T_Closure*>(update.m_closurep);
         if (action == NbaAction::PERFORM) {
             static_cast<T_Queue*>(update.m_queuep)->enqueue(closurep);
@@ -537,7 +546,22 @@ private:
             static_cast<T_Pool*>(update.m_poolp)->release(*closurep);
         }
     }
-    static void coroutineNba(const NbaUpdate& update, NbaAction action);
+    // The update of an assignment a program thread executed is a Re-NBA, made in the Re-NBA
+    // region of the time slot it is due in (IEEE 1800-2023 4.4.2.8), after the Reactive region,
+    // where the program threads resuming then read the values before it. So when due, it is
+    // kept to be enqueued there, before the program threads resume (see resumeReactive), as the
+    // coroutine of an update a program thread forked resumes there.
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    static void reactiveClosureNba(VlDelayScheduler& sched, const NbaUpdate& update,
+                                   NbaAction action) {
+        if (action == NbaAction::PERFORM) {
+            sched.m_reactiveNbas.push_back(update);
+            sched.m_reactiveNbas.back().m_funcp = &closureNba<T_Queue, T_Pool, T_Closure>;
+        } else {
+            closureNba<T_Queue, T_Pool, T_Closure>(sched, update, action);
+        }
+    }
+    static void coroutineNba(VlDelayScheduler& sched, const NbaUpdate& update, NbaAction action);
     // The updates due at 'time', created empty if none
     NbaUpdates& nbaUpdatesAt(uint64_t time) {
         if (VL_LIKELY(m_nbaLastp && m_nbaLastTime == time)) return *m_nbaLastp;
@@ -592,6 +616,11 @@ public:
             queue.enqueue(&closure);
             return;
         }
+        if (VL_UNLIKELY(m_programs) && VlCoroutineHandle::reactivep()) {
+            scheduleNba(time, NbaUpdate{&reactiveClosureNba<T_Queue, T_Pool, T_Closure>, &queue,
+                                        &pool, &closure});
+            return;
+        }
         scheduleNba(time,
                     NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
     }
@@ -640,6 +669,7 @@ public:
             }
             void await_resume() const {}
         };
+        m_programs = true;
         return Awaitable{process.get(), *this, VlFileLineDebug{filename, lineno}};
     }
     // Make the processes forked from now on start when the forking process returns, which
