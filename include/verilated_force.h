@@ -272,11 +272,22 @@ private:
     }
 
     template <typename Elem>
-    static typename std::enable_if<!VlIsVlWide<Elem>::value, Elem>::type
+    static typename std::enable_if<!VlIsVlWide<Elem>::value && VlForceTypeInfo<Elem>::bitwise,
+                                   Elem>::type
     blendElem(Elem cur, const Entry& e) {
         const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
                              e.m_rhsDatap, 0,          0,          0};
         return applyEntry(cur, bitEntry);
+    }
+
+    // An element that is not bitwise, a structure of plain data, has byte ranges, not bit ranges
+    template <typename Elem>
+    static typename std::enable_if<!VlForceTypeInfo<Elem>::bitwise, Elem>::type
+    blendElem(Elem cur, const Entry& e) {
+        std::memcpy(reinterpret_cast<char*>(&cur) + e.m_bitLsb,
+                    static_cast<const char*>(e.m_rhsDatap) + (e.m_bitLsb - e.m_rhsLsb),
+                    e.m_bitMsb - e.m_bitLsb + 1);
+        return cur;
     }
 
     template <typename Elem>

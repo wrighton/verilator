@@ -429,6 +429,90 @@ public:
         return basicp && !basicp->isDouble() && !basicp->isString() && !basicp->isOpaque();
     }
 
+    // Whether a value of 'dtypep' is plain data, so copied as its bytes
+    static bool isPlainDataDType(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (dtypep->isIntegralOrPacked()) return true;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            return isPlainDataDType(arrayp->subDTypep());
+        }
+        if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            for (const AstMemberDType* itemp = structp->membersp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), MemberDType)) {
+                if (!isPlainDataDType(itemp->subDTypep())) return false;
+            }
+            return true;
+        }
+        const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+        return basicp && basicp->isDouble();
+    }
+
+    // The element of an unpacked array variable that 'lhsp' is, or is a member of, if the
+    // elements are unpacked structures of plain data. Their forces are byte ranges of the
+    // element, so of a member apart from the others.
+    static AstNodeExpr* bytesElemp(AstNodeExpr* lhsp) {
+        AstNodeExpr* elemp = lhsp;
+        while (const AstStructSel* const selp = VN_CAST(elemp, StructSel)) elemp = selp->fromp();
+        const AstStructDType* const structp = VN_CAST(elemp->dtypep()->skipRefp(), StructDType);
+        if (!structp || structp->packed() || !isPlainDataDType(structp)) return nullptr;
+        AstNodeExpr* fromp = elemp;
+        while (const AstArraySel* const selp = VN_CAST(fromp, ArraySel)) fromp = selp->fromp();
+        return fromp != elemp && VN_IS(fromp, VarRef) ? elemp : nullptr;
+    }
+
+    // A copy of 'pathp' to take the address of, which is not a read of its value
+    static AstNodeExpr* newAddressedPathp(AstNodeExpr* pathp) {
+        AstNodeExpr* const clonep = pathp->cloneTreePure(false);
+        clonep->foreach([](AstVarRef* refp) {
+            refp->access(VAccess::READ);
+            markNonReplaceable(refp);
+        });
+        return clonep;
+    }
+
+    // The first byte, or the last if 'last', of 'pathp' in the element 'elemp' (see bytesElemp)
+    static AstNodeExpr* newElemBytep(AstNodeExpr* pathp, AstNodeExpr* elemp, bool last) {
+        AstCExpr* const exprp = new AstCExpr{pathp->fileline(), AstCExpr::Pure{}};
+        exprp->add("static_cast<int>(reinterpret_cast<const char*>(&(");
+        exprp->add(newAddressedPathp(pathp));
+        exprp->add(")) - reinterpret_cast<const char*>(&(");
+        exprp->add(newAddressedPathp(elemp));
+        exprp->add("))");
+        if (last) {
+            exprp->add(" + sizeof(");
+            exprp->add(newAddressedPathp(pathp));
+            exprp->add(") - 1");
+        }
+        exprp->add(")");
+        exprp->dtypeSetUInt32();
+        return exprp;
+    }
+
+    // The number of bytes of the element 'elemp' (see bytesElemp)
+    static AstNodeExpr* newElemSizep(AstNodeExpr* elemp) {
+        AstCExpr* const exprp = new AstCExpr{elemp->fileline(), AstCExpr::Pure{}};
+        exprp->add("static_cast<int>(sizeof(");
+        exprp->add(newAddressedPathp(elemp));
+        exprp->add("))");
+        exprp->dtypeSetUInt32();
+        return exprp;
+    }
+
+    // The member 'pathp' of the element 'elemp', selected from 'newElemp' instead
+    static AstNodeExpr* newRebasedMemberp(AstNodeExpr* pathp, const AstNodeExpr* elemp,
+                                          AstNodeExpr* newElemp) {
+        AstNodeExpr* const clonep = pathp->cloneTreePure(false);
+        AstStructSel* selp = VN_AS(clonep, StructSel);
+        for (const AstNodeExpr* origp = VN_AS(pathp, StructSel)->fromp(); origp != elemp;
+             origp = VN_AS(origp, StructSel)->fromp()) {
+            selp = VN_AS(selp->fromp(), StructSel);
+        }
+        AstNodeExpr* const oldp = selp->fromp();
+        oldp->replaceWith(newElemp);
+        VL_DO_DANGLING(oldp->deleteTree(), oldp);
+        return clonep;
+    }
+
     static AstNodeExpr* castToNodeDType(AstNodeExpr* exprp, AstNode* dtypeFromp) {
         const AstNodeDType* const dtypep = dtypeFromp->dtypep()->skipRefp();
         const AstBasicDType* const basicp = dtypep->basicp();
@@ -1888,13 +1972,23 @@ class ForceConvertVisitor final : public VNVisitor {
               || (info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
                   && ForceState::isBitwiseDType(selLhsp->fromp())
                   && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width());
+        AstNodeExpr* const elemp = nodep->user2() ? nullptr : ForceState::bytesElemp(lhsp);
         AstCMethodHard* const addForceCallp = new AstCMethodHard{
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE}, VCMethod::FORCE_ADD,
             ForceState::makeConst32(flp, info.m_rangeLsb)};
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_rangeMsb));
         addForceCallp->addPinsp(ForceState::newRhsAddrp(flp, info));
-        addForceCallp->addPinsp(
-            ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
+        if (elemp) {
+            // forceVec.addForce(index, index, &forceRHS[id], first_byte, first_byte, last_byte,
+            //                   element_bytes, id);
+            addForceCallp->addPinsp(ForceState::newElemBytep(lhsp, elemp, false));
+            addForceCallp->addPinsp(ForceState::newElemBytep(lhsp, elemp, false));
+            addForceCallp->addPinsp(ForceState::newElemBytep(lhsp, elemp, true));
+            addForceCallp->addPinsp(ForceState::newElemSizep(elemp));
+        } else {
+            addForceCallp->addPinsp(
+                ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
+        }
         if (arrayBitSel) {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padLsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
@@ -2005,9 +2099,16 @@ class ForceConvertVisitor final : public VNVisitor {
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE},
             VCMethod::FORCE_RELEASE, ForceState::makeConst32(flp, rangeInfo.m_rangeLsb)};
         releaseCallp->addPinsp(ForceState::makeConst32(flp, rangeInfo.m_rangeMsb));
+        // A member of an element of plain data, released apart from the others
+        AstNodeExpr* const elemp = ForceState::bytesElemp(lhsp);
+        AstNodeExpr* const memberElemp = elemp != lhsp ? elemp : nullptr;
         if (arrayBitSel) {
             releaseCallp->addPinsp(ForceState::makeConst32(flp, rangeInfo.m_padLsb));
             releaseCallp->addPinsp(ForceState::makeConst32(flp, rangeInfo.m_padMsb));
+        } else if (memberElemp) {
+            // forceVec.release(index, index, first_byte, last_byte);
+            releaseCallp->addPinsp(ForceState::newElemBytep(lhsp, memberElemp, false));
+            releaseCallp->addPinsp(ForceState::newElemBytep(lhsp, memberElemp, true));
         }
         releaseCallp->dtypeSetVoid();
         // forceVec.release(range_lsb, range_msb [, bit_lsb, bit_msb]);
@@ -2084,8 +2185,12 @@ class ForceConvertVisitor final : public VNVisitor {
                     lhsp, m_state.createForceComposedReadExpression(*varInfop, lhsVarRefp, deps));
             } else if (rangeInfo.m_hasArraySel) {
                 forceReadp = m_state.createForceReadIndexExpression(
-                    *varInfop, basep,
+                    *varInfop, memberElemp ? memberElemp : basep,
                     ForceState::buildFlattenIndexExpr(flp, rangeInfo.m_arrayInfo), deps);
+                if (memberElemp) {
+                    // The member in the forced value of its element
+                    forceReadp = ForceState::newRebasedMemberp(lhsp, memberElemp, forceReadp);
+                }
                 if (selp) { forceReadp = ForceState::rebuildSelPath(lhsp, forceReadp); }
             } else if (selp && releasedVarp->isWide() && !varInfop->m_forceRdVscp) {
                 // Read back only the released bits

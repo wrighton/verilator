@@ -96,4 +96,99 @@ module t (
     end
   end
 
+  // Releasing a member of an element of an unpacked array of structs, forced alone, with its
+  // element, or with the whole array, leaves the other members forced (IEEE 1800-2023 10.6.2)
+  typedef struct {
+    logic [4:0] x;
+    logic [64:0] y;
+  } rm_in_t;
+  typedef struct {
+    logic [6:0] a;
+    logic [32:0] b;
+    rm_in_t c;
+    real r;
+  } rm_t;
+  typedef struct {
+    logic [6:0] a;
+    logic [32:0] b;
+  } rm_net_t;
+  rm_t rm_src[3];
+  rm_t rm_whole[3];
+  rm_t rm_elem[1:2];
+  rm_t rm_member[2];
+  rm_net_t rm_nsrc[2];
+  rm_net_t rm_driver[2];
+  wire rm_net_t rm_net[2];
+  assign rm_net = rm_driver;
+  logic [6:0] rm_va;
+  logic [32:0] rm_vb;
+  int rm_idx;
+  always @(posedge clk) begin
+    for (int i = 0; i < 3; ++i) begin
+      rm_src[i].a <= 7'(cyc * 3 + i);
+      rm_src[i].b <= 33'(cyc * 33'h1_0000_0101 + i);
+      rm_src[i].c.x <= 5'(cyc + i);
+      rm_src[i].c.y <= {cyc[0], 64'(cyc * 64'h0101_0101_0101_0101 + i)};
+      rm_src[i].r <= cyc * 1.5 + i;
+    end
+    rm_va <= 7'(cyc * 5);
+    rm_vb <= 33'(cyc * 33'h1_8000_0003);
+    rm_idx <= cyc % 3;
+    for (int i = 0; i < 2; ++i) begin
+      rm_nsrc[i] <= '{7'(cyc * 3 + i), 33'(cyc * 33'h1_0000_0101 + i)};
+      rm_driver[i] <= '{7'(i), 33'(cyc)};
+    end
+    if (cyc == 1) begin
+      foreach (rm_whole[i]) rm_whole[i] = '{default: '0};
+      force rm_whole = rm_src;
+      force rm_elem[2] = rm_src[2];
+      force rm_member[0].a = rm_va;
+      force rm_member[0].b = rm_vb;
+      force rm_net[1] = rm_nsrc[1];
+    end
+    else if (cyc == 2) begin
+      `checkh(rm_whole[1].b, rm_src[1].b);
+      `checkh(rm_whole[rm_idx].c.y, rm_src[rm_idx].c.y);
+      `checkh(rm_elem[2].c.x, rm_src[2].c.x);
+      `checkh({rm_member[0].a, rm_member[0].b}, {rm_va, rm_vb});
+      `checkh(rm_net[1].b, rm_nsrc[1].b);
+      release rm_whole[1].a;
+      release rm_elem[2].c.y;
+      release rm_member[0].a;
+      release rm_net[1].a;
+      `checkh(rm_whole[1].a, rm_src[1].a);
+      `checkh(rm_elem[2].c.y, rm_src[2].c.y);
+      `checkh(rm_member[0].a, rm_va);
+    end
+    else if (cyc >= 3 && cyc <= 5) begin
+      // The released member keeps its value, and the others follow their forced values
+      `checkh(rm_whole[1].a, 7'(1 * 3 + 1));
+      `checkh(rm_whole[1].b, rm_src[1].b);
+      `checkh(rm_whole[1].c.y, rm_src[1].c.y);
+      `checkh($realtobits(rm_whole[1].r), $realtobits(rm_src[1].r));
+      `checkh(rm_whole[0].a, rm_src[0].a);
+      `checkh(rm_whole[rm_idx].c.x, rm_src[rm_idx].c.x);
+      `checkh(rm_elem[2].c.y, {1'b1, 64'h0101_0101_0101_0103});
+      `checkh(rm_elem[2].c.x, rm_src[2].c.x);
+      `checkh(rm_elem[2].a, rm_src[2].a);
+      `checkh(rm_member[0].a, 7'(5));
+      `checkh(rm_member[0].b, rm_vb);
+      // A released net member takes its driver's value
+      `checkh(rm_net[1].a, 7'(1));
+      `checkh(rm_net[1].b, rm_nsrc[1].b);
+      if (cyc == 5) begin
+        rm_whole[1].a = 7'h55;
+        rm_member[0].a = 7'h66;
+        `checkh(rm_whole[1].a, 7'h55);
+        `checkh(rm_member[0].a, 7'h66);
+        `checkh(rm_whole[1].b, rm_src[1].b);
+        `checkh(rm_member[0].b, rm_vb);
+        release rm_whole;
+        release rm_elem[2];
+        release rm_member[0];
+        release rm_net;
+      end
+    end
+  end
+
 endmodule
