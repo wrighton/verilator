@@ -4493,7 +4493,7 @@ static bool isSizeVarRef(const AstVarRef* refp) { return refp->varp()->isRandSiz
 // exactly when the array has an element. In the body, the solve of the size, which expands the
 // 'foreach' over the elements the array has before it (see gateOnCurrentSize), would miss the
 // conjunct when the array starts empty, and require it when the array ends empty (IEEE
-// 1800-2023 18.5.8.1: size constraints are solved first). Any other conjunct of the body that
+// 1800-2023 18.5.7.1: size constraints are solved first). Any other conjunct of the body that
 // reads a solved size, or is of one bit and reads a loop variable, and reads no element of the
 // array, is made '<index> < <size> -> <conjunct>', so that the solve of the size requires it
 // only for the elements the array keeps.
@@ -4842,12 +4842,18 @@ class DefinitionReadsVisitor final : public VNVisitorConst {
     // function: it may read m_varp, or any other random variable. A member not random keeps
     // its value in the solve.
     bool m_opaque = false;
+    // Whether it reads a random variable definableVarRef() does not take, as an element
+    bool m_partial = false;
     std::vector<AstVarRef*> m_readps;  // The variables definableVarRef() takes it reads
 
     // VISITORS
     void visit(AstVarRef* nodep) override {
         m_readsSelf |= nodep->varp() == m_varp;
-        if (AstVarRef* const readp = definableVarRef(nodep)) m_readps.push_back(readp);
+        if (AstVarRef* const readp = definableVarRef(nodep)) {
+            m_readps.push_back(readp);
+        } else if (nodep->varp()->rand().isRandomizable()) {
+            m_partial = true;
+        }
     }
     void visit(AstMemberRef* nodep) override {
         m_opaque |= nodep->varp()->rand().isRandomizable();
@@ -4864,6 +4870,8 @@ public:
     }
     bool rejected() const { return m_readsSelf || m_opaque; }
     bool opaque() const { return m_opaque; }
+    // Whether the random values it reads are all of the variables of readps()
+    bool complete() const { return !m_opaque && !m_partial; }
     const std::vector<AstVarRef*>& readps() const { return m_readps; }
 };
 
@@ -5974,7 +5982,7 @@ private:
         // A reduction of the array, an 'inside' it, or a foreach over it, is expanded over the
         // elements the array has when the constraints are set up. A dynamic array or queue
         // with a size constraint is solved twice: first for its new size (IEEE 1800-2023
-        // 18.5.8.1: size constraints are solved before iterative ones) while it still has its
+        // 18.5.7.1: size constraints are solved before iterative ones) while it still has its
         // previous size, then resized and solved with the size pinned. So the expansion is
         // only right in the first solve if that keeps the previous size, and must not
         // constrain any other.
@@ -13602,6 +13610,33 @@ private:
         callp->dtypeSetVoid();
         return callp->makeStmt();
     }
+    // Of 'x == e' or 'ext(x) == e', x a variable definableVarRef() takes, possibly extended, and
+    // e reading random values but not x, all of them variables definableVarRef() takes, through
+    // no handle or call, the call telling that x follows them (see follows); else nullptr
+    AstNodeStmt* newFollowsp(AstNodeExpr* sidep, AstNodeExpr* otherp, FileLine* fl) const {
+        AstNodeExpr* termp = sidep;
+        while (VN_IS(termp, Extend) || VN_IS(termp, ExtendS)) {
+            termp = VN_AS(termp, NodeUniop)->lhsp();
+        }
+        AstVarRef* const refp = definableVarRef(termp);
+        if (!refp || !otherp->user1()) return nullptr;
+        // Of a variable extended equal to another, the wider one follows it instead: following
+        // it, this one would leave the wider pinned to values mostly out of its range
+        if (termp != sidep && definableVarRef(otherp)) return nullptr;
+        const DefinitionReadsVisitor reads{otherp, refp->varp()};
+        if (reads.rejected() || !reads.complete() || reads.readps().empty()) return nullptr;
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_FOLLOWS, refp->cloneTreePure(false)};
+        VN_AS(callp->pinsp(), VarRef)->access(VAccess::READ);
+        for (AstVarRef* const readp : reads.readps()) {
+            AstVarRef* const newp = readp->cloneTreePure(false);
+            newp->access(VAccess::READ);
+            callp->addPinsp(newp);
+        }
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
     // Of a hard constraint, the calls telling, of each 'x == e' it is or is a conjunction of, x
     // a variable definableVarRef() takes and e reading random values but not x, that x is a
     // function of the variables definableVarRef() takes e reads, or equals the one e is; and of
@@ -13627,7 +13662,13 @@ private:
                     stmtsp = AstNode::addNext(stmtsp, heldp);
                     break;
                 }
-                AstVarRef* const refp = definableVarRef(sidep);
+                // A variable, or one extended equal to the low bits of e, if any, all of whose
+                // random reads are variables: a phase's trials need not pin it (see follows)
+                if (AstNodeStmt* const followsp = newFollowsp(sidep, otherp, nodep->fileline())) {
+                    stmtsp = AstNode::addNext(stmtsp, followsp);
+                }
+                // Spreading takes only a variable not extended as defined
+                AstVarRef* refp = definableVarRef(sidep);
                 if (!refp) continue;
                 // Also of e reading no random value of this object, as a member through a handle
                 const DefinitionReadsVisitor reads{otherp, refp->varp()};
@@ -14124,7 +14165,7 @@ private:
                                         new AstConst{fl, AstConst::String{}, ""}});
         // A dynamic array or queue with a size constraint is solved first for its new size
         // while it still holds its previous elements, then resized and solved with the size
-        // pinned (IEEE 1800-2023 18.5.8.1). Its elements listed here are members only within
+        // pinned (IEEE 1800-2023 18.5.7.1). Its elements listed here are members only within
         // the solved size, and its elements beyond those listed, which have no constraint
         // in the first solve, are only counted: the members are distinct when the listed
         // ones are, and the leaf type has a value for each member.
@@ -20702,7 +20743,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     // After the solve of the elements, if it failed with the sizes the size solve gave, retry:
     // exclude those sizes, put the arrays back, and set up and solve the sizes and the
     // elements again, up to s_sizeRetries times. Size constraints are still solved before
-    // the iterative constraints (IEEE 1800-2023 18.5.8.1), but sizes the elements cannot be
+    // the iterative constraints (IEEE 1800-2023 18.5.7.1), but sizes the elements cannot be
     // solved with no longer make a satisfiable randomize() fail.
     template <typename T_AddResize>
     void addSizeRetries(AstFunc* const randomizep, AstVar* const genp, AstVar* const sizeOkVarp,
@@ -21125,7 +21166,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     // element sizes variables sizesVars, check those sizes and resize the elements to them; then
     // set up the constraints again with the statements rebuildsp, and solve again with the sizes
     // pinned, so that the constraints on the elements of the elements see them (IEEE
-    // 1800-2023 18.5.8.1). If that fails with those sizes, exclude them, put the elements back,
+    // 1800-2023 18.5.7.1). If that fails with those sizes, exclude them, put the elements back,
     // and solve the sizes and then the elements again, up to s_sizeRetries times, as
     // addSizeRetries does for array sizes.
     void addElemSizeStage(AstFunc* const funcp, AstVar* const genp, AstVar* const sizeOkVarp,
