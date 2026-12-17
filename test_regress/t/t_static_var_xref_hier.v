@@ -52,6 +52,41 @@ module t;
     endfunction
   end
 
+  // From a fork branch of an automatic task, a static variable of its block by a path of its
+  // blocks, also from an inner one, and in a class
+  int r_fork;
+  task automatic tfork(input int k);
+    begin : na
+      begin : nb
+        static int x;
+        fork
+          begin
+            #1 nb.x = nb.x + k;
+          end
+          begin
+            #1 na.nb.x = na.nb.x + k;
+          end
+        join_none
+      end
+    end
+    #2 r_fork = na.nb.x;
+  endtask
+  class C;
+    int r;
+    task automatic tk(input int k);
+      begin : ca
+        static int x;
+        fork
+          begin
+            #1 ca.x = ca.x + k;
+          end
+        join_none
+      end
+      #2 r = ca.x;
+    endtask
+  endclass
+  C c;
+
   ifc i ();
   sub u ();
   sub ua[2] ();
@@ -74,6 +109,14 @@ module t;
     `checkd(t.g.gfunc.fv, 24);
     r = i.ifunc(4);
     `checkd(i.ifunc.fv, 8);
+    tfork(2);
+    `checkd(r_fork, 4);
+    tfork(3);
+    `checkd(r_fork, 10);
+    c = new;
+    c.tk(2);
+    c.tk(3);
+    `checkd(c.r, 5);
     #2;
     $write("*-* All Finished *-*\n");
     $finish;
