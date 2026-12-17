@@ -1,0 +1,16 @@
+[0] start                o1=4 o2=5 o3=0 o4=1
+[1] quiet                o1=4 o2=5 o3=0 o4=1
+[2] put u_a.pb           o1=11 o2=5 o3=0 o4=1
+[3] quiet                o1=11 o2=5 o3=0 o4=1
+[4] put u_a.pa           o1=11 o2=23 o3=0 o4=1
+[5] quiet                o1=11 o2=23 o3=0 o4=1
+[6] put u_b.pq           o1=11 o2=23 o3=0 o4=258
+[7] quiet                o1=11 o2=23 o3=0 o4=258
+[8] input changed        o1=15 o2=35 o3=0 o4=262
+[9] quiet                o1=15 o2=35 o3=0 o4=262
+[10] posedge              o1=15 o2=35 o3=1 o4=262
+[11] negedge              o1=15 o2=35 o3=1 o4=262
+[12] put u_a.pb again     o1=16 o2=35 o3=1 o4=262
+[13] put u_b.pq 0         o1=16 o2=35 o3=1 o4=262
+[14] quiet                o1=16 o2=35 o3=1 o4=262
+*-* All Finished *-*

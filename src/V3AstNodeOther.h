@@ -2633,6 +2633,8 @@ class AstVar final : public AstNode {
     bool m_scSensitive : 1;  // SystemC sensitive() needed
     bool m_sigPublic : 1;  // User C code accesses this signal or is top signal
     bool m_sigModPublic : 1;  // User C code accesses this signal and module
+    bool m_sigCppPublic : 1;  // Declared public or public_flat, so C++ code may write it
+    bool m_sigFlatRWPublic : 1;  // Declared public_flat_rw, or --public-flat-rw
     bool m_sigUserRdPublic : 1;  // User C code accesses this signal, read only
     bool m_sigUserRWPublic : 1;  // User C code accesses this signal, read-write
     bool m_usedParam : 1;  // Parameter is referenced (on link; later signals not setup)
@@ -2722,6 +2724,8 @@ class AstVar final : public AstNode {
         m_usedLoopIdx = false;
         m_sigPublic = false;
         m_sigModPublic = false;
+        m_sigCppPublic = false;
+        m_sigFlatRWPublic = false;
         m_sigUserRdPublic = false;
         m_sigUserRWPublic = false;
         m_funcLocal = false;
@@ -2926,6 +2930,8 @@ public:
     void usedLoopIdx(bool flag) { m_usedLoopIdx = flag; }
     void sigPublic(bool flag) { m_sigPublic = flag; }
     void sigModPublic(bool flag) { m_sigModPublic = flag; }
+    void sigCppPublic(bool flag) { m_sigCppPublic = flag; }
+    void sigFlatRWPublic(bool flag) { m_sigFlatRWPublic = flag; }
     void sigUserRdPublic(bool flag) {
         m_sigUserRdPublic = flag;
         if (flag) sigPublic(true);
@@ -3125,6 +3131,8 @@ public:
     bool isScSensitive() const { return m_scSensitive; }
     bool isSigPublic() const VL_MT_STABLE;
     bool isSigModPublic() const { return m_sigModPublic && !isIfaceRef(); }
+    bool isSigCppPublic() const { return m_sigCppPublic && !isIfaceRef(); }
+    bool isSigFlatRWPublic() const { return m_sigFlatRWPublic && !isIfaceRef(); }
     bool isSigUserRdPublic() const { return m_sigUserRdPublic && !isIfaceRef(); }
     bool isSigUserRWPublic() const { return m_sigUserRWPublic && !isIfaceRef(); }
     bool isTrace() const { return m_trace; }
