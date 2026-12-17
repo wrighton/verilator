@@ -1,0 +1,3 @@
+[1] %Fatal: t_finish_stop_same_step_bad.v:15: Assertion failed in t: Intentional error
+%Error: t/t_finish_stop_same_step_bad.v:15: Verilog $stop
+Aborting...
