@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -652,7 +653,11 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             puts(" : ");
             if (classp->extendsp()) {
                 bool needComma = false;
+                // An interface class implemented in several ways is one base
+                // (IEEE 1800-2023 8.26.6.3)
+                std::unordered_set<const AstClass*> basesp;
                 for (const AstClassExtends* const extp : classp->extendspList()) {
+                    if (!basesp.emplace(extp->classp()).second) continue;
                     if (needComma) puts(", ");
                     // Use virtual only for interfaces for class inheritance
                     // (extends)

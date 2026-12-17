@@ -601,7 +601,24 @@ class ParamProcessor final {
         while (digits < hex.size() && !usedr.insert(hex.substr(0, digits)).second) ++digits;
         return hex.substr(0, digits);
     }
-    string paramValueNumber(AstNode* nodep) {
+    // Whether the default of type parameter 'ptypep' reads other declarations, as another
+    // parameter, so may differ between specializations named alike
+    static bool defaultReadsDecls(const AstParamTypeDType* ptypep) {
+        return ptypep->exists([](const AstNode* nodep) {
+            return VN_IS(nodep, VarRef) || VN_IS(nodep, ParseRef) || VN_IS(nodep, RefDType);
+        });
+    }
+    // As paramValueString(), for the value of a class's type parameter, which names the same
+    // specialization as any matching type (IEEE 1800-2023 8.25): an integer type of predefined
+    // width is named as the simple bit vector it matches (IEEE 1800-2023 6.22.1)
+    static string classTypeValueString(const AstNodeDType* dtypep) {
+        const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+        if (!basicp || !basicp->keyword().isPredefinedInteger()) return paramValueString(dtypep);
+        return string{basicp->keyword().matchingType().ascii()}
+               + (basicp->isSigned() ? " signed" : "") + "[" + std::to_string(basicp->width() - 1)
+               + ":0]";
+    }
+    string paramValueNumber(AstNode* nodep, bool classType = false) {
         // All call sites resolve through skipRefToNonRefp() or pass non-DType
         // nodes, so nodep should never be a bare RefDType here.
         if (VN_IS(nodep, RefDType)) {  // LCOV_EXCL_LINE
@@ -610,7 +627,8 @@ class ParamProcessor final {
         // Name the value by its text, which is the same for equal values or types in every run.
         // V3Hasher is unsuitable, as it hashes node pointers, which can differ for equal types.
         // V3Hash of a string is unsuitable, as std::hash varies between C++ libraries.
-        const string text = paramValueString(nodep);
+        const string text
+            = classType ? classTypeValueString(VN_AS(nodep, NodeDType)) : paramValueString(nodep);
         const auto pair = m_valueNames.emplace(text, "");
         if (pair.second) pair.first->second = "z" + digestSuffix(text, m_valueSuffixes);
         return pair.first->second;
@@ -1818,8 +1836,12 @@ private:
                                   + paramValueNumber(namingExprp));
                     any_overridesr = true;
                 } else {
+                    // A class's parameter declared without a type takes the signing of its value
+                    // (IEEE 1800-2023 6.20.2), so an unsigned value is named apart
+                    const bool unsignedName = VN_IS(srcModp, Class) && modvarp->untypedParam()
+                                              && !namingExprp->isSigned();
                     longnamer += ("_" + paramSmallName(srcModp, modvarp)
-                                  + namingExprp->num().ascii(false));
+                                  + namingExprp->num().ascii(false) + (unsignedName ? "u" : ""));
                     any_overridesr = true;
                 }
                 if (normedNamep) VL_DO_DANGLING(normedNamep->deleteTree(), normedNamep);
@@ -1888,7 +1910,25 @@ private:
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)) {
+                // A class's type parameter given a type matching a default reading no other
+                // declaration names the default specialization (IEEE 1800-2023 8.25); a vector
+                // default, not yet widthed in the template, is compared widthed
+                AstBasicDType* const basicp
+                    = VN_IS(srcModp, Class) && !defaultReadsDecls(modvarp)
+                          ? VN_CAST(modvarp->skipRefToNonRefp(), BasicDType)
+                          : nullptr;
+                const bool matchDefault
+                    = basicp && (basicp->rangep() || basicp->keyword().isPredefinedInteger());
+                AstNodeDType* widthedp = nullptr;
+                if (matchDefault && basicp->rangep()) {
+                    widthedp
+                        = VN_AS(V3Width::widthParamsEdit(basicp->cloneTree(false)), NodeDType);
+                }
+                const bool isDefault = matchDefault
+                                           ? exprp->matchingDType(widthedp ? widthedp : origp)
+                                           : exprp->similarDType(origp);
+                if (widthedp) VL_DO_DANGLING(widthedp->deleteTree(), widthedp);
+                if (isDefault || classTypeMatchesDefaultClone(exprp, origp)) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -2242,8 +2282,10 @@ private:
                 if (AstParamTypeDType* const modptp = pinp->modPTypep()) {
                     if (!overridingTypePins.count(pinp)) continue;
                     AstNodeDType* const typep = VN_AS(pinp->exprp(), NodeDType);
-                    longname += "_" + paramSmallName(srcModp, modptp)
-                                + paramValueNumber(typep->skipRefToNonRefp());
+                    longname
+                        += "_" + paramSmallName(srcModp, modptp)
+                           + paramValueNumber(typep->skipRefToNonRefp(),
+                                              VN_IS(srcModp, Class) && !defaultReadsDecls(modptp));
                     any_overrides = true;
                     continue;
                 }
