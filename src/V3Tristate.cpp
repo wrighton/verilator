@@ -4802,7 +4802,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Drive the net a port connects to with the strength of the port's drivers
     static void addPortStrength(AstAssignW* reconnectp, VStrength strength) {
-        if (!reconnectp || !VN_IS(reconnectp->lhsp(), VarRef) || strength == VStrength::STRONG)
+        if (!reconnectp || !VN_IS(reconnectp->lhsp(), NodeVarRef) || strength == VStrength::STRONG)
             return;
         reconnectp->strengthSpecp(new AstStrengthSpec{reconnectp->fileline(), strength, strength});
     }

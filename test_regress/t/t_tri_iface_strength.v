@@ -431,6 +431,28 @@ module pull_opposing1 (
   assign (pull0, pull1) i.d = en ? 1'b0 : 1'bz;
 endmodule
 
+// Pulled nets of an interface connected to inout ports of instances whose drivers are weaker
+// than a pull, or stronger
+interface pulled_child;
+  tri0 d0;
+  tri1 d1;
+  tri1 ds;
+endinterface
+module weak_child (
+    inout wire d,
+    input logic v,
+    input logic en
+);
+  assign (weak0, weak1) d = en ? v : 1'bz;
+endmodule
+module strong_child (
+    inout wire d,
+    input logic v,
+    input logic en
+);
+  assign d = en ? v : 1'bz;
+endmodule
+
 module t;
   default_zero high_override ();
   default_zero idle_zero ();
@@ -1061,5 +1083,35 @@ module t;
     #1;
     `checkh(pwi.d, 7'h7f);
     if (pop1.d === 1'b1) `stop;
+  end
+  // Test: pulled interface nets connected to inout ports of instances driving them weakly, which
+  // the pull beats, or strongly
+  pulled_child pch ();
+  logic pch_e = 1'b0;
+  weak_child u_pch0 (
+      .d(pch.d0),
+      .v(1'b1),
+      .en(pch_e)
+  );
+  weak_child u_pch1 (
+      .d(pch.d1),
+      .v(1'b0),
+      .en(pch_e)
+  );
+  strong_child u_pchs (
+      .d(pch.ds),
+      .v(1'b0),
+      .en(pch_e)
+  );
+  initial begin
+    #1;
+    `checkh(pch.d0, 1'b0);
+    `checkh(pch.d1, 1'b1);
+    `checkh(pch.ds, 1'b1);
+    pch_e = 1'b1;
+    #1;
+    `checkh(pch.d0, 1'b0);
+    `checkh(pch.d1, 1'b1);
+    `checkh(pch.ds, 1'b0);
   end
 endmodule
