@@ -3537,8 +3537,10 @@ class ConstVisitor final : public VNVisitor {
                     did = true;
                 } else if (m_params && VN_IS(valuep, NodeCons)
                            && VN_AS(valuep, NodeCons)->isConstantTree()) {
-                    // Allow parameters to pass aggregates
+                    // Allow parameters to pass aggregates, reported where referenced like a
+                    // constant value
                     AstNode* const newp = valuep->cloneTree(false);
+                    newp->fileline(nodep->fileline());
                     nodep->replaceWithKeepDType(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     did = true;
