@@ -116,6 +116,8 @@ class V3Global final {
     // associative array element passed to a const ref argument as a copy
     std::unordered_map<uint64_t, uint32_t> m_refCopySites;
     bool m_usesReactiveTiming = false;  // Design has suspendable processes in the Reactive region
+    bool m_usesDelayedReNbas
+        = false;  // Design has delayed updates that may be Re-NBAs (V3Delayed)
     bool m_usesStdPackage = false;  // Design uses the std package
     bool m_usesSuspendableExports = false;  // Design uses timing constructs in suspendable exports
                                             // (implies m_usesTiming)
@@ -240,6 +242,8 @@ public:
     void setUsesProbDist() { m_usesProbDist = true; }
     bool usesReactiveTiming() const { return m_usesReactiveTiming; }
     void setUsesReactiveTiming() { m_usesReactiveTiming = true; }
+    bool usesDelayedReNbas() const { return m_usesDelayedReNbas; }
+    void setUsesDelayedReNbas() { m_usesDelayedReNbas = true; }
     bool usesStdPackage() const { return m_usesStdPackage; }
     void setUsesStdPackage() { m_usesStdPackage = true; }
     bool usesSuspendableExports() const { return m_usesSuspendableExports; }

@@ -281,6 +281,7 @@ protected:
         bool m_unordered = false;  // Part of unordered code
         bool m_init = false;  // Part of init code
         bool m_reactive = false;  // May be run by reactive region logic (see V3Sched)
+        bool m_program = false;  // May be run by a program thread (see V3Timing)
         std::vector<CodeVertex*> m_forkps;  // The forks this code spawns
 
     protected:
@@ -307,6 +308,8 @@ protected:
             , m_exclusive{isExclusive(procp)} {
             if (procp->isSuspendable()) {
                 m_unordered = true;
+                const AstInitial* const initialp = VN_CAST(procp, Initial);
+                m_program = initialp && initialp->inReactive();
             } else if (VN_IS(procp, AlwaysReactive)) {
                 // Its NBAs are Re-NBAs (IEEE 1800-2023 4.4.2.8)
                 m_reactive = true;
@@ -438,6 +441,7 @@ protected:
         AstNodeExpr* targetp;  // The AstVarRef it updates, or the AstMemberRef via a handle
         AstScope* scopep;  // The scope the NBA is in
         const CodeVertex* vtxp;  // The process or function executing the NBA
+        bool delayedUpdate;  // The pending update of an NBA with an intra-assignment delay
     };
 
 public:
@@ -456,11 +460,27 @@ public:
         std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
         std::vector<NBA> nbas;  // NBAs to lower
         V3Graph graph;  // The call graph
+        // Variables clocking block outputs drive (see V3AssertPre)
+        std::unordered_set<const AstVar*> clockingDrivenps;
+        AstVarScope* delaySchedVscp = nullptr;  // The delay scheduler, if any
     };
 
 protected:
     // STATE
     State& m_state;  // The state of the pass
+
+    // METHODS
+    // Whether the update of 'nba' is a Re-NBA (IEEE 1800-2023 4.4.2.8): an NBA reactive logic may
+    // execute, or the pending update of one with an intra-assignment delay a program thread may
+    // execute, except to a variable a clocking block drives, as such updates are not ordered
+    // with those drives
+    bool isReNba(const NBA& nba) const {
+        if (nba.vtxp->m_reactive) return true;
+        if (!nba.delayedUpdate || !nba.vtxp->m_program) return false;
+        const AstNodeVarRef* const refp = VN_CAST(nba.targetp, NodeVarRef);
+        const AstVar* const varp = refp ? refp->varp() : VN_AS(nba.targetp, MemberRef)->varp();
+        return !m_state.clockingDrivenps.count(varp);
+    }
 
     // CONSTRUCTORS
     explicit DelayedBase(State& state)
@@ -492,6 +512,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     AstActive* m_activep = nullptr;  // Current activate
     CodeVertex* m_vtxp = nullptr;  // Vertex of the current process or function
     bool m_inLoop = false;  // True in loops
+    bool m_inNbaUpdate = false;  // In the pending update of an NBA with a delay (see V3Timing)
     bool m_inTarget = false;  // True under the target of an NBA or event trigger
 
     // METHODS
@@ -611,7 +632,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         // Record the NBA to the vertex for later analysis
         m_vtxp->m_nbaps.insert(nodep);
         // Record the NBA for later conversion
-        m_state.nbas.push_back({nodep, nbaRefp, m_scopep, m_vtxp});
+        m_state.nbas.push_back({nodep, nbaRefp, m_scopep, m_vtxp, m_inNbaUpdate});
 
         // Record write reference
         targetInfo.m_nbaRefps.push_back(nbaRefp);
@@ -669,6 +690,11 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         iterateChildrenConst(nodep);
     }
 
+    void visit(AstForkItem* nodep) override {
+        VL_RESTORER(m_inNbaUpdate);
+        m_inNbaUpdate = nodep->nbaUpdate();
+        iterateChildrenConst(nodep);
+    }
     void visit(AstLoop* nodep) override {
         VL_RESTORER(m_inLoop);
         m_inLoop = true;
@@ -728,6 +754,32 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     // CONSTRUCTORS
     DelayedRecord(State& state, AstNetlist* netlistp)
         : DelayedBase{state} {
+        // Note the variables clocking block outputs drive: assigned a clockvar, or a temporary
+        // holding one for a skewed drive
+        const auto noteDriven = [&](bool fromTemp) {
+            netlistp->foreach([&](const AstNodeAssign* assignp) {
+                const AstVarRef* const refp = VN_CAST(assignp->rhsp(), VarRef);
+                if (!refp) return;
+                const AstVar* const varp = refp->varp();
+                if (fromTemp ? !(varp->isTemp() && m_state.clockingDrivenps.count(varp))
+                             : !varp->clockvarOutput()) {
+                    return;
+                }
+                assignp->lhsp()->foreach([&](const AstNodeVarRef* lhsRefp) {
+                    if (lhsRefp->access().isWriteOrRW()) {
+                        m_state.clockingDrivenps.insert(lhsRefp->varp());
+                    }
+                });
+            });
+        };
+        noteDriven(false);
+        noteDriven(true);
+        if (const AstVar* const schedVarp = netlistp->delaySchedulerp()) {
+            for (AstVarScope* vscp = netlistp->topScopep()->scopep()->varsp(); vscp;
+                 vscp = VN_AS(vscp->nextp(), VarScope)) {
+                if (vscp->varp() == schedVarp) m_state.delaySchedVscp = vscp;
+            }
+        }
         iterateConst(netlistp);
         if (v3Global.opt.stats()) {
             size_t nEdges = 0;
@@ -798,7 +850,7 @@ class DelayedAnalysis final : public DelayedBase {
             const CodeVertex* const vtxp = vtx.cast<CodeVertex>();
             if (vtxp
                 && (vtxp->m_comb || vtxp->m_clocked || vtxp->m_unordered || vtxp->m_init
-                    || vtxp->m_reactive)) {
+                    || vtxp->m_reactive || vtxp->m_program)) {
                 workList.push_back(vtxp);
             }
         }
@@ -815,6 +867,14 @@ class DelayedAnalysis final : public DelayedBase {
                     workList.push_back(forkp);
                 }
             }
+            // Likewise a process forked by a program thread is one
+            if (callerp->m_program) {
+                for (CodeVertex* const forkp : callerp->m_forkps) {
+                    if (forkp->m_program) continue;
+                    forkp->m_program = true;
+                    workList.push_back(forkp);
+                }
+            }
             for (const V3GraphEdge& caller2Call : callerp->outEdges()) {
                 const CallVertex* const callp = caller2Call.top()->as<CallVertex>();
                 for (const V3GraphEdge& call2Callee : callp->outEdges()) {
@@ -824,7 +884,9 @@ class DelayedAnalysis final : public DelayedBase {
                     const bool newUnordered = callerp->m_unordered && !calleep->m_unordered;
                     const bool newInit = callerp->m_init && !calleep->m_init;
                     const bool newReactive = callerp->m_reactive && !calleep->m_reactive;
-                    if (!newComb && !newClocked && !newUnordered && !newInit && !newReactive) {
+                    const bool newProgram = callerp->m_program && !calleep->m_program;
+                    if (!newComb && !newClocked && !newUnordered && !newInit && !newReactive
+                        && !newProgram) {
                         continue;
                     }
                     calleep->m_comb |= callerp->m_comb;
@@ -832,6 +894,7 @@ class DelayedAnalysis final : public DelayedBase {
                     calleep->m_unordered |= callerp->m_unordered;
                     calleep->m_init |= callerp->m_init;
                     calleep->m_reactive |= callerp->m_reactive;
+                    calleep->m_program |= callerp->m_program;
                     workList.push_back(calleep);
                 }
             }
@@ -1157,7 +1220,7 @@ class DelayedAnalysis final : public DelayedBase {
 
         // Note the targets of NBAs reactive logic may execute, which also need a Re-NBA commit
         for (const NBA& nba : m_state.nbas) {
-            if (!nba.vtxp->m_reactive) continue;
+            if (!isReNba(nba)) continue;
             const AstMemberRef* const memberRefp = VN_CAST(nba.targetp, MemberRef);
             TargetInfo& targetInfo
                 = memberRefp ? m_state.targetInfo(memberRefp->varp())
@@ -1914,7 +1977,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
         AstNodeStmt* const nodep = nba.nodep;
         AstVarScope* const queueVscp = targetInfo.genericKit().queueVscp;
         AstNodeStmt* newp;
-        if (!nba.vtxp->m_reactive) {
+        if (!isReNba(nba)) {
             newp = newNbaEnqueue(nodep, nba.scopep, queueVscp);
         } else {
             // A function might also be executed outside reactive logic, and a fork may resume
@@ -1923,8 +1986,20 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
             AstNodeStmt* const copyp = nodep->cloneTree(false);
             AstNodeStmt* const nbaEnqueuep = newNbaEnqueue(copyp, nba.scopep, queueVscp);
             VL_DO_DANGLING(pushDeletep(copyp), copyp);
+            AstNodeExpr* condp = new AstVarRef{flp, getInReactive(), VAccess::READ};
+            // The pending update of a delayed NBA is also a Re-NBA in a program thread, when
+            // made in its coroutine, or when executed (see V3SchedTiming)
+            if (nba.delayedUpdate && m_state.delaySchedVscp) {
+                v3Global.setUsesDelayedReNbas();
+                AstCMethodHard* const programp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, m_state.delaySchedVscp, VAccess::READ},
+                    VCMethod::SCHED_IN_PROGRAM};
+                programp->dtypeSetBit();
+                condp = new AstLogOr{flp, condp, programp};
+                condp->dtypeSetBit();
+            }
             newp = new AstIf{
-                flp, new AstVarRef{flp, getInReactive(), VAccess::READ},
+                flp, condp,
                 newNbaEnqueue(nodep, nba.scopep, getReNbaCommit()->queuep()->varScopep()),
                 nbaEnqueuep};
         }

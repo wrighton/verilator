@@ -218,7 +218,6 @@ class TransformForksVisitor final : public VNVisitor {
     // STATE
     bool m_inClass = false;  // Are we in a class?
     bool m_itemHasAwaits = false;  // Does the current fork item have awaits?
-    bool m_inNbaUpdate = false;  // In a fork item of the pending update of an NBA?
     AstFork* m_forkp = nullptr;  // Current fork
     size_t m_forkItemIdx = 0;  // Index of the next fork item in the current fork
     AstCFunc* m_funcp = nullptr;  // Current function
@@ -236,18 +235,35 @@ class TransformForksVisitor final : public VNVisitor {
         AstCAwait* const awaitp = VN_CAST(itemp->stmtsp(), CAwait);
         if (!awaitp || awaitp->reactive() || awaitp->resultp()) return false;
         AstCMethodHard* const delayp = VN_CAST(awaitp->exprp(), CMethodHard);
-        if (!delayp || delayp->method() != VCMethod::SCHED_DELAY_NBA) return false;
-        AstNbaEnqueue* const enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
+        if (!delayp || delayp->method() != VCMethod::SCHED_DELAY) return false;
+        AstNbaEnqueue* enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
+        // Or the selection of the queue of a Re-NBA (see V3Delayed), then made when the
+        // assignment executes, as the update is enqueued in the active region
+        AstIf* const ifp = enqueuep ? nullptr : VN_CAST(awaitp->nextp(), If);
+        AstNbaEnqueue* reEnqueuep = nullptr;
+        if (ifp) {
+            reEnqueuep = VN_CAST(ifp->thensp(), NbaEnqueue);
+            enqueuep = VN_CAST(ifp->elsesp(), NbaEnqueue);
+            if (ifp->nextp() || !reEnqueuep || reEnqueuep->nextp()) return false;
+        }
         if (!enqueuep || enqueuep->nextp()) return false;
         // The pins of the delay are its value and the ticks per unit, then the process and
         // debug information, which the update does not need
         AstNodeExpr* const valuep = delayp->pinsp();
         AstNodeExpr* const ticksp = VN_AS(valuep->nextp(), NodeExpr);
         FileLine* const flp = delayp->fileline();
-        AstCMethodHard* const delayedp
-            = new AstCMethodHard{flp, delayp->fromp()->unlinkFrBack(), VCMethod::SCHED_DELAYED_NBA,
-                                 valuep->unlinkFrBack()};
+        AstCMethodHard* const delayedp = new AstCMethodHard{flp, delayp->fromp()->unlinkFrBack(),
+                                                            ifp ? VCMethod::SCHED_DELAYED_RE_NBA
+                                                                : VCMethod::SCHED_DELAYED_NBA,
+                                                            valuep->unlinkFrBack()};
         delayedp->addPinsp(ticksp->unlinkFrBack());
+        if (ifp) {
+            // Then the Re-NBA queue, and whether the update is a Re-NBA
+            delayedp->addPinsp(reEnqueuep->queuep()->unlinkFrBack());
+            delayedp->addPinsp(ifp->condp()->unlinkFrBack());
+            ifp->replaceWith(enqueuep->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(ifp), ifp);
+        }
         delayedp->dtypeSetVoid();
         enqueuep->delayp(delayedp);
         VL_DO_DANGLING(pushDeletep(awaitp->unlinkFrBack()), awaitp);
@@ -359,8 +375,6 @@ class TransformForksVisitor final : public VNVisitor {
         const std::string name = m_forkp->name() + "__" + std::to_string(m_forkItemIdx++);
         // Start with children, so later we only find awaits that are actually in this fork item
         m_itemHasAwaits = false;
-        VL_RESTORER(m_inNbaUpdate);
-        m_inNbaUpdate = nodep->nbaUpdate();
         iterateChildrenConst(nodep);
         if (!nodep->stmtsp()) return;
         if (delayNbaUpdate(nodep)) return;
@@ -400,12 +414,6 @@ class TransformForksVisitor final : public VNVisitor {
     }
     void visit(AstCAwait* nodep) override {
         m_itemHasAwaits = true;
-        // The delay of the pending update of an NBA is awaited in order with the other updates
-        // pending, also when the update keeps its coroutine (see VlDelayScheduler::delayNba)
-        AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
-        if (m_inNbaUpdate && methodp && methodp->method() == VCMethod::SCHED_DELAY) {
-            methodp->method(VCMethod::SCHED_DELAY_NBA);
-        }
         iterateChildrenConst(nodep);
     }
 

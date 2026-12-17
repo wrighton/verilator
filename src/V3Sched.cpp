@@ -2546,6 +2546,15 @@ void createEval(AstNetlist* netlistp,  //
             workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
             // Resume pending program threads, noting if any
             workp = AstNode::addNext(workp, newResumeReactivep());
+            // Commit the delayed Re-NBA updates enqueued in the active region set with the other
+            // Re-NBAs, noting their commit trigger again
+            if (delaySchedVscp && v3Global.usesDelayedReNbas()) {
+                AstCMethodHard* const callp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
+                    VCMethod::SCHED_COMMIT_RE_NBAS};
+                callp->dtypeSetVoid();
+                workp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(workp, callp->makeStmt());
+            }
             // Compute the triggers of what the pass changed: those of reactive logic trigger
             // the next pass, all are accumulated for 'act'
             workp = AstNode::addNext(workp, newAccumulatep());

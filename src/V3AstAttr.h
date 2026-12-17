@@ -1206,7 +1206,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_COLLECT_FORK_STARTS,          "collectForkStarts",      false,  CLEAN,  false,      "") \
     macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_DELAYED_NBA,                  "delayedNba",             false,  CLEAN,  false,      "rr") \
-    macro(SCHED_DELAY_NBA,                    "delayNba",               false,  CLEAN,  AWAITABLE,  "rrrrr") \
+    macro(SCHED_DELAYED_RE_NBA,               "delayedNba",             false,  CLEAN,  false,      "rrmr") \
     macro(SCHED_DO_POST_UPDATES,              "doPostUpdates",          false,  CLEAN,  false,      "") \
     macro(SCHED_EMPTY,                        "empty",                  PURE,   CLEAN,  false,      "") \
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
@@ -1269,7 +1269,9 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr") \
     macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r") \
     macro(FORCE_TOUCH,                        "touch",                  false,  CLEAN,  false,      "") \
-    macro(RANDOMIZER_FAST_WIDE_RANGE,         "fast_wide_range",        false,  CLEAN,  false,      "rr")
+    macro(RANDOMIZER_FAST_WIDE_RANGE,         "fast_wide_range",        false,  CLEAN,  false,      "rr") \
+    macro(SCHED_IN_PROGRAM,                   "inProgram",              false,  CLEAN,  false,      "") \
+    macro(SCHED_COMMIT_RE_NBAS,               "commitReNbas",           false,  CLEAN,  false,      "")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
 // listed last, not sorted, so the names generated for other waits, which hash the method
