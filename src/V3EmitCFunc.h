@@ -1306,7 +1306,15 @@ public:
         }
     }
     void visit(AstCoverInc* nodep) override {
-        if (VN_IS(nodep->declp(), CoverOtherDecl)) {
+        if (VN_IS(nodep->declp(), CoverOtherDecl) && nodep->countp()) {
+            putns(nodep, v3Global.opt.threads() > 1 ? "VL_COV_ADD_MT(" : "VL_COV_ADD_ST(");
+            putCoverageArray(nodep->declp());
+            puts("[");
+            puts(cvtToStr(coverageBinNum(nodep->declp())));
+            puts("], ");
+            iterateConst(nodep->countp());
+            puts(");\n");
+        } else if (VN_IS(nodep->declp(), CoverOtherDecl)) {
             if (v3Global.opt.threads() > 1) {
                 putns(nodep, "");
                 putCoverageArray(nodep->declp());

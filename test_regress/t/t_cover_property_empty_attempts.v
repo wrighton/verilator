@@ -11,7 +11,8 @@
 
 // A cover property of a sequence or a consequent of a repetition range of an empty match covers
 // an attempt once, at its first match (IEEE 1800-2023 16.9.2.1, 16.14.3), not again at a longer
-// match. Each tick's covers are checked against a model of each attempt.
+// match, and runs its pass statement on a vacuous success too. Each tick's pass statements are
+// checked against a model of each attempt.
 module t (
     input clk
 );
@@ -90,6 +91,8 @@ module t (
           int m;
           m = firstMatch(i, s);
           if (m >= 0 && m <= END) ++exp[i][m];
+          // An implication succeeds vacuously on the start tick of an attempt without c
+          if (i != 4 && !hc[s]) ++exp[i][s];
         end
       end
       for (int i = 0; i < ROWS; ++i) begin

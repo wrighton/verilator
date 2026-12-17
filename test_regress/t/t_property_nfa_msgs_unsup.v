@@ -18,11 +18,8 @@ module t (
     return a;
   endfunction
 
-  // A cover of a property if/else, which the lowering per attempt does not count
-  cover property (@(posedge clk) if (a) 1'b1 ##1 b else 1'b1 ##2 c);
-
   // An unsupported body under an abort reports itself, not an internal error
-  assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:2]));
+  assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:$] #-# d));
 
   // A named sequence instance is inlined, not rejected
   assert property (@(posedge clk) s_nested or e);
@@ -54,13 +51,13 @@ module t (
   // A negated implication's vacuous success is tracked only at the end of the property
   // and for a boolean antecedent
   assert property (@(posedge clk) not ((a ##[1:$] b) |=> c));
-  assert property (@(posedge clk) not ((a |=> b [* 1:$]) or c));
+  assert property (@(posedge clk) not (((a ##1 b) |=> b [* 1:$]) or c));
 
   // A 'not' of a multi-cycle operand below another property operator
   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
 
   // A ranged end of the non-boolean operand of a property 'or'
-  assert property (@(posedge clk) a or (b [* 1:$] ##[1:2] c));
+  assert property (@(posedge clk) a or (b ##[1:$] c ##[1:2] d));
 
   // A ranged repetition in a procedural assertion that takes the block's clock
   always @(posedge clk) assert property (a |-> b[*1:2]);

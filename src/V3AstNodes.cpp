@@ -2568,9 +2568,11 @@ AstExecGraph::~AstExecGraph() { VL_DO_DANGLING(delete m_depGraphp, m_depGraphp);
 void AstExprStmt::dump(std::ostream& str) const {
     Super::dump(str);
     if (matchItems()) str << " [MATCHITEMS]";
+    if (evaluatesOnce()) str << " [ONCE]";
 }
 void AstExprStmt::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "matchItems", matchItems());
+    dumpJsonBoolIf(str, "evaluatesOnce", evaluatesOnce());
     dumpJsonGen(str);
 }
 bool AstExprStmt::isPure() {
@@ -4768,11 +4770,13 @@ void AstPropSpec::dump(std::ostream& str) const {
         str << " [" << VString::upcase(propStrength().ascii()) << "]";
     }
     if (fromInstanceChain()) str << " [CHAIN]";
+    if (wholeAlways()) str << " [ALWAYS]";
 }
 void AstPropSpec::dumpJson(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT)
         dumpJsonStr(str, "strength", propStrength().ascii());
     dumpJsonBoolFuncIf(str, fromInstanceChain);
+    dumpJsonBoolFuncIf(str, wholeAlways);
     dumpJsonGen(str);
 }
 void AstPull::dump(std::ostream& str) const {

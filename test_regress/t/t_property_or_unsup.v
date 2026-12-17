@@ -28,7 +28,6 @@ module t (
   assert property (@(posedge clk) not ((always [0:1] a) or (b ##[2:3] c)));
   assert property (@(posedge clk) not ((a #=# b) or (c ##[2:$] a)));
   assert property (@(posedge clk) not ((s_eventually a) or (b ##1 c)));
-  assert property (@(posedge clk) not (((a |-> b) and a) or (a ##[1:$] c)));
   assert property (@(posedge clk) not (((a ##1 b) or (c ##[2:$] a)) |-> b));
   assert property (@(posedge clk) not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)));
   // A property operand that rejects on its own would fail the 'or' while the other one holds
@@ -52,4 +51,11 @@ module t (
       or (a ##4 a) or (b ##5 b));
   assert property (@(posedge clk) a |-> ((c throughout (##1 a)) ##1 b) or (##2 b) or (c ##3 c)
       or (a ##4 a) or (b ##5 b));
+  // An if/else of 'or's of implications of booleans after ranged delays exceeding the limits of
+  // the states of attempt groups
+  assert property (@(posedge clk or negedge clk)
+                   if (b == 0) (##[8:9] a |-> a throughout b [-> 1])
+                               or (##[8:9] !a |-> !a throughout b [-> 1])
+                   else (##[5:10] a |=> ($stable(a) == 0) throughout !b [-> 1])
+                        or (##[5:10] !a |=> ($stable(a) == 0) throughout !b [-> 1]));
 endmodule

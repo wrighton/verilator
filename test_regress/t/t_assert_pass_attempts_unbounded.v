@@ -113,6 +113,8 @@ module t;
         automatic bit disabled = 0;
         if (!ha[s]) begin
           for (int i = 0; i < 9; ++i) ++ep[i];
+          // A cover runs its pass statement on a vacuous success too
+          for (int i = 0; i < 3; ++i) ++ecv[i];
           if (hd[s]) --ep[5];
           continue;
         end

@@ -1618,6 +1618,7 @@ void V3AssertCommon::reducePlainAlways(AstPropSpec* specp) {
     if (!alwaysp || !alwaysp->isPlainAlways()) return;
     alwaysp->replaceWith(alwaysp->propp()->unlinkFrBack());
     VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+    specp->wholeAlways(true);
     // But an attempt of it holds only if p holds at every later tick, which is not known before
     // the end of simulation, so the pass statements of an assertion of it never run (IEEE
     // 1800-2023 16.14.1)
@@ -2709,6 +2710,7 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statNonblockingFTasks;  // Subroutines looked at for nonblocking writes
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
+    V3UniqueNames m_alwaysAttemptNames{"__ValwaysAttempts"};  // Whole always attempt counters
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
     V3UniqueNames m_actionNames{"__VassertAction"};  // Queued and cloned action temporaries
     // Maps from (expression, senTree) to the AstAlways that computes its delayed values.
@@ -4490,6 +4492,12 @@ class AssertVisitor final : public VNVisitor {
 
         bool selfDestruct = false;
         bool passspGated = false;
+        // The coverage of a cover of no pass statement, which can add the count of its matches
+        AstCoverInc* countedCovincp = nullptr;
+        // The coverage of a cover with a pass statement, which counts its matches one at a time
+        AstCoverInc* matchCovincp = nullptr;
+        // The pass statement of a cover for its vacuous successes, with no coverage credit
+        AstNodeStmt* coverVacuousPasssp = nullptr;
         const AstCover* const coverp = VN_CAST(nodep, Cover);
         // A sequence event control is not an assertion directive; no assertion control
         const bool seqEvent = coverp && coverp->isSeqEvent();
@@ -4500,26 +4508,36 @@ class AssertVisitor final : public VNVisitor {
             } else if (!v3Global.opt.coverageUser()) {
                 // Without coverage collection, only the pass statement runs, gated as the pass
                 // action of an assertion is (IEEE 1800-2023 16.14.3); with none, or without
-                // assertions, nothing does
-                if (!passsp || !v3Global.opt.assertOn()) {
+                // assertions, nothing does, other than, with assertions, the subroutine calls of
+                // its sequence match items (16.11)
+                const bool matchItems = nodep->propp()->exists(
+                    [](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
+                if (!v3Global.opt.assertOn() || (!passsp && !matchItems)) {
                     // A deferred pass statement is still checked, as with assertions on
                     AstNodeFTaskRef* refp;
                     if (passsp && deferred) checkObservedDeferredAction(passsp, refp);
                     selfDestruct = true;
-                } else {
+                } else if (passsp) {
                     if (deferred) passsp = newObservedDeferredAction(flp, passsp, nodep);
                     if (actionSenTreep && !nodep->nfaLowered() && !passPast) {
                         passsp = newReactiveAction(nodep, actionSenTreep, passsp);
                     }
                 }
             } else {
-                // V3Coverage assigned us a bucket to increment.
-                AstCoverInc* const covincp = VN_AS(coverp->coverincsp(), CoverInc);
+                // V3Coverage assigned us a bucket to increment, which V3AssertNfa may have put
+                // under a test of the success being nonvacuous, gating the pass statement on
+                // whether the success is vacuous
+                const AstIf* const gatep = VN_CAST(passsp, If);
+                const bool passGated = gatep && gatep->isAssertPassGate();
+                AstNodeStmt* const incsp = coverp->coverincsp();
+                const AstIf* const nonvacuousIfp = VN_CAST(incsp, If);
+                AstCoverInc* const covincp
+                    = VN_AS(nonvacuousIfp ? nonvacuousIfp->thensp() : incsp, CoverInc);
                 UASSERT_OBJ(covincp, coverp, "Missing AstCoverInc under assertion");
-                covincp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
+                incsp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
                 if (message != "") covincp->declp()->comment(AstNode::prettyName(message));
                 // IEEE 1800-2023 16.4.2: Deferred coverage is flushed like a pending report
-                AstNodeStmt* creditsp = covincp;
+                AstNodeStmt* creditsp = incsp;
                 if (deferred) {
                     creditsp = newObservedDeferredCall(flp, covincp, nullptr, nodep->userType(),
                                                        nodep->directive(), nodep->controlVarp());
@@ -4528,14 +4546,26 @@ class AssertVisitor final : public VNVisitor {
                 if (passsp && actionSenTreep && !nodep->nfaLowered() && !passPast) {
                     passsp = newReactiveAction(nodep, actionSenTreep, passsp);
                 }
+                if (passsp && nodep->propp()->exists([](const AstPExprClause* clausep) {
+                        return clausep->pass() && clausep->vacuous();
+                    })) {
+                    coverVacuousPasssp = V3AssertCommon::cloneAction(passsp, m_actionNames);
+                }
                 if (passsp) {
-                    passsp = newIfAssertPassOn(nodep->controlVarp(), passsp, nodep->directive(),
-                                               nodep->userType(),
-                                               /*vacuous=*/false);
+                    if (!passGated) {
+                        passsp = newIfAssertPassOn(nodep->controlVarp(), passsp,
+                                                   nodep->directive(), nodep->userType(),
+                                                   /*vacuous=*/false);
+                    }
                     passspGated = true;
                     passsp = AstNode::addNext(creditsp, passsp);
+                    // Counted once for each match, staying at its maximum, see below
+                    if (!deferred) matchCovincp = covincp;
                 } else {
                     passsp = creditsp;
+                    // A cover sequence of no pass statement adds its matches of a tick at once,
+                    // see below; not one traced, whose trace counts them one at a time
+                    if (!deferred && !covincp->nextp()) countedCovincp = covincp;
                 }
             }
         } else if (VN_IS(nodep, Assert) || VN_IS(nodep, AssertIntrinsic)) {
@@ -4570,6 +4600,11 @@ class AssertVisitor final : public VNVisitor {
             bool usedPass = false;
             bool usedFail = false;
             nodep->propp()->foreach([&](const AstPExprClause* const clausep) {
+                if (coverVacuousPasssp && clausep->pass() && clausep->vacuous()) {
+                    m_clauseActionsp.emplace(
+                        clausep, V3AssertCommon::cloneAction(coverVacuousPasssp, m_actionNames));
+                    return;
+                }
                 AstNodeStmt* const actionp = clausep->pass() ? passsp : failsp;
                 if (!actionp) return;
                 bool& used = clausep->pass() ? usedPass : usedFail;
@@ -4581,15 +4616,20 @@ class AssertVisitor final : public VNVisitor {
             });
             iterate(nodep->propp());
             for (const auto& entry : m_clauseActionsp) pushDeletep(entry.second);
+            if (coverVacuousPasssp) {
+                VL_DO_DANGLING(pushDeletep(coverVacuousPasssp), coverVacuousPasssp);
+            }
         }
 
         AstNode* propExprp;
         AstNodeExpr* disablep = nullptr;
         AstNodeExpr* matchCountp = nullptr;
+        bool wholeAlways = false;
         if (AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec)) {
             propExprp = specp->propp()->unlinkFrBack();
             if (specp->disablep()) disablep = specp->disablep()->unlinkFrBack();
             matchCountp = specp->matchCountp();
+            wholeAlways = specp->wholeAlways();
         } else {
             propExprp = nodep->propp()->unlinkFrBack();
         }
@@ -4641,9 +4681,16 @@ class AssertVisitor final : public VNVisitor {
             if (passsp) passsp = V3AssertCommon::newSpawnedAction(passsp);
             if (failsp) failsp = V3AssertCommon::newSpawnedAction(failsp);
         }
-        if (coverp && matchCountp && passsp) {
+        if (coverp && matchCountp && passsp && countedCovincp) {
+            // Without a pass statement, the coverage adds the matches of the tick, as one
+            countedCovincp->countp(matchCountp->unlinkFrBack());
+        } else if (coverp && matchCountp && passsp) {
             // Convert the match count into a loop that decrements a temporary variable until it
-            // reaches zero.
+            // reaches zero, so the pass statement runs once for each match. Its coverage adds
+            // one each time, staying at its maximum as the count of the matches at once does.
+            if (matchCovincp) {
+                matchCovincp->countp(new AstConst{flp, AstConst::WidthedValue{}, 32, 1});
+            }
             matchCountp->unlinkFrBack();
             AstVar* const remainingp = new AstVar{
                 flp, VVarType::MODULETEMP, m_matchCountNames.get(""), matchCountp->dtypep()};
@@ -4663,6 +4710,46 @@ class AssertVisitor final : public VNVisitor {
             replaysp->addNext(loopp);
             passsp = replaysp;
         }
+        // An attempt of a whole property 'always p' starts on every tick and fails on the first
+        // tick from its start where p fails (IEEE 1800-2023 16.12.11). With p of one tick, all
+        // the attempts started since the previous failure fail there, each running the fail
+        // statements (16.14.1). A disable condition disables them all.
+        // A procedural assertion starts its attempts as its procedure reaches it, and those in
+        // flight are also checked, from a process of their own, on the ticks it does not (IEEE
+        // 1800-2023 16.14.6), unless that process cannot read what they read
+        const auto readsAutomatic = [](const AstNode* np) {
+            return np->exists(
+                [](const AstNodeVarRef* refp) { return refp->varp()->lifetime().isAutomatic(); });
+        };
+        const bool procChecks = procClockp && m_procedurep && !readsAutomatic(propExprp)
+                                && (!failsp || !readsAutomatic(failsp));
+        AstVar* attemptsp = nullptr;
+        AstNodeStmt* procCheckp = nullptr;  // That check of a procedural assertion
+        if (wholeAlways && failsp && VN_IS(nodep, Assert) && !VN_IS(propExprp, PExpr) && !mature
+            && (!procClockp || procChecks)) {
+            attemptsp = newModuleTemp(flp, m_alwaysAttemptNames.get(""), m_modp->findUInt32DType(),
+                                      m_modp);
+            const auto newRefp
+                = [&](VAccess access) { return new AstVarRef{flp, attemptsp, access}; };
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(new AstLoopTest{flp, loopp, newRefp(VAccess::READ)});
+            loopp->addStmtsp(failsp);
+            loopp->addStmtsp(
+                new AstAssign{flp, newRefp(VAccess::WRITE),
+                              new AstSub{flp, newRefp(VAccess::READ),
+                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+            failsp = loopp;
+            // A second check on a tick finds no attempt in flight the first failed
+            if (procClockp) {
+                procCheckp = assertCond(nodep, VN_AS(propExprp, NodeExpr)->cloneTreePure(false),
+                                        nullptr, failsp->cloneTree(false));
+                procCheckp
+                    = new AstIf{flp,
+                                new AstNeq{flp, newRefp(VAccess::READ),
+                                           new AstConst{flp, AstConst::WidthedValue{}, 32, 0}},
+                                procCheckp};
+            }
+        }
         // A discarded cover runs no action, so also not at the end of simulation.
         if (selfDestruct) {
             if (AstPExpr* const pexprp = VN_CAST(propExprp, PExpr)) {
@@ -4670,17 +4757,92 @@ class AssertVisitor final : public VNVisitor {
             }
         }
         AstNodeStmt* bodysp = assertBody(nodep, propExprp, passsp, failsp);
+        if (attemptsp) {
+            // Off stops only the start of attempts; those in flight are not affected (IEEE
+            // 1800-2023 20.11), so they are checked while it is, and p only with one in flight
+            bodysp = new AstIf{flp,
+                               new AstNeq{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
+                                          new AstConst{flp, AstConst::WidthedValue{}, 32, 0}},
+                               bodysp};
+            AstNodeStmt* const startp = newIfAssertOn(
+                nodep->controlVarp(),
+                new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                              new AstAdd{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
+                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}},
+                nodep->directive(), nodep->userType());
+            bodysp = startp->addNext(bodysp);
+            // An $assertkill ends the attempts in flight (IEEE 1800-2023 20.11), so clears them
+            // on the next tick, the count of the kills having changed
+            if (m_reactive.hasKillChecks()) {
+                AstVar* const seenp = newModuleTemp(flp, attemptsp->name() + "__kill",
+                                                    m_modp->findUInt32DType(), m_modp);
+                const auto killCountp = [&]() {
+                    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::KILL,
+                                                            nodep->userType(), nodep->directive(),
+                                                            nodep->controlVarp());
+                };
+                AstNodeStmt* const clearp
+                    = new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                    new AstConst{flp, AstConst::WidthedValue{}, 32, 0}};
+                clearp->addNext(
+                    new AstAssign{flp, new AstVarRef{flp, seenp, VAccess::WRITE}, killCountp()});
+                AstNodeStmt* const ifp = new AstIf{
+                    flp, new AstNeq{flp, new AstVarRef{flp, seenp, VAccess::READ}, killCountp()},
+                    clearp};
+                if (procCheckp) procCheckp = ifp->cloneTree(false)->addNext(procCheckp);
+                bodysp = ifp->addNext(bodysp);
+            }
+        }
         // A matured attempt begins at once, in the Observed region
         if (mature) {
             if (AstFork* const forkp = VN_CAST(bodysp, Fork)) forkp->immediateStart(true);
         }
-        if (disablep) bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
+        if (procCheckp && disablep) {
+            procCheckp
+                = new AstIf{flp, new AstLogNot{flp, disablep->cloneTreePure(false)}, procCheckp};
+        }
+        if (procCheckp) {
+            AstAlways* const checkAlwaysp
+                = new AstAlways{flp, VAlwaysKwd::ALWAYS, procClockp->cloneTree(false), procCheckp};
+            checkAlwaysp->foreach([](const AstNodeVarRef* nodep) {
+                nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+            });
+            // Beside the procedure, in the scope of its generate blocks
+            m_procedurep->addNextHere(checkAlwaysp);
+        }
+        if (disablep) {
+            // The disable condition also clears the attempts when it holds between ticks
+            // (IEEE 1800-2023 16.12), so a rise of it as a signal does
+            if (attemptsp && !VN_IS(disablep, Const)) {
+                AstVar* const disableVarp
+                    = newModuleTemp(flp, m_alwaysAttemptNames.get("") + "__disable",
+                                    m_modp->findBitDType(), m_modp);
+                // V3Width made it a single bit
+                AstNodeExpr* const disableCondp = disablep->cloneTreePure(false);
+                m_modp->addStmtsp(new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
+                    new AstAssign{flp, new AstVarRef{flp, disableVarp, VAccess::WRITE},
+                                  disableCondp}});
+                AstAlways* const clearp = new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS,
+                    new AstSenTree{flp,
+                                   new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                                  new AstVarRef{flp, disableVarp, VAccess::READ}}},
+                    new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                  new AstConst{flp, AstConst::WidthedValue{}, 32, 0}}};
+                clearp->foreach([](AstNodeVarRef* nodep) {
+                    nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+                });
+                m_modp->addStmtsp(clearp);
+            }
+            bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
+        }
         if (mature) {
             bodysp = newMatureInstance(nodep, bodysp, procClockp);
             procClockp = nullptr;
-        } else if (!seqEvent && !nodep->nfaLowered()) {
+        } else if (!seqEvent && !nodep->nfaLowered() && !attemptsp) {
             // V3AssertNfa gates the start of each attempt, as Off leaves the attempts already
-            // executing (IEEE 1800-2023 20.11)
+            // executing (IEEE 1800-2023 20.11), as does a count of attempts, see above
             bodysp = newIfAssertOn(nodep->controlVarp(), bodysp, nodep->directive(),
                                    nodep->userType());
         }

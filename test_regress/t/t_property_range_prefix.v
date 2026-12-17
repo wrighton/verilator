@@ -7,8 +7,9 @@
 // A bounded ranged cycle delay in the prefix of a sequence concatenation, also in an operand
 // of an 'or' there, is the same as the delay before the rest of the concatenation, which
 // concatenation and 'or' of sequences make so (IEEE 1800-2023 16.9.2, 16.9.7). The counts of
-// the failures and of the cover's hits up to cycle 280 are those of a per-attempt reference
-// model over the same stimulus, also of an antecedent.
+// the failures up to cycle 280 are those of a per-attempt reference model over the same
+// stimulus, also of an antecedent. The pass statement of a cover also runs on a vacuous
+// success (16.14.3), as the pass action of an assertion of its property.
 
 module t;
   bit clk = 0;
@@ -45,6 +46,12 @@ module t;
   else if (cyc <= 280) ++count[5];
   cover property (@(posedge clk) c |-> (##[1:3] a ##1 b [-> 1]))
     if (cyc <= 280) ++count[6];
+  int pass6 = 0;
+  assert property (@(posedge clk) c |-> (##[1:3] a ##1 b [-> 1]))
+    begin
+      if (cyc <= 280) ++pass6;
+    end
+  else;
   assert property (@(posedge clk) (c ##[1:2] a) ##1 b |-> a)
   else if (cyc <= 280) ++count[7];
   assert property (@(posedge clk) (a ##[1:3] b) ##1 c |=> a)
@@ -61,7 +68,7 @@ module t;
   else if (cyc <= 280) ++count[13];
   // verilog_format: on
 
-  localparam int EXP[14] = '{12, 17, 117, 210, 45, 111, 128, 13, 20, 126, 120, 155, 13, 170};
+  localparam int EXP[14] = '{12, 17, 117, 210, 45, 111, 267, 13, 20, 126, 120, 155, 13, 170};
   always @(negedge clk) begin
     if (cyc == 300) begin
       for (int i = 0; i < 14; ++i) begin
@@ -70,6 +77,7 @@ module t;
           $stop;
         end
       end
+      if (count[6] != pass6) $stop;
       $write("*-* All Finished *-*\n");
       $finish;
     end

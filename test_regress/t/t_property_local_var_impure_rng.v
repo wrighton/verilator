@@ -86,9 +86,10 @@ module t;
     end
     `checkd(fails, 0);
     `checkd(method_fails, 0);
-    // Drawn at least once for each attempt, not once for all
+    // Drawn once for each attempt, not once for all, though a copy of the boolean reading it
+    // may record it again
     if (draws.size() < 6) `stop;
-    `checkd(draws.unique().size(), draws.size());
+    `checkd(draws.unique().size(), 6);
     check_reseed(1234);
     $write("*-* All Finished *-*\n");
     $finish;

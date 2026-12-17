@@ -196,6 +196,7 @@ private:
     std::unordered_set<const AstEventually*> m_liveEventuallyps;
     std::unordered_set<const AstEventually*> m_seenEventuallyps;
     bool m_droppedCover = false;  // True if the enclosing assertion is a cover V3Assert removes
+    bool m_coverPasses = false;  // True if the enclosing cover has a pass statement
     bool m_negated = false;  // Under an odd number of property 'not's
     bool m_hasNonConsRep = false;  // True if the enclosing property has a nonconsecutive rep
     // Other:
@@ -1895,13 +1896,13 @@ private:
                 condp = pastp;
             }
             // Wrap existing PExpr body: if (antecedent) { <original body> } else { vacuous pass },
-            // a cover counting no vacuous success
+            // which a cover with no pass statement has no use for
             AstBegin* const bodyp = pexprp->bodyp();
             AstIf* const guardp = new AstIf{flp, condp};
             if (AstNodeStmt* const stmtsp = bodyp->stmtsp()) {
                 guardp->addThensp(stmtsp->unlinkFrBackWithNext());
             }
-            if (!coverMatch()) {
+            if (!coverMatch() || m_coverPasses) {
                 AstNodeStmt* vacuousp = new AstPExprClause{flp, true, true};
                 if (!nodep->isOverlapped()) {
                     // The antecedent of the attempt of the tick before is false; there is none
@@ -2213,11 +2214,13 @@ private:
                 rootp = nullptr;
             }
         }
-        // cover counts non-vacuous matches only (IEEE 1800-2023 16.15.2), so an
-        // implication antecedent must hold; assert passes vacuously instead.
+        // A cover counts the nonvacuous successes only, so an implication antecedent must
+        // hold, but runs its pass statement on a vacuous success too (IEEE 1800-2023 16.14.3)
         VL_RESTORER(m_underCover);
+        VL_RESTORER(m_coverPasses);
         VL_RESTORER(m_negated);
         m_underCover = VN_IS(nodep->backp(), Cover);
+        m_coverPasses = m_underCover && VN_AS(nodep->backp(), Cover)->passsp();
         m_negated = false;
         VL_RESTORER(m_hasNonConsRep);
         m_hasNonConsRep = nodep->propp()->exists([](const AstSNonConsRep*) { return true; });
