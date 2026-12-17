@@ -5147,8 +5147,9 @@ class AssertVisitor final : public VNVisitor {
                 }
             }
             if (nodep->parallelPragma() || nodep->uniquePragma() || nodep->unique0Pragma()) {
-                // Need to check that one, and only one of the case items match at any moment
-                // If there's a default, we allow none to match, else exactly one must match
+                // Need to check that at most one of the case items matches at any moment. A unique
+                // case without a default also needs one to match (IEEE 1800-2023 12.5.3); a
+                // parallel_case does not, which is what a full_case asserts
                 ++m_statAsFull;
                 if (!has_default && !nodep->itemsp()) {
                     // Not parallel, but harmlessly so.
@@ -5198,7 +5199,7 @@ class AssertVisitor final : public VNVisitor {
                     }
                     // Empty case means no property
                     if (!propp) propp = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
-                    const bool allow_none = has_default || nodep->unique0Pragma();
+                    const bool allow_none = has_default || !nodep->uniquePragma();
                     // The following assertion looks as below.
                     // if (!$onehot(propp)) begin
                     //     if (propp == '0) begin if (!allow_none) $error("none match"); end
