@@ -14,8 +14,26 @@ interface tri_proc_if;
   logic [3:0] partial_result;
 endinterface
 
+// A port driven here, and by a pull in the parent, read here after its assignment, also with a
+// variable of the module in the same process
+module own_port (
+    input clk,
+    output logic [3:0] p,
+    input int cyc
+);
+  logic [3:0] local_result;
+  always @(posedge clk) begin
+    if (cyc != 0) `checkh(p, 4'bzz11);
+    p = 4'bzz11;
+    local_result = 4'b1z1z;
+    `checkh(p, 4'bzz11);
+    `checkh(local_result, 4'b1z1z);
+  end
+endmodule
+
 module t (
-    input clk
+    input clk,
+    output logic [3:0] top_out
 );
 
   int cyc = 0;
@@ -80,6 +98,89 @@ module t (
   always_comb begin
     proc_if.partial_result = 'z;
     if (enable_lo) proc_if.partial_result[2:1] = 2'b10;
+  end
+
+  wire [3:0] port_net;
+  pullup (port_net[3]);
+  own_port u_own_port (
+      .clk,
+      .p(port_net),
+      .cyc
+  );
+
+  // A reference argument of a task is the variable itself; a block naming the variable also
+  // hierarchically reads it the same way by either name
+  task automatic own_read(const ref logic [3:0] a, output logic [3:0] o);
+    o = a;
+  endtask
+  logic [3:0] arg_result;
+  logic [3:0] arg_copy;
+  logic [3:0] xref_result;
+  always @(posedge clk) begin
+    arg_result = 4'bzz01;
+    own_read(arg_result, arg_copy);
+    // The argument is the variable itself, whose known bits a copy keeps
+    if (cyc != 0) `checkh(arg_copy[1:0], 2'b01);
+    xref_result = cyc[0] ? 4'bz001 : 4'b0010;
+    `checkh(xref_result[1:0], t.xref_result[1:0]);
+  end
+
+  // Reads in a later assignment to the variable read the value assigned before it, also as
+  // seen through a net
+  logic [3:0] rot_result;
+  wire [3:0] rot_net = rot_result;
+  logic [3:0] sel_result;
+  always @(posedge clk) begin
+    if (cyc[0]) rot_result = 4'b10z1;
+    else rot_result = 4'b0z01;
+    rot_result = {rot_result[2:0], rot_result[3]};
+    if (cyc[0]) begin
+      `checkh(rot_result, 4'b0z11);
+    end
+    else begin
+      `checkh(rot_result, 4'bz010);
+    end
+    sel_result = 4'b1z0z;
+    sel_result = cyc[0] ? sel_result : 4'bzzzz;
+    if (cyc[0]) begin
+      `checkh(sel_result, 4'b1z0z);
+    end
+    else begin
+      `checkh(sel_result, 4'bzzzz);
+    end
+  end
+  always @(negedge clk) begin
+    if (cyc[0]) begin
+      `checkh(rot_net, 4'bz010);
+    end
+    else if (cyc != 0) begin
+      `checkh(rot_net, 4'b0z11);
+    end
+  end
+
+  // A top-level output port read after its assignment
+  always @(posedge clk) begin
+    top_out = 4'bz10z;
+    `checkh(top_out, 4'bz10z);
+  end
+
+  // Reads after the block's own assignment, also of a casez, read the value it assigned
+  logic [3:0] own_result;
+  logic own_match;
+  always @(posedge clk) begin
+    if (cyc[0]) begin
+      own_result = 4'b10z1;
+      `checkh(own_result, 4'b10z1);
+    end
+    else begin
+      own_result = 4'(cyc);
+      `checkh(own_result, 4'(cyc));
+    end
+    casez (own_result)
+      4'b?001: own_match = 1'b1;
+      default: own_match = 1'b0;
+    endcase
+    `checkh(own_match, cyc[0]);
   end
 
   always @(posedge clk) begin
