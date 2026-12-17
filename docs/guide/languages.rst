@@ -436,10 +436,11 @@ patterns (e.g. to a variable, a constant, a narrower net, an unpacked array
 element, or a net of a module other than an interface by a hierarchical
 reference), or to an input port that is not coerced. A supported pattern is
 positional, describes a packed structure whose members have basic integral
-types, and maps each member to constant bits of a local net declared with a
-basic integral type, disjoint from the other members, without changing
-their width or state type (IEEE 1800-2023 10.9 and A.8.5). Members backed
-by a packed array or packed structure net, or by a nested member, are not
+types or packed arrays of them, and maps each member to constant bits of a
+net or net port of the instantiating module declared with such a type,
+disjoint from the other members, without changing their width or state type
+(IEEE 1800-2023 10.9 and A.8.5). Members backed by a packed structure or
+union net, or by a packed array of them, or by a nested member, are not
 supported. Member-keyed, type-keyed, default and untyped patterns are input
 values, not coercion destinations.
 
@@ -447,15 +448,30 @@ An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
 no other driver, as the port and the net collapse into one net (IEEE
-1800-2023 23.3.3.7). A port written only by continuous assignments of a
-constant z is not so written, and a variable never written, other than by a
-declaration initializer of all z bits, is that constant z as a whole
-continuous assignment value or port connection. The connection may be a
-hierarchical reference, and a constant bit, part, or element select of the
-net. This fallback requires no other driver. A net has another driver if
-anything other than force, release, a continuous assignment of a constant
-z, or an output port connection writes any bit of it, if it is connected to
-an output port that has another driver, if it is declared tri0 or tri1 or
+1800-2023 23.3.3.7). Such a port connected by a concatenation, or by a
+supported pattern that connects a net port of the instantiating module,
+drives its nets from the port but is not one net with them, so does not
+observe a force of them (IEEE 1800-2023 10.6.2). Such a pattern therefore
+stays an input value, which observes a force, where any of its nets is
+connected, through nets and ports in any instance, to a net or port a force
+writes, or is a net of a typed pattern of such a port. An input port
+connected through a conversion, as a cast or a narrower port makes, or
+through another expression, does not so connect, nor does a variable port.
+This is decided from the force statements in the design, not per instance,
+so a force statement, even one that never executes, keeps such a pattern an
+input value in every instance of the module that contains the pattern. A
+pattern of local nets returns the drive of its port to those nets, as it
+does for scalar and one-dimensional packed nets, also for elements of a
+multi-dimensional packed array net, while a force of the port stays on the
+port. A port written only by continuous assignments of a constant z is not
+so written, and a variable never written, other than by a declaration
+initializer of all z bits, is that constant z as a whole continuous
+assignment value or port connection. The connection may be a hierarchical
+reference, and a constant bit, part, or element select of the net. This
+fallback requires no other driver. A net has another driver if anything
+other than force, release, a continuous assignment of a constant z, or an
+output port connection writes any bit of it, if it is connected to an
+output port that has another driver, if it is declared tri0 or tri1 or
 connected to a pullup or pulldown, if it is an input port connected in any
 instance to a value other than a net, or to a net that has another driver,
 or set by ```unconnected_drive``, if it is a port of the top-level module,

@@ -4113,9 +4113,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     //
     AstNodeModule* m_modp = nullptr;  // Current module
     std::unordered_set<const AstVar*> m_modVarps;  // Variables of the current module
-    // Temporaries the current module made for pin connections, see reconnectPin. Not in
+    // Temporaries the current module made, see reconnectPin and modAddStmtp. Not in
     // m_modVarps, which also selects the nets that the drive state checks treat as its own.
-    std::unordered_set<const AstVar*> m_modPinTempps;
+    std::unordered_set<const AstVar*> m_modTempps;
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
@@ -4256,6 +4256,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                               << nodep->prettyNameQ());
         } else {
             m_modp->addStmtsp(newp);
+            if (const AstVar* const varp = VN_CAST(newp, Var)) m_modTempps.emplace(varp);
         }
     }
     void associateLogic(AstNode* fromp, AstNode* top) {
@@ -4343,7 +4344,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Return the module declaring a variable. findParentModule walks back through the module's
     // statements, so for each of many variables it is quadratic; first try the current module.
     AstNodeModule* varModulep(AstVar* varp) {
-        if (m_modVarps.count(varp) || m_modPinTempps.count(varp)) return m_modp;
+        if (m_modVarps.count(varp) || m_modTempps.count(varp)) return m_modp;
         ++m_statModuleSearches;
         return findParentModule(varp);
     }
@@ -4353,7 +4354,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstAssignW* reconnectPin(AstPin* pinp, bool forTristate, bool alwaysCvt = false) {
         AstAssignW* const assignp
             = V3Inst::pinReconnectSimple(pinp, m_cellp, forTristate, alwaysCvt);
-        if (assignp) m_modPinTempps.emplace(VN_AS(pinp->exprp(), VarRef)->varp());
+        if (assignp) m_modTempps.emplace(VN_AS(pinp->exprp(), VarRef)->varp());
         return assignp;
     }
     // Add the enable 'envarp' of a variable of module 'modp' to the modports that reference the
@@ -10246,7 +10247,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         VL_RESTORER_CLEAR(m_modVarps);
-        VL_RESTORER_CLEAR(m_modPinTempps);
+        UASSERT_OBJ(m_modTempps.empty(), nodep, "Temporaries of another module");
+        VL_RESTORER_CLEAR(m_modTempps);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
         UASSERT_OBJ(m_tgraph.empty(), nodep, "Unsupported: NodeModule under NodeModule");
 
@@ -11328,6 +11330,7 @@ public:
         for (AstNode* const nodep : netlistp->modulespList()) {
             if (!haveForce) continue;
             VL_RESTORER(m_modp);
+            VL_RESTORER_CLEAR(m_modTempps);
             m_modp = VN_AS(nodep, NodeModule);
             for (AstNode* const stmtp : m_modp->stmtspList()) {
                 if (AstVar* const varp = VN_CAST(stmtp, Var)) createResolvedEnVarp(varp, inputps);
@@ -11371,6 +11374,7 @@ public:
         }
         for (AstNode* const nodep : netlistp->modulespList()) {
             VL_RESTORER(m_modp);
+            VL_RESTORER_CLEAR(m_modTempps);
             m_modp = VN_AS(nodep, NodeModule);
             for (AstNode* const stmtp : m_modp->stmtspList()) {
                 AstVar* const varp = VN_CAST(stmtp, Var);
