@@ -1134,6 +1134,7 @@ class AstIfaceRefDType final : public AstNodeDType {
     string m_ifaceName;  // Interface name
     string m_modportName;  // "" = no modport
     bool m_virtual = false;  // True if virtual interface
+    bool m_connModport = false;  // Modport named by the instance connection, not the declaration
 public:
     AstIfaceRefDType(FileLine* fl, const string& cellName, const string& ifaceName)
         : ASTGEN_SUPER_IfaceRefDType(fl)
@@ -1189,6 +1190,9 @@ public:
     void ifaceName(const string& name) { m_ifaceName = name; }
     void modportName(const string& modportName) { m_modportName = modportName; }
     string modportName() const { return m_modportName; }
+    // Not part of the type: the same view as a declared modport, only some checks differ
+    bool connModport() const { return m_connModport; }
+    void connModport(bool flag) { m_connModport = flag; }
     AstIface* ifaceViaCellp() const;  // Use cellp or ifacep
     AstIface* ifacep() const { return m_ifacep; }
     void ifacep(AstIface* nodep) { m_ifacep = nodep; }

@@ -144,11 +144,13 @@ List Of Warnings
 
 .. option:: ALWNOWAIT
 
-   Warning that an `always @*` statement contains a timing control (a
-   delay, event control, or wait, possibly inside a called task). Verilator
-   deliberately requires an explicit sensitivity list for such a process:
-   it never waits on its inputs between activations, so it may loop
-   without advancing time, hanging the simulation or exhausting memory.
+   Warning that an `always @*` statement calls a task with a timing
+   control (a delay, event control, or wait, other than the
+   intra-assignment timing control of a nonblocking assignment). Verilator
+   waits on what an `always @*` reads only for the timing controls in its
+   own body, so such a process never waits on its inputs between
+   activations, and may loop without advancing time, hanging the
+   simulation or exhausting memory.
 
    Faulty example:
 
@@ -608,13 +610,6 @@ List Of Warnings
    ``constraint``, ``constraint_mode``, or ``rand_mode``, and
    the construct was ignored.
 
-   Or, when a constraint has an array reduction method with a ``with``
-   clause over a random fixed-size array larger than
-   :vlopt:`--constraint-array-limit`, the constraint is not solved; when
-   this warning is disabled with ``-Wno-CONSTRAINTIGN`` or not fatal with
-   :vlopt:`-Wno-fatal`, randomization fails while the constraint is
-   enabled, with an UNSATCONSTR warning naming the array.
-
    For example, when a class solves the objects of a rand array of class
    objects that it constrains, each top-level item of the objects' class
    constraints that references a random (``rand`` or ``randc``) array or
@@ -626,6 +621,13 @@ List Of Warnings
    handle of the class being randomized, of the handle's class or derived
    from it, for the first 8 such handles of that class only; for the
    others, the read is a state value.
+
+   Or, when a constraint has an array reduction method with a ``with``
+   clause over a random fixed-size array larger than
+   :vlopt:`--constraint-array-limit`, the constraint is not solved; when
+   this warning is disabled with ``-Wno-CONSTRAINTIGN`` or not fatal with
+   :vlopt:`-Wno-fatal`, randomization fails while the constraint is
+   enabled, with an UNSATCONSTR warning naming the array.
 
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
@@ -1925,6 +1927,15 @@ List Of Warnings
    integral or real value, is assigned to a chandle, which IEEE 1800-2023
    6.14 does not allow. Verilator converts the value to a pointer, so zero
    gives a null chandle. Instead assign ``null`` or a chandle.
+
+   Also warns when an interface port that declares no modport, connected
+   with one as in ``.p(i.mp)`` (IEEE 1800-2023 25.5), is assigned to a
+   virtual interface of no or another modport, is connected to a port of
+   another modport, names in assertion control an item its modport does not
+   list, names an item or subroutine its modport does not list, or writes an
+   input port of its modport. As accepted by other simulators, Verilator
+   takes the port there as if the connection named no modport. Instead name the modport in the
+   module header, or connect the interface without it.
 
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
