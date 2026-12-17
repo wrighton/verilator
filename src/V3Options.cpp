@@ -1566,6 +1566,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-fico-change-detect", CbFOnOff, [this](bool flag) {  //
         m_fIcoChangeDetect.setTrueOrFalse(flag);
     });
+    DECL_OPTION("-findexed-nba", FOnOff, &m_fIndexedNba);
     DECL_OPTION("-finline", FOnOff, &m_fInline);
     DECL_OPTION("-finline-cfuncs", FOnOff, &m_fInlineCFuncs);
     DECL_OPTION("-finline-funcs", FOnOff, &m_fInlineFuncs);
