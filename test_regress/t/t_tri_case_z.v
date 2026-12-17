@@ -35,7 +35,217 @@ module pull_mid (
   pull_o u_pull (.o(o));
 endmodule
 
+module case_leaf (
+    input logic e
+);
+  wire [6:0] n;
+  assign n = e ? 7'h00 : 'z;
+endmodule
+
+interface case_ifc;
+  wire [6:0] b;
+endinterface
+
+module case_ifc_drv (
+    case_ifc i,
+    input logic e
+);
+  assign i.b = e ? 7'h00 : 'z;
+endmodule
+
 module t;
+  // Test: items that are not constants. The expression is evaluated once, before the items,
+  // which are evaluated in order until one matches, and compared by case equality (IEEE
+  // 1800-2023 12.5): an item reading a net matches z only with z, and a function item is
+  // evaluated even where the expression has z; in casez and casex, z in an item matches any bit.
+  // A function's result holds no z here, so a function item whose result would be z (as fid(nb)
+  // with nb z) is checked only for being evaluated. Upstream's two-state comparison takes z as 0,
+  // so it fails the rows marked (2s).
+  wire [6:0] na;
+  wire [6:0] nb;
+  wire [6:0] ns;
+  logic na_en = 0;
+  logic nb_en = 0;
+  logic ns_en = 0;
+  logic [6:0] na_dv = 7'h11;
+  logic [6:0] nb_dv = 7'h00;
+  logic [6:0] sv;
+  localparam logic [6:0] K0 = 7'h00;
+  localparam logic [6:0] K5 = 7'h05;
+  localparam logic [6:0] K11 = 7'h11;
+  case_leaf u_leaf (1'b1);
+  logic ib_en = 0;
+  case_ifc i_case ();
+  case_ifc_drv u_ifc_drv (
+      i_case,
+      ib_en
+  );
+  assign na = na_en ? na_dv : 'z;
+  assign nb = nb_en ? nb_dv : 'z;
+  assign ns = ns_en ? 7'h00 : 'z;
+  int n_calls = 0;
+  function automatic logic [6:0] fid(input logic [6:0] x);
+    ++n_calls;
+    return x;
+  endfunction
+  // Drives the expression of the case statement it is an item of
+  function automatic logic [6:0] drive_ns();
+    ++n_calls;
+    ns_en = 1;
+    return 7'h00;
+  endfunction
+  function automatic logic [6:0] set_sv();
+    ++n_calls;
+    sv = 7'h00;
+    return 7'h00;
+  endfunction
+  // A case statement in a function
+  function automatic int case_in_fn(input logic [6:0] k);
+    int r;
+    case (na)
+      fid(k): r = 1;
+      default: r = 2;
+    endcase
+    return r;
+  endfunction
+  initial begin
+    int r;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    n_calls = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      fid(K5): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    case (na)
+      7'bzzzzzzz: r = 1;
+      fid(K0): r = 2;
+      default: r = 3;
+    endcase
+    `checkd(r, 1);  // (2s)
+    `checkd(n_calls, 0);  // (2s)
+    n_calls = 0;
+    case (ns)
+      drive_ns(): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    sv = 7'bzzzzzzz;
+    n_calls = 0;
+    case (sv)
+      set_sv(): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    r = case_in_fn(K0);
+    `checkd(r, 2);  // (2s)
+    `checkd(n_calls, 1);
+    r = 0;
+    case (na)
+      u_leaf.n: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);  // (2s)
+    r = 0;
+    case (na)
+      i_case.b: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    na_en = 1;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      fid(K11): r = 2;
+      default: r = 3;
+    endcase
+    `checkd(r, 2);
+    `checkd(n_calls, 2);
+    r = 0;
+    casez (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);  // (2s)
+    r = 0;
+    casex (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);  // (2s)
+    na_dv = 7'h00;
+    nb_en = 1;
+    ib_en = 1;
+    #1;
+    n_calls = 0;
+    case (na)
+      fid(K0): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+    n_calls = 0;
+    r = case_in_fn(K0);
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+    r = 0;
+    case (na)
+      u_leaf.n: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    r = 0;
+    case (na)
+      i_case.b: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    n_calls = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+  end
+
   logic [3:0] vz;  // Procedurally high impedance
   logic [3:0] vp;  // Never high impedance
   logic [3:0] item;
