@@ -531,12 +531,30 @@ void V3PreProcImp::comment(const string& text) {
 
     if (synth) {
         if (v3Global.opt.assertOn()) {
-            // one_hot, one_cold, (full_case, parallel_case)
-            if (commentTokenMatch(cmd /*ref*/, "full_case")) {
-                if (!printed) insertUnreadback("/*verilator full_case*/");
-            }
-            if (commentTokenMatch(cmd /*ref*/, "parallel_case")) {
-                if (!printed) insertUnreadback("/*verilator parallel_case*/");
+            // one_hot, one_cold, (full_case, parallel_case), the latter in any order, each word
+            // matched as commentTokenMatch does
+            string::size_type pos = 0;
+            const auto tokenAt = [&](const char* strg) {
+                const string::size_type end = pos + std::strlen(strg);
+                if (cmd.compare(pos, end - pos, strg) != 0) return false;
+                if (end < cmd.size() && !std::isspace(static_cast<unsigned char>(cmd[end]))) {
+                    return false;
+                }
+                pos = std::min(end + 1, cmd.size());
+                return true;
+            };
+            bool full = false;
+            bool parallel = false;
+            while (true) {
+                if (tokenAt("full_case")) {
+                    if (!printed && !full) insertUnreadback("/*verilator full_case*/");
+                    full = true;
+                } else if (tokenAt("parallel_case")) {
+                    if (!printed && !parallel) insertUnreadback("/*verilator parallel_case*/");
+                    parallel = true;
+                } else {
+                    break;
+                }
             }
             // if (commentTokenMatch(cmd/*ref*/, "one_hot")) {
             //  insertUnreadback ("/*verilator one_hot*/ "+cmd+";");

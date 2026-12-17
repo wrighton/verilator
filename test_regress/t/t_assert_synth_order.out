@@ -1,0 +1,7 @@
+[5] %Error: t_assert_synth_order.v:17: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '2'h1'
+-Info: t/t_assert_synth_order.v:17: Verilog $stop, ignored due to +verilator+error+limit
+[5] %Error: t_assert_synth_order.v:20: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '2'h1'
+[5] %Error: t_assert_synth_order.v:23: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '2'h1'
+[5] %Error: t_assert_synth_order.v:26: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '2'h1'
+[5] %Error: t_assert_synth_order.v:29: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '2'h1'
+*-* All Finished *-*
