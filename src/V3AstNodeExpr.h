@@ -348,6 +348,7 @@ private:
     bool m_inAssertAction = false;  // In the action block of an immediate assertion
     // A simple name found upwards (IEEE 1800-2023 23.8), may refer to a task of each instance
     bool m_upward = false;
+    bool m_noParens = false;  // Written without parentheses
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -382,6 +383,8 @@ public:
     void inAssertAction(bool flag) { m_inAssertAction = flag; }
     bool upward() const { return m_upward; }
     void upward(bool flag) { m_upward = flag; }
+    bool noParens() const { return m_noParens; }
+    void noParens(bool flag) { m_noParens = flag; }
     bool isPure() override;
     bool isUnlikely() const override { return m_taskp && m_taskp->isUnlikely(); }
     bool sameNode(const AstNode* samep) const override {
