@@ -1,0 +1,24 @@
+%Warning-WIDTHTRUNC: t/t_port_coerce_pattern.v:1930:33: Input port connection 'p' expects 1 bits on the pin connection, but pin connection's VARREF 'q' generates 2 bits.
+                                                      : ... note: In instance 't.taps.converted'
+ 1930 |   force_narrow_tap narrow_tap (.p(q));
+      |                                 ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-ASCRANGE: t/t_port_coerce_pattern.v:769:8: Ascending bit range vector: left < right of bit range: [1:3]
+                                                  : ... note: In instance 't.leaves'
+  769 |   wire [1:3][3:0] lane_net;
+      |        ^
+                   ... For warning description see https://verilator.org/warn/ASCRANGE?v=latest
+                   ... Use "/* verilator lint_off ASCRANGE */" and lint_on around source to disable this message.
+%Warning-MULTIDRIVEN: t/t_port_coerce_pattern.v:2218:20: Variable driven by continuous assignment also driven by module output port: 'var_b'
+                                                       : ... note: In instance 't.taps.arrays'
+                      t/t_port_coerce_pattern.v:2251:23: ... Location of continuous assignment
+ 2251 |       .p(ab_t'{var_a, var_b}),
+      |                       ^~~~~
+                      t/t_port_coerce_pattern.v:2248:10: ... Location of output port connection
+ 2248 |       .q(var_b)
+      |          ^~~~~
+ 2218 |   wire b, c, d, e, var_b;
+      |                    ^~~~~
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
