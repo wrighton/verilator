@@ -86,6 +86,18 @@ endclass
 
 class Statics;
   static int sg;
+  static int sx;
+  // A system function reading and writing its seed through the argument
+  static function int uniform(ref int seed);
+    sx = 12345;
+    uniform = $dist_uniform(seed, 1, 1000000);
+    sx = 77;
+  endfunction
+  static function int random(ref int seed);
+    sx = 555;
+    random = $random(seed);
+    sx = 9;
+  endfunction
   static function int readVia(const ref int r);
     sg = 5;
     readVia = r;
@@ -138,6 +150,22 @@ module t;
     change(q[0], q, seen);
     `checkd(seen, 51);
     `checkd(q[0], 53);
+    begin
+      int seed;
+      int expected;
+      seed = 12345;
+      expected = $dist_uniform(seed, 1, 1000000);
+      Statics::sx = 6;
+      seen = Statics::uniform(Statics::sx);
+      `checkd(seen, expected);
+      `checkd(Statics::sx, 77);
+      seed = 555;
+      expected = $random(seed);
+      Statics::sx = 6;
+      seen = Statics::random(Statics::sx);
+      `checkd(seen, expected);
+      `checkd(Statics::sx, 9);
+    end
     seen = Statics::readVia(Statics::sg);
     `checkd(seen, 5);
     `checkd(Statics::sg, 7);
