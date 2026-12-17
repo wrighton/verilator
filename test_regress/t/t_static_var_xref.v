@@ -18,8 +18,19 @@ package test_pkg;
   endclass
 endpackage
 
+// A static variable of a function of the compilation unit, referenced from a module
+function int unit_func();
+  static int cnt;
+  ++cnt;
+  return cnt;
+endfunction
+
 module t;
+  int r;
   initial begin
+    r = unit_func();
+    r = unit_func();
+    if (unit_func.cnt !== 2) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -5187,6 +5187,22 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 ok = true;
                 m_ds.m_dotSymp = foundp;
                 m_ds.m_dotPos = DP_SCOPE;
+                // One found searching upwards from an instance (IEEE 1800-2023 23.8) has no
+                // path, which the variable of another module needs
+                const VSymEnt* containerSymp = foundp->parentp();
+                while (VN_IS(containerSymp->nodep(), NodeBlock)
+                       || VN_IS(containerSymp->nodep(), GenBlock)) {
+                    containerSymp = containerSymp->parentp();
+                }
+                const AstNode* const containerp = containerSymp->nodep();
+                if (m_ds.m_dotText.empty() && containerSymp != m_modSymp
+                    && VN_IS(containerp, NodeModule) && !VN_IS(containerp, Class)) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: Upward hierarchical reference"
+                                                 " through task or function "
+                                                     << nodep->prettyNameQ()
+                                                     << " of another module");
+                    m_ds.m_dotErr = true;
+                }
             } else if (allowFTask
                        && (VN_IS(foundp->nodep(), NodeFTask)
                            || VN_IS(foundp->nodep(), NodeSchema))) {
