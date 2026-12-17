@@ -56,9 +56,13 @@
 //     are passed by reference, and so is the process of the function, leaving the current
 //     process unchanged. This runs before V3Localize, while most variables are module
 //     variables, so only the arguments and locals of tasks that are not inlined, including the
-//     variables of calls inlined into them, need passing. Statements using the arguments of a
-//     public function cannot move, so a public function using its arguments throughout is
-//     split only between them.
+//     variables of calls inlined into them, need passing. A part that would be passed more than
+//     a few module variables V3Localize could make local is not passed its integral or packed
+//     ones it references only in straight-line code, as the cost of calling a part grows with
+//     what it is passed: V3Localize makes those local to the function using them. Others, as
+//     class handles or reals, which are not integral, are passed still.
+//     Statements using the arguments of a public function cannot move, so a public function
+//     using its arguments throughout is split only between them.
 //
 //*************************************************************************
 
@@ -78,6 +82,44 @@
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
+
+//######################################################################
+// Find the module variables to pass that statements reference
+
+class OutlinePassedVisitor final : public VNVisitorConst {
+    // Module variables to pass -> whether the function only writes them
+    const std::unordered_map<const AstVarScope*, bool>& m_passVscps;
+    std::unordered_set<const AstVarScope*> m_seen;  // Those referenced
+    std::unordered_set<const AstVarScope*> m_branchedps;  // Those referenced under a branch
+    std::vector<const AstVarScope*> m_vscps;  // Those referenced, in order of first reference
+    bool m_underBranch = false;  // Under a statement choosing between others or repeating them
+
+    // VISITORS
+    void visit(AstVarRef* nodep) override {
+        const AstVarScope* const vscp = nodep->varScopep();
+        if (!m_passVscps.count(vscp)) return;
+        if (m_seen.emplace(vscp).second) m_vscps.push_back(vscp);
+        if (m_underBranch) m_branchedps.emplace(vscp);
+    }
+    void visitBranch(AstNode* nodep) {
+        VL_RESTORER(m_underBranch);
+        m_underBranch = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstIf* nodep) override { visitBranch(nodep); }
+    void visit(AstCase* nodep) override { visitBranch(nodep); }
+    void visit(AstLoop* nodep) override { visitBranch(nodep); }
+    void visit(AstJumpBlock* nodep) override { visitBranch(nodep); }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    using VNVisitorConst::iterateConst;
+    // CONSTRUCTORS
+    explicit OutlinePassedVisitor(const std::unordered_map<const AstVarScope*, bool>& passVscps)
+        : m_passVscps{passVscps} {}
+    const std::vector<const AstVarScope*>& vscps() const { return m_vscps; }
+    bool branched(const AstVarScope* vscp) const { return m_branchedps.count(vscp); }
+};
 
 //######################################################################
 // Pass to a new function the local variables of the function that its statements reference
@@ -276,8 +318,6 @@ class OutlineVisitor final : public VNVisitor {
     std::vector<AstVar*> m_groupVarps;  // Variables of the group, in order of first reference
     std::vector<std::vector<AstVar*>> m_groupLocals;  // Locals of each group in m_groups
     VDouble0 m_statFuncs;  // Number of functions created
-    VDouble0 m_statLocals;  // Number of variables declared in functions created
-    VDouble0 m_statArgs;  // Number of variables passed to functions created
     VDouble0 m_statSplits;  // Number of wide assignments split
     VDouble0 m_statMovedBounds;  // Number of part boundaries moved off costly operands
     bool m_soleFuncpsFound = false;  // OutlineSoleFuncVisitor ran, see findSoleFuncps
@@ -287,6 +327,12 @@ class OutlineVisitor final : public VNVisitor {
     // Module variables referenced only by the current function, that V3Localize may make local
     // -> whether the function only writes it
     std::unordered_map<const AstVarScope*, bool> m_passVscps;
+    // Most module variables V3Localize could make local that a part is passed; above it, its
+    // integral and packed ones are not passed. Functions whose parts stay within it are unchanged.
+    static constexpr size_t MAX_PASS_VSCPS = 64;
+    VDouble0 m_statKeptVscps;  // Number of module variables not passed, as a part has too many
+    VDouble0 m_statLocals;  // Number of variables declared in functions created
+    VDouble0 m_statArgs;  // Number of variables passed to functions created
 
     // METHODS - analysis
     // Analyze 'nodep', which jumps to or tests the loop of the statement at 'targetDepth'
@@ -322,6 +368,7 @@ class OutlineVisitor final : public VNVisitor {
         }
         m_groups.push_back(group);
     }
+    // Choose statements under 'stmtp' to move until it is within the limit, return its size left
     // Whether 'nodep' is cheap enough to evaluate in every part of a split assignment: a
     // narrow variable, constant or constant select of one, or a negation or an equality of such
     static bool isCheap(const AstNodeExpr* nodep) {
@@ -604,7 +651,6 @@ class OutlineVisitor final : public VNVisitor {
             m_groups.push_back(StmtRange{stmtp, stmtp, m_info(stmtp).m_size});
         }
     }
-    // Choose statements under 'stmtp' to move until it is within the limit, return its size left
     size_t reduce(AstNodeStmt* stmtp) {
         std::vector<AstNode*> listps;  // Statement lists directly under 'stmtp'
         if (AstIf* const ifp = VN_CAST(stmtp, If)) {
@@ -775,7 +821,6 @@ class OutlineVisitor final : public VNVisitor {
         subFuncp->isStatic(m_funcp->isStatic());
         subFuncp->isLoose(m_funcp->isLoose());
         subFuncp->slow(m_funcp->slow());
-        if (m_funcp->needsVlProcess()) subFuncp->setNeedsVlProcess();
         subFuncp->isOutlinePart(true);
         subFuncp->partOfFTask(m_funcp->fromFTask() || m_funcp->partOfFTask());
         if (m_funcp->needsVlProcess()) subFuncp->setNeedsVlProcess();
@@ -814,6 +859,29 @@ class OutlineVisitor final : public VNVisitor {
         ++m_statFuncs;
     }
 
+    // Keep in the module the module variables of the parts that would be passed too many
+    void limitPassVscps() {
+        if (m_passVscps.empty()) return;
+        std::vector<const AstVarScope*> keptps;
+        for (const StmtRange& group : m_groups) {
+            OutlinePassedVisitor passed{m_passVscps};
+            for (AstNode* nodep = group.m_firstp; nodep != group.m_lastp->nextp();
+                 nodep = nodep->nextp()) {
+                passed.iterateConst(nodep);
+            }
+            if (passed.vscps().size() <= MAX_PASS_VSCPS) continue;
+            for (const AstVarScope* const vscp : passed.vscps()) {
+                if (!vscp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
+                // Only one of straight-line code: a local the branches of a large part assign
+                // makes compiling it costly
+                if (passed.branched(vscp)) continue;
+                keptps.push_back(vscp);
+            }
+        }
+        // Decided for all parts before any is changed, so not by their order
+        for (const AstVarScope* const vscp : keptps) m_passVscps.erase(vscp);
+        m_statKeptVscps += keptps.size();
+    }
     // Find the only function referencing each module variable, once, when first needed
     void findSoleFuncps() {
         if (m_soleFuncpsFound) return;
@@ -889,6 +957,7 @@ class OutlineVisitor final : public VNVisitor {
         m_passVscps.clear();
         if (!m_groups.empty() && !funcp->isCoroutine() && !funcp->fromFTask()) {
             findPassVscps(funcp);
+            limitPassVscps();
         }
         for (size_t i = 0; i < m_groups.size(); ++i) {
             outline(m_groups[i].m_firstp, m_groups[i].m_lastp, m_groupLocals[i]);
@@ -956,8 +1025,6 @@ class OutlineVisitor final : public VNVisitor {
     // CONSTRUCTORS
     explicit OutlineVisitor(AstNetlist* netlistp)
         : m_netlistp{netlistp} {
-        // A limit of zero disables splitting
-        if (!m_limit) return;
         // An MTask function stays whole: its statements are the tests of the triggers of the
         // logic it calls, from which V3ExecGraph gives the run-time the triggers it tests, to
         // skip it when none is set
@@ -1005,6 +1072,8 @@ class OutlineVisitor final : public VNVisitor {
         V3Stats::addStat("Outline, wide assignment part boundaries moved", m_statMovedBounds);
         V3Stats::addStat("Outline, variables declared in functions created", m_statLocals);
         V3Stats::addStat("Outline, variables passed to functions created", m_statArgs);
+        V3Stats::addStat("Outline, module variables kept as passing them is too costly",
+                         m_statKeptVscps);
     }
 
 public:
