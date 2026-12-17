@@ -42,6 +42,10 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 //######################################################################
 // Structure for global state
 
+// Calls changing a LifeVarEntry, of all LifeStates so far, to check they stay linear in the
+// accesses
+static uint64_t s_lifeEntryWork = 0;
+
 class LifeState final {
     // STATE
 public:
@@ -55,6 +59,7 @@ public:
     // The variables a fire of each event variable reads, see V3Sched::eventIffReads
     const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
     uint64_t m_lastGeneration = 0;  // Generation of the last LifeBlock made
+    uint64_t m_lastSeq = 0;  // Sequence number of the last assignment or alias access made
 
     // CONSTRUCTORS
     explicit LifeState(AstNetlist* netlistp)
@@ -68,6 +73,8 @@ public:
         // The work of finding the purity of 'with' clauses, to check it stays linear
         V3Stats::addStatSum("Lifetime, With purity checks", m_statWithChecks);
         V3Stats::addStatSum("Lifetime, With purity buckets", m_statWithBuckets);
+        V3Stats::addStatSum("Lifetime, Entry changes", s_lifeEntryWork);
+        s_lifeEntryWork = 0;
     }
 };
 
@@ -79,6 +86,7 @@ class LifeVarEntry final {
     AstNodeStmt* m_assignp = nullptr;  // Last simple assignment
     AstConst* m_constp = nullptr;  // Known constant value
     uint64_t m_generation = 0;  // Generation of the LifeBlock this entry is up to date with
+    uint64_t m_seq = 0;  // Sequence number of the last simple assignment (LifeState::m_lastSeq)
     bool m_isNew = true;  // Is just created
     // First access was a set (and thus block above may have a set that can be deleted
     bool m_setBeforeUse = false;
@@ -116,9 +124,11 @@ public:
         complexAssign();
         m_setBeforeUse = false;
     }
-    void simpleAssign(AstNodeStmt* nodep) {  // New simple A=.... assignment
+    void simpleAssign(AstNodeStmt* nodep, uint64_t seq) {  // New simple A=.... assignment
         UASSERT_OBJ(!m_isNew, nodep, "Uninitialized new entry");
+        ++s_lifeEntryWork;
         m_assignp = nodep;
+        m_seq = seq;
         m_constp = nullptr;
         m_everSet = true;
         if (AstNodeAssign* const assp = VN_CAST(nodep, Assign)) {
@@ -130,15 +140,18 @@ public:
     }
     void complexAssign() {  // A[x]=... or some complicated assignment
         UASSERT(!m_isNew, "Uninitialized new entry");
+        ++s_lifeEntryWork;
         m_assignp = nullptr;
         m_constp = nullptr;
         m_everSet = true;
     }
     void consumed() {  // Rvalue read of A
         UASSERT(!m_isNew, "Uninitialized new entry");
+        ++s_lifeEntryWork;
         m_assignp = nullptr;
     }
     AstNodeStmt* assignp() const { return m_assignp; }
+    uint64_t seq() const { return m_seq; }
     AstConst* constNodep() const { return m_constp; }
     bool isNew() const { return m_isNew; }
     bool setBeforeUse() const { return m_setBeforeUse; }
@@ -158,6 +171,10 @@ class LifeBlock final {
     LifeState* const m_statep;  // Current global state
     const uint64_t m_generation;  // Unique per block; entries of this generation are current here
     bool m_noopt = false;  // Opaque operation seen; invalidates the block above at exit
+    bool m_aliasRead = false;  // Read through an argument passed by reference (see aliasRead)
+    bool m_aliasWrite = false;  // Write through an argument passed by reference (see aliasWrite)
+    uint64_t m_aliasReadSeq = 0;  // Sequence number of the last such read, see aliasRead
+    uint64_t m_aliasWriteSeq = 0;  // Sequence number of the last such write, see aliasWrite
     bool m_replacedVref = false;  // Replaced a variable reference since last clearing
     VNDeleter m_deleter;  // Used to delay deletion of nodes
 
@@ -170,7 +187,8 @@ public:
 
     // STATIC METHODS
     static bool dontOptimize(const AstVar* varp) {
-        return varp->isSigPublic() || varp->sensIfacep();
+        // An argument passed by reference may alias another variable, read in its stead
+        return varp->isSigPublic() || varp->sensIfacep() || varp->isRef();
     }
 
     // METHODS
@@ -186,6 +204,8 @@ public:
         const AstVar* const varp = vscp->varp();
         if (dontOptimize(varp) || varp->isReadByDpi()) return;
         if (m_statep->m_memberSelVarps.count(varp)) return;
+        // A read through an argument passed by reference since may have read it
+        if (entr.seq() < m_aliasReadSeq && aliasable(vscp)) return;
         // Check the var entry, and remove if appropriate
         AstNodeStmt* const oldassp = entr.assignp();
         if (!oldassp) return;
@@ -209,7 +229,7 @@ public:
         } else {
             checkRemoveAssign(nodep, entr);
         }
-        entr.simpleAssign(assp);
+        entr.simpleAssign(assp, ++m_statep->m_lastSeq);
         // lifeDump();
     }
     void complexAssign(AstVarScope* nodep) {
@@ -232,7 +252,9 @@ public:
         if (entr.isNew()) {
             entr.init(false);
         } else {
-            if (AstConst* const constp = entr.constNodep()) {
+            AstConst* const constp = entr.constNodep();
+            // A write through an argument passed by reference since may have changed it
+            if (constp && !(entr.seq() < m_aliasWriteSeq && aliasable(nodep))) {
                 if (!sampled && !dontOptimize(varrefp->varp())
                     && !varrefp->varp()->isWrittenByDpi() && !varrefp->varp()->isVirtIface()
                     && !m_statep->m_memberSelVarps.count(varrefp->varp())) {
@@ -257,6 +279,25 @@ public:
         if (entr.isNew()) entr.init(false);
         entr.complexAssign();
     }
+    // Whether an argument passed by reference may alias the variable: not one local to the
+    // function, nor an argument passed by value, which none of its arguments refers to
+    static bool aliasable(const AstVarScope* vscp) {
+        const AstVar* const varp = vscp->varp();
+        return !varp->isFuncLocal() || varp->isRef() || varp->isConstRef();
+    }
+    // A read through an argument passed by reference, const or not, which may alias any
+    // variable of its type: each assignment before it to such a variable may be used (see
+    // checkRemoveAssign). Of the block above too, after this block (see lifeToAbove).
+    void aliasRead() {
+        m_aliasRead = true;
+        m_aliasReadSeq = ++m_statep->m_lastSeq;
+    }
+    // A write through an argument passed by reference, which may alias any variable of its
+    // type: no value assigned before it to such a variable is known (see varUsageReplace)
+    void aliasWrite() {
+        m_aliasWrite = true;
+        m_aliasWriteSeq = ++m_statep->m_lastSeq;
+    }
     void consumedFind(AstVarScope* nodep) {
         LifeVarEntry& entr = entry(nodep);
         if (entr.isNew()) entr.init(false);
@@ -266,6 +307,16 @@ public:
         // Any varrefs under a if/else branch affect statements outside and after the if/else
         UASSERT(m_aboveLifep, "Pushing life when already at the top level");
         if (m_noopt) m_aboveLifep->noopt();
+        // Of variables only the block above has entries for
+        if (m_aliasRead) {
+            m_aboveLifep->m_aliasRead = true;
+            m_aboveLifep->m_aliasReadSeq = std::max(m_aboveLifep->m_aliasReadSeq, m_aliasReadSeq);
+        }
+        if (m_aliasWrite) {
+            m_aboveLifep->m_aliasWrite = true;
+            m_aboveLifep->m_aliasWriteSeq
+                = std::max(m_aboveLifep->m_aliasWriteSeq, m_aliasWriteSeq);
+        }
         if (m_map.size() > m_aboveLifep->m_map.size()) {
             // Iterating the larger map would make nested blocks, like long if/else chains,
             // quadratic. Instead move it above, where its entries are of another generation,
@@ -298,8 +349,10 @@ public:
         // Find any common sets on both branches of IF and propagate upwards
         // life1p->lifeDump();
         // life2p->lifeDump();
-        // A branch with an opaque operation may have run anything, so nothing is known set
+        // A branch with an opaque operation may have run anything, so nothing is known set; one
+        // reading through an argument passed by reference may have read the value before
         if (life1p->m_noopt || life2p->m_noopt) return;
+        if (life1p->m_aliasRead || life2p->m_aliasRead) return;
         // Look up the smaller map's entries in the larger one, see lifeToAbove
         if (life1p->m_map.size() > life2p->m_map.size()) std::swap(life1p, life2p);
         for (const auto& itr : life1p->m_map) {
@@ -390,6 +443,7 @@ class LifeVisitor final : public VNVisitor {
         if (VN_IS(lhsp, VarRef) && !m_sideEffect && !m_noopt && !m_inCondOperand) {
             AstVarScope* const vscp = VN_AS(lhsp, VarRef)->varScopep();
             UASSERT_OBJ(vscp, nodep, "Scope lost on variable");
+            if (vscp->varp()->isRef()) m_lifep->aliasWrite();  // See visit(AstVarRef)
             m_lifep->simpleAssign(vscp, nodep);
         } else {
             iterateAndNextNull(lhsp);
@@ -404,8 +458,13 @@ class LifeVisitor final : public VNVisitor {
         //
         AstVarScope* const vscp = nodep->varScopep();
         UASSERT_OBJ(vscp, nodep, "Scope not assigned");
+        // An argument passed by reference may alias other variables (IEEE 1800-2023 13.5.2)
+        const bool aliasing = nodep->varp()->isRef() || nodep->varp()->isConstRef();
         if (nodep->access().isWriteOrRW()) {
             m_sideEffect = true;  // $sscanf etc may have RHS vars that are lvalues
+            // A read and write in one access, as of a seed or a popped queue, reads first
+            if (aliasing && nodep->access().isRW()) m_lifep->aliasRead();
+            if (aliasing) m_lifep->aliasWrite();
             m_lifep->complexAssign(vscp);
         } else {
             // The sampled value of an automatic or function-local variable is its current value
@@ -413,6 +472,7 @@ class LifeVisitor final : public VNVisitor {
             const AstVar* const varp = nodep->varp();
             const bool sampled = m_inSampled && !varp->lifetime().isAutomatic()
                                  && !varp->isFuncLocal() && !varp->isTemp();
+            if (aliasing) m_lifep->aliasRead();
             VL_DO_DANGLING(m_lifep->varUsageReplace(vscp, nodep, sampled), nodep);
         }
     }
