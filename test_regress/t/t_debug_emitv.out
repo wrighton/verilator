@@ -1849,7 +1849,7 @@ class ClsParamExt extends ClsParam__Tz7d09f080_P2;
         new();
     endfunction
 endclass
-class \Cls.c__Tzc7cce3e0_P2 ;
+class \Cls.c__Tz1265c3b6_P2 ;
     byte \m.m ;
     task \t.k (input int \a.a );
         \m.m  = $unsigned(8'((\a.a  + \P.p )));
@@ -1953,7 +1953,7 @@ module escapes;
     struct {
         logic \m.x ;
     } esc_st;
-    \Cls.c__Tzc7cce3e0_P2  esc_cls;
+    \Cls.c__Tz1265c3b6_P2  esc_cls;
     byte esc_mem;
     int esc_q[$];
     int esc_dpi_out;

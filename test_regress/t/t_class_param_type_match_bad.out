@@ -1,0 +1,9 @@
+%Error: t/t_class_param_type_match_bad.v:10:31: Duplicate declaration of DPI function with different signature: 'dpi_f'
+   10 |   import "DPI-C" function int dpi_f(input T x);
+      |                               ^~~~~
+                                              : ... New signature:      int dpi_f (int)
+        t/t_class_param_type_match_bad.v:10:31: ... Original signature: int dpi_f (const svBitVecVal* /* bit[31:0] */ )
+   10 |   import "DPI-C" function int dpi_f(input T x);
+      |                               ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
