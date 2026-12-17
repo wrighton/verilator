@@ -531,12 +531,15 @@ void V3PreProcImp::comment(const string& text) {
 
     if (synth) {
         if (v3Global.opt.assertOn()) {
-            // one_hot, one_cold, (full_case, parallel_case)
-            if (commentTokenMatch(cmd /*ref*/, "full_case")) {
-                if (!printed) insertUnreadback("/*verilator full_case*/");
-            }
-            if (commentTokenMatch(cmd /*ref*/, "parallel_case")) {
-                if (!printed) insertUnreadback("/*verilator parallel_case*/");
+            // one_hot, one_cold, (full_case, parallel_case), in any order
+            while (true) {
+                if (commentTokenMatch(cmd /*ref*/, "full_case")) {
+                    if (!printed) insertUnreadback("/*verilator full_case*/");
+                } else if (commentTokenMatch(cmd /*ref*/, "parallel_case")) {
+                    if (!printed) insertUnreadback("/*verilator parallel_case*/");
+                } else {
+                    break;
+                }
             }
             // if (commentTokenMatch(cmd/*ref*/, "one_hot")) {
             //  insertUnreadback ("/*verilator one_hot*/ "+cmd+";");
