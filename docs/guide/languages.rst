@@ -447,9 +447,9 @@ values, not coercion destinations.
 An input port of net kind that is written but not coerced, including one
 written procedurally inside its module, through a virtual interface, or by
 a hierarchical reference, drives the net it is connected to if that net has
-no other driver, as the port and the net collapse into one net
-(IEEE 1800-2023 23.3.3.7). Such a port connected by a concatenation, or by
-a supported pattern that connects a net port of the instantiating module,
+no other driver, as the port and the net collapse into one net (IEEE
+1800-2023 23.3.3.7). Such a port connected by a concatenation, or by a
+supported pattern that connects a net port of the instantiating module,
 drives its nets from the port but is not one net with them, so does not
 observe a force of them (IEEE 1800-2023 10.6.2). Such a pattern therefore
 stays an input value, which observes a force, where any of its nets is
@@ -463,9 +463,8 @@ input value in every instance of the module that contains the pattern. A
 pattern of local nets returns the drive of its port to those nets, as it
 does for scalar and one-dimensional packed nets, also for elements of a
 multi-dimensional packed array net, while a force of the port stays on the
-port. A
-port written only by continuous assignments of a constant z is not so
-written, and a variable never written, other than by a declaration
+port. A port written only by continuous assignments of a constant z is not
+so written, and a variable never written, other than by a declaration
 initializer of all z bits, is that constant z as a whole continuous
 assignment value or port connection. The connection may be a hierarchical
 reference, and a constant bit, part, or element select of the net. This
