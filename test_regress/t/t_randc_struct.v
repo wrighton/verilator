@@ -78,6 +78,17 @@ class Constrained;
   }
 endclass
 
+// Classes extending one class each cycle its inherited members
+class ItemsBase;
+  rand item_t item;
+endclass
+
+class ItemsX extends ItemsBase;
+endclass
+
+class ItemsY extends ItemsBase;
+endclass
+
 module t;
   // Values of a window of draws of one cycle, by instance
   bit seen[8][4];
@@ -192,6 +203,23 @@ module t;
           `checkd(randomize_result, 1);
           if (wide_enums.s.e == W3) `stop;
           see(0, wide_enums.s.e == W0 ? 0 : wide_enums.s.e == W1 ? 1 : 2);
+        end
+      end
+      `checkd(repeats, 0);
+    end
+
+    begin
+      automatic ItemsX items_x = new;
+      automatic ItemsY items_y = new;
+      repeat (6) begin
+        seen = '{default: 0};
+        repeat (4) begin
+          randomize_result = items_x.randomize();
+          `checkd(randomize_result, 1);
+          see(0, items_x.item.cyc);
+          randomize_result = items_y.randomize();
+          `checkd(randomize_result, 1);
+          see(1, items_y.item.cyc);
         end
       end
       `checkd(repeats, 0);

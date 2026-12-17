@@ -3647,9 +3647,11 @@ class RandomizeVisitor final : public VNVisitor {
     int m_randCaseNum = 0;  // Randcase number within a module for var naming
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
     // The cycles of the randc members of unpacked structs, see newStructRandcStmtsp: of each
-    // member, in each variable randomized, with the counter of the positions of its instances
-    // in the current randomization of the variable. Only looked up, never iterated.
-    std::map<std::pair<const AstVar*, const AstMemberDType*>, AstVar*> m_structRandcVars;
+    // member, in each variable randomized, in each class or module holding the cycles, with the
+    // counter of the positions of its instances in the current randomization of the variable.
+    // Only looked up, never iterated.
+    std::map<std::tuple<const AstNodeModule*, const AstVar*, const AstMemberDType*>, AstVar*>
+        m_structRandcVars;
     const AstVar* m_structRandcRootp = nullptr;  // Variable whose members are randomized
     std::vector<std::pair<AstVar*, AstVar*>>* m_structRandcPosps = nullptr;  // Cycles, counter
     // The class-static cycle state of each static randc variable
@@ -4732,8 +4734,8 @@ class RandomizeVisitor final : public VNVisitor {
         // Only class handles are randomized in this pass (see newRandStmtsp)
         if (m_handlesOnly) return nullptr;
         AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(memberp->subDTypep());
-        const auto pair
-            = m_structRandcVars.emplace(std::make_pair(m_structRandcRootp, memberp), nullptr);
+        const auto pair = m_structRandcVars.emplace(
+            std::make_tuple(m_modp, m_structRandcRootp, memberp), nullptr);
         if (pair.second) {
             AstVar* const cyclesp = new AstVar{
                 fl, stdrandp ? VVarType::MODULETEMP : VVarType::MEMBER,
