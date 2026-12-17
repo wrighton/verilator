@@ -1,0 +1,266 @@
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:924:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_weak_3_top.m.i.i.i'
+  924 |   assign x = d;
+      |          ^
+                 ... For error description see https://verilator.org/warn/ASSIGNIN?v=latest
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:822:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_supply_3_top.m.i.i.i'
+  822 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:720:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_select_3_top.m.i.i.i'
+  720 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:627:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_pull_3_top.m.i.i.i'
+  627 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:538:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_force_3_top.m.i.i.i'
+  538 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:440:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_weak_3_top.m.i.i.i'
+  440 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:338:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_supply_3_top.m.i.i.i'
+  338 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:236:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_select_3_top.m.i.i.i'
+  236 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:143:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_pull_3_top.m.i.i.i'
+  143 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:54:10: Assigning to input/const variable: 'x'
+                                                   : ... note: In instance 't.u_x_inout_force_3_top.m.i.i.i'
+   54 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1279:10: Assigning to input/const variable: 'x'
+                                                     : ... note: In instance 't.u_g5_top.m.l'
+ 1279 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:884:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_weak_1_top.m.i'
+  884 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:782:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_supply_1_top.m.i'
+  782 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:680:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_select_1_top.m.i'
+  680 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:596:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_pull_1_top.m.i'
+  596 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:502:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_input_force_1_top.m.i'
+  502 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:400:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_weak_1_top.m.i'
+  400 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:298:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_supply_1_top.m.i'
+  298 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:196:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_select_1_top.m.i'
+  196 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:112:10: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_x_inout_pull_1_top.m.i'
+  112 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:18:10: Assigning to input/const variable: 'x'
+                                                   : ... note: In instance 't.u_x_inout_force_1_top.m.i'
+   18 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1758:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g13_top.u_sw'
+ 1758 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1752:10: Assigning to input/const variable: 'o'
+                                                     : ... note: In instance 't.u_g13_top.u_spread'
+ 1752 |   assign o = e ? 1'b0 : 1'bz;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1745:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_spread_sw'
+ 1745 |   nmos (p, q, 1'b1);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1738:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_tri1'
+ 1738 |   nmos (p, m, 1'b1);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1730:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_chain'
+ 1730 |   nmos (p, m2, 1'b1);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1721:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_cmos'
+ 1721 |   cmos (p, m, 1'b1, 1'b0);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1714:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_pmos'
+ 1714 |   pmos (p, m, 1'b0);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1707:9: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_g13_top.u_nmos'
+ 1707 |   nmos (p, m, 1'b1);
+      |         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1698:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g13_top.u_multi'
+ 1698 |   assign p = en ? 8'ha5 : 8'hzz;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1692:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g13_top.u_param'
+ 1692 |   assign p = en ? 8'ha5 : 8'hzz;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1684:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g13_top.u_typedef'
+ 1684 |   assign p = en ? 8'ha5 : 8'hzz;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1678:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g13_top.u_off'
+ 1678 |   assign p = en ? 8'ha5 : 8'hzz;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1624:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g12_top.u_xref'
+ 1624 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1618:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g12_top.u_int'
+ 1618 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1612:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g12_top.u_eq'
+ 1612 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1606:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g12_top.u_one'
+ 1606 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1600:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g12_top.u_use'
+ 1600 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1551:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g11_top.u_castp'
+ 1551 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1545:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g11_top.u_signed'
+ 1545 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1539:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g11_top.u_cast'
+ 1539 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1526:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g11_top.u_alias'
+ 1526 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1477:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g10_top.u_arr'
+ 1477 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1455:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g10_top.u_cat'
+ 1455 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1449:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g10_top.u_sel'
+ 1449 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1384:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g9_top.u_wor'
+ 1384 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1378:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g9_top.u_wand'
+ 1378 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1372:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g9_top.u_tri1'
+ 1372 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1366:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g9_top.u_pull'
+ 1366 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1360:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g9_top.u_force'
+ 1360 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1342:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_g8_top.i'
+ 1342 |   assign p = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1318:7: Assigning to input/const variable: 'x'
+                                                    : ... note: In instance 't.u_g6_top.m'
+ 1318 |       x,
+      |       ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1285:10: Assigning to input/const variable: 'x'
+                                                     : ... note: In instance 't.u_g5_top.m'
+ 1285 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1262:10: Assigning to input/const variable: 'y'
+                                                     : ... note: In instance 't.u_g4_top.p'
+ 1262 |   assign y = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1256:25: Assigning to input/const variable: 'x'
+                                                     : ... note: In instance 't.u_g4_top.w'
+ 1256 |   assign (weak0, weak1) x = 1'b1;
+      |                         ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1221:10: Assigning to input/const variable: 'x'
+                                                     : ... note: In instance 't.u_g7_top.u2'
+ 1221 |   assign x = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1200:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_strength_1_top.i'
+ 1200 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1180:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_strength_0_top.i'
+ 1180 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1157:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_release_1_top.i'
+ 1157 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1134:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_release_0_top.i'
+ 1134 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1114:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_pull_1_top.i'
+ 1114 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1094:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_pull_0_top.i'
+ 1094 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1065:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_pin_1_top.i'
+ 1065 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1036:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_pin_0_top.i'
+ 1036 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:1011:10: Assigning to input/const variable: 'p'
+                                                     : ... note: In instance 't.u_p_force_1_top.i'
+ 1011 |   assign p[0] = d;
+      |          ^
+%Error-ASSIGNIN: t/t_port_coerce_group_warn.v:986:10: Assigning to input/const variable: 'p'
+                                                    : ... note: In instance 't.u_p_force_0_top.i'
+  986 |   assign p[0] = d;
+      |          ^
+%Error: Exiting due to

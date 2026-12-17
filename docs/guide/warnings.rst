@@ -278,7 +278,29 @@ List Of Warnings
    This error is not reported when a continuous assignment or port
    connection drives a net input port from outside its module or interface,
    either through a hierarchical reference or from an instance inserted by
-   ``bind``.
+   ``bind``. Nor is it reported when a continuous assignment, gate
+   primitive, or clocking block output drives a net input port inside its
+   module or interface that is coerced to inout, as allowed by IEEE
+   1800-2023 23.3.3.1, or that no instance connects, whose drivers then
+   reach no net. It is reported where the port cannot be so coerced, e.g. a
+   port of the top-level module, or one that any instance connects to a
+   variable or a constant, on an output or inout port connection writing
+   the port, and where the coerced port is not resolved right in all cases:
+   the port has a driver of an explicit strength specifier, a MOS switch or
+   other gate of an enable reading a net with a driver of a strength, a
+   pull or a net type other than wire or tri, as a tri1 net has, or
+   resolved with such a net, which it may pass on, also through other such
+   gates, a clocking block output given a value with z of a constant or
+   parameter, a pull, including one of ```unconnected_drive`` on an
+   unconnected port, bits its module does not drive where it drives the
+   port in part, a default value, a net type other than wire or tri, a
+   force or release, or a port connection writing it; an instance connects
+   it to other than a whole net of the instance's module of its data type
+   with its bits numbered alike; or it is connected to a net with any of
+   these, directly, through aliases, or through the connections of other
+   ports of any direction to nets, including through casts. A clocking
+   block output given z held in a variable or returned by a function is not
+   reported, and drives 0 in those bits, as through an explicit inout port.
 
    Ignoring this warning suppresses the lint check. See Tri/Inout in
    :ref:`Language Limitations` for the conditions under which a written net
