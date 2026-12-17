@@ -217,29 +217,37 @@ class SliceVisitor final : public VNVisitor {
     static bool isAlias(const AstVar* varp) {
         return varp->direction().isRef() || varp->direction().isConstRef();
     }
-    // Whether the right side of the assignment may read storage its left side writes,
-    // conservatively, as also for disjoint parts of the same variable
-    static bool readsTarget(const AstNodeAssign* const nodep) {
-        std::unordered_set<const AstVar*> writtenps;
-        bool writesAlias = false;
-        nodep->lhsp()->foreach([&](const AstNode* const np) {
-            const AstVarRef* const refp = VN_CAST(np, VarRef);
-            if (refp && !refp->access().isWriteOrRW()) return;  // E.g. an index
-            if (const AstVar* const varp = refVarp(np)) {
-                writtenps.emplace(varp);
-                writesAlias |= isAlias(varp);
-            }
-        });
-        return nodep->rhsp()->exists([&](const AstNode* const np) {
-            const AstVar* const varp = refVarp(np);
-            return varp
-                   && (writtenps.count(varp)
-                       || ((writesAlias || isAlias(varp)) && !writtenps.empty()));
-        });
-    }
+    // The variables the left side of an assignment writes, conservatively, as also for disjoint
+    // parts of the same variable
+    class TargetVars final {
+        std::unordered_set<const AstVar*> m_writtenps;
+        bool m_writesAlias = false;  // Whether one may be the storage of another variable
 
-    // Create the variable a split assignment reads its converted queue into. Each call of a
-    // function, and each process a fork item starts, has its own automatic variables (IEEE
+    public:
+        explicit TargetVars(const AstNodeAssign* nodep) {
+            nodep->lhsp()->foreach([&](const AstNode* const np) {
+                const AstVarRef* const refp = VN_CAST(np, VarRef);
+                if (refp && !refp->access().isWriteOrRW()) return;  // E.g. an index
+                if (const AstVar* const varp = refVarp(np)) {
+                    m_writtenps.emplace(varp);
+                    m_writesAlias |= isAlias(varp);
+                }
+            });
+        }
+        // Whether 'readp', the right side or an index selecting the target, may read storage the
+        // left side writes
+        bool readBy(const AstNode* readp) const {
+            return readp->exists([&](const AstNode* const np) {
+                const AstVar* const varp = refVarp(np);
+                return varp
+                       && (m_writtenps.count(varp)
+                           || ((m_writesAlias || isAlias(varp)) && !m_writtenps.empty()));
+            });
+        }
+    };
+
+    // Create the variable a split assignment reads its converted queue or an index into. Each call
+    // of a function, and each process a fork item starts, has its own automatic variables (IEEE
     // 1800-2023 6.21, 9.3.2), and calls can run at the same time, so there it is a local.
     AstVarScope* newConvertedVarScope(FileLine* flp, AstNodeDType* dtypep) {
         if (!m_cfuncp && !m_forkItemp) return m_rhsTmps.make(flp, m_scopep, dtypep);
@@ -287,6 +295,54 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);
         m_okConsArray = true;
         iterateChildren(assignp);
+    }
+
+    // Whether 'rhsp' converts into the target a stream typed with zero width, left-justified in a
+    // fill of zeros and reordered for a target streamed right to left, as V3Width types some
+    // streams of fixed-size unpacked arrays: it writes zeros, not the values of the stream. Such
+    // an assignment keeps its earlier lowering, reading its indices for each element, until that
+    // typing is fixed.
+    static bool zeroFilledStream(const AstNodeExpr* rhsp) {
+        const AstCvtPackedToArray* const cvtp = VN_CAST(rhsp, CvtPackedToArray);
+        const AstNodeExpr* fromp = cvtp ? cvtp->fromp() : nullptr;
+        if (const AstStreamL* const streamp = VN_CAST(fromp, StreamL)) fromp = streamp->lhsp();
+        const AstConcat* const catp = VN_CAST(fromp, Concat);
+        const AstConst* const fillp = catp ? VN_CAST(catp->rhsp(), Const) : nullptr;
+        return fillp && fillp->isZero() && VN_IS(catp->lhsp(), NodeStream)
+               && VN_IS(catp->lhsp()->dtypep(), StreamDType);
+    }
+
+    // Read once into a variable each index or position selecting the target of blocking assignment
+    // 'nodep', which is about to be split, that may read storage the target writes. The target is
+    // determined before any of it is written (IEEE 1800-2023 4.9.3, 10.4.1), but writing one
+    // element can change which elements the others write, e.g. in 'a[a[1]+:3] = q'.
+    void readIndicesOnce(AstNodeAssign* nodep, const TargetVars& targetVars) {
+        if (!VN_IS(nodep, Assign)) return;
+        for (AstNodeExpr* exprp = nodep->lhsp(); exprp;) {
+            AstNodeExpr* indexp = nullptr;
+            if (AstSliceSel* const selp = VN_CAST(exprp, SliceSel)) {
+                indexp = selp->lsbp();
+                exprp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                indexp = selp->bitp();
+                exprp = selp->fromp();
+            } else if (AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+                exprp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                break;
+            }
+            if (!indexp || !targetVars.readBy(indexp)) continue;
+            FileLine* const flp = indexp->fileline();
+            AstVarScope* const vscp = newConvertedVarScope(flp, indexp->dtypep());
+            indexp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
+            AstAssign* const assignp
+                = new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, indexp};
+            assignp->user1(true);  // Iterated here
+            nodep->addHereThisAsNext(assignp);
+            iterateChildren(assignp);
+        }
     }
 
     bool assignOptimize(AstNodeAssign* nodep) {
@@ -371,15 +427,18 @@ class SliceVisitor final : public VNVisitor {
         // e.g. in 'a[1:3] = a[0:2]', so then copy the array whole. A nonblocking assignment
         // reads before any write, and continuous assignments of the elements settle to the
         // values of the whole assignment, so they are expanded.
+        const TargetVars targetVars{nodep};
         if (VN_IS(nodep, Assign) && !hasSc && !VN_IS(nodep->lhsp(), ConsArray)
-            && readsTarget(nodep)) {
+            && targetVars.readBy(nodep->rhsp())) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
         }
 
         UINFO(4, "Slice optimizing " << nodep);
         ++m_statAssigns;
+        const bool zeroFilled = zeroFilledStream(nodep->rhsp());
         readRhsOnce(nodep);
+        if (!zeroFilled) readIndicesOnce(nodep, targetVars);
 
         // Left and right could have different ascending/descending range,
         // but #elements is common and all variables are realigned to start at zero
