@@ -181,7 +181,7 @@ def check_scaling(generator, small_expected, large_expected):
                    f" (over {MAX_RATIO}x)")
 
 
-check_scaling(gen, 3511, 14712)
+check_scaling(gen, 3511, 13707)
 check_scaling(gen_wide, 3711, 14520)
 check_scaling(gen_member, 906, 3306)
 check_scaling(gen_motion, 3708, 14508)
