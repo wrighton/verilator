@@ -127,6 +127,8 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <unordered_set>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -405,6 +407,71 @@ public:
     }
 };
 
+//######################################################################
+// Redirect the reads of the variables a process alone drives to its data and enable variables
+
+// A variable read in the process that alone drives it
+struct TristateOwnRead final {
+    const AstVar* m_varp;  // The variable
+    const AstVar* m_envarp;  // Its enable variable, if any
+    AstVar* m_outp;  // The process's data variable
+    AstVar* m_enp;  // The process's enable variable
+};
+
+class TristateOwnReadVisitor final : public VNVisitor {
+    // STATE
+    // The variables and their enable variables -> their read, of those to redirect
+    std::unordered_map<const AstVar*, const TristateOwnRead*> m_readps;
+    std::unordered_set<const AstNode*> m_argps;  // Arguments of calls in the process
+    bool m_redirect = false;  // Redirecting, after finding what not to redirect
+    size_t m_count = 0;  // Number of reads redirected
+
+    // VISITORS
+    void visit(AstVarXRef* nodep) override {
+        // Not a variable the process also names hierarchically, which would read it resolved,
+        // so its reads agree
+        if (m_redirect) return;
+        const auto it = m_readps.find(nodep->varp());
+        if (it == m_readps.end()) return;
+        const TristateOwnRead* const readp = it->second;
+        m_readps.erase(readp->m_varp);
+        if (readp->m_envarp) m_readps.erase(readp->m_envarp);
+    }
+    void visit(AstArg* nodep) override {
+        // Nor an argument of a call, which may be the variable itself, by reference
+        if (!m_redirect) m_argps.emplace(nodep->exprp());
+        iterateChildren(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (!m_redirect || nodep->access().isWriteOnly() || m_argps.count(nodep)) return;
+        const auto it = m_readps.find(nodep->varp());
+        if (it == m_readps.end()) return;
+        UASSERT_OBJ(nodep->access().isReadOnly(), nodep, "Tristate variable read and written");
+        const TristateOwnRead* const readp = it->second;
+        // The data bits of the bits not driven are zero
+        AstVar* const newVarp = nodep->varp() == readp->m_varp ? readp->m_outp : readp->m_enp;
+        nodep->replaceWith(new AstVarRef{nodep->fileline(), newVarp, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        ++m_count;
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    TristateOwnReadVisitor(AstNodeProcedure* procp, const std::vector<TristateOwnRead>& reads) {
+        for (const TristateOwnRead& read : reads) {
+            m_readps.emplace(read.m_varp, &read);
+            if (read.m_envarp) m_readps.emplace(read.m_envarp, &read);
+        }
+        iterateChildren(procp);
+        if (m_readps.empty()) return;
+        m_redirect = true;
+        iterateChildren(procp);
+    }
+    ~TristateOwnReadVisitor() override = default;
+    size_t count() const { return m_count; }
+};
+
 // Given a node, flip variable references from LValue to RValue (i.e. make it an input).
 // See also V3LinkLValue::linkLValueSet.
 class TristatePinVisitor final : public TristateBaseVisitor {
@@ -480,16 +547,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct RefStrength final {
         AstNodeVarRef* m_varrefp;  // Variable reference this strength/enable info was found on
         AstNodeAssign* m_assignp;  // Assignment containing m_varrefp
-        const AstNodeProcedure* m_procedurep;  // Process containing m_assignp, if procedural
+        AstNodeProcedure* m_procedurep;  // Process containing m_assignp, if procedural
         AstNodeExpr* m_enLhsp;  // Procedural enable LHS with same footprint as m_varrefp
         AstNodeVarRef* m_enVarrefp;  // Variable reference within m_enLhsp to retarget
         AstNodeExpr* m_enRhsp;  // Procedural enable value matching m_enLhsp
         VStrength m_strength;  // Drive strength of the assignment/procedural write
         AstDelay* m_delayp;  // Explicit delay on the continuous assignment
-        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp,
-                    const AstNodeProcedure* procedurep, AstNodeExpr* enLhsp,
-                    AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp, VStrength strength,
-                    AstDelay* delayp)
+        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp, AstNodeProcedure* procedurep,
+                    AstNodeExpr* enLhsp, AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp,
+                    VStrength strength, AstDelay* delayp)
             : m_varrefp{varrefp}
             , m_assignp{assignp}
             , m_procedurep{procedurep}
@@ -539,13 +605,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstDelay* m_currentDelayp = nullptr;  // Delay of assignment currently collecting LHS drivers
     const AstNode* m_logicp = nullptr;  // Current logic being built
     AstNodeAssign* m_assignp = nullptr;  // Current assignment
-    const AstNodeProcedure* m_procedurep = nullptr;  // Current procedural process
+    AstNodeProcedure* m_procedurep = nullptr;  // Current procedural process
     TristateGraph m_tgraph;  // Logic graph
     // Map: interface AstVar* -> list of per-module (enVarp, outVarp) contribution pairs
     std::map<AstVar*, std::vector<std::pair<AstVar*, AstVar*>>> m_ifaceContribs;
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
+    VDouble0 m_statOwnReadProcs;  // Stat: processes walked for reads of variables they drive
+    VDouble0 m_statOwnReads;  // Stat: reads of those variables in them, read from the process
 
     // METHODS
     string dbgState() const {
@@ -752,7 +820,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // established per-assignment path until procedural coalescing provides that
         // representation.
         const bool canCombineProcedural = !VN_IS(keyp->dtypep()->skipRefp(), NodeUOrStructDType);
-        const AstNodeProcedure* const procedurep
+        AstNodeProcedure* const procedurep
             = enIt != m_assignEnps.end() && canCombineProcedural ? m_procedurep : nullptr;
         if (procedurep) {
             LhsProjection projection
@@ -998,14 +1066,29 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
-    void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
-                                  RefStrengthVec::iterator beginStrength,
-                                  RefStrengthVec::iterator endStrength) {
+    // A process that is the only driver of a variable, and its data and enable variables
+    struct ProceduralDriver final {
+        AstNodeProcedure* m_procedurep = nullptr;  // The process, if it is the only driver
+        AstVar* m_outp = nullptr;  // Its data variable
+        AstVar* m_enp = nullptr;  // Its enable variable
+    };
+    // Processes, each with the variables it alone drives, in the order found
+    std::vector<std::pair<AstNodeProcedure*, std::vector<TristateOwnRead>>> m_ownReads;
+    std::unordered_map<const AstNodeProcedure*, size_t> m_ownReadIndex;  // Index in m_ownReads
+    void addOwnRead(AstNodeProcedure* procp, const TristateOwnRead& read) {
+        const auto pair = m_ownReadIndex.emplace(procp, m_ownReads.size());
+        if (pair.second) m_ownReads.emplace_back(procp, std::vector<TristateOwnRead>{});
+        m_ownReads[pair.first->second].second.push_back(read);
+    }
+    ProceduralDriver aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp,
+                                              AstVar* const envarp,
+                                              RefStrengthVec::iterator beginStrength,
+                                              RefStrengthVec::iterator endStrength) {
         // Separate procedural processes are independent drivers, but ordered assignments within
         // one process form a single driver. Create data and enable variables for each driver, then
         // aggregate independent drivers using | to form assignments to varp and envarp.
         struct DriverGroup final {
-            const AstNodeProcedure* m_procedurep;  // Process owning these assignments
+            AstNodeProcedure* m_procedurep;  // Process owning these assignments
             std::vector<RefStrength*> m_refsp;  // Ordered assignments in this driver
         };
         std::vector<DriverGroup> drivers;
@@ -1023,6 +1106,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        ProceduralDriver onlyDriver;
 
         for (DriverGroup& driver : drivers) {
             // Create the new LHS data and enable variables for this driver.
@@ -1099,6 +1183,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
             }
 
+            if (drivers.size() == 1) onlyDriver = {driver.m_procedurep, newLhsp, newEnLhsp};
+
             // Append this driver to the resolution logic.
             FileLine* const fl = driver.m_refsp.front()->m_varrefp->fileline();
             AstNodeExpr* const ref1p = new AstVarRef{fl, newLhsp, VAccess::READ};
@@ -1120,6 +1206,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             envarp->fileline(), new AstVarRef{envarp->fileline(), envarp, VAccess::WRITE}, enp};
         UINFO(9, "       newenassp " << enAssp);
         nodep->addStmtsp(new AstAlways{enAssp});
+        return onlyDriver;
+    }
+    // A variable driven only by one process holds the value it last wrote, also within that
+    // process, so its reads there read the process's data and enable variables, not the
+    // variable, which is resolved from them only after the process (IEEE 1800-2023 6.5)
+    void readOwnDrivers() {
+        for (const auto& procReads : m_ownReads) {
+            ++m_statOwnReadProcs;
+            const TristateOwnReadVisitor visitor{procReads.first, procReads.second};
+            m_statOwnReads += visitor.count();
+        }
+        m_ownReads.clear();
+        m_ownReadIndex.clear();
     }
 
     void insertProceduralEnableAssignments(AstNodeModule* nodep) {
@@ -1219,6 +1318,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             return a.m_strength > b.m_strength;
         });
 
+        ProceduralDriver onlyDriver;
         RefStrengthVec::iterator beginStrength = refsp->begin();
         while (beginStrength != refsp->end()) {
             RefStrengthVec::iterator endStrength = beginStrength + 1;
@@ -1253,8 +1353,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, "       newenstrength " << enVarStrengthp);
             nodep->addStmtsp(enVarStrengthp);
 
-            aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                     endStrength);
+            onlyDriver = aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp,
+                                                  beginStrength, endStrength);
+            // Other strengths are of continuous drivers, which a variable a process drives has
+            // none of (IEEE 1800-2023 6.5), so its reads are not redirected where they are
+            if (beginStrength != refsp->begin() || endStrength != refsp->end()) onlyDriver = {};
 
             AstNodeExpr* exprCurrentStrengthp;
             if (enp) {
@@ -1345,6 +1448,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Also run at intermediate levels when there's a pull, so the pull is baked into
         // the contribution flowing up the hierarchy.
         const bool hasPull = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
+        if (onlyDriver.m_procedurep) {
+            addOwnRead(onlyDriver.m_procedurep,
+                       {invarp, envarp, onlyDriver.m_outp, onlyDriver.m_enp});
+        }
         if (!outvarp || hasPull) {
             AstNodeExpr* undrivenp;
             if (envarp) {
@@ -2562,6 +2669,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Insert new logic for all tristates
         insertTristates(nodep);
         insertProceduralEnableAssignments(nodep);
+        readOwnDrivers();
 
         for (auto& assignEnp : m_assignEnps) {
             VL_DO_DANGLING(assignEnp.second->deleteTree(), assignEnp.second);
@@ -2696,6 +2804,8 @@ public:
     }
     ~TristateVisitor() override {
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
+        V3Stats::addStat("Tristate, Own-driver processes", m_statOwnReadProcs);
+        V3Stats::addStat("Tristate, Own-driver reads", m_statOwnReads);
     }
 };
 
