@@ -480,6 +480,8 @@ private:
     VOptionBool m_fIcoChangeDetect{VOptionBool::OPT_DEFAULT_TRUE};
     // main switch: -fico-public-change-detect: change detection of public variables
     bool m_fIcoPublicChangeDetect = false;
+    // main switch: -fvpi-write-invalidation: treat flat VPI RW signals as written only via VPI
+    bool m_fVpiWriteInvalidation = false;
     bool m_fDispatchSkip;  // main switch: -fno-dispatch-skip: skip idle trigger tests in groups
     bool m_fInline;      // main switch: -fno-inline: module inlining
     bool m_fInlineCFuncs;  // main switch: -fno-inline-cfuncs: inline small C functions
@@ -848,6 +850,12 @@ public:
     bool fHierParamStub() const { return m_fHierParamStub; }
     VOptionBool fIcoChangeDetect() const { return m_fIcoChangeDetect; }
     bool fIcoPublicChangeDetect() const { return m_fIcoPublicChangeDetect; }
+    // Whether -fvpi-write-invalidation applies: with --vpi, and without the change detection of
+    // public variables by their values
+    bool vpiWriteInvalidation() const {
+        return vpi() && m_fVpiWriteInvalidation
+               && !(m_fIcoChangeDetect.isTrue() && m_fIcoPublicChangeDetect);
+    }
     bool fDispatchSkip() const { return m_fDispatchSkip; }
     bool fInline() const { return m_fInline; }
     bool fInlineCFuncs() const { return m_fInlineCFuncs; }
