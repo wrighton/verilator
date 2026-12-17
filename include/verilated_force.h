@@ -94,7 +94,10 @@ using VlForceStorageType = typename VlForceStorageTypeOf<VlForceBaseType<T>>::ty
 //
 // This class maintains a sorted vector of non-overlapping force entries.
 // When a new force is added, it removes or trims existing entries that
-// overlap with the new range.
+// overlap with the new range. An entry of an element of an unpacked array
+// may force a range of bits of the element: of its value if the element is
+// bitwise, or of its storage, as of a member or bits of one, if the element
+// is a structure of plain data.
 //
 // The generated code will:
 // 1. Use addForce/release to update the active forces
@@ -115,12 +118,15 @@ private:
         int m_rhsLsb;  // Destination index that maps to RHS index 0
         int m_rhsWidth;  // Original RHS bit span, retained when active ranges are trimmed
         const void* m_rhsDatap;  // Pointer to RHS storage
-        int m_bitLsb = 0;  // Bit's LSB
-        int m_bitMsb = 0;  // Bit's MSB
+        int m_bitLsb = 0;  // Lowest bit of the element forced
+        int m_bitMsb = 0;  // Highest bit of the element forced
         // Element width; 0 for whole elements, or minus the width of a whole element forced as a
         // bit range, which is read as a whole element until a bit range trims it
         int m_elemWidth = 0;
         int m_forceId = 0;  // Identifies the force statement without reading its RHS storage
+        // The bits are of the storage of an element that is not bitwise, a structure of plain
+        // data, and of the storage of the RHS
+        bool m_storage = false;
     };
 
     std::vector<Entry> m_entries;  // Sorted by msb, non-overlapping
@@ -151,10 +157,12 @@ private:
         return it;
     }
 
-    std::size_t trimElementBitRange(int elem, int bitLsb, int bitMsb) {
+    std::size_t trimElementBitRange(int elem, int bitLsb, int bitMsb, bool storage) {
         auto it = std::lower_bound(m_entries.begin(), m_entries.end(), elem,
                                    [](const Entry& e, int idx) { return e.m_msb < idx; });
         while (it != m_entries.end() && it->m_lsb <= elem) {
+            // The ranges of an element are all of its value, or all of its storage
+            assert(it->m_elemWidth == 0 || it->m_storage == storage);
             if (it->m_elemWidth < 0) {
                 it->m_elemWidth = -it->m_elemWidth;
                 it->m_rhsLsb = 0;
@@ -272,8 +280,45 @@ private:
     }
 
     template <typename Elem>
-    static typename std::enable_if<!VlIsVlWide<Elem>::value, Elem>::type
+    static typename std::enable_if<!VlIsVlWide<Elem>::value && VlForceTypeInfo<Elem>::bitwise,
+                                   Elem>::type
     blendElem(Elem cur, const Entry& e) {
+        assert(!e.m_storage);
+        const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
+                             e.m_rhsDatap, 0,          0,          0};
+        return applyEntry(cur, bitEntry);
+    }
+
+    // Copy bits lsb to msb of the storage at dstp from the storage at srcp, from its bit 0 for
+    // bit srcLsb
+    static void copyStorageBits(void* dstp, const void* srcp, int srcLsb, int lsb, int msb) {
+        unsigned char* const dp = static_cast<unsigned char*>(dstp);
+        const unsigned char* const sp = static_cast<const unsigned char*>(srcp);
+        if (lsb % 8 == 0 && (msb + 1) % 8 == 0 && srcLsb % 8 == 0) {
+            std::memcpy(dp + lsb / 8, sp + (lsb - srcLsb) / 8, (msb - lsb + 1) / 8);
+            return;
+        }
+        for (int byte = lsb / 8; byte <= msb / 8; ++byte) {
+            const int bitLsb = std::max(lsb, byte * 8);
+            const int width = std::min(msb, byte * 8 + 7) - bitLsb + 1;
+            const int srcBit = bitLsb - srcLsb;
+            unsigned bits = sp[srcBit / 8] >> (srcBit % 8);
+            if (srcBit % 8 + width > 8) bits |= sp[srcBit / 8 + 1] << (8 - srcBit % 8);
+            const unsigned mask = ((1U << width) - 1U) << (bitLsb % 8);
+            dp[byte]
+                = static_cast<unsigned char>((dp[byte] & ~mask) | ((bits << (bitLsb % 8)) & mask));
+        }
+    }
+
+    template <typename Elem>
+    static typename std::enable_if<!VlForceTypeInfo<Elem>::bitwise, Elem>::type
+    blendElem(Elem cur, const Entry& e) {
+        if (e.m_storage) {
+            assert(e.m_bitMsb < static_cast<int>(sizeof(Elem) * 8));
+            copyStorageBits(&cur, e.m_rhsDatap, e.m_rhsLsb, e.m_bitLsb, e.m_bitMsb);
+            return cur;
+        }
+        // A bit range of an element of another type, as of a union, forces it as a whole value
         const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
                              e.m_rhsDatap, 0,          0,          0};
         return applyEntry(cur, bitEntry);
@@ -282,11 +327,65 @@ private:
     template <typename Elem>
     static typename std::enable_if<VlIsVlWide<Elem>::value, Elem>::type blendElem(Elem cur,
                                                                                   const Entry& e) {
+        assert(!e.m_storage);
         Elem res = cur;
         const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
                              e.m_rhsDatap, 0,          0,          0};
         applyEntry(res, bitEntry, e.m_bitLsb, e.m_bitMsb, 0);
         return res;
+    }
+
+    // Whether the host stores the bytes of a value from its most significant one
+    static constexpr bool bigEndian() {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+        return __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__;
+#else
+        return false;
+#endif
+    }
+    // The storage bit of value bit 'bit' of a value stored in units of 'unitBytes' bytes
+    static int storageBit(int bit, int unitBytes) {
+        if (!bigEndian()) return bit;
+        const int unitBits = 8 * unitBytes;
+        const int unitBit = bit % unitBits;
+        return bit - unitBit + (unitBytes - 1 - unitBit / 8) * 8 + unitBit % 8;
+    }
+    // Call f(storageLsb, storageMsb, rhsLsb) for the runs of storage bits of the bits bitLsb to
+    // bitMsb of a part of an element starting at storage bit partBit, and of its RHS from its
+    // bit 0, whose storage units are of the bytes in 'storage' (see addForce). Of a little
+    // endian host, that is one run; of a big endian one, a run per byte of each.
+    template <typename F>
+    static void forEachStorageRun(int bitLsb, int bitMsb, int storage, int partBit, F f) {
+        if (storage == 1 || !bigEndian()) {
+            f(bitLsb, bitMsb, bitLsb);
+            return;
+        }
+        assert(partBit % 8 == 0 && partBit <= bitLsb);
+        int runLsb = bitLsb;
+        for (int bit = bitLsb; bit <= bitMsb; ++bit) {
+            const bool lastOfByte = (bit + 1) % 8 == 0 || (bit + 1 - bitLsb) % 8 == 0;
+            if (bit < bitMsb && !lastOfByte) continue;
+            const int lsb = partBit + storageBit(runLsb - partBit, storage >> 4);
+            f(lsb, lsb + bit - runLsb, lsb - storageBit(runLsb - bitLsb, storage & 15));
+            runLsb = bit + 1;
+        }
+    }
+
+    // Force bits bitLsb to bitMsb, of its storage if 'storage', of element 'elem'
+    void addElementBitForce(int elem, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
+                            int elemWidth, int forceId, bool storage) {
+        if (bitLsb == 0 && bitMsb == elemWidth - 1) {
+            // The RHS's bit 0 is the element's, as trimElementBitRange assumes when it turns
+            // this entry into a bit range
+            assert(rhsLsb == bitLsb);
+            m_entries.insert(trimEntries(elem, elem), Entry{elem, elem, elem, 1, rhsDatap, 0, 0,
+                                                            -elemWidth, forceId, storage});
+            return;
+        }
+        const std::size_t at = trimElementBitRange(elem, bitLsb, bitMsb, storage);
+        m_entries.insert(m_entries.begin() + at,
+                         Entry{elem, elem, rhsLsb, bitMsb - rhsLsb + 1, rhsDatap, bitLsb, bitMsb,
+                               elemWidth, forceId, storage});
     }
 
     template <typename T>
@@ -405,35 +504,44 @@ public:
         m_entries.insert(it, {lsb, msb, rhsLsb, msb - rhsLsb + 1, rhsDatap, 0, 0, 0, forceId});
     }
 
+    // Force bits bitLsb to bitMsb of element lsb, which is msb, whose bit 0 the RHS has at bit
+    // rhsLsb. 'storage' is 0 for bits of the value of a bitwise element; else they are bits of
+    // the storage of a structure of plain data: 1 for whole values in it, as their bytes are
+    // the RHS's; or of a value starting at storage bit partBit, for which 'storage' is 16 times
+    // the bytes of the units it is stored in plus those of the RHS (see storageBit)
     void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
-                  int elemWidth, int forceId) {
+                  int elemWidth, int forceId, int storage = 0, int partBit = 0) {
         assert(lsb == msb);
         assert(rhsDatap);
         assert(elemWidth > 0);
         assert(0 <= bitLsb && bitLsb <= bitMsb && bitMsb < elemWidth);
-        if (bitLsb == 0 && bitMsb == elemWidth - 1) {
-            // The RHS's bit 0 is the element's, as trimElementBitRange assumes when it turns
-            // this entry into a bit range
+        if (storage) {
             assert(rhsLsb == bitLsb);
-            m_entries.insert(trimEntries(lsb, msb),
-                             Entry{lsb, msb, lsb, 1, rhsDatap, 0, 0, -elemWidth, forceId});
+            forEachStorageRun(bitLsb, bitMsb, storage, partBit,
+                              [&](int runLsb, int runMsb, int runRhsLsb) {
+                                  addElementBitForce(lsb, rhsDatap, runRhsLsb, runLsb, runMsb,
+                                                     elemWidth, forceId, true);
+                              });
             return;
         }
-        const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb);
-        m_entries.insert(m_entries.begin() + at,
-                         Entry{lsb, msb, rhsLsb, bitMsb - rhsLsb + 1, rhsDatap, bitLsb, bitMsb,
-                               elemWidth, forceId});
+        addElementBitForce(lsb, rhsDatap, rhsLsb, bitLsb, bitMsb, elemWidth, forceId, false);
     }
-
     void release(int lsb, int msb) {
         assert(lsb <= msb);
         trimEntries(lsb, msb);
     }
 
-    void release(int lsb, int msb, int bitLsb, int bitMsb) {
+    // Release bits bitLsb to bitMsb of element lsb, which is msb (see addForce)
+    void release(int lsb, int msb, int bitLsb, int bitMsb, int storage = 0, int partBit = 0) {
         assert(lsb == msb);
         assert(bitLsb <= bitMsb);
-        trimElementBitRange(lsb, bitLsb, bitMsb);
+        if (storage) {
+            forEachStorageRun(bitLsb, bitMsb, storage, partBit, [&](int runLsb, int runMsb, int) {
+                trimElementBitRange(lsb, runLsb, runMsb, true);
+            });
+            return;
+        }
+        trimElementBitRange(lsb, bitLsb, bitMsb, false);
     }
 };
 

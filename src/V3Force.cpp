@@ -34,6 +34,12 @@
 //  index of its path. A packed part, a packed member or an element of an array member, is
 //  forced by bit ranges of the element at the part's index, as a vector is.
 //
+//  An element of an unpacked array of unpacked structures of plain data (see isPlainDataDType)
+//  is forced, as are its parts, members and bits of them, as bit ranges of the storage of the
+//  element, so a part apart from the others. A part of another element that is not bitwise is
+//  forced at the element's index, as a whole value of the element, or at its flattened index
+//  if it is within an element of an array member.
+//
 //  A variable the VPI can force has public force controls, which its readers use. For the
 //  forces in code of such a variable, the force value keeps following their RHS:
 //    - Each such force has an owner index, 1 and up. The per-bit owner index of the force
@@ -429,6 +435,199 @@ public:
         return basicp && !basicp->isDouble() && !basicp->isString() && !basicp->isOpaque();
     }
 
+    // Whether a value of 'dtypep' is plain data, so copied as its bytes
+    static bool isPlainDataDType(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (dtypep->isIntegralOrPacked()) return true;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            return isPlainDataDType(arrayp->subDTypep());
+        }
+        if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            for (const AstMemberDType* itemp = structp->membersp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), MemberDType)) {
+                if (!isPlainDataDType(itemp->subDTypep())) return false;
+            }
+            return true;
+        }
+        const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+        return basicp && basicp->isDouble();
+    }
+
+    // The selection in 'pathp' of a whole element of the unpacked array variable it selects
+    // from, if 'pathp' is that element or within it
+    static AstNodeExpr* elementOfp(AstNodeExpr* pathp) {
+        const int depth = pathDepth(pathp);
+        AstNodeExpr* basep = pathp;
+        for (int i = 0; i < depth; ++i) basep = selectFromp(basep);
+        // A selection from something else, as a method call, is not of a variable's element
+        const AstVarRef* const refp = VN_CAST(basep, VarRef);
+        AstUnpackArrayDType* const arrayp
+            = refp ? VN_CAST(refp->varp()->dtypep()->skipRefp(), UnpackArrayDType) : nullptr;
+        if (!arrayp) return nullptr;
+        // Whole unpacked arrays are forced, released and read by their elements (see V3Slice)
+        int below = depth - static_cast<int>(arrayp->unpackDimensions().size());
+        UASSERT_OBJ(below >= 0, pathp, "Force path selects more than an element");
+        AstNodeExpr* elemp = pathp;
+        for (; below; --below) elemp = selectFromp(elemp);
+        return elemp;
+    }
+
+    // Whether 'pathp' selects bits within the element 'elemp' it is within
+    static bool selectsBits(AstNodeExpr* pathp, const AstNodeExpr* elemp) {
+        for (; pathp != elemp; pathp = selectFromp(pathp)) {
+            if (VN_IS(pathp, Sel)) return true;
+        }
+        return false;
+    }
+
+    // The element 'pathp' is, or is within, if the elements of its unpacked array variable are
+    // unpacked structures of plain data. Their parts are forced as bit ranges of the storage of
+    // the element.
+    static AstNodeExpr* plainStructElemp(AstNodeExpr* pathp) {
+        AstNodeExpr* const elemp = elementOfp(pathp);
+        if (!elemp) return nullptr;
+        const AstStructDType* const structp = VN_CAST(elemp->dtypep()->skipRefp(), StructDType);
+        if (!structp || isBitwiseDType(elemp) || !isPlainDataDType(structp)) return nullptr;
+        return elemp;
+    }
+
+    // Whether 'pathp' selects an element of an array member of the element 'elemp' it is within
+    static bool selectsArrayElement(AstNodeExpr* pathp, const AstNodeExpr* elemp) {
+        for (; pathp != elemp; pathp = selectFromp(pathp)) {
+            if (VN_IS(pathp, ArraySel)) return true;
+        }
+        return false;
+    }
+
+    // Whether a value of 'dtypep' holds a string or a dynamically sized array, whose copy is not
+    // of its bytes
+    static bool holdsDynamicallySized(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (dtypep->isDynamicallySized()) return true;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            return holdsDynamicallySized(arrayp->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* itemp = structp->membersp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), MemberDType)) {
+                if (holdsDynamicallySized(itemp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
+
+    // Why a force of 'lhsp' is unsupported, if it is: a force of a part of an element that is
+    // neither bitwise nor of plain data, which is forced at the element's index, so read as a
+    // whole element from the storage of the part's forced value: of a member of an element
+    // holding values that are not copied as bytes, or of bits of a member
+    static const char* unsupportedForceReason(AstNodeExpr* lhsp) {
+        const AstNodeExpr* const elemp = elementOfp(lhsp);
+        if (!elemp || elemp == lhsp || isBitwiseDType(elemp) || plainStructElemp(lhsp)) {
+            return nullptr;
+        }
+        // A part of an element of an array member is forced at its own flattened index
+        if (selectsArrayElement(lhsp, elemp)) return nullptr;
+        if (holdsDynamicallySized(elemp->dtypep())) {
+            return "Unsupported: force of a part of an element of an unpacked array of "
+                   "structures holding strings or dynamically sized arrays.";
+        }
+        if (selectsBits(lhsp, elemp)) {
+            return "Unsupported: force of a bit-select or part-select of a member of an element "
+                   "of an unpacked array of unions, or of structures holding class handles or "
+                   "chandles.";
+        }
+        return nullptr;
+    }
+
+    // A copy of 'pathp' to take the address of, which is not a read of its variable's value
+    static AstNodeExpr* newAddressedPathp(AstNodeExpr* pathp) {
+        AstNodeExpr* const clonep = pathp->cloneTreePure(false);
+        AstVarRef* const refp = getOneVarRef(clonep);
+        refp->access(VAccess::READ);
+        markNonReplaceable(refp);
+        return clonep;
+    }
+
+    // The lowest bit, or the highest if 'last', of the storage of 'pathp' in the storage of
+    // the element 'elemp' (see plainStructElemp). As C++ expressions, since only the C++
+    // compiler knows the layout of the structure. Selected bits of a value are given as from
+    // its lowest storage bit, as VlForceVec maps them to its storage bits.
+    static AstNodeExpr* newElemBitp(AstNodeExpr* pathp, AstNodeExpr* elemp, bool last) {
+        const AstSel* const outerSelp = VN_CAST(pathp, Sel);
+        int lsb = 0;
+        for (; const AstSel* const selp = VN_CAST(pathp, Sel); pathp = selp->fromp()) {
+            lsb += selp->lsbConst();
+        }
+        AstCExpr* const exprp = new AstCExpr{pathp->fileline(), AstCExpr::Pure{}};
+        exprp->add("static_cast<int>(8 * (reinterpret_cast<const char*>(&(");
+        exprp->add(newAddressedPathp(pathp));
+        exprp->add(")) - reinterpret_cast<const char*>(&(");
+        exprp->add(newAddressedPathp(elemp));
+        exprp->add(")))");
+        if (outerSelp) {
+            const int bit = last ? lsb + outerSelp->widthConst() - 1 : lsb;
+            exprp->add(" + " + std::to_string(bit));
+        } else if (last) {
+            exprp->add(" + 8 * sizeof(");
+            exprp->add(newAddressedPathp(pathp));
+            exprp->add(") - 1");
+        }
+        exprp->add(")");
+        exprp->dtypeSetUInt32();
+        return exprp;
+    }
+
+    // The bytes of the units a value of 'dtypep' is stored in, of which a big endian host has the
+    // most significant byte first (see VlForceVec::storageBit)
+    static int storageUnitBytes(const AstNodeDType* dtypep) {
+        const int width = dtypep->width();
+        if (width > VL_QUADSIZE) return VL_EDATASIZE / VL_BYTESIZE;
+        if (width > VL_IDATASIZE) return VL_QUADSIZE / VL_BYTESIZE;
+        if (width > VL_SHORTSIZE) return VL_IDATASIZE / VL_BYTESIZE;
+        return width > VL_BYTESIZE ? VL_SHORTSIZE / VL_BYTESIZE : 1;
+    }
+    // Add to 'callp' the layout of the storage bits of 'pathp' in the element 'elemp' (see
+    // VlForceVec::addForce): of a whole value, or of selected bits of a value starting at a
+    // storage bit
+    static void addStorageLayoutPins(AstCMethodHard* callp, AstNodeExpr* pathp,
+                                     AstNodeExpr* elemp) {
+        FileLine* const flp = pathp->fileline();
+        AstNodeExpr* valuep = pathp;
+        while (const AstSel* const selp = VN_CAST(valuep, Sel)) valuep = selp->fromp();
+        if (valuep == pathp) {
+            callp->addPinsp(makeConst32(flp, 1));
+            return;
+        }
+        callp->addPinsp(makeConst32(flp, 16 * storageUnitBytes(valuep->dtypep())
+                                             + storageUnitBytes(pathp->dtypep())));
+        callp->addPinsp(newElemBitp(valuep, elemp, false));
+    }
+
+    // The number of bits of the storage of the element 'elemp' (see plainStructElemp)
+    static AstNodeExpr* newElemWidthp(AstNodeExpr* elemp) {
+        AstCExpr* const exprp = new AstCExpr{elemp->fileline(), AstCExpr::Pure{}};
+        exprp->add("static_cast<int>(8 * sizeof(");
+        exprp->add(newAddressedPathp(elemp));
+        exprp->add("))");
+        exprp->dtypeSetUInt32();
+        return exprp;
+    }
+
+    // The part 'pathp' of the element 'elemp', selected from 'newElemp' instead
+    static AstNodeExpr* newRebasedMemberp(AstNodeExpr* pathp, const AstNodeExpr* elemp,
+                                          AstNodeExpr* newElemp) {
+        AstNodeExpr* const clonep = pathp->cloneTreePure(false);
+        const AstNodeExpr* selp = clonep;
+        for (const AstNodeExpr* origp = pathp; selectFromp(origp) != elemp;
+             origp = selectFromp(origp)) {
+            selp = selectFromp(selp);
+        }
+        AstNodeExpr* const oldp = selectFromp(selp);
+        oldp->replaceWith(newElemp);
+        VL_DO_DANGLING(oldp->deleteTree(), oldp);
+        return clonep;
+    }
+
     static AstNodeExpr* castToNodeDType(AstNodeExpr* exprp, AstNode* dtypeFromp) {
         const AstNodeDType* const dtypep = dtypeFromp->dtypep()->skipRefp();
         const AstBasicDType* const basicp = dtypep->basicp();
@@ -554,7 +753,10 @@ public:
                                      bool requireConstRangeSelect) {
         ForceRangeInfo info;
         // Elements of an array member of a variable that is not an array are on its path
-        if (isUnpackedArrayDType(varp->dtypep())) info.m_arrayInfo = getArraySelInfo(lhsp);
+        if (isUnpackedArrayDType(varp->dtypep())) {
+            AstNodeExpr* const elemp = plainStructElemp(lhsp);
+            info.m_arrayInfo = getArraySelInfo(elemp ? elemp : lhsp);
+        }
         info.m_hasArraySel = !info.m_arrayInfo.m_sels.empty();
 
         info.m_padMsb = isBitwiseDType(varp) ? (varp->width() - 1) : 0;
@@ -1612,6 +1814,24 @@ public:
 };
 
 //######################################################################
+// ForceUnsupportedVisitor - Report and remove forces of unsupported parts
+
+class ForceUnsupportedVisitor final : public VNVisitor {
+    void visit(AstAssignForce* nodep) override {
+        AstNodeExpr* const lhsp = nodep->lhsp();
+        if (const char* const reasonp = ForceState::unsupportedForceReason(lhsp)) {
+            lhsp->v3warn(E_UNSUPPORTED, reasonp);
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        }
+    }
+    void visit(AstNodeExpr*) override {}
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit ForceUnsupportedVisitor(AstNetlist* nodep) { iterateAndNextNull(nodep->modulesp()); }
+};
+
+//######################################################################
 // ForceDiscoveryVisitor - Discover force statements
 
 class ForceDiscoveryVisitor final : public VNVisitorConst {
@@ -1883,18 +2103,30 @@ class ForceConvertVisitor final : public VNVisitor {
         const bool wholeElem = !nodep->user2() && info.m_hasArraySel && VN_IS(lhsp, ArraySel)
                                && ForceState::isBitwiseDType(forcedVarp)
                                && info.m_padMsb - info.m_padLsb + 1 == lhsp->width();
+        AstNodeExpr* const elemp = nodep->user2() ? nullptr : ForceState::plainStructElemp(lhsp);
         const bool arrayBitSel
-            = info.m_partWidth > 0 || wholeElem
-              || (info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
-                  && ForceState::isBitwiseDType(selLhsp->fromp())
-                  && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width());
+            = !elemp
+              && (info.m_partWidth > 0 || wholeElem
+                  || (info.m_hasArraySel && selLhsp
+                      && ForceState::getArraySelInfo(lhsp).m_hasBitSel
+                      && ForceState::isBitwiseDType(selLhsp->fromp())
+                      && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width()));
         AstCMethodHard* const addForceCallp = new AstCMethodHard{
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE}, VCMethod::FORCE_ADD,
             ForceState::makeConst32(flp, info.m_rangeLsb)};
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_rangeMsb));
         addForceCallp->addPinsp(ForceState::newRhsAddrp(flp, info));
-        addForceCallp->addPinsp(
-            ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
+        if (elemp) {
+            // forceVec.addForce(index, index, &forceRHS[id], first_bit, first_bit, last_bit,
+            //                   element_bits, id, layout [, value_bit]);
+            addForceCallp->addPinsp(ForceState::newElemBitp(lhsp, elemp, false));
+            addForceCallp->addPinsp(ForceState::newElemBitp(lhsp, elemp, false));
+            addForceCallp->addPinsp(ForceState::newElemBitp(lhsp, elemp, true));
+            addForceCallp->addPinsp(ForceState::newElemWidthp(elemp));
+        } else {
+            addForceCallp->addPinsp(
+                ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
+        }
         if (arrayBitSel) {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padLsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
@@ -1904,6 +2136,7 @@ class ForceConvertVisitor final : public VNVisitor {
                                                               : selLhsp->fromp()->width()));
         }
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_forceId));
+        if (elemp) ForceState::addStorageLayoutPins(addForceCallp, lhsp, elemp);
         addForceCallp->dtypeSetVoid();
         AstNodeStmt* const stmtp = addForceCallp->makeStmt();
 
@@ -1995,12 +2228,17 @@ class ForceConvertVisitor final : public VNVisitor {
         const ForceState::ForceRangeInfo rangeInfo
             = m_state.getForceRangeInfo(lhsp, releasedVarp, false);
 
+        // A part of an element of plain data, released apart from the others
+        AstNodeExpr* const elemp = ForceState::plainStructElemp(lhsp);
+        AstNodeExpr* const memberElemp = elemp != lhsp ? elemp : nullptr;
         const AstSel* const selLhsp = VN_CAST(lhsp, Sel);
         const bool arrayBitSel
-            = rangeInfo.m_partWidth > 0
-              || (rangeInfo.m_hasArraySel && selLhsp && rangeInfo.m_arrayInfo.m_hasBitSel
-                  && ForceState::isBitwiseDType(selLhsp->fromp())
-                  && (rangeInfo.m_padMsb - rangeInfo.m_padLsb + 1) < selLhsp->fromp()->width());
+            = !elemp
+              && (rangeInfo.m_partWidth > 0
+                  || (rangeInfo.m_hasArraySel && selLhsp && rangeInfo.m_arrayInfo.m_hasBitSel
+                      && ForceState::isBitwiseDType(selLhsp->fromp())
+                      && (rangeInfo.m_padMsb - rangeInfo.m_padLsb + 1)
+                             < selLhsp->fromp()->width()));
         AstCMethodHard* const releaseCallp = new AstCMethodHard{
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE},
             VCMethod::FORCE_RELEASE, ForceState::makeConst32(flp, rangeInfo.m_rangeLsb)};
@@ -2008,6 +2246,11 @@ class ForceConvertVisitor final : public VNVisitor {
         if (arrayBitSel) {
             releaseCallp->addPinsp(ForceState::makeConst32(flp, rangeInfo.m_padLsb));
             releaseCallp->addPinsp(ForceState::makeConst32(flp, rangeInfo.m_padMsb));
+        } else if (memberElemp) {
+            // forceVec.release(index, index, first_bit, last_bit, layout [, value_bit]);
+            releaseCallp->addPinsp(ForceState::newElemBitp(lhsp, memberElemp, false));
+            releaseCallp->addPinsp(ForceState::newElemBitp(lhsp, memberElemp, true));
+            ForceState::addStorageLayoutPins(releaseCallp, lhsp, memberElemp);
         }
         releaseCallp->dtypeSetVoid();
         // forceVec.release(range_lsb, range_msb [, bit_lsb, bit_msb]);
@@ -2084,9 +2327,14 @@ class ForceConvertVisitor final : public VNVisitor {
                     lhsp, m_state.createForceComposedReadExpression(*varInfop, lhsVarRefp, deps));
             } else if (rangeInfo.m_hasArraySel) {
                 forceReadp = m_state.createForceReadIndexExpression(
-                    *varInfop, basep,
+                    *varInfop, memberElemp ? memberElemp : basep,
                     ForceState::buildFlattenIndexExpr(flp, rangeInfo.m_arrayInfo), deps);
-                if (selp) { forceReadp = ForceState::rebuildSelPath(lhsp, forceReadp); }
+                if (memberElemp) {
+                    // The part in the forced value of its element
+                    forceReadp = ForceState::newRebasedMemberp(lhsp, memberElemp, forceReadp);
+                } else if (selp) {
+                    forceReadp = ForceState::rebuildSelPath(lhsp, forceReadp);
+                }
             } else if (selp && releasedVarp->isWide() && !varInfop->m_forceRdVscp) {
                 // Read back only the released bits
                 AstVarRef* const readRefp = lhsVarRefp->cloneTreePure(false);
@@ -2374,6 +2622,13 @@ class ForceReplaceVisitor final : public VNVisitor {
             baseRefp->varScopep(varInfop->m_forceRdVscp);
             iterateChildren(nodep);
             return;
+        }
+        // A selection within an element of plain data is of the forced value of the element
+        if (const AstNodeExpr* const elemp = ForceState::plainStructElemp(nodep)) {
+            if (elemp != nodep) {
+                iterateChildren(nodep);
+                return;
+            }
         }
         const ForceState::ArraySelInfo arrayInfo = ForceState::getArraySelInfo(nodep);
         // Substitute forced reads inside the index expressions before anything is cloned,
@@ -2709,6 +2964,7 @@ static void forceAllImpl(AstNetlist* nodep, ForceState::ForceHelperVarsByVar& he
     // The state owns nodes it frees when destroyed, so destroy it before checking the tree
     {
         ForceState state{false, helperVars, permanentlyProtected, forceRdUpdateBuilt};
+        { ForceUnsupportedVisitor{nodep}; }
         { ForceMemberReadVisitor{nodep, state}; }
         { ForceDiscoveryVisitor{nodep, state}; }
         state.finalizeRhsVars();
