@@ -1326,7 +1326,8 @@ public:
     static void queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE;
     [[noreturn]] static void scTimePrecisionError(int sc_prec, int vl_prec) VL_MT_SAFE;
     [[noreturn]] static void scTraceBeforeElaborationError() VL_MT_SAFE;
-    [[noreturn]] static void sizeMismatchError() VL_MT_SAFE;
+    // Returns if the error is deferred to the end of the evaluation (inside an mtask)
+    static void sizeMismatchError() VL_MT_SAFE;
     static void stackCheck(QData needSize) VL_MT_UNSAFE;
 
     // Internal: Load a VPI shared library (+verilator+vpi+<lib>[:<bootstrap>])
