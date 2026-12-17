@@ -11045,10 +11045,38 @@ class TristateVisitor final : public TristateBaseVisitor {
             undrivenp = new AstAnd{fl, undrivenp, newAllZerosOrOnes(invarp, pull1)};
             orp = new AstOr{fl, orp, undrivenp};
 
+            // An inout port drives its connection with its own drivers and the contributions,
+            // the enabled contributions winning, and reads the net its connection resolves to
+            if (AstVar* const outVarp = m_varAux(invarp).outVarp) {
+                mergePortContribs(ifaceModp, outVarp, envarp, enp, orp);
+                continue;
+            }
             // Assign combined enable and final value to invarp
             addResolvedAssigns(ifaceModp, invarp, envarp, enp, netp, orp);
         }
         compareIfaceCaseEnables();
+    }
+    // Drive the connection of the inout port of outVarp with the contributions 'orp' where they
+    // are enabled ('enp'), else with the port's own drivers
+    void mergePortContribs(AstNodeModule* modp, AstVar* outVarp, AstVar* envarp, AstNodeExpr* enp,
+                           AstNodeExpr* orp) {
+        FileLine* const fl = outVarp->fileline();
+        AstAssignW* outAssp = nullptr;
+        AstAssignW* enAssp = nullptr;
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
+            AstAssignW* const assp = alwaysp ? VN_CAST(alwaysp->stmtsp(), AssignW) : nullptr;
+            const AstVarRef* const refp = assp ? VN_CAST(assp->lhsp(), VarRef) : nullptr;
+            if (!refp) continue;
+            if (refp->varp() == outVarp) outAssp = assp;
+            if (refp->varp() == envarp) enAssp = assp;
+        }
+        UASSERT_OBJ(outAssp, outVarp, "Inout port without the assignment of its drivers");
+        UASSERT_OBJ(enAssp, envarp, "Inout port without the assignment of its enable");
+        outAssp->rhsp(new AstOr{fl, new AstAnd{fl, orp, enp->cloneTreePure(false)},
+                                new AstAnd{fl, outAssp->rhsp()->unlinkFrBack(),
+                                           new AstNot{fl, enp->cloneTreePure(false)}}});
+        enAssp->rhsp(new AstOr{fl, enp, enAssp->rhsp()->unlinkFrBack()});
     }
     // An input port driven across hierarchy, driven by its connection, is a strong driver of
     // the net it resolves to, enabled where the connection's enable is, if it has one (see
