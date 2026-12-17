@@ -94,8 +94,11 @@ public:
 // Builds the condition under which evaluating an expression reads through no null class or
 // virtual interface reference. Checks come innermost first, so that the short-circuit
 // evaluation of their conjunction also guards the outer references themselves.
-class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
+class SenExprBuilder::NullGuardVisitor final : public VNVisitor {
     AstNodeExpr* m_guardp = nullptr;  // Conjunction of the checks so far, nullptr if none
+    // For temporaries, if the expression has effects and is evaluated after the checks, see
+    // newCopyp
+    SenExprBuilder* m_builderp = nullptr;
     // Variables a statement within the expression writes, e.g. the result of a lowered call.
     // A guard is evaluated before the expression, so it cannot read them.
     std::unordered_set<const AstVar*> m_stmtWrittenps;
@@ -108,6 +111,19 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
             return m_stmtWrittenps.count(refp->varp()) != 0;
         });
     }
+    // A copy of the operand 'nodep' for a check. With 'm_builderp', the operand is instead
+    // evaluated by the check into a temporary, which the expression then reads in its place, so
+    // it is evaluated once (IEEE 1800-2023 9.4.2.3), and reads the same value as the check even
+    // where effects of the expression change what it reads
+    AstNodeExpr* newCopyp(AstNodeExpr* const nodep) {
+        if (!m_builderp) return nodep->cloneTree(false);
+        FileLine* const flp = nodep->fileline();
+        AstVarScope* const tempp = m_builderp->createTemp(nodep);
+        nodep->replaceWith(new AstVarRef{flp, tempp, VAccess::READ});
+        return new AstExprStmt{
+            flp, new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, nodep},
+            new AstVarRef{flp, tempp, VAccess::READ}};
+    }
     // Add a check to the conjunction
     void addCheck(AstNodeExpr* const condp) {
         if (!condp) return;
@@ -117,7 +133,7 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
     AstNodeExpr* newSubGuard(AstNode* const nodep) {
         AstNodeExpr* const outerp = m_guardp;
         m_guardp = nullptr;
-        iterateAndNextConstNull(nodep);
+        iterateAndNextNull(nodep);
         AstNodeExpr* const guardp = m_guardp;
         m_guardp = outerp;
         return guardp;
@@ -150,21 +166,21 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         const bool isAnd = VN_IS(nodep, LogAnd);
         const std::vector<AstNodeExpr*> operandps = chainOperands(nodep);
         // The first operand is evaluated wherever the chain is
-        iterateConst(operandps[0]);
+        iterateAndNextNull(operandps[0]);
         AstNodeExpr* const outerp = m_guardp;
         // The checks of each later operand
         std::vector<AstNodeExpr*> guardps(operandps.size(), nullptr);
         for (size_t i = 1; i < operandps.size(); ++i) {
             m_guardp = nullptr;
-            iterateConst(operandps[i]);
+            iterateAndNextNull(operandps[i]);
             guardps[i] = m_guardp;
         }
         m_guardp = outerp;
         FileLine* const flp = nodep->fileline();
         // Whether the operand ends the evaluation of the chain
         const auto newEndsp = [&](AstNodeExpr* const operandp) -> AstNodeExpr* {
-            AstNodeExpr* const clonep = operandp->cloneTree(false);
-            return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, clonep}) : clonep;
+            AstNodeExpr* const copyp = newCopyp(operandp);
+            return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, copyp}) : copyp;
         };
         // From the last operand back, the checks of the operands after one, if they are
         // evaluated
@@ -190,47 +206,57 @@ class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
         AstNodeExpr* const elseGuardp = newSubGuard(elsesp);
         if (!thenGuardp && !elseGuardp) return;
         FileLine* const flp = condp->fileline();
-        AstNodeExpr* const selectp
-            = new AstCond{flp, condp->cloneTree(false),
-                          thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
-                          elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
+        AstNodeExpr* const selectorp = newCopyp(condp);
+        AstNodeExpr* const selectp = new AstCond{
+            flp, selectorp, thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
+            elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
         selectp->dtypeSetBit();
         addCheck(selectp);
     }
     void visit(AstCond* nodep) override {
         visitBranches(nodep->condp(), nodep->thenp(), nodep->elsep());
     }
+    // A temporary the checks set could not follow the statements, as in a loop, so what an
+    // expression with statements reads is copied
+    void visit(AstExprStmt* nodep) override {
+        VL_RESTORER(m_builderp);
+        m_builderp = nullptr;
+        iterateChildren(nodep);
+    }
     // An 'if' is a statement of an expression, as a lowered call or conditional
     void visit(AstIf* nodep) override {
         visitBranches(nodep->condp(), nodep->thensp(), nodep->elsesp());
     }
     void visit(AstMemberRef* nodep) override {
-        iterateChildrenConst(nodep);
+        iterateChildren(nodep);
         AstNodeExpr* const fromp = nodep->fromp();
         if (!isNullableRef(fromp) || readsStmtWritten(fromp)) return;
         FileLine* const flp = fromp->fileline();
-        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+        addCheck(new AstNeq{flp, newCopyp(fromp), new AstConst{flp, AstConst::Null{}}});
     }
     void visit(AstCMethodCall* nodep) override {
         // A method call also reads through its receiver (as upstream #9318)
-        iterateChildrenConst(nodep);
+        iterateChildren(nodep);
         AstNodeExpr* const fromp = nodep->fromp();
         if (!isNullableRef(fromp) || readsStmtWritten(fromp)) return;
         FileLine* const flp = fromp->fileline();
-        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+        addCheck(new AstNeq{flp, newCopyp(fromp), new AstConst{flp, AstConst::Null{}}});
     }
-    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
     // Returns the checks of 'exprp', or nullptr if there are none. If 'inPlaceChecked', the
     // expression is evaluated with a check at each read through a reference
     // (NullSafeVisitor), so no check is needed where its statements may change the reference.
-    static AstNodeExpr* newGuard(AstNodeExpr* const exprp, bool inPlaceChecked = false) {
+    // With 'builderp', 'exprp' has effects and is evaluated after the checks, see newCopyp.
+    static AstNodeExpr* newGuard(AstNodeExpr* const exprp, bool inPlaceChecked = false,
+                                 SenExprBuilder* builderp = nullptr) {
         NullGuardVisitor visitor;
+        visitor.m_builderp = builderp;
         bool stmtsOpaque;
         std::tie(visitor.m_stmtWrittenps, stmtsOpaque) = SenStmtWritesVisitor::apply(exprp);
         visitor.m_stmtsOpaque = inPlaceChecked && stmtsOpaque;
-        visitor.iterateConst(exprp);
+        visitor.iterate(exprp);
         return visitor.m_guardp;
     }
 };
@@ -493,14 +519,32 @@ AstNodeStmt* SenExprBuilder::wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* s
     return new AstIf{flp, checkp, stmtp};
 }
 
-AstNodeExpr* SenExprBuilder::wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
-                                                   AstNodeExpr* exprp) {
-    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp);
+AstNodeExpr* SenExprBuilder::newGuardedp(FileLine* flp, AstNodeExpr* checkp,
+                                         AstNodeExpr* triggerp) {
     if (!checkp) return triggerp;
     AstNodeExpr* const falsep = new AstConst{flp, AstConst::BitFalse{}};
     AstNodeExpr* const condp = new AstCond{flp, checkp, triggerp, falsep};
     condp->dtypeSetBit();
     return condp;
+}
+
+AstNodeExpr* SenExprBuilder::wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
+                                                   AstNodeExpr* exprp) {
+    return newGuardedp(flp, NullGuardVisitor::newGuard(exprp), triggerp);
+}
+
+AstNodeExpr* SenExprBuilder::newNullCheckedp(FileLine* flp, AstNodeExpr* exprp) {
+    if (isRepeatableCond(exprp)) return wrapExprWithNullCheck(flp, exprp, exprp);
+    AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp, false, this);
+    if (!checkp) return exprp;
+    // The guard sets temporaries the expression reads, so the expression is evaluated by a
+    // statement the guard selects, before which V3Premit computes any wide part of it
+    AstVarScope* const resultp = createTemp(m_prevNames.get("__VnullChecked"), exprp->dtypep());
+    AstNodeStmt* const stmtsp = new AstAssign{flp, new AstVarRef{flp, resultp, VAccess::WRITE},
+                                              new AstConst{flp, AstConst::BitFalse{}}};
+    stmtsp->addNext(new AstIf{
+        flp, checkp, new AstAssign{flp, new AstVarRef{flp, resultp, VAccess::WRITE}, exprp}});
+    return new AstExprStmt{flp, stmtsp, new AstVarRef{flp, resultp, VAccess::READ}};
 }
 
 AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
@@ -992,10 +1036,9 @@ bool SenExprBuilder::isRepeatableCond(AstNodeExpr* condp) {
 }
 
 AstNodeExpr* SenExprBuilder::newIffCondp(const AstSenItem* senItemp) {
-    AstNodeExpr* const condp = senItemp->condp();
     // Evaluated instead of the condition, so its random draws are not drawn twice
-    return wrapExprWithNullCheck(senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
-                                 condp);
+    return newNullCheckedp(senItemp->fileline(),
+                           V3Const::cloneTreePureButDraws(senItemp->condp()));
 }
 
 AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
@@ -1016,8 +1059,7 @@ AstNodeExpr* SenExprBuilder::buildXInitialEdge(const AstSenItem* senItemp) {
     }
     termp = wrapExprWithNullCheck(flp, termp, senp);
     if (AstNodeExpr* const condp = senItemp->condp()) {
-        termp = newIffAndp(senItemp, termp,
-                           wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp));
+        termp = newIffAndp(senItemp, termp, newNullCheckedp(flp, condp->cloneTreePure(false)));
     }
     return termp;
 }

@@ -93,9 +93,15 @@ private:
     // Guard a statement evaluating 'exprp' with a null check: if (guard) stmt
     static AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
                                               AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Guard a trigger expression with the check 'checkp', if any: check ? trigger : 0
+    static AstNodeExpr* newGuardedp(FileLine* flp, AstNodeExpr* checkp,
+                                    AstNodeExpr* triggerp) VL_MT_DISABLED;
     // Guard a trigger expression evaluating 'exprp' with a null check: guard ? trigger : 0
     static AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
                                               AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Guard 'exprp', a boolean evaluated by itself, with a null check: false while it would
+    // read through null. With effects, each operand the guard reads is evaluated once.
+    AstNodeExpr* newNullCheckedp(FileLine* flp, AstNodeExpr* exprp) VL_MT_DISABLED;
 
     // Statements assigning 'exprp', which has statements, to 'valuep', setting 'nullHitp' if it
     // reads through a null reference, see NullSafeVisitor. Consumes 'exprp'.
@@ -174,7 +180,7 @@ public:
 
     // Returns the 'iff' condition of an event, false while it would read through a null
     // reference
-    static AstNodeExpr* newIffCondp(const AstSenItem* senItemp) VL_MT_DISABLED;
+    AstNodeExpr* newIffCondp(const AstSenItem* senItemp) VL_MT_DISABLED;
 
     // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none
     AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) VL_MT_DISABLED;
