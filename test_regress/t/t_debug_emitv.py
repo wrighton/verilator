@@ -63,6 +63,9 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
                 seen.add(kind)
             elif kind == 'ASSERTCTLREAD':
                 queries.add(node.get('query'))
+            elif kind == 'FUNCREF':
+                if node.get('noParens'):
+                    seen.add('no_parens')
             elif kind == 'IFACEREFDTYPE':
                 if node.get('connModport'):
                     seen.add('conn_modport')
@@ -74,7 +77,7 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
             pending.extend(node.values())
 required = {
     'scoped', 'instance_dependent', 'ASSERTCTLTARGET', 'ordinal', 'module_relative',
-    'ASSERTCTLAPPLY', 'modport', 'conn_modport'
+    'ASSERTCTLAPPLY', 'modport', 'conn_modport', 'no_parens'
 }
 if not required <= seen:
     test.error('Missing assertion-control JSON fields: ' + str(sorted(required - seen)))

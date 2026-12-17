@@ -351,6 +351,7 @@ module t (/*AUTOARG*/
 
   sub sub(.*);
   seq_event seq_event(.*);
+  noparens_call noparens_call ();
   defparam_gen dpg();
 
   logic [2:0] pm_out;
@@ -963,6 +964,18 @@ endmodule
 
 module defparam_leaf;
   parameter P = 1;
+endmodule
+
+interface noparens_if;
+  function automatic int value();
+    return 3;
+  endfunction
+endinterface
+
+module noparens_call;
+  noparens_if i ();
+  int v;
+  initial v = i.value;
 endmodule
 
 module seq_event(input logic clk);
