@@ -37,9 +37,23 @@ class AstToDfgAddAstRefs final : public VNVisitorConst {
     const std::function<DfgVertexVar*(AstVarScope*)> m_getVarVertex;
     bool m_inSenItem = false;  // Inside an AstSenItem
     bool m_inLoop = false;  // Inside an AstLoop
+    bool m_inSeqActive = false;  // Inside an AstActive that is not combinational
+    AstAlways* m_combAlwaysp = nullptr;  // The enclosing combinational process, if any
 
     // VISITORS
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    void visit(AstActive* nodep) override {
+        VL_RESTORER(m_inSeqActive);
+        m_inSeqActive = !nodep->hasCombo();
+        iterateChildrenConst(nodep);
+    }
+
+    void visit(AstAlways* nodep) override {
+        VL_RESTORER(m_combAlwaysp);
+        if (!m_inSeqActive) m_combAlwaysp = nodep;
+        iterateChildrenConst(nodep);
+    }
 
     void visit(AstSenItem* nodep) override {
         VL_RESTORER(m_inSenItem);
@@ -66,7 +80,8 @@ class AstToDfgAddAstRefs final : public VNVisitorConst {
         if (!varp) return;
         // Create Ast reference vertices
         if (nodep->access().isReadOnly()) {
-            DfgAstRd* const astp = new DfgAstRd{m_dfg, nodep, m_inSenItem, m_inLoop};
+            DfgAstRd* const astp
+                = new DfgAstRd{m_dfg, nodep, m_inSenItem, m_inLoop, m_combAlwaysp};
             astp->srcp(varp);
             return;
         }
