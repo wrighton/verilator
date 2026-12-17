@@ -19,6 +19,8 @@ test.compile(make_main=False,
                  '+define+T_DISABLE'
              ])
 
-test.file_grep_not(test.stats, r'Scheduling, library combo eval guard enabled')
+# Disabling the enclosing block is a jump within the combinational logic, which with
+# --timing uses no delay, fork or dynamic trigger, so the guard stays enabled
+test.file_grep(test.stats, r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
 
 test.passes()

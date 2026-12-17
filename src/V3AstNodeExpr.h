@@ -878,6 +878,7 @@ class AstCExpr final : public AstNodeExpr {
     // @astgen op1 := nodesp : List[AstNode<AstNodeExpr|AstText>]
     const bool m_pure;  // Pure optimizable
     bool m_assertCtl = false;  // Reads the assertion controls, and nothing else
+    bool m_assertActionPending = false;  // Reads whether an assertion action is pending, only
 
     void init(const string& text, int setwidth) {
         if (!text.empty()) add(text);
@@ -912,10 +913,14 @@ public:
     bool isPredictOptimizable() const override { return m_pure; }
     bool isPure() override { return m_pure; }
     bool sameNode(const AstNode* samep) const override {
-        return m_assertCtl == VN_DBG_AS(samep, CExpr)->m_assertCtl;
+        const AstCExpr* const sp = VN_DBG_AS(samep, CExpr);
+        return m_assertCtl == sp->m_assertCtl
+               && m_assertActionPending == sp->m_assertActionPending;
     }
     bool assertCtl() const { return m_assertCtl; }
     void assertCtl(bool flag) { m_assertCtl = flag; }
+    bool assertActionPending() const { return m_assertActionPending; }
+    void assertActionPending(bool flag) { m_assertActionPending = flag; }
     // Add some text, or a node to this expression
     void add(const std::string& text) { addNodesp(new AstText{fileline(), text}); }
     void add(AstNode* nodep) { addNodesp(nodep); }

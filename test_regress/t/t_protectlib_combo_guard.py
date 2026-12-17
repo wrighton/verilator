@@ -19,11 +19,13 @@ test.file_grep(test.obj_dir + "/Vsub_guard/Vsub_guard__stats.txt",
                r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
 test.file_grep(test.obj_dir + "/Vsub_comb/Vsub_comb__stats.txt",
                r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
+test.file_grep(test.obj_dir + "/Vsub_guard_past/Vsub_guard_past__stats.txt",
+               r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
 for mod in ("sub_noguard_io", "sub_noguard_time", "sub_noguard_rand", "sub_noguard_iff",
             "sub_noguard_sfmt", "sub_noguard_cpure", "sub_noguard_new", "sub_noguard_member",
             "sub_noguard_public", "sub_noguard_latch", "sub_noguard_loop", "sub_noguard_return",
-            "sub_noguard_past", "sub_noguard_strobe", "sub_noguard_export", "sub_noguard_inout",
-            "sub_noguard_elems", "sub_noguard_words", "sub_noguard_real"):
+            "sub_noguard_strobe", "sub_noguard_export", "sub_noguard_inout", "sub_noguard_elems",
+            "sub_noguard_words", "sub_noguard_real"):
     test.file_grep_not(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt",
                        r'Scheduling, library combo eval guard enabled')
 

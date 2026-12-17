@@ -1110,12 +1110,12 @@ V3AssertReactive::Runner& V3AssertReactive::runnerFor(const Site& site, V3Unique
     // Runs when an evaluation of the model notes an action pending, and runs what is pending
     // here, so costs nothing while nothing is pending. The note is in no variable, so is
     // unordered between threads, and moves freely with the evaluation (see newPendingNotep).
+    AstCExpr* const pendingp
+        = new AstCExpr{flp, AstCExpr::Pure{},
+                       "vlSymsp->__Vm_assertActionPending.load(std::memory_order_relaxed)", 1};
+    pendingp->assertActionPending(true);
     AstSenTree* const senTreep
-        = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
-                                             new AstCExpr{flp, AstCExpr::Pure{},
-                                                          "vlSymsp->__Vm_assertActionPending.load("
-                                                          "std::memory_order_relaxed)",
-                                                          1}}};
+        = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE, pendingp}};
     AstIf* const bodyp = new AstIf{flp, new AstConst{flp, AstConst::BitFalse{}}};
     bodyp->branchPred(VBranchPred::BP_UNLIKELY);
     // Output of the time step's earlier regions, queued by multithreaded tasks, comes first
