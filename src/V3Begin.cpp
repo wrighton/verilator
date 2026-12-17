@@ -285,6 +285,10 @@ class BeginVisitor final : public VNVisitor {
                                                       new AstVarRef{flp, portp, VAccess::WRITE},
                                                       new AstVarRef{flp, nodep, VAccess::READ}});
                 }
+
+                // The static variable is no longer a port, and its default value is the port's
+                nodep->varType2NonPort();
+                if (nodep->valuep()) pushDeletep(nodep->valuep()->unlinkFrBack());
             } else {
                 nodep->unlinkFrBack();
             }
