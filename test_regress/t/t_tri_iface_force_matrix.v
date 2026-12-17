@@ -43,6 +43,62 @@ interface src_if;
   assign (weak0, weak1) fs = 2'b10;
 endinterface
 
+// Pulled interface nets, forced, released and forced again, directly and from a task, read by
+// nets of the other pull, one also driven through a reference: a release returns them to their
+// pull or driver (IEEE 1800-2023 10.6.2)
+interface pulled_if;
+  tri0 [1:0] d0;
+  tri1 [1:0] d1;
+endinterface
+module pulled_drv (
+    pulled_if i,
+    input logic en
+);
+  assign i.d0 = en ? 2'b10 : 2'bzz;
+endmodule
+module m_pulled;
+  pulled_if p ();
+  logic en = 1'b0;
+  pulled_drv u_drv (
+      .i(p),
+      .en(en)
+  );
+  tri1 [1:0] y0;
+  assign y0 = p.d0;
+  wire [1:0] y1;
+  assign y1 = p.d1;
+  task automatic release_d1;
+    release p.d1;
+  endtask
+  initial begin
+    #1;
+    `checkh(y0, 2'b00);
+    `checkh(y1, 2'b11);
+    force p.d0 = 2'b11;
+    force p.d1 = 2'b00;
+    #1;
+    `checkh(y0, 2'b11);
+    `checkh(y1, 2'b00);
+    release p.d0;
+    release_d1();
+    #1;
+    `checkh(p.d0, 2'b00);
+    `checkh(y0, 2'b00);
+    `checkh(p.d1, 2'b11);
+    `checkh(y1, 2'b11);
+    force p.d0 = 2'b01;
+    #1;
+    `checkh(y0, 2'b01);
+    release p.d0;
+    en = 1'b1;
+    #1;
+    `checkh(y0, 2'b10);
+    en = 1'b0;
+    #1;
+    `checkh(y0, 2'b00);
+  end
+endmodule
+
 module tri_drv (
     output wire [1:0] o,
     input bit en
@@ -351,6 +407,7 @@ module t;
   m #(21, 0, 1, 4'b0000, 4'b1111, 4'b0011, 4'b1111) pulled_net_task_always ();
   m #(21, 1, 1, 4'b0000, 4'b1111, 4'b0011, 4'b1111) pulled_net_task_floating ();
   m_mixed mixed ();
+  m_pulled pulled ();
   initial begin
     #10;
     $write("*-* All Finished *-*\n");

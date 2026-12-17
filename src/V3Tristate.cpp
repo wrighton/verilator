@@ -6447,6 +6447,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstAssignW* const assp
             = new AstAssignW{fl, new AstVarRef{fl, lhsp, VAccess::WRITE}, valuep};
         assp->user2Or(U2_BOTH);  // Don't process further; already resolved
+        // Driven continuously now, so a release returns it to its drivers (IEEE 1800-2023 10.6.2)
+        lhsp->isContinuously(true);
         UINFOTREE(9, assp, "", "lhsp-eqn");
         modp->addStmtsp(new AstAlways{assp});
     }
@@ -6800,6 +6802,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool isForceOverrideNet(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
         return isIfaceStrengthNet(varp) || (varp->isNet() && !varp->isIO() && !aux.inIface)
+               || (varp->isNet() && !varp->isIO() && aux.inIface && aux.pullp)
                || aux.resolvedEnVarp;
     }
     // A force value keeps the value-only lowering of a module net with an alias or a
