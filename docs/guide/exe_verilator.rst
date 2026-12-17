@@ -891,6 +891,27 @@ Summary:
    an input changed, as IEEE 1800-2023 9.2.2.2.1 and 9.2.2.3 specify, while
    without this option it runs again on every evaluation.
 
+.. option:: -findexed-nba
+
+   Fold a bank of :code:`always_ff` processes, where process *i* updates only
+   bit *i* of the same vectors under a condition comparing an index with *i*,
+   into a single process using indexed nonblocking assignments. For a suitable
+   large bank, such as a one-hot tracking structure, this reduces the size of
+   the generated C++ code and the work done on every clock edge.
+
+   A bank is folded only when its processes cover every bit in bit order,
+   every vector is at least 64 bits wide with a power-of-two width matched
+   exactly by an unsigned index, any resets clear bits to zero, conditions and
+   values only read variables or constants, every process has the same logic
+   apart from its bit number, and nothing else writes the vectors. Other code
+   is left unchanged. Disabled by default.
+
+   As with :vlopt:`-fno-bitblast`, a folded vector is kept whole, so when it
+   would otherwise have been split into bits, its initial value with
+   :vlopt:`--x-initial unique <--x-initial>` and
+   :vlopt:`+verilator+rand+reset+2 <+verilator+rand+reset+\<value\>>` can
+   differ from the value without this option.
+
 .. option:: --flatten
 
    Force flattening of the design's hierarchy, with all modules, tasks, and
