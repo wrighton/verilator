@@ -91,12 +91,31 @@ run('inline', 50, flags=['+inline=50'], regexp=r'\(push 1\)\n *\(assert \(= ea #
 # 100 calls take 200 trials and about 7 more, so at most 32 more (over 9 standard deviations)
 run('fixed', (2 * 100, 2 * 100 + 32), flags=['+fixed=100'], regexp=TRIAL)
 
+# Each call of a new object pins a in one trial, which always fits, and x in trials fitting 11 in
+# 12 times, with y following x and z following a: 100 calls take 200 trials and about 9 more, so
+# at most 32 more (over 7 standard deviations)
+run('derived', (2 * 100, 2 * 100 + 32), flags=['+derived=100'], regexp=TRIAL)
+
+# A variable equal to an element it is solved before, and variables following others, take
+# their values uniformly
+run('spread', (0, 10**6), flags=['+spread=2048'], regexp=TRIAL)
+
+# Each call of a new object of either order of a chain pins a in one trial and c0 in trials
+# fitting 11 in 12 times, with the chain following c0: 2 x 50 calls take 200 trials and about 9
+# more, so at most 32 more
+run('chain', (2 * 100, 2 * 100 + 32), flags=['+chain=50'], regexp=TRIAL)
+
+# Each call of a new object pins a in one trial, x in trials fitting 11 in 12 times with y
+# following it, and w in trials fitting 31 in 32 times beside y's value: 100 calls take 300
+# trials and about 12 more, so at most 40 more (over 7 standard deviations)
+run('early', (3 * 100, 3 * 100 + 40), flags=['+early=100'], regexp=TRIAL)
+
 # A variable held whole is not pinned by a trial, as its constraint holds it in each: no trial of
 # the 20 calls sends the 8192 bits of w
 run('widehold', 0, flags=['+widehold=20'], regexp=r'\(assert \(= w #b')
 
 # The classes with an order of their own or in a randomize() with, and those related to them,
 # not StdOrders
-test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 11)
+test.file_grep(test.stats, r'Randomize, classes ordering variables\s+(\d+)', 19)
 
 test.passes()
