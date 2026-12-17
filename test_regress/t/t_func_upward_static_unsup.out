@@ -1,0 +1,58 @@
+%Error: t/t_func_upward_static_unsup.v:9:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                           : ... note: In instance 't.u'
+    9 |     return f.x;
+      |              ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_upward_static_unsup.v:33:15: Unsupported: Upward hierarchical reference through task or function 'af'
+                                            : ... note: In instance 't.u3'
+   33 |     return af.vs;
+      |               ^~
+%Error: t/t_func_upward_static_unsup.v:16:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.m.u'
+   16 |     return f.x + st.si;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:16:21: Unsupported: Upward hierarchical reference through task or function 'st'
+                                            : ... note: In instance 't.m.u'
+   16 |     return f.x + st.si;
+      |                     ^~
+%Error: t/t_func_upward_static_unsup.v:41:14: Automatic variable 'x' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                            : ... note: In instance 't.a_a.g_a.u'
+   41 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:41:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.s_a.g_a.u'
+   41 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:46:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.s_b.g_b.u'
+   46 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:46:14: Automatic variable 'x' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                            : ... note: In instance 't.a_b.g_b.u'
+   46 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:51:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.s_c2.g_c.u'
+   51 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:51:14: Automatic variable 'x' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                            : ... note: In instance 't.a_c.g_c.u'
+   51 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:57:14: Automatic variable 'x' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                            : ... note: In instance 't.a_d.g_d.u'
+   57 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:57:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.s_d.g_d.u'
+   57 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:62:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                            : ... note: In instance 't.s_e.g_e.u'
+   62 |     return f.x;
+      |              ^
+%Error: t/t_func_upward_static_unsup.v:62:14: Automatic variable 'x' cannot be referenced hierarchically (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+                                            : ... note: In instance 't.a_e.g_e.u'
+   62 |     return f.x;
+      |              ^
+%Error: Exiting due to
