@@ -60,6 +60,15 @@ module sub (  /*AUTOARG*/
   output reg out1;
   output reg [4:0] out2;
 
+  // A synthesis directive after 'inside'
+  logic out3;
+  always @* begin
+    case (in[3:0]) inside  // synopsys full_case parallel_case
+      [4'h0 : 4'h7]: out3 = 1'b0;
+      [4'h8 : 4'hf]: out3 = 1'b1;
+    endcase
+  end
+
   always @* begin
     case (in[3:0]) inside
       default {out1, out2} = {1'b0, 5'h0F};  // Note not last item, no : to cover parser
