@@ -727,8 +727,16 @@ class ParamProcessor final {
             key += " ";
             key += paramValueString(dtypep->subDTypep());
         } else if (const AstBasicDType* const dtypep = VN_CAST(nodep, BasicDType)) {
+            // Matching types are the same value (IEEE 1800-2023 6.22.1): name an integer type of
+            // predefined width as the simple bit vector it matches
+            const bool predefined = dtypep->keyword().isPredefinedInteger();
+            if (predefined || dtypep->keyword() == VBasicDTypeKwd::LOGIC_IMPLICIT) {
+                key = dtypep->keyword().matchingType().ascii();
+            }
             if (dtypep->isSigned()) key += " signed";
-            if (dtypep->isRanged()) {
+            if (predefined) {
+                key += "[" + std::to_string(dtypep->width() - 1) + ":0]";
+            } else if (dtypep->isRanged()) {
                 key += "[" + cvtToStr(dtypep->left()) + ":" + cvtToStr(dtypep->right()) + "]";
             }
         } else if (const AstPackArrayDType* const dtypep = VN_CAST(nodep, PackArrayDType)) {
