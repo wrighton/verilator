@@ -16,7 +16,8 @@ test.compile(verilator_flags2=['--binary'])
 test.execute()
 
 for name in ('init_other', 'init_only', 'comb', 'task', 'assign', 'slice_assign',
-             'slice_init_only', 'return', 'arg', 'force_func', 'after_force', 'read'):
+             'slice_init_only', 'slice_index', 'return', 'arg', 'force_func', 'after_force',
+             'read'):
     test.execute(fails=True, all_run_flags=['+' + name], expect_filename=test.golden_filename)
 
 test.passes()

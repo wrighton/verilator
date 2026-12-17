@@ -331,7 +331,12 @@ class LiftExprVisitor final : public VNVisitor {
         VL_RESTORER(m_doNotLiftp);
         const bool isForce = VN_IS(nodep, AssignForce);
         AstNodeExpr* const rhsp = nodep->rhsp();
-        m_doNotLiftp = !isForce && VN_IS(nodep->lhsp(), NodeVarRef) ? rhsp : nullptr;
+        // A conversion of a queue to a slice of a fixed-size array stays, as V3Slice checks its
+        // size before writing any element of the slice, unless the slice's array is selected by
+        // an expression to lift, which the conversion's check is to precede
+        const bool sliceCvt = VN_IS(nodep->lhsp(), SliceSel) && nodep->lhsp()->isPure()
+                              && VN_IS(rhsp, CvtQueueToUnpack);
+        m_doNotLiftp = !isForce && (VN_IS(nodep->lhsp(), NodeVarRef) || sliceCvt) ? rhsp : nullptr;
         AstNodeStmt* rhsStmtps;
         {
             VL_RESTORER(m_forceRhs);

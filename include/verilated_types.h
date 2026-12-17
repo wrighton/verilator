@@ -2477,6 +2477,7 @@ public:
                 return;
             }
             Verilated::sliceSizeMismatchError(count, src.m_deque.size(), stream);
+            return;  // The error may be deferred, leaving the queue unchanged
         }
         sliceAssignElements(lo, src, 0, count);
     }
@@ -2521,6 +2522,7 @@ public:
         }
         if (VL_UNLIKELY(!sliceAssignFits(width, src, stream))) {
             Verilated::sliceSizeMismatchError(width, src.m_deque.size(), stream);
+            return;  // The error may be deferred, leaving the array unchanged
         }
         const int64_t first = std::max<int64_t>(0, -static_cast<int64_t>(lsb));
         const int64_t last = std::min<int64_t>(width, static_cast<int64_t>(m_deque.size()) - lsb);

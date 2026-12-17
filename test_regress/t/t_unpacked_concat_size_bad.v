@@ -28,6 +28,7 @@ module t;
   q_t assignQ = make("assign");
   q_t sliceAssignQ = make("slice_assign");
   q_t sliceOnlyQ = make("slice_init_only");
+  q_t sliceIndexQ = make("slice_index");
   q_t returnQ = make("return");
   q_t argQ = make("arg");
   q_t forceFuncQ = make("force_func");
@@ -40,6 +41,7 @@ module t;
   int dstAssign[2];
   int dstSliceAssign[4];
   int dstSliceOnly[4];
+  int dstSliceIndex[2][4];
   int dstForceFunc;
   int dstRead[2];
   initial dstOnly = {onlyQ};
@@ -47,6 +49,12 @@ module t;
   assign dstAssign = {assignQ};
   assign dstSliceAssign[1:2] = {sliceAssignQ};
   initial dstSliceOnly[0:1] = {sliceOnlyQ};
+  // The size is checked before the index selecting the slice's array is evaluated
+  function automatic int sliceRow();
+    $write("Index evaluated\n");
+    return 1;
+  endfunction
+  initial if ($test$plusargs("slice_index")) dstSliceIndex[sliceRow()][0:1] = {sliceIndexQ};
   task automatic taskCopy();
     dstTask = {taskQ};
   endtask

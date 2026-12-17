@@ -245,16 +245,21 @@ class SliceVisitor final : public VNVisitor {
     void readRhsOnce(AstNodeAssign* nodep) {
         if (!VN_IS(nodep, Assign) && !VN_IS(nodep, AssignDly)) return;
         const bool delayed = VN_IS(nodep, Assign) && nodep->timingControlp();
-        if (!delayed && nodep->rhsp()->isRepeatable()) return;
+        // The queue of a conversion is read instead, so its size is checked before the split,
+        // unless converted before a delay
+        AstNodeExpr* srcp = nodep->rhsp();
+        AstCvtQueueToUnpack* const cvtp = VN_CAST(srcp, CvtQueueToUnpack);
+        if (cvtp && !delayed) srcp = cvtp->fromp();
+        if (!delayed && srcp->isRepeatable()) return;
         UASSERT_OBJ(m_scopep, nodep, "Not under scope");
-        FileLine* const flp = nodep->rhsp()->fileline();
-        AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep());
-        AstAssign* const assignp = new AstAssign{
-            flp, new AstVarRef{flp, vscp, VAccess::WRITE}, nodep->rhsp()->unlinkFrBack(),
-            delayed ? nodep->timingControlp()->unlinkFrBack() : nullptr};
+        FileLine* const flp = srcp->fileline();
+        AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, srcp->dtypep());
+        srcp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
+        AstAssign* const assignp
+            = new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, srcp,
+                            delayed ? nodep->timingControlp()->unlinkFrBack() : nullptr};
         assignp->user1(true);  // Copied as a whole, not split
         nodep->addHereThisAsNext(assignp);
-        nodep->rhsp(new AstVarRef{flp, vscp, VAccess::READ});
         ++m_statRhsReadOnce;
         VL_RESTORER(m_okConsArray);
         m_okConsArray = true;
@@ -356,6 +361,16 @@ class SliceVisitor final : public VNVisitor {
         // but #elements is common and all variables are realigned to start at zero
         // Assign of an ascending range slice to a descending range one must reverse
         // the elements
+        // A queue of another size writes no element (IEEE 1800-2023 7.6), so is checked first
+        AstCExpr* fitsp = nullptr;
+        const AstCvtQueueToUnpack* const cvtp = VN_CAST(nodep->rhsp(), CvtQueueToUnpack);
+        if (cvtp && (VN_IS(nodep, Assign) || VN_IS(nodep, AssignDly))) {
+            fitsp = new AstCExpr{
+                cvtp->fileline(),
+                "VL_CVT_Q_TO_UNPACK_FITS<" + cvtp->dtypep()->cType("", false, false) + ">(", 1};
+            fitsp->add(cvtp->fromp()->cloneTree(false));
+            fitsp->add(")");
+        }
         AstNodeAssign* newlistp = nullptr;
         for (uint64_t elemIdx = 0; elemIdx < static_cast<uint64_t>(elements); ++elemIdx) {
             // Original node is replaced, so it is safe to copy it one time even if it is impure.
@@ -366,7 +381,11 @@ class SliceVisitor final : public VNVisitor {
             newlistp = AstNode::addNext(newlistp, newp);
         }
         UINFOTREE(9, nodep, "", "Deslice-Dn");
-        nodep->replaceWith(newlistp);
+        if (fitsp) {
+            nodep->replaceWith(new AstIf{fitsp->fileline(), fitsp, newlistp});
+        } else {
+            nodep->replaceWith(newlistp);
+        }
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
         // Normal edit iterator will now iterate on all of the expansion assignments
         // This will potentially call this function again to resolve next level of slicing

@@ -327,35 +327,84 @@ inline VlQueue<T> VL_CVT_UNPACK_TO_Q_REVERSED(const VlUnpacked<T, N_Depth>& q) V
     return ret;
 }
 
-// Copy dynamic array or queue to a fixed-size unpacked array, reversing each dimension whose
-// template argument is non-zero, outermost dimension is first
+// Whether a dynamic array or queue has the size of a fixed-size unpacked array in each
+// dimension, else report the mismatch (IEEE 1800-2023 7.6)
+template <typename T_To>
+struct VlCvtQToUnpackFits final {
+    template <typename T_From>
+    static bool fits(const T_From&) VL_MT_SAFE {
+        return true;
+    }
+};
+template <typename T_To, std::size_t N_Depth>
+struct VlCvtQToUnpackFits<VlUnpacked<T_To, N_Depth>> final {
+    template <typename T_From, std::size_t N_MaxSize>
+    static bool fits(const VlQueue<T_From, N_MaxSize>& from) VL_MT_SAFE {
+        if (VL_UNLIKELY(from.size() != static_cast<int>(N_Depth))) {
+            Verilated::sizeMismatchError();
+            return false;
+        }
+        // Only an unpacked array element has sizes of its own to check
+        for (int i = 0; IsVlUnpacked<T_To>::value && i < from.size(); ++i) {
+            if (VL_UNLIKELY(!VlCvtQToUnpackFits<T_To>::fits(from.at(i)))) return false;
+        }
+        return true;
+    }
+    template <typename T_From>
+    static bool fits(const VlUnpacked<T_From, N_Depth>&) VL_MT_SAFE {
+        return true;
+    }
+};
 template <typename T_To, typename T_From>
-inline void _vl_cvt_q_to_unpack(T_To& to, const T_From& from) VL_MT_SAFE {
+inline bool VL_CVT_Q_TO_UNPACK_FITS(const T_From& from) VL_MT_SAFE {
+    return VlCvtQToUnpackFits<T_To>::fits(from);
+}
+
+// Copy dynamic array or queue to a fixed-size unpacked array, reversing each dimension whose
+// template argument is non-zero, outermost dimension is first. On a size mismatch, report it
+// and return false, with 'to' partly copied.
+template <typename T_To, typename T_From>
+inline bool _vl_cvt_q_to_unpack(T_To& to, const T_From& from) VL_MT_SAFE {
     to = from;
+    return true;
 }
 template <int T_Reverse, int... T_Inner, typename T_To, std::size_t N_Depth, typename T_From,
           std::size_t N_MaxSize>
-inline void _vl_cvt_q_to_unpack(VlUnpacked<T_To, N_Depth>& to,
+inline bool _vl_cvt_q_to_unpack(VlUnpacked<T_To, N_Depth>& to,
                                 const VlQueue<T_From, N_MaxSize>& from) VL_MT_SAFE {
-    if (VL_UNLIKELY(from.size() != static_cast<int>(N_Depth))) Verilated::sizeMismatchError();
-    for (std::size_t i = 0; i < N_Depth; ++i) {
-        _vl_cvt_q_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i],
-                                        from.at(static_cast<int32_t>(i)));
+    if (VL_UNLIKELY(from.size() != static_cast<int>(N_Depth))) {
+        Verilated::sizeMismatchError();
+        return false;
     }
+    for (std::size_t i = 0; i < N_Depth; ++i) {
+        if (VL_UNLIKELY(!_vl_cvt_q_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i],
+                                                         from.at(static_cast<int32_t>(i))))) {
+            return false;
+        }
+    }
+    return true;
 }
 template <int T_Reverse, int... T_Inner, typename T, std::size_t N_Depth>
-inline void _vl_cvt_q_to_unpack(VlUnpacked<T, N_Depth>& to,
+inline bool _vl_cvt_q_to_unpack(VlUnpacked<T, N_Depth>& to,
                                 const VlUnpacked<T, N_Depth>& from) VL_MT_SAFE {
     for (std::size_t i = 0; i < N_Depth; ++i) {
         _vl_cvt_q_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i], from[i]);
     }
+    return true;  // Of the same type, so of the same sizes
 }
 
-// Return unpacked array copied from a dynamic array or queue
+// Copy dynamic array or queue to 'to', returning whether the sizes match; a mismatch is fatal
+// unless deferred to the end of the evaluation (inside an mtask), and leaves 'to' partly copied
+template <typename T_To, int... T_Reverse, typename T_From>
+inline bool VL_CVT_Q_TO_UNPACK_INTO(T_To& to, const T_From& from) VL_MT_SAFE {
+    return _vl_cvt_q_to_unpack<T_Reverse...>(to, from);
+}
+// Return unpacked array copied from a dynamic array or queue, or its default value on a size
+// mismatch
 template <typename T_To, int... T_Reverse, typename T_From>
 inline T_To VL_CVT_Q_TO_UNPACK(const T_From& from) VL_MT_SAFE {
     T_To to;
-    _vl_cvt_q_to_unpack<T_Reverse...>(to, from);
+    if (VL_UNLIKELY(!_vl_cvt_q_to_unpack<T_Reverse...>(to, from))) to = T_To{};
     return to;
 }
 

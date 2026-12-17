@@ -717,6 +717,13 @@ public:
         emitOpName(nodep, format, nodep->fromp(), elemDTypep, nullptr);
     }
     void visit(AstCvtQueueToUnpack* nodep) override {
+        putns(nodep, "VL_CVT_Q_TO_UNPACK");
+        emitCvtQueueToUnpackTemplateArgs(nodep);
+        puts("(");
+        iterateAndNextConstNull(nodep->fromp());
+        puts(")");
+    }
+    void emitCvtQueueToUnpackTemplateArgs(const AstCvtQueueToUnpack* nodep) {
         // Whether each unpacked dimension is reversed, the first for the outermost
         std::vector<bool> reverses;
         const AstNodeDType* toDtp = nodep->dtypep()->skipRefp();
@@ -730,12 +737,10 @@ public:
             toDtp = toArrayp->subDTypep()->skipRefp();
             fromDtp = fromDtp->subDTypep()->skipRefp();
         }
-        putns(nodep, "VL_CVT_Q_TO_UNPACK<");
+        puts("<");
         puts(nodep->dtypep()->cType("", false, false));
         for (const bool reverse : reverses) puts(reverse ? ", 1" : ", 0");
-        puts(">(");
-        iterateAndNextConstNull(nodep->fromp());
-        puts(")");
+        puts(">");
     }
     void visit(AstCvtUnpackToUnpack* nodep) override {
         // Whether each dimension is reversed, the first for the outermost, up to the last that is
@@ -890,6 +895,18 @@ public:
             iterateAndNextConstNull(castp->fromp());
             reverseUnpackCall
                 = EmitCUtil::unpackReverseCall(castp->dtypep(), false, "VL_REVERSE_UNPACKED");
+        } else if (const AstCvtQueueToUnpack* const castp
+                   = VN_CAST(nodep->rhsp(), CvtQueueToUnpack)) {
+            // Converted first, so a size mismatch neither writes the target nor creates it
+            putns(castp, "{\n" + castp->dtypep()->cType("", false, false) + " __Vcvt;\n");
+            puts("if (VL_CVT_Q_TO_UNPACK_INTO");
+            emitCvtQueueToUnpackTemplateArgs(castp);
+            puts("(__Vcvt, ");
+            iterateAndNextConstNull(castp->fromp());
+            puts(")) ");
+            iterateAndNextConstNull(nodep->lhsp());
+            puts(" = __Vcvt;\n}\n");
+            return;
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
             if (castp->reverse()) {
