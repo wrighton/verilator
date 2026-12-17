@@ -4344,14 +4344,27 @@ void V3Param::finalizeDeferredParams(AstNetlist* rootp) {
 
 void V3Param::checkTemplateIsolation(AstNetlist* rootp) {
     const VNUser1InUse user1InUse;  // Marks nodes owned by original modules
+    const VNUser2InUse user2InUse;  // AstVar of an original module -> its AstNodeFTask, if any
     for (AstNodeModule* const modp : rootp->modulespList()) {
         if (!modp->parameterizedTemplate()) continue;
         modp->foreach([](AstNode* nodep) { nodep->user1(true); });
+        modp->foreach([](AstNodeFTask* ftaskp) {
+            ftaskp->foreach([ftaskp](AstVar* varp) { varp->user2p(ftaskp); });
+        });
     }
-    const auto checkNode = [](AstNode* nodep) {
-        const auto check = [nodep](const AstNode* targetp, const char* field) {
-            UASSERT_OBJ(!targetp || !targetp->user1(), nodep,
-                        "Live " << field << " points into an original module: " << targetp);
+    // References searched upwards from an instance through a function/task of the module
+    // instantiating it (IEEE 1800-2023 23.8), linked to the original module's variable, as they
+    // have no path, and the module of each
+    std::vector<std::pair<AstNodeVarRef*, AstNodeModule*>> upwardRefps;
+    const auto checkNode = [&](AstNode* nodep, AstNodeModule* modp) {
+        const auto check = [&](const AstNode* targetp, const char* field) {
+            if (!targetp || !targetp->user1()) return;
+            AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+            if (refp && modp && targetp == refp->varp() && targetp->user2p()) {
+                upwardRefps.emplace_back(refp, modp);
+                return;
+            }
+            nodep->v3fatalSrc("Live " << field << " points into an original module: " << targetp);
         };
         check(nodep->dtypep(), "dtypep");
         nodep->foreachLink([&](AstNode** linkpp, const char* field) { check(*linkpp, field); });
@@ -4359,8 +4372,41 @@ void V3Param::checkTemplateIsolation(AstNetlist* rootp) {
     UASSERT_OBJ(!rootp->topModulep() || !rootp->topModulep()->user1(), rootp,
                 "Original module used as top");
     for (AstNodeModule* const modp : rootp->modulespList()) {
-        if (!modp->dead()) modp->foreach(checkNode);
+        if (!modp->dead()) modp->foreach([&](AstNode* nodep) { checkNode(nodep, modp); });
     }
-    if (rootp->filesp()) rootp->filesp()->foreachAndNext(checkNode);
-    if (rootp->miscsp()) rootp->miscsp()->foreachAndNext(checkNode);
+    if (rootp->filesp()) {
+        rootp->filesp()->foreachAndNext([&](AstNode* nodep) { checkNode(nodep, nullptr); });
+    }
+    if (rootp->miscsp()) {
+        rootp->miscsp()->foreachAndNext([&](AstNode* nodep) { checkNode(nodep, nullptr); });
+    }
+    // Each is reported, and refers to a variable of its module instead, so a design verilated on
+    // (--bbox-unsup) is consistent
+    std::map<std::pair<const AstNodeModule*, const AstVar*>, AstVar*> replacementps;
+    for (const auto& refModp : upwardRefps) {
+        AstNodeVarRef* const refp = refModp.first;
+        AstVar* const varp = refp->varp();
+        const AstNodeFTask* const ftaskp = VN_AS(varp->user2p(), NodeFTask);
+        // Formals have their subroutine's lifetime
+        const VLifetime lifetime = varp->isIO() ? ftaskp->lifetime() : varp->lifetime();
+        if (lifetime.isAutomatic()) {
+            refp->v3error("Automatic variable " << varp->prettyNameQ()
+                                                << " cannot be referenced hierarchically"
+                                                   " (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).");
+        } else {
+            refp->v3warn(E_UNSUPPORTED, "Unsupported: Upward hierarchical reference through task"
+                                        " or function "
+                                            << ftaskp->prettyNameQ());
+        }
+        AstVar*& replacementp = replacementps[std::make_pair(refModp.second, varp)];
+        if (!replacementp) {
+            replacementp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                      "__Vupward__" + varp->name(), varp};
+            refModp.second->addStmtsp(replacementp);
+        }
+        AstVarRef* const newp = new AstVarRef{refp->fileline(), replacementp, refp->access()};
+        refp->replaceWith(newp);
+        VL_DO_DANGLING(refp->deleteTree(), refp);
+    }
+    V3Error::abortIfErrors();
 }

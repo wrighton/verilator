@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_func_upward_static_unsup.v:9:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                                       : ... note: In instance 't.u'
+    9 |     return f.x;
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_func_upward_static_unsup.v:16:14: Unsupported: Upward hierarchical reference through task or function 'f'
+                                                        : ... note: In instance 't.m.u'
+   16 |     return f.x + st.si;
+      |              ^
+%Error-UNSUPPORTED: t/t_func_upward_static_unsup.v:16:21: Unsupported: Upward hierarchical reference through task or function 'st'
+                                                        : ... note: In instance 't.m.u'
+   16 |     return f.x + st.si;
+      |                     ^~
+%Error: Exiting due to
