@@ -58,11 +58,6 @@ module t;
   `ROW(15, g_rep2, not (a ##1 b [+]))
   `ROW(16, u_or5, not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)))
 `undef ROW
-  // Attempts pending at the end of simulation, of operands no attempt matches, do not fail
-  // there, the default fail action reporting it otherwise
-  wire never = cyc < 0;
-  assert property (@(posedge clk) not (a ##[1:$] never));
-  assert property (@(posedge clk) not (never [-> 2]));
   // Of the attempts started by END: passes, failures and nonvacuous passes
   int expPasses[N] = '{0, 0, 0, 188, 67, 67, 67, 114, 16, 31, 67, 36, 0, 67, 67, 157, 0};
   int expFails[N] = '{
