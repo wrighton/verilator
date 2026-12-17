@@ -144,6 +144,19 @@ class WideHeld;
   constraint c_ab {fb == fa + 1;}
 endclass
 
+// Variables a hard constraint equates to a function of others of their phase or of an earlier
+// one follow them, so each trial fits as often as the others' constraints allow
+class Derived;
+  rand bit [3:0] a;
+  rand bit [3:0] x;
+  rand bit [4:0] y;
+  rand bit [5:0] z;
+  constraint c_order {solve a before x;}
+  constraint c_x {x < 12; x != a;}
+  constraint c_y {y == x + 1;}
+  constraint c_z {z == {2'b0, a} + 6'd2;}
+endclass
+
 // Ordering only the arguments of a std::randomize(), never the class
 class StdOrders;
   int sa;
@@ -257,6 +270,18 @@ module t;
         `checkd(rc, 1);
         `checkd(&h.w, 1'b1);
         `checkd(h.fb, 4'(h.fa + 1));
+      end
+    end
+    else if ($value$plusargs("derived=%d", calls)) begin
+      Derived d;
+      int rc;
+      for (int i = 0; i < calls; ++i) begin
+        d = new;
+        rc = d.randomize();
+        `checkd(rc, 1);
+        `checkd(d.x < 12 && d.x != d.a, 1'b1);
+        `checkd(d.y, 5'(d.x + 1));
+        `checkd(d.z, 6'(d.a + 2));
       end
     end
     else if ($value$plusargs("ranged=%d", calls)) begin
