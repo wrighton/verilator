@@ -7225,6 +7225,7 @@ class AstVarXRef final : public AstNodeVarRef {
     string m_resolvedDotted;  // Resolved scope path relative to the module, from V3LinkDot
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_readOnlyModport = false;  // Linked via an input-only modport
+    bool m_connModport = false;  // That modport only the instance connection names
     bool m_viaInstance = false;  // Refers into another instance, from V3LinkDot
     bool m_assertCtlOptional = false;  // Assertion control site of another elaboration
     bool m_assertCtlAbsolute = false;  // Assertion control site named by an absolute path
@@ -7250,6 +7251,8 @@ public:
     void containsGenBlock(const bool flag) { m_containsGenBlock = flag; }
     bool readOnlyModport() const { return m_readOnlyModport; }
     void readOnlyModport(const bool flag) { m_readOnlyModport = flag; }
+    bool connModport() const { return m_connModport; }
+    void connModport(const bool flag) { m_connModport = flag; }
     bool viaInstance() const { return m_viaInstance; }
     void viaInstance(const bool flag) { m_viaInstance = flag; }
     bool assertCtlOptional() const { return m_assertCtlOptional; }
@@ -7268,6 +7271,7 @@ public:
                 && name() == asamep->name() && dotted() == asamep->dotted()
                 && inlinedDots() == asamep->inlinedDots()
                 && readOnlyModport() == asamep->readOnlyModport()
+                && connModport() == asamep->connModport()
                 && assertCtlOptional() == asamep->assertCtlOptional()
                 && assertCtlAbsolute() == asamep->assertCtlAbsolute()
                 && upward() == asamep->upward() && resolvedDotted() == asamep->resolvedDotted()

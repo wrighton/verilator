@@ -1915,6 +1915,15 @@ List Of Warnings
    6.14 does not allow. Verilator converts the value to a pointer, so zero
    gives a null chandle. Instead assign ``null`` or a chandle.
 
+   Also warns when an interface port that declares no modport, connected
+   with one as in ``.p(i.mp)`` (IEEE 1800-2023 25.5), is assigned to a
+   virtual interface of no or another modport, is connected to a port of
+   another modport, names in assertion control an item its modport does not
+   list, names an item or subroutine its modport does not list, or writes an
+   input port of its modport. As accepted by other simulators, Verilator
+   takes the port there as if the connection named no modport. Instead name the modport in the
+   module header, or connect the interface without it.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 

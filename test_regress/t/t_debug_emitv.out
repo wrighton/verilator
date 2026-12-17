@@ -2813,6 +2813,11 @@ endmodule
 module defparam_leaf__P3;
     parameter bit signed [31:0]  P = 32'sh3;
 endmodule
+module \esc.gen__Tz7790a79d ;
+    \esc.ifc  \port.g  (????);
+    logic \gen.sig ;
+    assign \gen.sig  = \port.g .\sig.i ;
+endmodule
 interface \esc.ifc ;
     logic \sig.i ;
     modport \mp.m  (
