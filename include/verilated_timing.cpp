@@ -190,12 +190,12 @@ void VlDelayScheduler::enqueueDueNbaUpdates() {
     NbaUpdates& updates = it->second;
     if (updates.m_first.m_funcp) {
         const NbaUpdate update = updates.m_first;
-        update.m_funcp(update, NbaAction::PERFORM);
+        update.m_funcp(*this, update, NbaAction::PERFORM);
     }
     // Performing an update, resuming a coroutine, may schedule another due now, after these
     for (size_t i = 0; updates.m_restp && i < updates.m_restp->size(); ++i) {
         const NbaUpdate update = (*updates.m_restp)[i];
-        update.m_funcp(update, NbaAction::PERFORM);
+        update.m_funcp(*this, update, NbaAction::PERFORM);
     }
     if (m_nbaLastp == &updates) m_nbaLastp = nullptr;
     // Keep a few drained vectors, of updates scheduled again and again, as with constant delays,
@@ -246,32 +246,44 @@ void VlDelayScheduler::keepNbaTimeSlots() {
 void VlDelayScheduler::dropNbaUpdates() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
-        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::RELEASE);
+        if (updates.m_first.m_funcp) {
+            updates.m_first.m_funcp(*this, updates.m_first, NbaAction::RELEASE);
+        }
         if (!updates.m_restp) continue;
         for (const NbaUpdate& update : *updates.m_restp) {
-            update.m_funcp(update, NbaAction::RELEASE);
+            update.m_funcp(*this, update, NbaAction::RELEASE);
         }
     }
     m_nbaQueue.clear();
+    for (const NbaUpdate& update : m_reactiveNbas) {
+        update.m_funcp(*this, update, NbaAction::RELEASE);
+    }
+    m_reactiveNbas.clear();
     m_nbaLastp = nullptr;
     VL_DEBUG_IFDEF(VlDelaySchedulerForTest::s_nbaFree.fetch_sub(m_nbaFree.size(),
                                                                 std::memory_order_relaxed););
     std::vector<std::unique_ptr<std::vector<NbaUpdate>>>{}.swap(m_nbaFree);
 }
 
-void VlDelayScheduler::coroutineNba(const NbaUpdate& update, NbaAction action) {
+void VlDelayScheduler::coroutineNba(VlDelayScheduler&, const NbaUpdate& update, NbaAction action) {
     VlCoroutineHandle* const handlep = static_cast<VlCoroutineHandle*>(update.m_closurep);
-    if (action == NbaAction::PERFORM) handlep->resume();
+    // One a program thread forked resumes in the Reactive region (see reactiveClosureNba)
+    if (action == NbaAction::PERFORM) handlep->resumeOrDefer();
     delete handlep;  // Destroys the coroutine if not resumed
 }
 
 VlDelayScheduler::~VlDelayScheduler() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
-        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::FREE);
+        if (updates.m_first.m_funcp) {
+            updates.m_first.m_funcp(*this, updates.m_first, NbaAction::FREE);
+        }
         if (!updates.m_restp) continue;
-        for (const NbaUpdate& update : *updates.m_restp) update.m_funcp(update, NbaAction::FREE);
+        for (const NbaUpdate& update : *updates.m_restp) {
+            update.m_funcp(*this, update, NbaAction::FREE);
+        }
     }
+    for (const NbaUpdate& update : m_reactiveNbas) update.m_funcp(*this, update, NbaAction::FREE);
     VL_DEBUG_IFDEF(VlDelaySchedulerForTest::s_nbaFree.fetch_sub(m_nbaFree.size(),
                                                                 std::memory_order_relaxed););
 }
@@ -314,6 +326,15 @@ bool VlDelayScheduler::resumeReactive() {
 #ifdef VL_DEBUG
     VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming Reactive region processes\n"););
 #endif
+    // The updates of program threads due now, enqueued before the nonblocking assignments the
+    // threads resuming now execute, as they were executed before them (IEEE 1800-2023 4.6)
+    if (VL_UNLIKELY(!m_reactiveNbas.empty())) {
+        if (VL_UNLIKELY(m_context.gotFinish())) return false;
+        for (const NbaUpdate& update : m_reactiveNbas) {
+            update.m_funcp(*this, update, NbaAction::PERFORM);
+        }
+        m_reactiveNbas.clear();
+    }
     m_reactiveSwap.swap(m_reactive);
     const bool resumed = !m_reactiveSwap.empty();
     for (VlCoroutineHandle& handle : m_reactiveSwap) {
