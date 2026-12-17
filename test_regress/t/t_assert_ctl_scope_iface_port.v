@@ -63,7 +63,10 @@ endmodule
 module sub (
     ifc p
 );
+  // A modport the connection names may not list the assertion
+  // verilator lint_off NONSTD
   initial $assertoff(0, p.a1);
+  // verilator lint_on NONSTD
 endmodule
 module first_order (
     input logic clk
