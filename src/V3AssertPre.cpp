@@ -207,6 +207,10 @@ private:
     V3UniqueNames m_blockNames{"__VassertBlock"};  // Names of blocks with temporaries
     V3UniqueNames m_activeNames{"__VassertsActive"};  // Active asserts map name generator
     V3UniqueNames m_drivenNames{"__VclockingDriven"};  // Clockvar drive flag name generator
+    V3UniqueNames m_zEnNames{"__VclockingEn"};  // Clockvar enable name generator
+    // Output clocking items a drive may give z, with the enable of their clockvar, the bits
+    // not z, once made
+    std::unordered_map<const AstClockingItem*, AstVar*> m_zEnVarps;
     bool m_inAssign = false;  // True if in an AssignNode
     bool m_inAssignDlyLhs = false;  // True if in AssignDly's LHS
     bool m_inSynchDrive = false;  // True if in synchronous drive
@@ -229,6 +233,67 @@ private:
             itemp->user2p(varp);
         }
         return VN_AS(itemp->user2p(), Var);
+    }
+    // Enable of an output clockvar a drive may give z, added to the module with its clocking
+    // item, or nullptr if no drive may
+    AstVar* getCreateZEnVarp(const AstClockingItem* itemp) {
+        const auto it = m_zEnVarps.find(itemp);
+        if (it == m_zEnVarps.end()) return nullptr;
+        if (!it->second) {
+            const AstVar* const varp
+                = VN_AS(itemp->user1p() ? itemp->user1p() : itemp->varp(), Var);
+            it->second = new AstVar{itemp->fileline(), VVarType::MODULETEMP, m_zEnNames.get(itemp),
+                                    VFlagBitPacked{}, varp->width()};
+            it->second->lifetime(VLifetime::STATIC_EXPLICIT);
+        }
+        return it->second;
+    }
+    // Whether z of a constant or parameter may reach the value of exprp, see newZBitsp
+    static bool zReaches(const AstNodeExpr* exprp) {
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            return refp->varp()->isParam() && VN_IS(refp->varp()->valuep(), Const)
+                   && zReaches(VN_AS(refp->varp()->valuep(), Const));
+        } else if (const AstConst* const constp = VN_CAST(exprp, Const)) {
+            return constp->num().hasZ();
+        } else if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+            return condp->condp()->isPure()
+                   && (zReaches(condp->thenp()) || zReaches(condp->elsep()));
+        } else if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            return zReaches(concatp->lhsp()) || zReaches(concatp->rhsp());
+        } else if (const AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+            return zReaches(repp->srcp());
+        }
+        return false;
+    }
+    // The bits of exprp that are z: of its constants, also through conditions of no side
+    // effects, concatenations and replications, and of parameters; a variable gives none
+    static AstNodeExpr* newZBitsp(const AstNodeExpr* exprp) {
+        FileLine* const flp = exprp->fileline();
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (refp->varp()->isParam() && VN_IS(refp->varp()->valuep(), Const)) {
+                return newZBitsp(VN_AS(refp->varp()->valuep(), Const));
+            }
+        } else if (const AstConst* const constp = VN_CAST(exprp, Const)) {
+            V3Number num{flp, exprp->width(), 0};
+            for (int bit = 0; bit < exprp->width(); ++bit) {
+                if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
+            }
+            return new AstConst{flp, num};
+        } else if (const AstCond* const condp = VN_CAST(exprp, Cond);
+                   condp && condp->condp()->isPure()) {
+            AstCond* const newp
+                = new AstCond{flp, condp->condp()->cloneTreePure(false), newZBitsp(condp->thenp()),
+                              newZBitsp(condp->elsep())};
+            newp->dtypeSetBitSized(exprp->width(), VSigning::UNSIGNED);
+            return newp;
+        } else if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            return new AstConcat{flp, newZBitsp(concatp->lhsp()), newZBitsp(concatp->rhsp())};
+        } else if (const AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+            return new AstReplicate{flp, newZBitsp(repp->srcp()),
+                                    repp->countp()->cloneTreePure(false)};
+        }
+        V3Number num{flp, exprp->width(), 0};
+        return new AstConst{flp, num};
     }
     // Reference to a variable in the scope of a driven clockvar, made like the clockvar's
     static AstNodeExpr* newDriveRefp(FileLine* flp, const SynchDrive& drive, AstVar* varp,
@@ -558,6 +623,8 @@ private:
         }
         // Flag set by drives of an output clockvar, possibly visited before this item
         if (nodep->direction().isOutput()) m_modp->addStmtsp(getCreateDrivenVarp(nodep));
+        AstVar* const zEnVarp = getCreateZEnVarp(nodep);
+        if (zEnVarp) m_modp->addStmtsp(zEnVarp);
         FileLine* const flp = nodep->fileline();
         V3Const::constifyEdit(nodep->skewp());
         if (!VN_IS(nodep->skewp(), Const)) {
@@ -598,9 +665,18 @@ private:
             m_modp->addStmtsp(new AstInitialStatic{
                 flp, new AstAssign{flp, new AstVarRef{flp, drivenVarp, VAccess::WRITE},
                                    new AstConst{flp, AstConst::BitFalse{}}}});
-            // Assign the clockvar to the actual var if it was driven
-            AstAssign* const assignp
-                = new AstAssign{flp, exprp->cloneTreePure(false), skewedReadRefp};
+            // Assign the clockvar to the actual var if it was driven, high impedance in the bits
+            // the drive gave z
+            AstNodeExpr* valuep = skewedReadRefp;
+            if (zEnVarp) {
+                V3Number ones{flp, zEnVarp->width(), 0};
+                ones.setAllBits1();
+                m_modp->addStmtsp(new AstInitialStatic{
+                    flp, new AstAssign{flp, new AstVarRef{flp, zEnVarp, VAccess::WRITE},
+                                       new AstConst{flp, ones}}});
+                valuep = new AstBufIf1{flp, new AstVarRef{flp, zEnVarp, VAccess::READ}, valuep};
+            }
+            AstAssign* const assignp = new AstAssign{flp, exprp->cloneTreePure(false), valuep};
             AstIf* const ifp
                 = new AstIf{flp, new AstVarRef{flp, drivenVarp, VAccess::READ},
                             new AstAssign{flp, new AstVarRef{flp, drivenVarp, VAccess::WRITE},
@@ -1024,6 +1100,45 @@ private:
         AstNodeStmt* setsp = nullptr;
         for (const SynchDrive& drive : m_drives) {
             setsp = AstNode::addNext(setsp, newDrivenSetp(nodep->fileline(), drive));
+        }
+        // A drive of clockvars that may give z sets their enables to the bits it does not,
+        // assigned with the drive, so evaluated when its value and target are; another
+        // clockvar it drives takes those bits of a temporary
+        if (std::any_of(m_drives.begin(), m_drives.end(), [this](const SynchDrive& drive) {
+                return getCreateZEnVarp(drive.itemp);
+            })) {
+            FileLine* const flp = nodep->fileline();
+            AstNodeExpr* enLhsp = nodep->lhsp()->cloneTree(false);
+            for (const SynchDrive& drive : m_drives) {
+                AstNode* const clonedRefp = drive.refp->clonep();
+                AstNodeExpr* enRefp;
+                if (AstVar* const zEnVarp = getCreateZEnVarp(drive.itemp)) {
+                    // Written through an interface reference as the clockvar is
+                    if (const AstMemberRef* const memberRefp = VN_CAST(drive.refp, MemberRef)) {
+                        zEnVarp->sensIfacep(memberRefp->varp()->sensIfacep());
+                    }
+                    enRefp = newDriveRefp(flp, drive, zEnVarp, VAccess::WRITE);
+                } else {
+                    AstVar* const tmpp
+                        = new AstVar{flp, VVarType::MODULETEMP, m_zEnNames.get(drive.refp),
+                                     VFlagBitPacked{}, drive.refp->width()};
+                    tmpp->lifetime(VLifetime::STATIC_EXPLICIT);
+                    m_modp->addStmtsp(tmpp);
+                    enRefp = new AstVarRef{flp, tmpp, VAccess::WRITE};
+                }
+                if (clonedRefp == enLhsp) {
+                    VL_DO_DANGLING(enLhsp->deleteTree(), enLhsp);
+                    enLhsp = enRefp;
+                } else {
+                    clonedRefp->replaceWith(enRefp);
+                    VL_DO_DANGLING(clonedRefp->deleteTree(), clonedRefp);
+                }
+            }
+            AstNodeExpr* const zBitsp = newZBitsp(nodep->rhsp());
+            AstNot* const notp = new AstNot{flp, zBitsp};
+            notp->dtypeFrom(zBitsp);
+            nodep->lhsp(new AstConcat{flp, enLhsp, nodep->lhsp()->unlinkFrBack()});
+            nodep->rhsp(new AstConcat{flp, notp, nodep->rhsp()->unlinkFrBack()});
         }
         if (!setsp) return;
         if (AstEventControl* const controlp = VN_CAST(nodep->timingControlp(), EventControl)) {
@@ -2391,6 +2506,21 @@ public:
     explicit AssertPreVisitor(AstNetlist* nodep)
         : m_netlistp{nodep} {
         { AssertPreClockingVisitor{nodep}; }
+        // The output clockvars a drive may give z, as a z it gives reaches the signal
+        // (IEEE 1800-2023 14.16)
+        nodep->foreach([this](const AstAssignDly* assp) {
+            if (!zReaches(assp->rhsp())) return;
+            const auto note = [this](const AstVar* varp) {
+                const AstClockingItem* const itemp = clockingItemOf(varp);
+                if (!itemp || !itemp->direction().isOutput()) return;
+                // Only a port: V3Tristate resolves the drive of another net with its enable, and a
+                // variable holds the last value written to it
+                const AstNodeVarRef* const refp = VN_CAST(itemp->exprp(), NodeVarRef);
+                if (refp && refp->varp()->isIO()) m_zEnVarps.emplace(itemp, nullptr);
+            };
+            assp->lhsp()->foreach([&](const AstNodeVarRef* refp) { note(refp->varp()); });
+            assp->lhsp()->foreach([&](const AstMemberRef* refp) { note(refp->varp()); });
+        });
         // Process
         iterate(nodep);
         if (!m_seqsToCleanup.empty()) cleanupSequences();
