@@ -427,19 +427,41 @@ assignment, an output port connection, or a clocking block output, is
 coerced to inout (IEEE 1800-2023 23.3.3.1), so its drivers also reach the
 connected net, and are resolved with the other drivers of that net. An
 input net port of the parent that such a port is connected to is coerced as
-well. The :option:`ASSIGNIN` warning is still reported on the driver. A
-port is not coerced if it is a port of the top-level module, has an
-unpacked type, is also written procedurally, or if any instance connects it
-to something other than nets, constant bit or part selects of them,
-concatenations of those, and supported typed positional net assignment
-patterns (e.g. to a variable, a constant, a narrower net, an unpacked array
-element, or a net of a module other than an interface by a hierarchical
-reference), or to an input port that is not coerced. A supported pattern is
-positional, describes a packed structure whose members have basic integral
-types, and maps each member to constant bits of a local net declared with a
-basic integral type, disjoint from the other members, without changing
-their width or state type (IEEE 1800-2023 10.9 and A.8.5). Members backed
-by a packed array or packed structure net, or by a nested member, are not
+well. The :option:`ASSIGNIN` warning is not reported on a continuous
+assignment, gate primitive, or clocking block output driving such a port,
+nor a port no instance connects, which needs no coercion. It is still
+reported on an output or inout port connection writing the port, including
+a user-defined primitive's output, and on any driver of a coerced port that
+is not resolved right in all cases, as strengths are not kept across ports
+in all cases, nor high impedance across a change of data type or from a
+clocking block: one with a driver of an explicit strength specifier, a MOS
+switch or other gate of an enable reading a net, which may pass on that
+net's strength, also the pull of a tri0 or tri1 net, and through other such
+gates, a clocking block output given a value with z of a constant or
+parameter, a pull, including one of ```unconnected_drive`` on an
+unconnected port, bits its module does not drive where it drives the port
+in part, a default value, a net type other than wire or tri (a uwire is
+handled as a wire), a force or release, or a port connection writing it;
+one that an instance connects to other than a whole net of the instance's
+module of its data type with its bits numbered alike; and one connected to
+a net with any of these, directly, through aliases, or through the
+connections of other ports of any direction to nets, including through
+casts, or, where the port is forced or released, to other values. A port
+written only by a constant z is not coerced, as such a driver drives
+nothing, so the warning is reported on it, as on every such driver if
+another error is reported first, when coercion is not decided. A port is
+not coerced if it is a port of the top-level module, has an unpacked type,
+is also written procedurally, or if any instance connects it to something
+other than nets, constant bit or part selects of them, concatenations of
+those, and supported typed positional net assignment patterns (e.g. to a
+variable, a constant, a narrower net, an unpacked array element, or a net
+of a module other than an interface by a hierarchical reference), or to an
+input port that is not coerced. A supported pattern is positional,
+describes a packed structure whose members have basic integral types, and
+maps each member to constant bits of a local net declared with a basic
+integral type, disjoint from the other members, without changing their
+width or state type (IEEE 1800-2023 10.9 and A.8.5). Members backed by a
+packed array or packed structure net, or by a nested member, are not
 supported. Member-keyed, type-keyed, default and untyped patterns are input
 values, not coercion destinations.
 
