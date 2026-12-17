@@ -1,0 +1,5 @@
+[15] %Error: t_case_inside_pragma.v:15: Assertion failed in t: synthesis full_case, but non-match found for '4'hc'
+-Info: t/t_case_inside_pragma.v:15: Verilog $stop, ignored due to +verilator+error+limit
+[25] %Error: t_case_inside_pragma.v:15: Assertion failed in t: synthesis full_case, but non-match found for '4'h8'
+[25] %Error: t_case_inside_pragma.v:18: Assertion failed in t: synthesis parallel_case, but multiple matches found for '4'h8'
+*-* All Finished *-*
