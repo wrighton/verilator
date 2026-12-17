@@ -286,6 +286,163 @@ module port_shadow (
   end
 endmodule
 
+// A pulled net of an interface driven through interface references, strongly by one module
+// and weakly by another, which the pull beats
+interface pulled_down;
+  tri0 [6:0] d;
+endinterface
+interface pulled_up;
+  tri1 [6:0] d;
+endinterface
+module pull_strong_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+module pull_weak_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (weak0, weak1) i.d = en ? v : 7'bz;
+endmodule
+module pull_strong_up (
+    pulled_up i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+module pull_weak_up (
+    pulled_up i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (weak0, weak1) i.d = en ? v : 7'bz;
+endmodule
+
+// Drivers of the strength of the pull of an interface net, and stronger
+module pull_pull_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (pull0, pull1) i.d = en ? v : 7'bz;
+endmodule
+module pull_supply_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (supply0, supply1) i.d = en ? v : 7'bz;
+endmodule
+module pull_pull_up (
+    pulled_up i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (pull0, pull1) i.d = en ? v : 7'bz;
+endmodule
+
+// A pulled net of an interface with a weak driver in the interface
+interface pulled_local;
+  tri0 [6:0] d;
+  logic en = 1'b0;
+  assign (weak0, weak1) d = en ? 7'h55 : 7'bz;
+endinterface
+module pull_strong_local (
+    pulled_local i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+
+// Drivers of the strength of the pull in the interface, alone or beside a stronger one through
+// an interface reference, and a driver of a strong 0 and a pull 1
+interface pull_driven_local;
+  tri1 d;
+  assign (pull0, pull1) d = 1'b1;
+endinterface
+interface pull_driven_both;
+  tri1 [6:0] d;
+  assign (pull0, pull1) d = 7'h7f;
+endinterface
+module pull_strong_both (
+    pull_driven_both i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign i.d = en ? v : 7'bz;
+endmodule
+module pull_mixed_dn (
+    pulled_down i,
+    input logic en,
+    input logic [6:0] v
+);
+  assign (strong0, pull1) i.d = en ? v : 7'bz;
+endmodule
+
+// Scalar pulled nets of an interface
+interface pulled_scalar;
+  tri0 d0;
+  tri1 d1;
+endinterface
+module weak_scalar (
+    pulled_scalar i,
+    input logic en
+);
+  assign (weak0, weak1) i.d0 = en ? 1'b1 : 1'bz;
+  assign (weak0, weak1) i.d1 = en ? 1'b0 : 1'bz;
+endmodule
+
+
+// A pulled net of an interface only driven weakly, and one driven with the strength of its pull
+// against it
+interface pulled_weak_only;
+  tri1 [6:0] d;
+endinterface
+module weak_only (
+    pulled_weak_only i,
+    input logic en
+);
+  assign (weak0, weak1) i.d = en ? 7'h2a : 7'bz;
+endmodule
+interface pulled_opposed;
+  tri0 d;
+endinterface
+module pull_opposing (
+    pulled_opposed i,
+    input logic en
+);
+  assign (pull0, pull1) i.d = en ? 1'b1 : 1'bz;
+endmodule
+
+// A pulled net of an interface driven weakly in the interface and through a reference only, and
+// a tri1 net driven against its pull with the strength of the pull
+interface pulled_weak_inside;
+  logic en = 1'b0;
+  tri1 [6:0] d;
+  assign (weak0, weak1) d = en ? 7'h15 : 7'bz;
+endinterface
+module weak_inside (
+    pulled_weak_inside i,
+    input logic en
+);
+  assign (weak0, weak1) i.d = en ? 7'h2a : 7'bz;
+endmodule
+interface pulled_opposed1;
+  tri1 d;
+endinterface
+module pull_opposing1 (
+    pulled_opposed1 i,
+    input logic en
+);
+  assign (pull0, pull1) i.d = en ? 1'b0 : 1'bz;
+endmodule
+
 module t;
   default_zero high_override ();
   default_zero idle_zero ();
@@ -703,5 +860,236 @@ module t;
     end
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+  // Test: pulled interface nets driven strongly and weakly through interface references
+  pulled_down pdn ();
+  pulled_up pup ();
+  logic pull_se = 1'b0;
+  logic pull_we = 1'b0;
+  pull_strong_dn u_pull_sdn (
+      .i(pdn),
+      .en(pull_se),
+      .v(7'h2b)
+  );
+  pull_weak_dn u_pull_wdn (
+      .i(pdn),
+      .en(pull_we),
+      .v(7'h55)
+  );
+  pull_strong_up u_pull_sup (
+      .i(pup),
+      .en(pull_se),
+      .v(7'h2b)
+  );
+  pull_weak_up u_pull_wup (
+      .i(pup),
+      .en(pull_we),
+      .v(7'h55)
+  );
+  initial begin
+    #1;
+    `checkh(pdn.d, 7'h00);
+    `checkh(pup.d, 7'h7f);
+    pull_we = 1'b1;
+    #1;
+    `checkh(pdn.d, 7'h00);
+    `checkh(pup.d, 7'h7f);
+    pull_se = 1'b1;
+    #1;
+    `checkh(pdn.d, 7'h2b);
+    `checkh(pup.d, 7'h2b);
+    pull_we = 1'b0;
+    #1;
+    `checkh(pdn.d, 7'h2b);
+    `checkh(pup.d, 7'h2b);
+  end
+  // Test: drivers of the strength of the pull of an interface net, agreeing with it, and beaten
+  // by a stronger driver
+  pulled_down ppdn ();
+  pulled_up ppup ();
+  logic pp_pe = 1'b0;
+  logic pp_se = 1'b0;
+  logic [6:0] pp_pv = 7'h00;
+  pull_pull_dn u_pp_pdn (
+      .i(ppdn),
+      .en(pp_pe),
+      .v(pp_pv)
+  );
+  pull_supply_dn u_pp_sdn (
+      .i(ppdn),
+      .en(pp_se),
+      .v(7'h5a)
+  );
+  pull_pull_up u_pp_pup (
+      .i(ppup),
+      .en(pp_pe),
+      .v(~pp_pv)
+  );
+  pull_strong_up u_pp_sup (
+      .i(ppup),
+      .en(pp_se),
+      .v(7'h25)
+  );
+  initial begin
+    #1;
+    `checkh(ppdn.d, 7'h00);
+    `checkh(ppup.d, 7'h7f);
+    pp_pe = 1'b1;
+    #1;
+    `checkh(ppdn.d, 7'h00);
+    `checkh(ppup.d, 7'h7f);
+    pp_se = 1'b1;
+    pp_pv = 7'h33;
+    #1;
+    `checkh(ppdn.d, 7'h5a);
+    `checkh(ppup.d, 7'h25);
+    pp_pv = 7'h00;
+    #1;
+    `checkh(ppdn.d, 7'h5a);
+    `checkh(ppup.d, 7'h25);
+    pp_pe = 1'b0;
+    #1;
+    `checkh(ppdn.d, 7'h5a);
+    `checkh(ppup.d, 7'h25);
+  end
+  // Test: a pulled interface net with only weak drivers through interface references, and one
+  // with a weak driver in the interface beside a strong one through an interface reference
+  pulled_up pwo ();
+  logic pwo_e = 1'b0;
+  pull_weak_up u_pwo (
+      .i(pwo),
+      .en(pwo_e),
+      .v(7'h2a)
+  );
+  pulled_local plo ();
+  logic plo_se = 1'b0;
+  pull_strong_local u_plo (
+      .i(plo),
+      .en(plo_se),
+      .v(7'h31)
+  );
+  initial begin
+    #1;
+    `checkh(pwo.d, 7'h7f);
+    `checkh(plo.d, 7'h00);
+    pwo_e = 1'b1;
+    plo.en = 1'b1;
+    #1;
+    `checkh(pwo.d, 7'h7f);
+    `checkh(plo.d, 7'h00);
+    plo_se = 1'b1;
+    #1;
+    `checkh(plo.d, 7'h31);
+  end
+  // Test: drivers of the strength of the pull in the interface, and of a strong 0 and a pull 1
+  pull_driven_local pdl ();
+  pull_driven_both pdb ();
+  logic pdb_e = 1'b0;
+  pull_strong_both u_pdb (
+      .i(pdb),
+      .en(pdb_e),
+      .v(7'h19)
+  );
+  pulled_down pmx ();
+  logic pmx_e = 1'b0;
+  pull_mixed_dn u_pmx (
+      .i(pmx),
+      .en(pmx_e),
+      .v(7'h00)
+  );
+  initial begin
+    #1;
+    `checkh(pdl.d, 1'b1);
+    `checkh(pdb.d, 7'h7f);
+    `checkh(pmx.d, 7'h00);
+    pdb_e = 1'b1;
+    pmx_e = 1'b1;
+    #1;
+    `checkh(pdb.d, 7'h19);
+    `checkh(pmx.d, 7'h00);
+  end
+  // Test: scalar pulled interface nets driven weakly, also read by other pulled nets, and pulled
+  // vector nets driven weakly by this module, read by other pulled nets
+  pulled_scalar psc ();
+  logic psc_e = 1'b1;
+  weak_scalar u_psc (
+      .i(psc),
+      .en(psc_e)
+  );
+  tri1 psc_y0;
+  assign psc_y0 = psc.d0;
+  tri0 psc_y1;
+  assign psc_y1 = psc.d1;
+  pulled_up pfw_up ();
+  pulled_down pfw_dn ();
+  assign (weak0, weak1) pfw_up.d = 7'h00;
+  assign (weak0, weak1) pfw_dn.d = 7'h7f;
+  tri0 [6:0] pfw_y1;
+  assign pfw_y1 = pfw_up.d;
+  tri1 [2:0] pfw_y0;
+  assign pfw_y0 = pfw_dn.d[4:2];
+  initial begin
+    #1;
+    `checkh(psc.d0, 1'b0);
+    `checkh(psc.d1, 1'b1);
+    `checkh(psc_y0, 1'b0);
+    `checkh(psc_y1, 1'b1);
+    `checkh(pfw_up.d, 7'h7f);
+    `checkh(pfw_y1, 7'h7f);
+    `checkh(pfw_dn.d, 7'h00);
+    `checkh(pfw_y0, 3'h0);
+    psc_e = 1'b0;
+    #1;
+    `checkh(psc_y0, 1'b0);
+    `checkh(psc_y1, 1'b1);
+  end
+  // Test: a pulled net only driven weakly, and a driver of the strength of the pull against
+  // it, which the pull does not beat
+  pulled_weak_only pwk ();
+  logic pwk_e = 1'b0;
+  weak_only u_pwk (
+      .i(pwk),
+      .en(pwk_e)
+  );
+  pulled_opposed pop ();
+  logic pop_e = 1'b0;
+  pull_opposing u_pop (
+      .i(pop),
+      .en(pop_e)
+  );
+  initial begin
+    #1;
+    `checkh(pwk.d, 7'h7f);
+    `checkh(pop.d, 1'b0);
+    pwk_e = 1'b1;
+    pop_e = 1'b1;
+    #1;
+    `checkh(pwk.d, 7'h7f);
+    if (pop.d === 1'b0) `stop;
+  end
+  // Test: a pulled net driven weakly in its interface and through a reference only, and a tri1
+  // net driven against its pull with the strength of the pull, which the pull does not beat
+  pulled_weak_inside pwi ();
+  logic pwi_e = 1'b0;
+  weak_inside u_pwi (
+      .i(pwi),
+      .en(pwi_e)
+  );
+  pulled_opposed1 pop1 ();
+  logic pop1_e = 1'b0;
+  pull_opposing1 u_pop1 (
+      .i(pop1),
+      .en(pop1_e)
+  );
+  initial begin
+    #1;
+    `checkh(pwi.d, 7'h7f);
+    `checkh(pop1.d, 1'b1);
+    pwi.en = 1'b1;
+    pwi_e = 1'b1;
+    pop1_e = 1'b1;
+    #1;
+    `checkh(pwi.d, 7'h7f);
+    if (pop1.d === 1'b1) `stop;
   end
 endmodule
