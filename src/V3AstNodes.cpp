@@ -5901,6 +5901,8 @@ void AstVar::combineType(const AstVar* otherp) {
     combineType(otherp->varType());
     if (otherp->isSigPublic()) sigPublic(true);
     if (otherp->isSigModPublic()) sigModPublic(true);
+    if (otherp->isSigCppPublic()) sigCppPublic(true);
+    if (otherp->isSigFlatRWPublic()) sigFlatRWPublic(true);
     if (otherp->isSigUserRdPublic()) sigUserRdPublic(true);
     if (otherp->isSigUserRWPublic()) sigUserRWPublic(true);
     if (otherp->varType() == VVarType::PORT) {
@@ -6416,10 +6418,10 @@ void AstVarXRef::dump(std::ostream& str) const {
     if (containsGenBlock()) str << " [GENBLK]";
     if (readOnlyModport()) str << " [ROMODPORT]";
     if (connModport()) str << " [CONNMP]";
-    if (upward()) str << " [UPWARD]";
     if (viaInstance()) str << " [VIAINST]";
     if (assertCtlOptional()) str << " [ACTLOPT]";
     if (assertCtlAbsolute()) str << " [ACTLABS]";
+    if (upward()) str << " [UPWARD]";
     str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
     if (!resolvedDotted().empty()) str << " resolved.=" << resolvedDotted() << " - ";
@@ -6435,10 +6437,10 @@ void AstVarXRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, containsGenBlock);
     dumpJsonBoolFuncIf(str, readOnlyModport);
     dumpJsonBoolFuncIf(str, connModport);
-    dumpJsonBoolFuncIf(str, upward);
     dumpJsonBoolFuncIf(str, viaInstance);
     dumpJsonBoolFuncIf(str, assertCtlOptional);
     dumpJsonBoolFuncIf(str, assertCtlAbsolute);
+    dumpJsonBoolFuncIf(str, upward);
     dumpJsonStrFunc(str, dotted);
     dumpJsonStrFunc(str, inlinedDots);
     dumpJsonStrFunc(str, resolvedDotted);

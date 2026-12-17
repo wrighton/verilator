@@ -1170,6 +1170,8 @@ public:  // But for internal use only
     // model, if set, so the model using this library instance evaluates it again
     void (*__Vm_vpiWriteCbp)(void*) = nullptr;
     void* __Vm_vpiWriteCbDatap = nullptr;  // Argument of __Vm_vpiWriteCbp
+    // Count of writes through the VPI into this model, or into a library instance it uses
+    QData __Vm_vpiWriteEpoch = 0;
     explicit VerilatedSyms(VerilatedContext* contextp);  // Pass null for default context
     ~VerilatedSyms();
     VL_UNCOPYABLE(VerilatedSyms);
