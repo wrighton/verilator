@@ -8640,14 +8640,40 @@ void V3Param::finalizeDeferredParams(AstNetlist* rootp) {
 
 void V3Param::checkTemplateIsolation(AstNetlist* rootp) {
     const VNUser1InUse user1InUse;  // Marks nodes owned by original modules
+    const VNUser2InUse user2InUse;  // AstVar of an original module -> its AstNodeFTask, if any
     for (AstNodeModule* const modp : rootp->modulespList()) {
         if (!modp->parameterizedTemplate()) continue;
         modp->foreach([](AstNode* nodep) { nodep->user1(true); });
+        modp->foreach([](AstNodeFTask* ftaskp) {
+            ftaskp->foreach([ftaskp](AstVar* varp) { varp->user2p(ftaskp); });
+        });
     }
     const auto checkNode = [](AstNode* nodep) {
         const auto check = [nodep](const AstNode* targetp, const char* field) {
-            UASSERT_OBJ(!targetp || !targetp->user1(), nodep,
-                        "Live " << field << " points into an original module: " << targetp);
+            if (!targetp || !targetp->user1()) return;
+            // A reference searched upwards from an instance through a function/task of the
+            // module instantiating it (IEEE 1800-2023 23.8) is linked to the original module's
+            // variable, as it has no path
+            const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+            if (refp && targetp == refp->varp() && targetp->user2p()) {
+                const AstNodeFTask* const ftaskp = VN_AS(targetp->user2p(), NodeFTask);
+                const AstVar* const varp = refp->varp();
+                // Formals have their subroutine's lifetime
+                const VLifetime lifetime = varp->isIO() ? ftaskp->lifetime() : varp->lifetime();
+                if (lifetime.isAutomatic()) {
+                    nodep->v3error("Automatic variable "
+                                   << varp->prettyNameQ()
+                                   << " cannot be referenced hierarchically"
+                                      " (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).");
+                } else {
+                    // Not turned off by --bbox-unsup, as the reference has no variable to refer to
+                    nodep->v3error(
+                        "Unsupported: Upward hierarchical reference through task or function "
+                        << ftaskp->prettyNameQ());
+                }
+                return;
+            }
+            nodep->v3fatalSrc("Live " << field << " points into an original module: " << targetp);
         };
         check(nodep->dtypep(), "dtypep");
         nodep->foreachLink([&](AstNode** linkpp, const char* field) { check(*linkpp, field); });
@@ -8659,4 +8685,5 @@ void V3Param::checkTemplateIsolation(AstNetlist* rootp) {
     }
     if (rootp->filesp()) rootp->filesp()->foreachAndNext(checkNode);
     if (rootp->miscsp()) rootp->miscsp()->foreachAndNext(checkNode);
+    V3Error::abortIfErrors();
 }
