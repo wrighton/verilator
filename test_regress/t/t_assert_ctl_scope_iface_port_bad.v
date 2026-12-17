@@ -161,10 +161,18 @@ module wvb2 (
   hgenv2 holder (.clk(clk));
 endmodule
 
+// Likewise through a generic interface port where the connection names the modport
+module subg (
+    interface p
+);
+  initial $assertoff(0, p.a1);
+endmodule
+
 module t;
   logic clk = 0;
   ifc i0 (.clk(clk));
   subm sm (.p(i0));
+  subg sg (.p(i0.mp));
   subu su (.p(i0));
   subu su2 (.p(i0));
   ifcpk k0 (.clk(clk));

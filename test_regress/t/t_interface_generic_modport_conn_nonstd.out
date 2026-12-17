@@ -1,0 +1,49 @@
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:45:7: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                 : ... note: In instance 't.ui'
+   45 |     p.b = 4;
+      |       ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:46:11: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't.ui'
+   46 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |           ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:46:17: Non-standard reference to 'f' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't.ui'
+   46 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                 ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:46:27: Non-standard reference to 'g' through modport 'mp', named by the instance connection, which does not list it
+   46 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                           ^~
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:46:37: Non-standard reference to 'cb' through modport 'mp', named by the instance connection, which does not list it
+   46 |     y = p.b + p.f() + p.g.gv + p.cb.a;
+      |                                     ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:44:7: Non-standard drive of input-only modport port 'a', of a modport only the instance connection names
+                                                                 : ... note: In instance 't.ui'
+   44 |     p.a = 3;
+      |       ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:61:22: Non-standard drive of input-only modport port 'w', of a modport only the instance connection names
+                                                                  : ... note: In instance 't.un'
+   61 |   GenericDrv u (.o(p.w));
+      |                      ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:62:13: Non-standard drive of input-only modport port 'b', of a modport only the instance connection names
+                                                                  : ... note: In instance 't.un'
+   62 |   initial p.b = 1;
+      |             ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:73:21: Non-standard port connection 'r' of 'q' with modport 'mp', named by its connection, expecting 'mp2' interface modport on pin connection
+                                                                  : ... note: In instance 't.uf'
+   73 |   GenericLeaf u (.r(q));
+      |                     ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:33:9: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting no interface modport on Assign RHS
+                                                                 : ... note: In instance 't.uv'
+   33 |     v = p;
+      |         ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:34:10: Non-standard operator ASSIGN of 'p' with modport 'mp', named by its connection, expecting 'mp2' interface modport on Assign RHS
+                                                                  : ... note: In instance 't.uv'
+   34 |     v2 = p;
+      |          ^
+%Warning-NONSTD: t/t_interface_generic_modport_conn_nonstd.v:82:16: Non-standard reference to 'b' through modport 'mp', named by the instance connection, which does not list it
+                                                                  : ... note: In instance 't'
+   82 |   initial ui.p.b = 5;
+      |                ^
+%Error: Exiting due to

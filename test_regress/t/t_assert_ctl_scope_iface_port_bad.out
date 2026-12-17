@@ -11,6 +11,11 @@
                                                    : ... note: In instance 't.wb0.x.l'
    76 |   initial $assertoff(0, hh.p.a1);
       |                             ^
+%Warning-NONSTD: t/t_assert_ctl_scope_iface_port_bad.v:168:26: Non-standard assertion control scope 'a1' through modport 'mp', named by the connection, which does not list it
+  168 |   initial $assertoff(0, p.a1);
+      |                          ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
 %Error: t/t_assert_ctl_scope_iface_port_bad.v:71:26: Assertion control target is not a scope or assertion from 't.spe': 'p.pk_tsk' (IEEE 1800-2023 20.11).
                                                    : ... note: In instance 't.spe'
    71 |   initial $assertoff(0, p.pk_tsk);

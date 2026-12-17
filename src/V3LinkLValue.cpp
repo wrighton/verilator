@@ -62,7 +62,16 @@ class LinkLValueVisitor final : public VNVisitor {
             // Writing a member of the object does not write its handle (IEEE 1800-2023 6.20.6)
             if (xrefp->readOnlyModport() && nodep->access().isWriteOrRW()
                 && nodep != m_handleRefp) {
-                nodep->v3error("Attempt to drive input-only modport: " << nodep->prettyNameQ());
+                if (xrefp->connModport()) {
+                    // Other simulators take the port as one without the modport
+                    nodep->v3warn(NONSTD, "Non-standard drive of input-only modport port "
+                                              << nodep->prettyNameQ()
+                                              << ", of a modport only the instance connection "
+                                                 "names");
+                } else {
+                    nodep->v3error(
+                        "Attempt to drive input-only modport: " << nodep->prettyNameQ());
+                }
             }
         }
         if (nodep->varp() && nodep->access().isWriteOrRW()) {

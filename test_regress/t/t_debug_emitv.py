@@ -63,15 +63,18 @@ for filename in test.glob_some(test.obj_dir + "/*.tree.json"):
                 seen.add(kind)
             elif kind == 'ASSERTCTLREAD':
                 queries.add(node.get('query'))
+            elif kind == 'IFACEREFDTYPE':
+                if node.get('connModport'):
+                    seen.add('conn_modport')
             elif kind == 'PIN':
-                if node.get('explicitModport'):
+                if node.get('explicitModport') and node.get('modportName'):
                     seen.add('modport')
                 if node.get('forcePin'):
                     force_pins.add(node['forcePin'])
             pending.extend(node.values())
 required = {
     'scoped', 'instance_dependent', 'ASSERTCTLTARGET', 'ordinal', 'module_relative',
-    'ASSERTCTLAPPLY', 'modport'
+    'ASSERTCTLAPPLY', 'modport', 'conn_modport'
 }
 if not required <= seen:
     test.error('Missing assertion-control JSON fields: ' + str(sorted(required - seen)))
