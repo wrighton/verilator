@@ -431,6 +431,70 @@ module pull_opposing1 (
   assign (pull0, pull1) i.d = en ? 1'b0 : 1'bz;
 endmodule
 
+// Pulled nets of an interface connected to inout ports of instances whose drivers are weaker
+// than a pull, or stronger
+interface pulled_child;
+  tri0 d0;
+  tri1 d1;
+  tri1 ds;
+  tri1 [3:0] dv;
+  tri0 dn;
+  tri1 [1:0] dw;
+  tri1 dsup;
+endinterface
+module weak_child (
+    inout wire d,
+    input logic v,
+    input logic en
+);
+  assign (weak0, weak1) d = en ? v : 1'bz;
+endmodule
+module uneq_child0 (
+    inout wire d,
+    input logic v
+);
+  assign (pull0, weak1) d = v;
+endmodule
+module uneq_child1 (
+    inout wire d,
+    input logic v
+);
+  assign (weak0, strong1) d = v;
+endmodule
+module weak_child2 (
+    inout wire [1:0] d,
+    input logic [1:0] v
+);
+  assign (weak0, weak1) d = v;
+endmodule
+module weak_out (
+    output wire d,
+    input logic v
+);
+  assign (weak0, weak1) d = v;
+endmodule
+module supply_child (
+    inout wire d,
+    input logic v
+);
+  assign (supply0, supply1) d = v;
+endmodule
+module sib_net;
+  wire s;
+endmodule
+interface other_targets;
+  logic v;
+  wor w;
+endinterface
+
+module strong_child (
+    inout wire d,
+    input logic v,
+    input logic en
+);
+  assign d = en ? v : 1'bz;
+endmodule
+
 module t;
   default_zero high_override ();
   default_zero idle_zero ();
@@ -1061,5 +1125,129 @@ module t;
     #1;
     `checkh(pwi.d, 7'h7f);
     if (pop1.d === 1'b1) `stop;
+  end
+  // Test: pulled interface nets connected to inout ports of instances driving them weakly, which
+  // the pull beats, or strongly
+  pulled_child pch ();
+  logic pch_e = 1'b0;
+  weak_child u_pch0 (
+      .d(pch.d0),
+      .v(1'b1),
+      .en(pch_e)
+  );
+  weak_child u_pch1 (
+      .d(pch.d1),
+      .v(1'b0),
+      .en(pch_e)
+  );
+  strong_child u_pchs (
+      .d(pch.ds),
+      .v(1'b0),
+      .en(pch_e)
+  );
+  initial begin
+    #1;
+    `checkh(pch.d0, 1'b0);
+    `checkh(pch.d1, 1'b1);
+    `checkh(pch.ds, 1'b1);
+    pch_e = 1'b1;
+    #1;
+    `checkh(pch.d0, 1'b0);
+    `checkh(pch.d1, 1'b1);
+    `checkh(pch.ds, 1'b0);
+  end
+  // Test: unequal strengths of an instance's port, each value with its own strength, and
+  // selects of a pulled interface net connected to ports driving them weakly
+  pulled_child puq ();
+  uneq_child0 u_puq0 (
+      .d(puq.d0),
+      .v(1'b1)
+  );
+  uneq_child1 u_puq1 (
+      .d(puq.d1),
+      .v(1'b0)
+  );
+  weak_child2 u_pus (
+      .d(puq.dv[1:0]),
+      .v(2'b01)
+  );
+  weak_child u_pub (
+      .d(puq.dv[2]),
+      .v(1'b0),
+      .en(1'b1)
+  );
+  initial begin
+    #1;
+    `checkh(puq.d0, 1'b0);
+    `checkh(puq.d1, 1'b1);
+    `checkh(puq.dv, 4'b1111);
+  end
+  // Test: weak ports connected to an interface variable, a wired interface net and a net of
+  // another instance
+  other_targets ot ();
+  sib_net u_sib ();
+  logic ot_v = 1'b0;
+  weak_out u_otv (
+      .d(ot.v),
+      .v(ot_v)
+  );
+  weak_out u_otw (
+      .d(ot.w),
+      .v(ot_v)
+  );
+  weak_out u_ots (
+      .d(u_sib.s),
+      .v(ot_v)
+  );
+  initial begin
+    #1;
+    `checkh(ot.v, 1'b0);
+    `checkh(ot.w, 1'b0);
+    `checkh(u_sib.s, 1'b0);
+    ot_v = 1'b1;
+    #1;
+    `checkh(ot.v, 1'b1);
+    `checkh(ot.w, 1'b1);
+    `checkh(u_sib.s, 1'b1);
+  end
+  // Test: a port of an instance driving an interface net weakly without high impedance, a whole
+  // vector port driving one weakly, and a port driving one with supply strength, which beats the
+  // pull
+  pulled_child pnt ();
+  weak_out u_pnt (
+      .d(pnt.dn),
+      .v(1'b1)
+  );
+  weak_child2 u_pnw (
+      .d(pnt.dw),
+      .v(2'b01)
+  );
+  supply_child u_pns (
+      .d(pnt.dsup),
+      .v(1'b0)
+  );
+  initial begin
+    #1;
+    `checkh(pnt.dn, 1'b0);
+    `checkh(pnt.dw, 2'b11);
+    `checkh(pnt.dsup, 1'b0);
+  end
+  // Test: per-bit selects of a pulled interface vector connected in a generate loop to ports of
+  // instances driving them weakly
+  pulled_child pgv ();
+  logic pgv_e = 1'b0;
+  for (genvar g = 0; g < 4; ++g) begin : g_pgv
+    weak_child u_pgv (
+        .d(pgv.dv[g]),
+        .v(1'b0),
+        .en(pgv_e)
+    );
+  end
+  initial begin
+    #1;
+    `checkh(pgv.dv, 4'b1111);
+    pgv_e = 1'b1;
+    #1;
+    `checkh(pgv.dv, 4'b1111);
   end
 endmodule
