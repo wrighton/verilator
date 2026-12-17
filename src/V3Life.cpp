@@ -462,6 +462,8 @@ class LifeVisitor final : public VNVisitor {
         const bool aliasing = nodep->varp()->isRef() || nodep->varp()->isConstRef();
         if (nodep->access().isWriteOrRW()) {
             m_sideEffect = true;  // $sscanf etc may have RHS vars that are lvalues
+            // A read and write in one access, as of a seed or a popped queue, reads first
+            if (aliasing && nodep->access().isRW()) m_lifep->aliasRead();
             if (aliasing) m_lifep->aliasWrite();
             m_lifep->complexAssign(vscp);
         } else {
