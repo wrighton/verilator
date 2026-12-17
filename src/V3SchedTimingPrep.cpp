@@ -142,6 +142,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         bool m_sideEffect = false;  // Has an output or DPI effect
         bool m_contextDpi = false;  // Calls a context DPI import
         bool m_foreign = false;  // Runs user C code or a DPI import
+        bool m_spins = false;  // May resume after a zero delay without an event in a loop
         // Has no code: stands for the functions a dynamically dispatched call may call, see
         // dispatchVertex
         bool m_dispatch = false;
@@ -162,6 +163,15 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     Vertex* m_vtxp = nullptr;  // Vertex of the current body, if suspendable code
     bool m_inSchedAwait = false;  // Under the await of a scheduler's method
     const AstNodeExpr* m_loopCondp = nullptr;  // Condition of the current loop test
+    // A loop around the current statement, in suspendable code
+    struct LoopFrame final {
+        size_t m_condDepth;  // Conditional statements around the loop's own statements
+        bool m_waits = false;  // Each iteration waits for an event or a nonzero delay
+        bool m_zero = false;  // An iteration may resume after a zero delay, a call or a join
+        bool m_jumps = false;  // Jumps, so may skip the waits
+    };
+    std::vector<LoopFrame> m_loops;  // Loops around the current statement, innermost last
+    size_t m_condDepth = 0;  // Conditional statements, and loops, around the current one
     bool m_inProcess = false;  // In a suspendable process, coroutine or fork
     bool m_inComb = false;  // In combinational logic, or a function it calls
     std::unordered_set<const AstCFunc*> m_combFuncps;  // Functions called by such logic
@@ -265,6 +275,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             keepp->m_sideEffect |= mergep->m_sideEffect;
             keepp->m_contextDpi |= mergep->m_contextDpi;
             keepp->m_foreign |= mergep->m_foreign;
+            keepp->m_spins |= mergep->m_spins;
             keepp->m_dispatch &= mergep->m_dispatch;
             for (V3GraphEdge* const ep : mergep->outEdges().unlinkable()) ep->relinkFromp(keepp);
             for (V3GraphEdge* const ep : mergep->inEdges().unlinkable()) ep->relinkTop(keepp);
@@ -397,6 +408,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             code.m_sideEffect = vtxp->m_sideEffect;
             code.m_contextDpi = vtxp->m_contextDpi;
             code.m_foreign = vtxp->m_foreign;
+            code.m_spins = vtxp->m_spins;
             m_suspendables.push_back(std::move(code));
         }
         for (auto& vscpDomainps : writerDomainps) {
@@ -479,7 +491,22 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         noteEffect(nodep);
         VL_RESTORER(m_stmtp);
         m_stmtp = nodep;
+        VL_RESTORER(m_condDepth);
+        if (VN_IS(nodep, If)) ++m_condDepth;
+        if (VN_IS(nodep, JumpGo) && !m_loops.empty()) m_loops.back().m_jumps = true;
+        if (!m_vtxp || !VN_IS(nodep, Loop)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        // The statements of a loop run only if the loop does, so are conditional for loops
+        // around it
+        ++m_condDepth;
+        m_loops.push_back(LoopFrame{m_condDepth});
         iterateChildrenConst(nodep);
+        const LoopFrame frame = m_loops.back();
+        m_loops.pop_back();
+        if (frame.m_zero && (!frame.m_waits || frame.m_jumps)) m_vtxp->m_spins = true;
+        if (!m_loops.empty()) m_loops.back().m_zero |= frame.m_zero;
     }
     void visit(AstNodeProcedure* const nodep) override {
         UASSERT_OBJ(!m_vtxp, nodep, "Should not nest");
@@ -517,6 +544,17 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             m_vtxp->m_domains.insert(senTreep);
             if (!isDelay) m_vtxp->m_waits.insert(senTreep);
         }
+        if (!m_loops.empty()) {
+            LoopFrame& frame = m_loops.back();
+            const AstConst* const constp = isDelay ? VN_CAST(methodp->pinsp(), Const) : nullptr;
+            const bool waits
+                = isDelay ? constp && !constp->isZero() : nodep->sentreep() != nullptr;
+            if (!waits) {
+                frame.m_zero = true;
+            } else if (m_condDepth == frame.m_condDepth) {
+                frame.m_waits = true;
+            }
+        }
         if (isDelay) {
             // A delay not known to be nonzero may be zero
             const AstConst* const constp = VN_CAST(methodp->pinsp(), Const);
@@ -545,8 +583,11 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         if (cfuncps.size() == 1) {
             AstCFunc* const cfuncp = cfuncps.front();
             if (cfuncp->dpiImportWrapper()) {
+                // Accessing public variables of the library is subsumed by being foreign,
+                // ending the time step by having a side effect
                 if (util::addDpiImportEffects(cfuncp, m_vtxp->m_sideEffect, m_vtxp->m_foreign,
-                                              m_vtxp->m_contextDpi)) {
+                                              m_vtxp->m_contextDpi, m_vtxp->m_foreign,
+                                              m_vtxp->m_sideEffect, m_vtxp->m_sideEffect)) {
                     // Generated library wrappers call eval entry points only from
                     // processes that do not suspend
                     return;  // LCOV_EXCL_LINE

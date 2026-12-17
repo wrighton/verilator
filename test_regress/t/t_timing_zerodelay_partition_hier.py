@@ -18,6 +18,9 @@ stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.
 test.file_grep(stats, r"Scheduling, zero delay, logic pinned to 'act'\s+(\d+)", 0)
 test.file_grep(stats, r'Scheduling, zero delay, logic pinned, side effect\s+(\d+)', 0)
 test.file_grep(stats, r'Scheduling, zero delay, logic pinned, VPI-public access\s+(\d+)', 0)
+# The library containing another records no public variables of it
+test.file_grep(test.obj_dir + "/Vsub_pure/sub_pure.sv",
+               r'^verilator_lib -module "sub_pure" -effects 32\'d1$')
 
 test.execute()
 

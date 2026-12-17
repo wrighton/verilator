@@ -311,6 +311,16 @@ private:
         bool m_endsTimeStep = false;  // May end the time step: $finish, $stop or $fatal
         bool m_contextDpi = false;  // Calls a context DPI import, which may call DPI exports
         bool m_foreign = false;  // Runs user C code or a DPI import, which may access via VPI
+        bool m_public = false;  // Evaluates a library with variables public to VPI
+        bool m_lib = false;  // Evaluates a library with known effects
+        // Evaluates a library that may end the time step before the 'inact' region
+        bool m_libEndsTimeStep = false;
+        bool m_libLate = false;  // Evaluates a library with effects after that region
+        bool m_libUnknown = false;  // Evaluates a library with unknown effects
+        // Moving it to 'act' would move logic evaluating a library that may end the time step
+        // after the 'inact' region, or with unknown effects
+        bool m_movesLate = false;
+        bool m_spins = false;  // May resume after a zero delay without an event in a loop
         bool m_after = false;  // Runs after a #0
         // The variables triggering the body
         const std::unordered_set<const AstVarScope*>& triggers() const {
@@ -337,6 +347,19 @@ private:
     bool m_anyMember = false;  // Whether any body accesses a member through a reference
     bool m_afterForeign = false;  // Code after a #0 runs user C code or a DPI import
     bool m_afterPublic = false;  // Code after a #0 accesses a variable public to VPI
+    bool m_afterPublicWrite = false;  // Code after a #0 writes a variable public to VPI
+    bool m_afterIo = false;  // Code after a #0 writes a top level port
+    // Code after a #0 evaluates a library, which may change its own state, that its final blocks
+    // or VPI can observe
+    bool m_afterLib = false;
+    bool m_afterSpins = false;  // Code after a #0 may resume again after a zero delay
+    // What reads, after the 'nba' region, at the end or in a DPI export, what code after a #0
+    // writes
+    std::unordered_set<const AstVarScope*> m_sinkReads;
+    std::unordered_set<const AstVar*> m_sinkMemberReads;
+    bool m_sinkForeign = false;  // Such code runs user C code, which may read anything
+    // Whether running code after a #0 before ending the time step can be observed
+    bool m_afterObservable = false;
     // Interface instances, and interfaces of all instances, a reference may be made to
     bool m_referencesFound = false;
     std::unordered_set<const AstCell*> m_referencedCells;
@@ -346,6 +369,47 @@ private:
     size_t m_nVisits = 0;  // Number of bodies visited for being woken, for complexity
 
     // METHODS
+    // Whether what code after a #0 does may be observed after the time step ends in the Active
+    // region, as the 'nba' region and what it triggers still run: output, foreign code, variables
+    // public to VPI, top level ports, what other logic or code woken by events, what runs after
+    // the 'nba' region, at the end or in a DPI export reads, traces and coverage, or not ending
+    // before the 'nba' region
+    bool afterObservable() const {
+        if (m_afterSideEffect || m_afterForeign || m_afterContextDpi || m_afterPublicWrite
+            || m_afterIo || m_afterLib || m_afterSpins || !m_memberWritten.empty()) {
+            return true;
+        }
+        if (v3Global.opt.trace() || v3Global.opt.coverage()) return true;
+        if (m_written.empty()) return false;
+        if (m_sinkForeign || !m_sinkMemberReads.empty()) return true;
+        if (intersects(m_written, m_sinkReads)) return true;
+        // Suspendable code waiting only for delays does not resume once the time step ends
+        for (const Body& body : m_bodies) {
+            if (body.m_after || (!body.m_logicp && body.triggers().empty())) continue;
+            if (intersects(body.m_reads, m_written)) return true;
+            if (m_anyMember && intersects(body.m_memberReads, m_writtenVars)) return true;
+        }
+        return false;
+    }
+    // Whether the code runs user C code or a DPI import other than of a library, including in
+    // the functions it calls
+    bool callsForeign(AstNode* nodep, std::unordered_set<const AstCFunc*>& visited) {
+        return nodep->exists([&](AstNode* np) {
+            if (VN_IS(np, CExprUser) || VN_IS(np, CStmtUser)) return true;
+            const AstNodeCCall* const callp = VN_CAST(np, NodeCCall);
+            if (!callp) return false;
+            for (AstCFunc* const funcp : m_callTargetsp->getTargets(callp)) {
+                if (funcp->dpiImportWrapper()) {
+                    const AstNodeModule* const modp
+                        = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
+                    if (!modp || !modp->verilatorLib()) return true;
+                } else if (visited.emplace(funcp).second && callsForeign(funcp, visited)) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
     // Accesses of the given code, including the functions it calls
     void collect(AstNode* nodep, Body& body, std::unordered_set<const AstCFunc*>& visited) {
         nodep->foreach([&](AstNode* np) {
@@ -367,9 +431,14 @@ private:
                 for (AstCFunc* const funcp : m_callTargetsp->getTargets(callp)) {
                     if (funcp->dpiImportWrapper()) {
                         if (util::addDpiImportEffects(funcp, body.m_sideEffect, body.m_foreign,
-                                                      body.m_contextDpi)) {
+                                                      body.m_contextDpi, body.m_public,
+                                                      body.m_libEndsTimeStep, body.m_libLate)) {
+                            body.m_lib = true;
                             continue;
                         }
+                        const AstNodeModule* const modp
+                            = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
+                        if (modp && modp->verilatorLib()) body.m_libUnknown = true;
                     }
                     if (visited.emplace(funcp).second) collect(funcp, body, visited);
                 }
@@ -458,6 +527,13 @@ private:
             m_afterSideEffect = true;
             ++m_nAfterSideEffect;
         }
+        if (body.m_public) m_afterPublic = true;
+        if (body.m_lib) m_afterLib = true;
+        if (body.m_spins) m_afterSpins = true;
+        for (const AstVarScope* const vscp : body.m_writes) {
+            if (isPublic(vscp)) m_afterPublicWrite = true;
+            if (vscp->varp()->isPrimaryIO()) m_afterIo = true;
+        }
         if (!m_afterPublic) {
             for (const AstVarScope* const vscp : body.m_reads) {
                 if (isPublic(vscp)) m_afterPublic = true;
@@ -488,6 +564,74 @@ private:
             for (const AstVarScope* const vscp : m_dpiWritten) addWritten(vscp);
         }
     }
+    // Mark the logic whose move to 'act' would also move logic evaluating a library with effects
+    // after the 'inact' region, or with unknown effects: what is moved with logic
+    // (see traceActiveRegion) is what feeds it, and the other writers of what it writes, so walk
+    // the other way from such logic, to what it feeds and to what writes alongside it
+    void markMovesLate(size_t nLogic,
+                       const std::unordered_map<const AstVarScope*, V3GraphVertex*>& varVtxps) {
+        std::unordered_set<const V3GraphVertex*> marked;
+        std::vector<const V3GraphVertex*> queue;
+        for (size_t i = 0; i < nLogic; ++i) {
+            if (m_bodies[i].m_libLate || m_bodies[i].m_libUnknown) {
+                queue.push_back(m_bodies[i].m_logicp);
+            }
+        }
+        markNbaTriggered(nLogic);
+        if (queue.empty()) return;
+        while (!queue.empty()) {
+            const V3GraphVertex* const vtxp = queue.back();
+            queue.pop_back();
+            if (!marked.emplace(vtxp).second) continue;
+            for (const V3GraphEdge& edge : vtxp->outEdges()) queue.push_back(edge.top());
+            if (!vtxp->is<SchedVarVertex>()) continue;
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                if (edge.fromp()->is<SchedLogicVertex>()) queue.push_back(edge.fromp());
+            }
+        }
+        for (size_t i = 0; i < nLogic; ++i) {
+            Body& body = m_bodies[i];
+            if (marked.count(body.m_logicp)) body.m_movesLate = true;
+            for (const AstVarScope* const vscp : body.m_reads) {
+                const auto it = varVtxps.find(vscp);
+                if (it != varVtxps.end() && marked.count(it->second)) body.m_movesLate = true;
+            }
+        }
+    }
+    // Mark the logic evaluating a library ending the time step that something a nonblocking
+    // assignment writes triggers: such an update comes after the 'inact' region, so the library
+    // then ends the time step after it, and pinning it would move the update before it
+    void markNbaTriggered(size_t nLogic) {
+        std::unordered_set<const AstVarScope*> nbaWritten;
+        const auto addWrites = [&](const AstNode* nodep) {
+            nodep->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW()) nbaWritten.emplace(refp->varScopep());
+            });
+        };
+        v3Global.rootp()->foreach(
+            [&](const AstAssignDly* assignp) { addWrites(assignp->lhsp()); });
+        v3Global.rootp()->foreach([&](const AstNbaEnqueue* enqp) { addWrites(enqp->funcp()); });
+        for (size_t i = 0; i < nLogic; ++i) {
+            const Body& body = m_bodies[i];
+            if (VN_IS(body.m_logicp->procp(), AlwaysPost)) {
+                nbaWritten.insert(body.m_writes.begin(), body.m_writes.end());
+            }
+        }
+        for (size_t i = 0; i < nLogic; ++i) {
+            Body& body = m_bodies[i];
+            if (!body.m_libEndsTimeStep) continue;
+            for (const AstVarScope* const vscp : body.triggers()) {
+                if (nbaWritten.count(vscp)) body.m_movesLate = true;
+            }
+        }
+    }
+    // Whether the logic evaluates a library ending the time step before the 'inact' region,
+    // where what code after a #0 does may be observed, but pinning it would also move effects
+    // after that region before it, of a library with such or unknown effects: itself or one
+    // moved with it
+    bool libEndsEither(const Body& body) const {
+        return body.m_libEndsTimeStep && m_afterObservable && (body.m_libLate || body.m_movesLate);
+    }
     // Why the logic must run in 'act', if it must
     bool pinReason(const Body& body, Reason& reason) {
         if (body.m_after) {
@@ -495,15 +639,28 @@ private:
         } else if (body.m_endsTimeStep) {
             // Ending the time step drops the processes waiting after a #0, so must come first
             reason = ENDS_TIME_STEP;
+        } else if (body.m_libEndsTimeStep && m_afterObservable && !libEndsEither(body)) {
+            // Likewise for a library, unless what code after a #0 does cannot be observed once
+            // the time step ends. One that would also move effects after the 'inact' region before
+            // it is ordered like one with unknown effects.
+            reason = ENDS_TIME_STEP;
         } else if (body.m_contextDpi) {
             // A DPI export it calls may access anything
             reason = CONTEXT_DPI;
-        } else if (body.m_sideEffect && m_afterSideEffect) {
+        } else if (body.m_sideEffect
+                   && (m_afterSideEffect
+                       || (m_afterLib && v3Global.opt.vpi()
+                           && (body.m_libUnknown || libEndsEither(body))))) {
             // Accessing runtime state other than variables is only ordered against code after a
-            // #0 that accesses such state too
+            // #0 that accesses such state too. With --vpi, for a library of unknown effects, or
+            // one ordered like it, a library evaluated after a #0 counts as such: which of the
+            // library's ends fires is unknown, so either order may be wrong, and this is the
+            // order it has against libraries with variables public to VPI of unknown effects.
             reason = SIDE_EFFECT;
-        } else if (body.m_foreign && m_afterPublic) {
-            // It may access through VPI the variables public to it that code after a #0 accesses
+        } else if (((body.m_foreign || libEndsEither(body)) && m_afterPublic)
+                   || (body.m_public && m_afterForeign)) {
+            // It may access through VPI the variables public to it that code after a #0
+            // accesses, or code after a #0 may access through VPI those of the library it runs
             reason = PUBLIC;
         } else if (intersects(body.m_reads, m_written)) {
             reason = READS;
@@ -527,8 +684,20 @@ private:
 
 public:
     // CONSTRUCTORS
-    ZeroDelayPinning(V3Graph& graph, const std::vector<SuspendableCode>& suspendables)
+    ZeroDelayPinning(V3Graph& graph, const std::vector<SuspendableCode>& suspendables,
+                     const std::vector<AstNode*>& sinkps)
         : m_callTargetsp{V3CallTargets::build()} {
+        {
+            Body sink;
+            std::unordered_set<const AstCFunc*> visited;
+            std::unordered_set<const AstCFunc*> foreignVisited;
+            for (AstNode* const nodep : sinkps) {
+                collect(nodep, sink, visited);
+                if (!m_sinkForeign && callsForeign(nodep, foreignVisited)) m_sinkForeign = true;
+            }
+            m_sinkReads = std::move(sink.m_reads);
+            m_sinkMemberReads = std::move(sink.m_memberReads);
+        }
         std::unordered_map<const AstVarScope*, V3GraphVertex*> varVtxps;
         for (V3GraphVertex& vtx : graph.vertices()) {
             if (SchedVarVertex* const vvtxp = vtx.cast<SchedVarVertex>()) {
@@ -551,6 +720,7 @@ public:
             }
         }
         const size_t nLogic = m_bodies.size();
+        markMovesLate(nLogic, varVtxps);
         for (const SuspendableCode& code : suspendables) {
             m_bodies.emplace_back();
             Body& body = m_bodies.back();
@@ -562,6 +732,7 @@ public:
             body.m_sideEffect = code.m_sideEffect;
             body.m_contextDpi = code.m_contextDpi;
             body.m_foreign = code.m_foreign;
+            body.m_spins = code.m_spins;
         }
         // The variables a DPI export may write, of those any logic accesses
         std::unordered_set<const AstVarScope*> dpiWritten;
@@ -623,10 +794,13 @@ public:
                 groupWoken[group] = true;
                 for (const size_t i : groupBodies[group]) {
                     ++m_nVisits;
+                    // Suspendable code after a #0 woken again by code after a #0 may not end
+                    if (i >= nLogic && m_bodies[i].m_after) m_afterSpins = true;
                     markAfter(i);
                 }
             }
         }
+        m_afterObservable = afterObservable();
         // Pinned is what would otherwise observe, be observed or be overwritten in the wrong
         // order
         for (size_t i = 0; i < nLogic; ++i) {
@@ -743,7 +917,19 @@ LogicRegions partition(LogicClasses& logicClasses,
     // Partition into Active and NBA regions, with the logic pinned for #0 delays in 'act'
     std::vector<V3GraphVertex*> seeds;
     if (v3Global.usesZeroDelay()) {
-        const ZeroDelayPinning pinning{*graphp, suspendables};
+        // What reads, after the 'nba' region, at the end or in a DPI export, what code after a #0
+        // writes
+        std::vector<AstNode*> sinkps;
+        for (const ProcessList* const listp :
+             {&logicClasses.m_observed, &logicClasses.m_reactive, &logicClasses.m_postponed}) {
+            for (const Process& process : *listp) sinkps.push_back(process.m_procp);
+        }
+        sinkps.push_back(v3Global.rootp()->evalFuncp(VEval::FINAL));
+        // User C code may read what a DPI export reads, at the end or after the run
+        v3Global.rootp()->foreach([&](AstCFunc* funcp) {
+            if (funcp->dpiExportImpl()) sinkps.push_back(funcp);
+        });
+        const ZeroDelayPinning pinning{*graphp, suspendables, sinkps};
         seeds = pinning.seeds();
         if (v3Global.opt.stats()) {
             V3Stats::addStat("Scheduling, zero delay, logic pinned to 'act'", pinning.nPinned());

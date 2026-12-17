@@ -3386,21 +3386,134 @@ VirtIfaceTriggers::IfaceTrigMap VirtIfaceTriggers::makeIfaceToTrigMap(const Trig
     return map;
 }
 
+// Whether the code reads something other than variables: calls, user C code, class members,
+// sampled values, the time, a random number, or other expressions not pure
+static bool libReadsOtherState(AstNode* nodep) {
+    return nodep->exists([](AstNode* np) {
+        if (VN_IS(np, NodeCCall) || VN_IS(np, CAwait) || VN_IS(np, CExprUser)
+            || VN_IS(np, CStmtUser) || VN_IS(np, MemberRef) || VN_IS(np, Sampled)) {
+            return true;
+        }
+        AstNodeExpr* const exprp = VN_CAST(np, NodeExpr);
+        return exprp && (!exprp->isPure() || !exprp->isPredictOptimizable());
+    });
+}
+
+// Return the variables of a library that change only when its inputs change, in the same
+// evaluation step: the inputs, and the variables written only by combinational logic reading
+// such variables alone, such as a clock gated by an input, with a latch of it or not. One written
+// by any other logic, such as by a nonblocking assignment, in a function, or by suspendable code,
+// is not, nor what depends on it, nor what logic reading anything else writes: class members,
+// the time, a random number, or other expressions not pure.
+static std::unordered_set<const AstVarScope*> libInputDerived(const LogicClasses& logicClasses,
+                                                              const TimingKit& timingKit) {
+    std::unordered_set<const AstVarScope*> derived;
+    // For each combinational process, how many variables it reads are not known to be derived;
+    // and for each variable, how many processes writing it are not known to read only such
+    std::unordered_map<const AstNode*, size_t> pendingReads;
+    std::unordered_map<const AstVarScope*, size_t> pendingWriters;
+    std::unordered_map<const AstVarScope*, std::vector<const AstNode*>> readers;
+    std::unordered_map<const AstNode*, std::vector<const AstVarScope*>> writes;
+    std::unordered_set<const AstVarScope*> excluded;  // Written by other logic
+    const auto excludeWrites = [&](const AstNode* nodep) {
+        nodep->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW()) excluded.emplace(refp->varScopep());
+        });
+    };
+    for (const ProcessList* const listp :
+         {&logicClasses.m_initial, &logicClasses.m_final, &logicClasses.m_clocked,
+          &logicClasses.m_hybrid, &logicClasses.m_changed, &logicClasses.m_postponed,
+          &logicClasses.m_observed, &logicClasses.m_reactive, &timingKit.m_procList}) {
+        for (const Process& process : *listp) excludeWrites(process.m_procp);
+    }
+    for (const SuspendableCode& code : timingKit.m_suspendables) {
+        excluded.insert(code.m_writes.begin(), code.m_writes.end());
+    }
+    v3Global.rootp()->foreach([&](const AstCFunc* funcp) { excludeWrites(funcp); });
+    for (const Process& process : logicClasses.m_comb) {
+        AstNode* const procp = process.m_procp;
+        if (libReadsOtherState(procp)) {
+            excludeWrites(procp);
+            continue;
+        }
+        std::unordered_set<const AstVarScope*> reads;
+        procp->foreach([&](const AstNodeVarRef* refp) {
+            AstVarScope* const vscp = refp->varScopep();
+            if (refp->access().isReadOrRW()) reads.emplace(vscp);
+            if (refp->access().isWriteOrRW()) writes[procp].push_back(vscp);
+        });
+        for (const AstVarScope* const vscp : writes[procp]) ++pendingWriters[vscp];
+        pendingReads[procp] = reads.size();
+        for (const AstVarScope* const vscp : reads) readers[vscp].push_back(procp);
+    }
+    std::vector<const AstVarScope*> work;
+    const auto addDerived = [&](const AstVarScope* vscp) {
+        if (derived.emplace(vscp).second) work.push_back(vscp);
+    };
+    for (const auto& pair : readers) {
+        const AstVar* const varp = pair.first->varp();
+        if (varp->isPrimaryIO() && varp->isReadOnly()) addDerived(pair.first);
+    }
+    // Processes reading nothing write constants, which change only at time zero
+    const auto processReady = [&](const AstNode* procp) {
+        for (const AstVarScope* const vscp : writes[procp]) {
+            if (!--pendingWriters[vscp] && !excluded.count(vscp)) addDerived(vscp);
+        }
+    };
+    for (const auto& pair : pendingReads) {
+        if (!pair.second) processReady(pair.first);
+    }
+    while (!work.empty()) {
+        const AstVarScope* const vscp = work.back();
+        work.pop_back();
+        const auto it = readers.find(vscp);
+        if (it == readers.end()) continue;
+        for (const AstNode* const procp : it->second) {
+            if (!--pendingReads[procp]) processReady(procp);
+        }
+    }
+    return derived;
+}
+
 // Summarize runtime effects of a library's eval-time processes so callers'
 // zero-delay partitioning can keep pure hierarchical children in 'nba' while
 // preserving ordering for runtime I/O, user C/DPI, exports, $finish/$stop, or VPI.
+// Eval runs no VPI callbacks, but user C code of the caller may access the library's
+// public variables through the VPI, so those are recorded, also without --vpi, as a
+// caller with --vpi can still access them. An evaluation runs all regions of the library at
+// once, so where a $finish or $stop runs decides whether it ends the time step before the
+// 'inact' region of the caller (IEEE 1800-2023 4.4.2): that of a clocked process sensitive only
+// to inputs, or to combinational functions of them (see libInputDerived), runs first, and is
+// recorded as ending the time step, and the rest, which may run before or after it, keep the
+// effects unknown. What the 'obs', 'react' and postponed regions do, such as assertion failure
+// actions, runs after it, and is recorded as a late effect if it has any effect or writes a
+// variable: pinning the library before that region would move it there too.
 static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicClasses,
                               const TimingKit& timingKit) {
-    if (v3Global.opt.vpi()) return 0;
     if (netlistp->exists([](const AstCFunc* fp) { return fp->dpiExportImpl(); })) return 0;
 
     const std::unique_ptr<V3CallTargets> callTargetsp = V3CallTargets::build();
     bool sideEffect = false;
     bool foreign = false;
     bool contextDpi = false;
+    // Public constants, such as the hash of a library inside, cannot be changed or observed
+    // changing
+    bool isPublic = netlistp->exists([](const AstVar* varp) {
+        return !varp->isParam() && (varp->isSigUserRdPublic() || varp->isSigUserRWPublic());
+    });
+    bool endsTimeStep = false;
+    bool late = false;  // Has effects, or writes variables, after the caller's 'inact' region
     bool unknown = false;
-    std::unordered_set<const AstCFunc*> visited;
-    std::function<void(AstNode*)> scan = [&](AstNode* nodep) {
+    // When code runs relative to the 'inact' region of the caller: before it, after it, or
+    // either, with the functions scanned for each
+    enum When : uint8_t { EARLY, LATE, EITHER, _WHEN_END };
+    std::array<std::unordered_set<const AstCFunc*>, _WHEN_END> visited;
+    // Record ending the time step, by code running at the given time
+    const auto addEnds = [&](When when) {
+        if (when == EARLY) endsTimeStep = true;
+        if (when == EITHER) unknown = true;
+    };
+    std::function<void(AstNode*, When)> scan = [&](AstNode* nodep, When when) {
         if (unknown) return;
         nodep->foreach([&](AstNode* np) {
             if (unknown) return;
@@ -3409,45 +3522,74 @@ static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicCla
                     if (funcp->dpiImportWrapper()) {
                         const AstNodeModule* const modp
                             = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
-                        if (!util::addDpiImportEffects(funcp, sideEffect, foreign, contextDpi)) {
+                        bool calleeEnds = false;
+                        if (!util::addDpiImportEffects(funcp, sideEffect, foreign, contextDpi,
+                                                       isPublic, calleeEnds, late)) {
                             if (modp && modp->verilatorLib()) {
                                 unknown = true;
                                 return;
                             }
                         }
+                        if (calleeEnds) addEnds(when);
                         continue;
                     }
-                    if (visited.emplace(funcp).second) scan(funcp);
+                    if (visited[when].emplace(funcp).second) scan(funcp, when);
                 }
             } else if (util::accessesRuntimeState(np)) {
-                if (VN_IS(np, Finish) || VN_IS(np, Stop)) {
-                    // Keep conservative fallback so active vs NBA-triggered termination
-                    // preserves exact base partitioning behavior.
-                    unknown = true;
-                    return;
-                }
                 sideEffect = true;
+                if (when == LATE) late = true;
+                if (VN_IS(np, Finish) || VN_IS(np, Stop)) addEnds(when);
                 if (VN_IS(np, CExprUser) || VN_IS(np, CStmtUser)) foreign = true;
+            } else if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                if (when == LATE && refp->access().isWriteOrRW()) late = true;
             }
         });
     };
-    for (const ProcessList* const listp :
-         {&logicClasses.m_comb, &logicClasses.m_clocked, &logicClasses.m_hybrid,
-          &logicClasses.m_changed, &logicClasses.m_observed, &logicClasses.m_reactive,
-          &logicClasses.m_postponed, &timingKit.m_procList}) {
-        for (const Process& process : *listp) scan(process.m_procp);
+    // Whether a clocked process is sensitive only to inputs or what derives from them alone,
+    // through expressions reading nothing else, so runs only when the caller changes them,
+    // before what the library's own nonblocking assignments trigger
+    const std::unordered_set<const AstVarScope*> inputDerived
+        = libInputDerived(logicClasses, timingKit);
+    const auto inputTriggered = [&](const Process& process) {
+        bool any = false;
+        for (const AstSenItem* itemp = process.m_senTreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (!itemp->sensp() || libReadsOtherState(itemp->sensp())) return false;
+            const bool inputs = itemp->sensp()->forall([&](const AstNodeVarRef* refp) {
+                any = true;
+                const AstVar* const varp = refp->varp();
+                return (varp->isPrimaryIO() && varp->isReadOnly())
+                       || inputDerived.count(refp->varScopep());
+            });
+            if (!inputs) return false;
+        }
+        return any;
+    };
+    for (const Process& process : logicClasses.m_clocked) {
+        scan(process.m_procp, inputTriggered(process) ? EARLY : EITHER);
+    }
+    for (const ProcessList* const listp : {&logicClasses.m_comb, &logicClasses.m_hybrid,
+                                           &logicClasses.m_changed, &timingKit.m_procList}) {
+        for (const Process& process : *listp) scan(process.m_procp, EITHER);
     }
     for (const Process& process : logicClasses.m_initial) {
-        if (process.m_procp->isSuspendable()) scan(process.m_procp);
+        if (process.m_procp->isSuspendable()) scan(process.m_procp, EITHER);
     }
     netlistp->foreach([&](AstCFunc* funcp) {
-        if (funcp->isCoroutine() && visited.emplace(funcp).second) scan(funcp);
+        if (funcp->isCoroutine() && visited[EITHER].emplace(funcp).second) scan(funcp, EITHER);
     });
+    for (const ProcessList* const listp :
+         {&logicClasses.m_observed, &logicClasses.m_reactive, &logicClasses.m_postponed}) {
+        for (const Process& process : *listp) scan(process.m_procp, LATE);
+    }
     if (unknown) return 0;
     uint8_t eff = V3Control::LIB_EFFECT_KNOWN;
     if (sideEffect) eff |= V3Control::LIB_EFFECT_SIDE_EFFECT;
     if (foreign) eff |= V3Control::LIB_EFFECT_FOREIGN;
     if (contextDpi) eff |= V3Control::LIB_EFFECT_CONTEXT_DPI;
+    if (isPublic) eff |= V3Control::LIB_EFFECT_PUBLIC;
+    if (endsTimeStep) eff |= V3Control::LIB_EFFECT_ENDS_TIME_STEP;
+    if (late) eff |= V3Control::LIB_EFFECT_LATE;
     return eff;
 }
 
@@ -3455,7 +3597,7 @@ static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicCla
 // Top level entry-point to scheduling
 
 bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign,
-                               bool& contextDpi) {
+                               bool& contextDpi, bool& isPublic, bool& endsTimeStep, bool& late) {
     const AstNodeModule* const modp = funcp->scopep() ? funcp->scopep()->modp() : nullptr;
     const bool isEvalEntry
         = modp && modp->verilatorLib() && V3Control::getProfileData(funcp->cname()) != 0;
@@ -3464,6 +3606,9 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
         if (eff & V3Control::LIB_EFFECT_SIDE_EFFECT) sideEffect = true;
         if (eff & V3Control::LIB_EFFECT_FOREIGN) foreign = true;
         if ((eff & V3Control::LIB_EFFECT_CONTEXT_DPI) || funcp->dpiContext()) contextDpi = true;
+        if (eff & V3Control::LIB_EFFECT_PUBLIC) isPublic = true;
+        if (eff & V3Control::LIB_EFFECT_ENDS_TIME_STEP) endsTimeStep = true;
+        if (eff & V3Control::LIB_EFFECT_LATE) late = true;
         return true;
     }
     sideEffect = true;
