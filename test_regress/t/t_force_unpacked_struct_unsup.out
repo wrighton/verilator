@@ -1,0 +1,23 @@
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:55:17: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   55 |     force ss[1].a = v7;
+      |                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:56:17: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   56 |     force qs[0].a = v7;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:57:18: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   57 |     force sas[0].a = v7;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:58:18: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unions, or of structures holding class handles or chandles.
+   58 |     force us[1].w[7:4] = v4;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:59:18: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unions, or of structures holding class handles or chandles.
+   59 |     force un[1].w[7:4] = v4;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:60:18: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unions, or of structures holding class handles or chandles.
+   60 |     force cs[1].a[15:8] = v8;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:61:19: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unions, or of structures holding class handles or chandles.
+   61 |     force chs[1].a[15:8] = v8;
+      |                   ^
+%Error: Exiting due to
