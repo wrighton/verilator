@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_func_upward_static_unsup.v:9:12: Unsupported: Upward hierarchical reference through task or function 'f' of another module
+    9 |     return f.x + f.b.y;
+      |            ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_func_upward_static_unsup.v:9:18: Unsupported: Upward hierarchical reference through task or function 'f' of another module
+    9 |     return f.x + f.b.y;
+      |                  ^
+%Error: Exiting due to

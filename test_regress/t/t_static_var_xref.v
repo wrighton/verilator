@@ -23,6 +23,13 @@ package test_pkg;
   endclass
 endpackage
 
+// A static variable of a function of the compilation unit, referenced from a module
+function int unit_func();
+  static int cnt;
+  ++cnt;
+  return cnt;
+endfunction
+
 // Static variables in named blocks of tasks and functions can be referenced
 // hierarchically
 // verilog_format: off
@@ -115,6 +122,9 @@ module t;
       `checkd(r, 14);
       r = static_func(r);
       `checkd(static_func.b, 14);
+      r = unit_func();
+      r = unit_func();
+      `checkd(unit_func.cnt, 2);
     end
     $write("*-* All Finished *-*\n");
     $finish;
