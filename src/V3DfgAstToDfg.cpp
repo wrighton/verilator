@@ -41,6 +41,7 @@ class AstToDfgAddAstRefs final : public VNVisitorConst {
     bool m_inClocked = false;  // Inside clocked logic, see keepClockedReads
     bool m_inInitialActive = false;  // Inside an initial active
     bool m_inAssignDlyLhs = false;  // Inside the LHS of an AstAssignDly
+    AstAlways* m_combAlwaysp = nullptr;  // The enclosing combinational process, if any
 
     // VISITORS
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
@@ -70,7 +71,9 @@ class AstToDfgAddAstRefs final : public VNVisitorConst {
     void visit(AstAlways* nodep) override {
         // A timed 'always' is under the initial active until V3Timing
         VL_RESTORER(m_inClocked);
+        VL_RESTORER(m_combAlwaysp);
         m_inClocked = m_inClocked || m_inInitialActive;
+        if (!m_inClocked) m_combAlwaysp = nodep;
         iterateChildrenConst(nodep);
     }
 
@@ -108,7 +111,8 @@ class AstToDfgAddAstRefs final : public VNVisitorConst {
         if (!varp) return;
         // Create Ast reference vertices
         if (nodep->access().isReadOnly()) {
-            DfgAstRd* const astp = new DfgAstRd{m_dfg, nodep, m_inSenItem, m_inLoop, m_inClocked};
+            DfgAstRd* const astp
+                = new DfgAstRd{m_dfg, nodep, m_inSenItem, m_inLoop, m_inClocked, m_combAlwaysp};
             astp->srcp(varp);
             return;
         }

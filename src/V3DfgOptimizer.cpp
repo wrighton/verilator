@@ -30,11 +30,152 @@
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
+//######################################################################
+// Mark the variables that can be written while the simulation runs: by a process other than an
+// 'initial' that cannot suspend, which runs before all others, or a 'final', or by a function
+// such a process calls, or a DPI import calls through a DPI export. The scheduler does not run a
+// process again when such a variable changes if the process reads it only in a function it calls
+// or through a class object (although IEEE 1800-2023 9.2.2.2.1 puts what a function called by an
+// always_comb reads in its sensitivity), see V3DfgRegularize.
+
+class DataflowRunWritesVisitor final : public VNVisitorConst {
+    // NODE STATE
+    // AstCFunc::user2() -> bool: Called while the simulation runs
+    const VNUser2InUse m_user2InUse;
+
+    // What a process or a function does itself, apart from the functions it calls
+    struct Code final {
+        std::vector<AstCFunc*> m_calleeps;  // Functions called
+        std::vector<AstVar*> m_writtenps;  // Variables written
+        bool m_suspends = false;  // Can suspend, including through a function called, once known
+    };
+
+    // STATE
+    V3DfgRegularizeContext& m_ctx;  // Holds all functions, and the virtual methods by name
+    std::unordered_map<const AstNode*, Code> m_codes;  // The code of each process and function
+    std::vector<AstNodeProcedure*> m_procps;  // Processes, but those running once at either end
+    Code* m_codep = nullptr;  // The code being visited, if any
+
+    // VISITORS
+    void visit(AstActive* nodep) override {
+        for (AstNodeProcedure* procp = nodep->procsp(); procp;
+             procp = VN_AS(procp->nextp(), NodeProcedure)) {
+            if (VN_IS(procp, Final) || VN_IS(procp, InitialAutomatic)
+                || VN_IS(procp, InitialStatic)) {
+                continue;
+            }
+            m_procps.push_back(procp);
+            VL_RESTORER(m_codep);
+            m_codep = &m_codes[procp];
+            iterateChildrenConst(procp);
+        }
+    }
+    void visit(AstCFunc* nodep) override {
+        m_ctx.m_funcps.push_back(nodep);
+        if (nodep->isVirtual()) m_ctx.m_virtualps[nodep->name()].push_back(nodep);
+        VL_RESTORER(m_codep);
+        m_codep = &m_codes[nodep];
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        iterateChildrenConst(nodep);
+        m_codep->m_calleeps.push_back(nodep->funcp());
+        // What a virtual method calls is not known here
+        if (nodep->funcp()->isVirtual()) m_codep->m_suspends = true;
+    }
+    // Nodes outside processes and functions, e.g. in sensitivities, do nothing here
+    void visit(AstNodeVarRef* nodep) override {
+        if (m_codep && nodep->access().isWriteOrRW()) {
+            m_codep->m_writtenps.push_back(nodep->varp());
+        }
+    }
+    void visit(AstMemberRef* nodep) override {
+        iterateChildrenConst(nodep);
+        if (m_codep && nodep->access().isWriteOrRW()) {
+            m_codep->m_writtenps.push_back(nodep->varp());
+        }
+    }
+    void visit(AstNode* nodep) override {
+        if (m_codep && nodep->isTimingControl()) m_codep->m_suspends = true;
+        iterateChildrenConst(nodep);
+    }
+
+    // METHODS
+    // Find the functions that can suspend: those with a timing control, and their callers
+    void findSuspends() {
+        std::unordered_map<const AstCFunc*, std::vector<AstCFunc*>> callerps;
+        std::vector<AstCFunc*> queue;
+        for (AstCFunc* const funcp : m_ctx.m_funcps) {
+            const Code& code = m_codes[funcp];
+            for (AstCFunc* const calleep : code.m_calleeps) callerps[calleep].push_back(funcp);
+            if (code.m_suspends) queue.push_back(funcp);
+        }
+        while (!queue.empty()) {
+            AstCFunc* const funcp = queue.back();
+            queue.pop_back();
+            for (AstCFunc* const callerp : callerps[funcp]) {
+                Code& code = m_codes[callerp];
+                if (code.m_suspends) continue;
+                code.m_suspends = true;
+                queue.push_back(callerp);
+            }
+        }
+    }
+
+    // Mark what is written while the simulation runs
+    void markRunWrites() {
+        std::vector<const Code*> queue;  // Code running while the simulation runs, to visit
+        const auto call = [&](AstCFunc* funcp) {
+            if (!funcp->user2SetOnce()) queue.push_back(&m_codes[funcp]);
+        };
+        std::unordered_set<std::string> virtualCalls;  // Names of the virtual methods called
+        for (AstNodeProcedure* const procp : m_procps) {
+            const Code& code = m_codes[procp];
+            const bool suspends
+                = code.m_suspends
+                  || std::any_of(code.m_calleeps.begin(), code.m_calleeps.end(),
+                                 [&](const AstCFunc* funcp) { return m_codes[funcp].m_suspends; });
+            if (!VN_IS(procp, Initial) || suspends) queue.push_back(&code);
+        }
+        // A DPI import can call a DPI export
+        for (AstCFunc* const funcp : m_ctx.m_funcps) {
+            if (funcp->dpiExportImpl()) call(funcp);
+        }
+        while (!queue.empty()) {
+            const Code* const codep = queue.back();
+            queue.pop_back();
+            for (AstVar* const varp : codep->m_writtenps) DfgVertexVar::setHasRunWrRefs(varp);
+            for (AstCFunc* const calleep : codep->m_calleeps) {
+                call(calleep);
+                // It can call any virtual method of the same name
+                if (!calleep->isVirtual() || !virtualCalls.emplace(calleep->name()).second) {
+                    continue;
+                }
+                for (AstCFunc* const funcp : m_ctx.m_virtualps.at(calleep->name())) call(funcp);
+            }
+        }
+    }
+
+    // CONSTRUCTOR
+    DataflowRunWritesVisitor(AstNetlist* netlistp, V3DfgRegularizeContext& ctx)
+        : m_ctx{ctx} {
+        iterateConst(netlistp);
+        findSuspends();
+        markRunWrites();
+    }
+
+public:
+    static void apply(AstNetlist* netlistp, V3DfgRegularizeContext& ctx) {
+        DataflowRunWritesVisitor{netlistp, ctx};
+    }
+};
+
 class DataflowOptimize final {
     // NODE STATE
     // AstVar::user1 -> int, used as a bit-field
     // - bit0: Read via AstMemberRef (virtual interface)
     // - bit1: Written via AstMemberRef (virtual interface)
+    // - bit2: Written while the simulation runs, see DataflowRunWritesVisitor
     // AstVarScope::user1 -> int, used as a bit-field
     // - bit0: Read via AstVarXRef (hierarchical reference)
     // - bit1: Written via AstVarXRef (hierarchical reference)
@@ -189,6 +330,8 @@ class DataflowOptimize final {
     explicit DataflowOptimize(AstNetlist* netlistp) {
         // Mark variables with external references
         markExternallyReferencedVariables(netlistp);
+        // Mark variables written while the simulation runs
+        DataflowRunWritesVisitor::apply(netlistp, m_ctx.m_regularizeContext);
         // Dump stage stats
         endOfStage("init");
         // Post V3Scope application. Run on whole netlist.
