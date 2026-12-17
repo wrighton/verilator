@@ -14819,8 +14819,33 @@ private:
         if (!m_wantSingle && !foldTaker) m_overLimit = false;
         m_layoutRootp = nodep->isSoft() ? nullptr : nodep->exprp();
         m_ignoreConstraint = false;
+        // Of the arrays enclosing foreaches iterate, those the item reads, as an element or its
+        // size, which those reads gate as they need
+        std::unordered_map<const AstVar*, bool> readsArray;
+        // A true constant, as a dist an item was lowered to (see visit(AstDist)), holds anyway
+        const AstConst* const constp = VN_CAST(nodep->exprp(), Const);
+        const bool constant = constp && constp->num().isNeqZero();
+        if (!m_foreachDims.empty()) {
+            nodep->exprp()->foreach(
+                [&](const AstNodeVarRef* refp) { readsArray[refp->varp()] = true; });
+        }
         nodep->exprp(formatValueRegion(nodep->exprp()));
         m_layoutRootp = nullptr;
+        // An item of a foreach over an array of this object the solve sizes holds once for each
+        // element the array has when the constraints are set up, whatever it reads, so likewise
+        // holds only in a solve that keeps that size (see gateOnCurrentSize); one reading an
+        // element of the array by the foreach's index is gated by that read already
+        if (!m_sizeGatep && !constant) {
+            for (const auto& entry : m_foreachDims) {
+                const AstVarRef* const arrayRefp = VN_CAST(entry.second.arrayp, VarRef);
+                if (entry.second.dim != 0 || !arrayRefp || !arrayRefp->varp()->user4p()
+                    || arrayRefp->varp()->isStdRandomizeArg() || readsArray[arrayRefp->varp()]
+                    || readsArray[VN_CAST(arrayRefp->varp()->user4p(), Var)]) {
+                    continue;
+                }
+                gateOnCurrentSize(const_cast<AstVarRef*>(arrayRefp));
+            }
+        }
         if (m_overLimit && !m_wantSingle) {
             m_overLimit = false;
             pushDeletep(nodep->exprp()->unlinkFrBack());
