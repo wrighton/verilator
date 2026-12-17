@@ -1,0 +1,23 @@
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:45:17: Unsupported: force or release of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   45 |     force e[2].a[3:0] = v4;
+      |                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:46:19: Unsupported: force or release of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   46 |     release e[2].a[3:0];
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:47:18: Unsupported: force or release of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   47 |     force e[3].p.l = v5;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:48:17: Unsupported: force or release of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   48 |     force n[1].c[64:61] = v4;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:49:17: Unsupported: force or release of a member of an element of an unpacked array of structures holding values that are not plain data, such as strings or class handles.
+   49 |     force ss[1].a = v7;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:50:19: Unsupported: force or release of a member of an element of an unpacked array of structures holding values that are not plain data, such as strings or class handles.
+   50 |     release ss[1].a;
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:51:17: Unsupported: force or release of a member of an element of an unpacked array of structures holding values that are not plain data, such as strings or class handles.
+   51 |     force cs[0].a = v7;
+      |                 ^
+%Error: Exiting due to
