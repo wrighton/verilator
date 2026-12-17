@@ -1345,6 +1345,63 @@ Summary:
    the ``-future1 option`` ignored and the ``--option arg`` would function
    appropriately.
 
+.. option:: -fvpi-write-invalidation
+
+   With :vlopt:`--vpi`, evaluate the input combinational logic that reads a
+   public read-write signal (``public_flat_rw`` or :vlopt:`--public-flat-rw`)
+   in an evaluation after a write through the VPI into the model. This applies
+   to signals other than signals also declared
+   :option:`/*verilator&32;public*/` or :option:`/*verilator&32;public_flat*/`
+   or by :vlopt:`--public`, forceable signals, signals written in a function
+   the design does not inline, such as a DPI export, a class method or a public
+   task, directly, through a function it calls or through a reference or output
+   argument, sampled signals and SystemC types, whose readers run on every
+   evaluation as without this option.
+
+   Each model counts the writes through the VPI into its signals:
+   ``vpi_put_value``, including forces, releases, and writes with
+   ``vpiInertialDelay`` once ``VerilatedVpi::doInertialPuts()`` applies
+   them, and ``vpi_put_value_array``; a release, or a write the VPI rejects,
+   may also count. After the count changed, the readers of all such signals
+   of that model run in the next evaluation. A write during an evaluation,
+   such as by a DPI import the design calls, can make these readers run
+   again in that evaluation while other logic, such as the logic driving a
+   signal written, sees it only in the next evaluation, so a value sampled
+   at a clock edge of that evaluation can differ from the one without this
+   option. Writes between evaluations, such as by a testbench driving the
+   model, are not affected.
+   The count has 64 bits and is saved and restored with the model (see
+   :vlopt:`--savable`). Each hierarchical block (see :vlopt:`--hierarchical`)
+   or library instance (see :vlopt:`--lib-create`) is its own model with its
+   own count; it tells the model using it about writes into it through a
+   32-bit count, so a write is missed there only after a multiple of
+   2\ :sup:`32` counts between two evaluations.
+
+   The model assumes these signals change from outside the model only
+   through the VPI. A write by C++ code directly into the model's storage of
+   such a signal, including by :code:`$c` code or a DPI import, does not make
+   the logic reading it run: that logic sees the new value only when it runs
+   for another reason, such as a write through the VPI into the same model or
+   a change of another value it reads. Declare a signal that C++ code writes
+   directly :option:`/*verilator&32;public*/` or
+   :option:`/*verilator&32;public_flat*/` instead.
+
+   Logic that does more than assign values computed by pure expressions or by
+   DPI imports declared ``pure``, logic reading state outside the signals of
+   the design, such as random numbers and their seed, :code:`$test$plusargs`,
+   the time, members of class objects, whether an event was triggered,
+   formatted values, or C++ expressions, logic reading a value it wrote in an
+   earlier run, logic reading a signal written in such a function, and logic
+   writing a public read-write signal that C++ code may write (other than a top
+   level port), run on every evaluation as without this option, and so does
+   the logic computing the signals they read. The results are then those
+   without this option.
+
+   It does not change the input change detection. It has no effect without
+   :vlopt:`--vpi`, or with :vlopt:`-fico-public-change-detect` and input
+   change detection, which detect the changes of public signals by their
+   values. It is off by default.
+
 .. option:: -G<name>=<value>
 
    Overwrites the given parameter of the top-level module. The value is
