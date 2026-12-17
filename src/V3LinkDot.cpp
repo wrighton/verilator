@@ -5312,6 +5312,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     // Scoped: first task/function each upwards call resolved to, by module and reference
     std::unordered_map<std::string, const AstNodeFTask*> m_upwardFTasks;
     AstNode* m_lastDeferredp = nullptr;  // Last node which requested a revisit of its module
+    // Names of the ports of the modports of each interface, see modportPortName
+    std::unordered_map<const AstIface*, std::unordered_set<std::string>> m_modportPortNames;
     AstNodeDType* m_packedArrayDtp = nullptr;  // Datatype reference for packed array
     bool m_inPackedArray = false;  // Currently traversing a packed array tree
     bool m_replaceWithAlias
@@ -5377,6 +5379,24 @@ class LinkDotResolveVisitor final : public VNVisitor {
             return sstr.str();
         }
     } m_ds;  // State to preserve across recursions
+
+    // Whether a modport of the interface of interface port 'varp' has a port 'name', which the
+    // port reaches if its connection names that modport (IEEE 1800-2023 25.5.4)
+    bool modportPortName(const AstVar* varp, const string& name) {
+        const AstIface* const ifacep
+            = LinkDotState::ifaceRefFromArray(varp->subDTypep())->ifaceViaCellp();
+        if (!m_modportPortNames.count(ifacep)) {
+            std::unordered_set<std::string>& namesr = m_modportPortNames[ifacep];
+            for (const AstNode* stmtp = ifacep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstModport* const modportp = VN_CAST(stmtp, Modport)) {
+                    for (const AstNode* itemp = modportp->varsp(); itemp; itemp = itemp->nextp()) {
+                        namesr.emplace(itemp->name());
+                    }
+                }
+            }
+        }
+        return m_modportPortNames.at(ifacep).count(name);
+    }
 
     // True if the lookup point is the current generate block itself
     bool inGenBlockScope() const {
@@ -5469,24 +5489,18 @@ class LinkDotResolveVisitor final : public VNVisitor {
         const AstVar* const varp = VN_CAST(symp->nodep(), Var);
         return !varp || varp->name() == nodep->name();
     }
-    AstVar* foundToVarp(const VSymEnt* symp, AstNode* nodep, VAccess access,
-                        bool connModport = false) {
+    AstVar* foundToVarp(const VSymEnt* symp, AstNode* nodep, bool connModport = false) {
         // Return a variable if possible, auto converting a modport to variable
         if (!symp) return nullptr;
         const AstModportVarRef* const snodep = VN_CAST(symp->nodep(), ModportVarRef);
         AstVar* const varp = snodep ? snodep->varp() : VN_CAST(symp->nodep(), Var);
         if (!varp || !m_statep->readOnlyModportSym(symp)) return varp;
-        connModport = connModport && connModportWarns(symp, nodep);
-        // A write through a modport expression port is reported by V3LinkLValue, which tells a
-        // write of a member of an object from one of its handle (IEEE 1800-2023 6.20.6)
-        if (snodep && access.isWriteOrRW() && !connModport) {
-            nodep->v3error("Attempt to drive input-only modport: " << nodep->prettyNameQ());
-        }  // else other simulators don't warn about reading, and IEEE doesn't say illegal
-        // Keep the permission for writes found later, e.g. in V3LinkLValue and V3Width
+        // A write through an input port is reported by V3LinkLValue, which tells a write of a
+        // member of an object from one of its handle (IEEE 1800-2023 6.20.6)
         if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             if (m_statep->forParamed()) {
                 xrefp->readOnlyModport(true);
-                xrefp->connModport(connModport);
+                xrefp->connModport(connModport && connModportWarns(symp, nodep));
             }
         }
         return varp;
@@ -7848,11 +7862,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 } else {
                     taskrefp = new AstFuncRef{nodep->fileline(), nodep->name()};
                 }
+                taskrefp->noParens(true);
                 nodep->replaceWith(taskrefp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 m_ds = lastStates;
                 return;
-            } else if (AstVar* const varp = foundToVarp(foundp, nodep, VAccess::READ)) {
+            } else if (AstVar* const varp = foundToVarp(foundp, nodep)) {
                 // Preserve explicit 'this' references to members inherited from
                 // generic classes until after specialization.
                 if (m_statep->forPrimary() && m_ds.m_dotp && isDotThisReference(m_ds.m_dotp)
@@ -8260,6 +8275,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     m_ds.m_unresolvedClass = true;
                     // If the symbol was a scope name, it would be resolved.
                     m_ds.m_dotPos = DP_MEMBER;
+                } else if (m_statep->forPrimary() && m_ds.m_dotp && !foundp
+                           && !m_ds.m_unresolvedDeferred && m_ds.m_dotIfaceVarp
+                           && modportPortName(m_ds.m_dotIfaceVarp, nodep->name())) {
+                    // A port of a modport the connection of the interface port may name: resolve
+                    // the VarXRef after V3Param, and what follows as members of its variable
+                    UINFO(9, indent() << "deferring until post-V3Param: " << nodep);
+                    AstVarXRef* const refp = new AstVarXRef{nodep->fileline(), nodep->name(),
+                                                            m_ds.m_dotText, VAccess::READ};
+                    refp->user3(true);  // Don't resolve now
+                    nodep->replaceWith(refp);
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    if (m_ds.m_dotPos != DP_FINAL) m_ds.m_dotPos = DP_MEMBER;
+                    m_ds.m_dotText = "";
                 } else if (m_ds.m_unresolvedDeferred
                            || (m_statep->forPrimary() && m_ds.m_dotp && !foundp
                                && ((resolveAfterParam() && !m_ds.m_disablep
@@ -8496,8 +8524,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             UINFO(9, indent() << "linkVarRef se" << cvtToHex(m_curSymp) << "  n=" << nodep);
             UASSERT_OBJ(m_curSymp, nodep, "nullptr lookup symbol table");
             VSymEnt* const foundp = m_curSymp->findIdFallback(nodep->name());
-            if (AstVar* const varp
-                = foundp ? foundToVarp(foundp, nodep, nodep->access()) : nullptr) {
+            if (AstVar* const varp = foundp ? foundToVarp(foundp, nodep) : nullptr) {
                 nodep->varp(varp);
                 updateVarUse(nodep->varp());
                 // Generally set by parse, but might be an import
@@ -8726,8 +8753,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         if (foundp) break;
                         UASSERT_OBJ(dotSymp->fallbackp(), nodep, "Modports shall have fallback");
                         foundp = dotSymp->fallbackp()->findIdFlat(prefix + nodep->name());
-                        if (const AstVar* const varp
-                            = foundToVarp(foundp, nodep, nodep->access())) {
+                        if (const AstVar* const varp = foundToVarp(foundp, nodep)) {
                             if (!varp->isParam()) foundp = nullptr;
                         }
                         if (prefix.empty()) break;
@@ -8747,8 +8773,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         foundp = getCreateClockingEventSymEnt(clockingp);
                     }
                 }
-                AstVar* const varp
-                    = foundp ? foundToVarp(foundp, nodep, nodep->access(), connModport) : nullptr;
+                AstVar* const varp = foundp ? foundToVarp(foundp, nodep, connModport) : nullptr;
                 if (!varp && nodep->assertCtlOptional()) return;  // Another elaboration's site
                 nodep->varp(varp);
                 // A re-resolved read net endpoint can become writable during Width's
@@ -9345,7 +9370,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // Note ParseRef has similar error handling/message output
                 UINFO(7, indent() << "   ErrFtask curSymp=se" << cvtToHex(m_curSymp)
                                   << " dotSymp=se" << cvtToHex(dotSymp));
-                if (foundp) {
+                const AstVar* const portVarp = dotSymp ? VN_CAST(dotSymp->nodep(), Var) : nullptr;
+                const AstIfaceRefDType* const portRefp
+                    = portVarp ? LinkDotState::ifaceRefFromArray(portVarp->subDTypep()) : nullptr;
+                if (foundp && VN_IS(foundp->nodep(), Var) && nodep->noParens() && portRefp
+                    && portRefp->connModport()) {
+                    // A function of the interface, called without parentheses as it was linked
+                    // before the port took the modport its connection names, whose port of the
+                    // name hides it (IEEE 1800-2023 25.5.4)
+                    AstVarXRef* const newp = new AstVarXRef{nodep->fileline(), nodep->name(),
+                                                            nodep->dotted(), VAccess::READ};
+                    nodep->replaceWith(newp);
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    iterate(newp);
+                } else if (foundp) {
                     if (VN_IS(foundp->nodep(), Var) && m_ds.m_dotText == "" && m_ftaskp
                         && m_ftaskp->name() == foundp->nodep()->name()) {
                         // This is a recursive reference to the function itself, not to the var
