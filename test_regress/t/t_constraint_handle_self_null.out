@@ -1,0 +1,2 @@
+%Warning: t/t_constraint_handle_self_null.v:22: randomize() constraint reads 'alt.value', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+*-* All Finished *-*
