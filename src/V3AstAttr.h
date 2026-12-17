@@ -1098,11 +1098,13 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(EVENT_IS_TRIGGERED,                 "isTriggered",            PURE,   CLEAN,  false,      "") \
     macro(EVENT_WAIT_SEQ,                     "waitSeq",                PURE,   CLEAN,  false,      "") \
     macro(FORCE_ADD,                          "addForce",               false,  CLEAN,  false,      "rrrr+") \
+    macro(FORCE_ADD_BYTES,                    "addForceBytes",          false,  CLEAN,  false,      "rrrrrrrr") \
     macro(FORCE_HAS,                          "hasForce",               PURE,   CLEAN,  false,      "rrr") \
     macro(FORCE_READ,                         "read",                   PURE,   CLEAN,  false,      "r") \
     macro(FORCE_READ_INDEX,                   "readIndex",              PURE,   CLEAN,  false,      "rr") \
     macro(FORCE_READ_SEL,                     "readSel",                PURE,   CLEAN,  false,      "TODO") \
     macro(FORCE_RELEASE,                      "release",                false,  CLEAN,  false,      "rr+") \
+    macro(FORCE_RELEASE_BYTES,                "releaseBytes",           false,  CLEAN,  false,      "rrrr") \
     macro(FORK_DONE,                          "done",                   false,  CLEAN,  false,      "rr") \
     macro(FORK_INIT,                          "init",                   false,  CLEAN,  false,      "rr") \
     macro(FORK_JOIN,                          "join",                   false,  CLEAN,  AWAITABLE,  "rrr") \

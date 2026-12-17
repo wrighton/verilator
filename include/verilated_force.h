@@ -94,7 +94,9 @@ using VlForceStorageType = typename VlForceStorageTypeOf<VlForceBaseType<T>>::ty
 //
 // This class maintains a sorted vector of non-overlapping force entries.
 // When a new force is added, it removes or trims existing entries that
-// overlap with the new range.
+// overlap with the new range. An entry of an element of an unpacked array
+// may force a range of the element: of bits if the element is bitwise, or of
+// bytes, as of a member, if the element is a structure of plain data.
 //
 // The generated code will:
 // 1. Use addForce/release to update the active forces
@@ -115,12 +117,14 @@ private:
         int m_rhsLsb;  // Destination index that maps to RHS index 0
         int m_rhsWidth;  // Original RHS bit span, retained when active ranges are trimmed
         const void* m_rhsDatap;  // Pointer to RHS storage
-        int m_bitLsb = 0;  // Bit's LSB
-        int m_bitMsb = 0;  // Bit's MSB
-        // Element width; 0 for whole elements, or minus the width of a whole element forced as a
-        // bit range, which is read as a whole element until a bit range trims it
+        int m_bitLsb = 0;  // Lowest bit, or byte if m_bytes, of the element forced
+        int m_bitMsb = 0;  // Highest bit, or byte if m_bytes, of the element forced
+        // Element width, in bytes if m_bytes; 0 for whole elements, or minus the width of a whole
+        // element forced as a range, which is read as a whole element until a range trims it
         int m_elemWidth = 0;
         int m_forceId = 0;  // Identifies the force statement without reading its RHS storage
+        // The range is of bytes of an element that is not bitwise, a structure of plain data
+        bool m_bytes = false;
     };
 
     std::vector<Entry> m_entries;  // Sorted by msb, non-overlapping
@@ -151,10 +155,12 @@ private:
         return it;
     }
 
-    std::size_t trimElementBitRange(int elem, int bitLsb, int bitMsb) {
+    std::size_t trimElementBitRange(int elem, int bitLsb, int bitMsb, bool bytes) {
         auto it = std::lower_bound(m_entries.begin(), m_entries.end(), elem,
                                    [](const Entry& e, int idx) { return e.m_msb < idx; });
         while (it != m_entries.end() && it->m_lsb <= elem) {
+            // The ranges of an element are all of bits, or all of bytes
+            assert(it->m_elemWidth == 0 || it->m_bytes == bytes);
             if (it->m_elemWidth < 0) {
                 it->m_elemWidth = -it->m_elemWidth;
                 it->m_rhsLsb = 0;
@@ -272,16 +278,31 @@ private:
     }
 
     template <typename Elem>
-    static typename std::enable_if<!VlIsVlWide<Elem>::value, Elem>::type
+    static typename std::enable_if<!VlIsVlWide<Elem>::value && VlForceTypeInfo<Elem>::bitwise,
+                                   Elem>::type
     blendElem(Elem cur, const Entry& e) {
+        assert(!e.m_bytes);
         const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
                              e.m_rhsDatap, 0,          0,          0};
         return applyEntry(cur, bitEntry);
     }
 
     template <typename Elem>
+    static typename std::enable_if<!VlForceTypeInfo<Elem>::bitwise, Elem>::type
+    blendElem(Elem cur, const Entry& e) {
+        // A range of an element that is not bitwise is of bytes (see addForceBytes)
+        assert(e.m_bytes);
+        assert(e.m_bitMsb < static_cast<int>(sizeof(Elem)));
+        std::memcpy(reinterpret_cast<char*>(&cur) + e.m_bitLsb,
+                    static_cast<const char*>(e.m_rhsDatap) + (e.m_bitLsb - e.m_rhsLsb),
+                    e.m_bitMsb - e.m_bitLsb + 1);
+        return cur;
+    }
+
+    template <typename Elem>
     static typename std::enable_if<VlIsVlWide<Elem>::value, Elem>::type blendElem(Elem cur,
                                                                                   const Entry& e) {
+        assert(!e.m_bytes);
         Elem res = cur;
         const Entry bitEntry{e.m_bitLsb,   e.m_bitMsb, e.m_rhsLsb, e.m_rhsWidth,
                              e.m_rhsDatap, 0,          0,          0};
@@ -405,8 +426,9 @@ public:
         m_entries.insert(it, {lsb, msb, rhsLsb, msb - rhsLsb + 1, rhsDatap, 0, 0, 0, forceId});
     }
 
-    void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
-                  int elemWidth, int forceId) {
+    // Force bits bitLsb to bitMsb, or bytes if 'bytes', of element lsb, which is msb
+    void addRangeForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
+                       int elemWidth, int forceId, bool bytes) {
         assert(lsb == msb);
         assert(rhsDatap);
         assert(elemWidth > 0);
@@ -416,13 +438,24 @@ public:
             // this entry into a bit range
             assert(rhsLsb == bitLsb);
             m_entries.insert(trimEntries(lsb, msb),
-                             Entry{lsb, msb, lsb, 1, rhsDatap, 0, 0, -elemWidth, forceId});
+                             Entry{lsb, msb, lsb, 1, rhsDatap, 0, 0, -elemWidth, forceId, bytes});
             return;
         }
-        const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb);
+        const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb, bytes);
         m_entries.insert(m_entries.begin() + at,
                          Entry{lsb, msb, rhsLsb, bitMsb - rhsLsb + 1, rhsDatap, bitLsb, bitMsb,
-                               elemWidth, forceId});
+                               elemWidth, forceId, bytes});
+    }
+
+    void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
+                  int elemWidth, int forceId) {
+        addRangeForce(lsb, msb, rhsDatap, rhsLsb, bitLsb, bitMsb, elemWidth, forceId, false);
+    }
+
+    // As addForce of a bit range, of bytes of an element that is a structure of plain data
+    void addForceBytes(int lsb, int msb, const void* rhsDatap, int rhsLsb, int byteLsb,
+                       int byteMsb, int elemBytes, int forceId) {
+        addRangeForce(lsb, msb, rhsDatap, rhsLsb, byteLsb, byteMsb, elemBytes, forceId, true);
     }
 
     void release(int lsb, int msb) {
@@ -433,7 +466,14 @@ public:
     void release(int lsb, int msb, int bitLsb, int bitMsb) {
         assert(lsb == msb);
         assert(bitLsb <= bitMsb);
-        trimElementBitRange(lsb, bitLsb, bitMsb);
+        trimElementBitRange(lsb, bitLsb, bitMsb, false);
+    }
+
+    // As release of a bit range, of bytes of an element that is a structure of plain data
+    void releaseBytes(int lsb, int msb, int byteLsb, int byteMsb) {
+        assert(lsb == msb);
+        assert(byteLsb <= byteMsb);
+        trimElementBitRange(lsb, byteLsb, byteMsb, true);
     }
 };
 

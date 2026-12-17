@@ -1,0 +1,26 @@
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:46:17: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   46 |     force e[2].a[3:0] = v4;
+      |                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:47:19: Unsupported: release of a bit-select or part-select of a member of a forced element of an unpacked array of unpacked structures.
+   47 |     release e[2].a[3:0];
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:48:18: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   48 |     force e[3].p.l = v5;
+      |                  ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:50:19: Unsupported: release of a bit-select or part-select of a member of a forced element of an unpacked array of unpacked structures.
+   50 |     release e[1].c[64:61];
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:51:17: Unsupported: force of a bit-select or part-select of a member of an element of an unpacked array of unpacked structures.
+   51 |     force n[1].c[64:61] = v4;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:52:17: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   52 |     force ss[1].a = v7;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:53:17: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   53 |     force qs[0].a = v7;
+      |                 ^
+%Error-UNSUPPORTED: t/t_force_unpacked_struct_unsup.v:54:18: Unsupported: force of a part of an element of an unpacked array of structures holding strings or dynamically sized arrays.
+   54 |     force sas[0].a = v7;
+      |                  ^
+%Error: Exiting due to
