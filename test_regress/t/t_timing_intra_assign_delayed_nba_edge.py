@@ -16,6 +16,6 @@ test.compile(make_main=False, verilator_flags2=["--exe", "--timing", "--stats", 
 test.execute()
 
 # Those not in the task
-test.file_grep(test.stats, r'Timing, NBA updates delayed without a coroutine\s+(\d+)', 4)
+test.file_grep(test.stats, r'Timing, NBA updates delayed without a coroutine\s+(\d+)', 6)
 
 test.passes()

@@ -1206,6 +1206,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_COLLECT_FORK_STARTS,          "collectForkStarts",      false,  CLEAN,  false,      "") \
     macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_DELAYED_NBA,                  "delayedNba",             false,  CLEAN,  false,      "rr") \
+    macro(SCHED_DELAYED_RE_NBA,               "delayedNba",             false,  CLEAN,  false,      "rrmr") \
     macro(SCHED_DELAY_NBA,                    "delayNba",               false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_DO_POST_UPDATES,              "doPostUpdates",          false,  CLEAN,  false,      "") \
     macro(SCHED_EMPTY,                        "empty",                  PURE,   CLEAN,  false,      "") \
@@ -1221,6 +1222,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_FORK_EVALUATION,              "forkEvaluation",         false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_FORK_START,                   "forkStart",              false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(SCHED_HANDLES_WRITTEN,              "handlesWritten",         false,  CLEAN,  false,      "") \
+    macro(SCHED_IN_PROGRAM,                   "inProgram",              false,  CLEAN,  false,      "") \
     macro(SCHED_KEEP_NBA_TIME_SLOT,           "keepNbaTimeSlot",        false,  CLEAN,  false,      "rr") \
     macro(SCHED_POST_UPDATE,                  "postUpdate",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_PROMOTE_RE_INACTIVE,          "promoteReInactive",      false,  CLEAN,  false,      "") \

@@ -4552,6 +4552,11 @@ public:
     // METHODS
     // Commit trigger: whether the queue became non-empty (and still is) since the last call
     bool commitTrigger() { return std::exchange(m_commitTrigger, false); }
+    // Set the commit trigger again if closures are enqueued, for those enqueued since it was
+    // last noted in a region not committing this queue (see VlDelayScheduler::delayedNba)
+    void rearmCommitTrigger() {
+        if (!m_enqueued.empty()) m_commitTrigger = true;
+    }
     // Number of closures to call at the next commit
     size_t pending() const { return m_enqueued.size(); }
     // Enqueue the closure until the next commit

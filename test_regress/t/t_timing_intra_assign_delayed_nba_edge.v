@@ -24,7 +24,7 @@ module t (
   initial #1 qz <= #9 1;
   initial @(posedge clk) qz <= #0 2;
 
-  // Also where a task called in the Reactive region too keeps the update a process
+  // Also where a task is called in the Reactive region too
   class UpdCls;
     int q = 0;
     int ql = 0;

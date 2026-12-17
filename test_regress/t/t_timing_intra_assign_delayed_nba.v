@@ -140,7 +140,7 @@ module t;
     end
   end
   initial #26 `checkd(q_zclk, 2);
-  // Also where a task called in the Reactive region too keeps the update a process
+  // Also where a task is called in the Reactive region too
   class UpdCls;
     int q = 0;
     int q0 = 0;

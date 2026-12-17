@@ -190,12 +190,12 @@ void VlDelayScheduler::enqueueDueNbaUpdates() {
     NbaUpdates& updates = it->second;
     if (updates.m_first.m_funcp) {
         const NbaUpdate update = updates.m_first;
-        update.m_funcp(update, NbaAction::PERFORM);
+        update.m_funcp(*this, update, NbaAction::PERFORM);
     }
     // Performing an update, resuming a coroutine, may schedule another due now, after these
     for (size_t i = 0; updates.m_restp && i < updates.m_restp->size(); ++i) {
         const NbaUpdate update = (*updates.m_restp)[i];
-        update.m_funcp(update, NbaAction::PERFORM);
+        update.m_funcp(*this, update, NbaAction::PERFORM);
     }
     if (m_nbaLastp == &updates) m_nbaLastp = nullptr;
     // Keep a few drained vectors, of updates scheduled again and again, as with constant delays,
@@ -246,10 +246,12 @@ void VlDelayScheduler::keepNbaTimeSlots() {
 void VlDelayScheduler::dropNbaUpdates() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
-        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::RELEASE);
+        if (updates.m_first.m_funcp) {
+            updates.m_first.m_funcp(*this, updates.m_first, NbaAction::RELEASE);
+        }
         if (!updates.m_restp) continue;
         for (const NbaUpdate& update : *updates.m_restp) {
-            update.m_funcp(update, NbaAction::RELEASE);
+            update.m_funcp(*this, update, NbaAction::RELEASE);
         }
     }
     m_nbaQueue.clear();
@@ -259,7 +261,7 @@ void VlDelayScheduler::dropNbaUpdates() {
     std::vector<std::unique_ptr<std::vector<NbaUpdate>>>{}.swap(m_nbaFree);
 }
 
-void VlDelayScheduler::coroutineNba(const NbaUpdate& update, NbaAction action) {
+void VlDelayScheduler::coroutineNba(VlDelayScheduler&, const NbaUpdate& update, NbaAction action) {
     VlCoroutineHandle* const handlep = static_cast<VlCoroutineHandle*>(update.m_closurep);
     if (action == NbaAction::PERFORM) handlep->resume();
     delete handlep;  // Destroys the coroutine if not resumed
@@ -268,9 +270,13 @@ void VlDelayScheduler::coroutineNba(const NbaUpdate& update, NbaAction action) {
 VlDelayScheduler::~VlDelayScheduler() {
     for (const auto& pair : m_nbaQueue) {
         const NbaUpdates& updates = pair.second;
-        if (updates.m_first.m_funcp) updates.m_first.m_funcp(updates.m_first, NbaAction::FREE);
+        if (updates.m_first.m_funcp) {
+            updates.m_first.m_funcp(*this, updates.m_first, NbaAction::FREE);
+        }
         if (!updates.m_restp) continue;
-        for (const NbaUpdate& update : *updates.m_restp) update.m_funcp(update, NbaAction::FREE);
+        for (const NbaUpdate& update : *updates.m_restp) {
+            update.m_funcp(*this, update, NbaAction::FREE);
+        }
     }
     VL_DEBUG_IFDEF(VlDelaySchedulerForTest::s_nbaFree.fetch_sub(m_nbaFree.size(),
                                                                 std::memory_order_relaxed););
@@ -322,6 +328,11 @@ bool VlDelayScheduler::resumeReactive() {
         handle.resume();
     }
     m_reactiveSwap.clear();
+    // Re-NBAs enqueued in the active region set are committed now, with the others
+    if (m_reNbaQueuep) {
+        m_reNbaRearmp(m_reNbaQueuep);
+        m_reNbaQueuep = nullptr;
+    }
     return resumed;
 }
 

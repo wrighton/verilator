@@ -382,7 +382,8 @@ class VlDelayScheduler final {
     // to enqueue to its NBA queue when due (see delayedNba), or the coroutine of the update, to
     // resume when due (see delayNba)
     struct NbaUpdate final {
-        void (*m_funcp)(const NbaUpdate& update, NbaAction action);  // Acts on the update
+        // Acts on the update, of the scheduler
+        void (*m_funcp)(VlDelayScheduler& sched, const NbaUpdate& update, NbaAction action);
         void* m_queuep;  // The NBA queue of the closure
         void* m_poolp;  // The pool the closure was taken from
         void* m_closurep;  // The closure, or the VlCoroutineHandle of the coroutine
@@ -447,6 +448,10 @@ class VlDelayScheduler final {
     std::vector<VlCoroutineHandle> m_reInactive;
     // Program threads being resumed in the Reactive region. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_reactiveSwap;
+    // The Re-NBA queue a delayed update was enqueued to when due, outside the reactive region
+    // set, and the function to set its commit trigger again there (see reClosureNba)
+    void* m_reNbaQueuep = nullptr;
+    void (*m_reNbaRearmp)(void* queuep) = nullptr;
     std::vector<VlCoroutineHandle>
         m_forevered;  // Coroutines that never resume (wait(0), delay past max time), to be freed.
     // Their callers are freed recursively through m_continuation.
@@ -529,7 +534,7 @@ private:
         return !m_nbaQueue.empty() && m_nbaQueue.cbegin()->first <= m_context.time();
     }
     template <typename T_Queue, typename T_Pool, typename T_Closure>
-    static void closureNba(const NbaUpdate& update, NbaAction action) {
+    static void closureNba(VlDelayScheduler&, const NbaUpdate& update, NbaAction action) {
         T_Closure* const closurep = static_cast<T_Closure*>(update.m_closurep);
         if (action == NbaAction::PERFORM) {
             static_cast<T_Queue*>(update.m_queuep)->enqueue(closurep);
@@ -537,7 +542,40 @@ private:
             static_cast<T_Pool*>(update.m_poolp)->release(*closurep);
         }
     }
-    static void coroutineNba(const NbaUpdate& update, NbaAction action);
+    // A Re-NBA closure is enqueued when due, as the others, before the reactive region set
+    // executes any Re-NBA in that time slot. The queue then commits it in the reactive region
+    // set, once its commit trigger, noted then in the active region set, is set again there.
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    static void reClosureNba(VlDelayScheduler& sched, const NbaUpdate& update, NbaAction action) {
+        closureNba<T_Queue, T_Pool, T_Closure>(sched, update, action);
+        if (action == NbaAction::PERFORM) {
+            sched.m_reNbaQueuep = update.m_queuep;
+            sched.m_reNbaRearmp = &rearmReNbaQueue<T_Queue>;
+        }
+    }
+    template <typename T_Queue>
+    static void rearmReNbaQueue(void* queuep) {
+        static_cast<T_Queue*>(queuep)->rearmCommitTrigger();
+    }
+    static void coroutineNba(VlDelayScheduler& sched, const NbaUpdate& update, NbaAction action);
+    // See delayedNba, enqueueing 'closure' to 'queue' when due, then acted on by 'funcp'
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    void delayClosure(uint64_t value, uint64_t ticksPerUnit, T_Queue& queue, T_Pool& pool,
+                      T_Closure& closure,
+                      void (*funcp)(VlDelayScheduler& sched, const NbaUpdate& update,
+                                    NbaAction action)) VL_MT_UNSAFE_ONE {
+        uint64_t time;
+        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
+        if (VL_UNLIKELY(phase == VlDelayPhase::NEVER)) {
+            pool.release(closure);
+            return;
+        }
+        if (phase == VlDelayPhase::INACTIVE && !nbaUpdatesDue()) {
+            queue.enqueue(&closure);
+            return;
+        }
+        scheduleNba(time, NbaUpdate{funcp, &queue, &pool, &closure});
+    }
     // The updates due at 'time', created empty if none
     NbaUpdates& nbaUpdatesAt(uint64_t time) {
         if (VL_LIKELY(m_nbaLastp && m_nbaLastTime == time)) return *m_nbaLastp;
@@ -582,19 +620,25 @@ public:
     template <typename T_Queue, typename T_Pool, typename T_Closure>
     void delayedNba(uint64_t value, uint64_t ticksPerUnit, T_Queue& queue, T_Pool& pool,
                     T_Closure& closure) VL_MT_UNSAFE_ONE {
-        uint64_t time;
-        const VlDelayPhase phase = delayPhase(value, ticksPerUnit, time);
-        if (VL_UNLIKELY(phase == VlDelayPhase::NEVER)) {
-            pool.release(closure);
-            return;
-        }
-        if (phase == VlDelayPhase::INACTIVE && !nbaUpdatesDue()) {
-            queue.enqueue(&closure);
-            return;
-        }
-        scheduleNba(time,
-                    NbaUpdate{&closureNba<T_Queue, T_Pool, T_Closure>, &queue, &pool, &closure});
+        delayClosure(value, ticksPerUnit, queue, pool, closure,
+                     &closureNba<T_Queue, T_Pool, T_Closure>);
     }
+    // The same, for an update that is a Re-NBA if 'reNba' (see V3Delayed), enqueued to the Re-NBA
+    // queue 'reQueue' then, so committed after the Reactive region of the time slot it is due
+    // in, with the other Re-NBAs, in the order they were executed (IEEE 1800-2023 4.4.2.8, 4.6)
+    template <typename T_Queue, typename T_Pool, typename T_Closure>
+    void delayedNba(uint64_t value, uint64_t ticksPerUnit, T_Queue& reQueue, bool reNba,
+                    T_Queue& queue, T_Pool& pool, T_Closure& closure) VL_MT_UNSAFE_ONE {
+        if (reNba) {
+            delayClosure(value, ticksPerUnit, reQueue, pool, closure,
+                         &reClosureNba<T_Queue, T_Pool, T_Closure>);
+        } else {
+            delayClosure(value, ticksPerUnit, queue, pool, closure,
+                         &closureNba<T_Queue, T_Pool, T_Closure>);
+        }
+    }
+    // Is a program thread running, whose nonblocking assignments are Re-NBAs?
+    static bool inProgram() VL_MT_UNSAFE { return VlCoroutineHandle::reactivep(); }
     // An update of a nonblocking assignment with an intra-assignment delay of 'ticks' ticks, the
     // delay of index 'index' (see V3Timing), is due later, but may not be scheduled, as it would
     // not change the value of its target. The time slot it is due in is kept at the end of the

@@ -3804,6 +3804,7 @@ class TimingReactiveVisitor final : public VNVisitor {
     AstNode* m_ownerp = nullptr;  // Current process, function or fork branch, owning the process
     AstCFunc* m_funcp = nullptr;  // Current function reactive logic may call
     bool m_inReactiveProc = false;  // In reactive logic, only running in the reactive region set
+    bool m_inNbaUpdate = false;  // In the pending update of an NBA (see AstForkItem::nbaUpdate)
     AstScope* m_scopep = nullptr;  // Current scope
     size_t m_delayCount = 0;  // Delay values held
     struct Await final {
@@ -4077,11 +4078,20 @@ class TimingReactiveVisitor final : public VNVisitor {
     }
     void visit(AstForkItem* nodep) override {
         VL_RESTORER(m_ownerp);
+        VL_RESTORER(m_inNbaUpdate);
         m_ownerp = nodep;
+        m_inNbaUpdate = nodep->nbaUpdate();
         iterateChildren(nodep);
     }
     void visit(AstCAwait* nodep) override {
         if (!m_funcp && !m_inReactiveProc) return;
+        // The delay of the pending update of an NBA, which the delay scheduler then enqueues,
+        // to the Re-NBA queue if a Re-NBA (see V3Delayed, V3SchedTiming), needs no continuation
+        // in the reactive region set
+        if (m_inNbaUpdate) {
+            const AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
+            if (methodp && methodp->method() == VCMethod::SCHED_DELAY) return;
+        }
         if (const AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard)) {
             // Restore the region only at a continuation. Internal evaluation and post-updates
             // must stay in the dynamic scheduler's own steps. Queue waits stay there through
@@ -4312,6 +4322,7 @@ bool V3Timing::delaysReachable(AstNetlist* nodep) {
                 if (refp && refp->varp() == schedVarp
                     && (methodp->method() == VCMethod::SCHED_DELAY
                         || methodp->method() == VCMethod::SCHED_DELAYED_NBA
+                        || methodp->method() == VCMethod::SCHED_DELAYED_RE_NBA
                         || methodp->method() == VCMethod::SCHED_DELAY_NBA
                         || methodp->method() == VCMethod::SCHED_FORK_START)) {
                     found = true;

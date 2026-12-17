@@ -237,17 +237,34 @@ class TransformForksVisitor final : public VNVisitor {
         if (!awaitp || awaitp->reactive() || awaitp->resultp()) return false;
         AstCMethodHard* const delayp = VN_CAST(awaitp->exprp(), CMethodHard);
         if (!delayp || delayp->method() != VCMethod::SCHED_DELAY_NBA) return false;
-        AstNbaEnqueue* const enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
+        AstNbaEnqueue* enqueuep = VN_CAST(awaitp->nextp(), NbaEnqueue);
+        // Or the selection of the queue of a Re-NBA (see V3Delayed), then made when the
+        // assignment executes, as the update is enqueued in the active region
+        AstIf* const ifp = enqueuep ? nullptr : VN_CAST(awaitp->nextp(), If);
+        AstNbaEnqueue* reEnqueuep = nullptr;
+        if (ifp) {
+            reEnqueuep = VN_CAST(ifp->thensp(), NbaEnqueue);
+            enqueuep = VN_CAST(ifp->elsesp(), NbaEnqueue);
+            if (ifp->nextp() || !reEnqueuep || reEnqueuep->nextp()) return false;
+        }
         if (!enqueuep || enqueuep->nextp()) return false;
         // The pins of the delay are its value and the ticks per unit, then the process and
         // debug information, which the update does not need
         AstNodeExpr* const valuep = delayp->pinsp();
         AstNodeExpr* const ticksp = VN_AS(valuep->nextp(), NodeExpr);
         FileLine* const flp = delayp->fileline();
-        AstCMethodHard* const delayedp
-            = new AstCMethodHard{flp, delayp->fromp()->unlinkFrBack(), VCMethod::SCHED_DELAYED_NBA,
-                                 valuep->unlinkFrBack()};
+        AstCMethodHard* const delayedp = new AstCMethodHard{flp, delayp->fromp()->unlinkFrBack(),
+                                                            ifp ? VCMethod::SCHED_DELAYED_RE_NBA
+                                                                : VCMethod::SCHED_DELAYED_NBA,
+                                                            valuep->unlinkFrBack()};
         delayedp->addPinsp(ticksp->unlinkFrBack());
+        if (ifp) {
+            // Then the Re-NBA queue, and whether the update is a Re-NBA
+            delayedp->addPinsp(reEnqueuep->queuep()->unlinkFrBack());
+            delayedp->addPinsp(ifp->condp()->unlinkFrBack());
+            ifp->replaceWith(enqueuep->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(ifp), ifp);
+        }
         delayedp->dtypeSetVoid();
         enqueuep->delayp(delayedp);
         VL_DO_DANGLING(pushDeletep(awaitp->unlinkFrBack()), awaitp);
