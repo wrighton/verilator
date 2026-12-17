@@ -11,7 +11,10 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile()
+test.compile(verilator_flags2=['--stats'])
+
+# One enable of the driven bits per net
+test.file_grep(test.stats, r'Tristate, Wired nets with pulled undriven bits\s+(\d+)', 6)
 
 test.execute()
 

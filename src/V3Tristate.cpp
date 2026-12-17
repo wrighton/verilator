@@ -2554,6 +2554,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
     VDouble0 m_statIfaceOwnContribs;  // Stat: own drivers of interface nets made contributions
     VDouble0 m_statIfaceCaseEnables;  // Stat: interface variable enables compared
+    VDouble0 m_statWiredPulledNets;  // Stat: wired nets merged leaving pulled bits undriven
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
     VDouble0 m_statForceDomainPins;  // Stat: pins sharing a force domain with their connection
     VDouble0 m_statReadEnPins;  // Stat: INOUT read enable pins added
@@ -6124,6 +6125,22 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!varp->isWor() && !driven.isEqAllOnes()) {
                 wExp = new AstAnd{fl, wExp, new AstConst{fl, driven}};
                 wExp->user2Or(U2_WIRED_PART);
+            }
+            // Bits no driver drives are high impedance (IEEE 1800-2023 6.6), so a pull of them
+            // decides them. A driver that may drive z makes the net tristate, which leaves them
+            // high impedance already.
+            const AuxAstVar& aux = m_varAux(varp);
+            if (!driven.isEqAllOnes()
+                && (aux.pullp || !aux.bitPulls.empty() || !aux.graphedPullBits.empty())
+                && std::none_of(assigns.begin(), assigns.end(), [this](const AstAssignW* assignp) {
+                       return zReachesValue(assignp->rhsp())
+                              || assignp->rhsp()->exists([this](const AstNodeVarRef* refp) {
+                                     return VN_IS(refp, VarXRef)
+                                            || m_zCapableps.count(refp->varp());
+                                 });
+                   })) {
+                wExp = new AstBufIf1{fl, new AstConst{fl, driven}, wExp};
+                ++m_statWiredPulledNets;
             }
             AstAssignW* const wAssignp = new AstAssignW{fl, elemp->cloneTreePure(false), wExp};
             assigns[0]->replaceWith(wAssignp);
@@ -9750,6 +9767,7 @@ public:
         V3Stats::addStat("Tristate, Interface own drivers as contributions",
                          m_statIfaceOwnContribs);
         V3Stats::addStat("Tristate, Interface enables compared", m_statIfaceCaseEnables);
+        V3Stats::addStat("Tristate, Wired nets with pulled undriven bits", m_statWiredPulledNets);
         V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
         V3Stats::addStat("Tristate, Force domain pins", m_statForceDomainPins);
         V3Stats::addStat("Tristate, INOUT read enable pins", m_statReadEnPins);

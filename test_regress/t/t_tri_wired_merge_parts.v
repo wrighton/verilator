@@ -66,7 +66,52 @@ module t (
   assign and_whole_part[0] = b;
   assign and_whole_part = en ? v : 4'bzzzz;
 
+  // Pulled bits that no driver drives, beside a bit of several drivers
+  wor [3:0] or_pulled;
+  pullup (or_pulled[3]);
+  pulldown (or_pulled[2]);
+  assign or_pulled[0] = b;
+  assign or_pulled[0] = c;
+  assign or_pulled[1] = d;
+  wand [3:0] and_pulled;
+  pullup (and_pulled[3]);
+  pulldown (and_pulled[2]);
+  assign and_pulled[0] = b;
+  assign and_pulled[0] = c;
+  assign and_pulled[1] = d;
+  wor [3:0] or_pulled_whole;
+  pullup (or_pulled_whole);
+  assign or_pulled_whole[0] = b;
+  assign or_pulled_whole[0] = c;
+  wand [3:0] and_pulled_whole;
+  pullup (and_pulled_whole);
+  assign and_pulled_whole[0] = b;
+  assign and_pulled_whole[0] = c;
+  // Several runs of driven bits, none at bit 0, with pulled bits between them
+  wor [6:0] or_runs;
+  pullup (or_runs[0]);
+  pulldown (or_runs[3]);
+  pullup (or_runs[6]);
+  assign or_runs[2:1] = {b, c};
+  assign or_runs[1] = d;
+  assign or_runs[5:4] = {c, d};
+  assign or_runs[4] = b;
+  wand [6:0] and_runs;
+  pulldown (and_runs[0]);
+  pullup (and_runs[3]);
+  pulldown (and_runs[6]);
+  assign and_runs[2:1] = {b, c};
+  assign and_runs[1] = d;
+  assign and_runs[5:4] = {c, d};
+  assign and_runs[4] = b;
+
   always @(posedge clk) begin
+    `checkb(or_pulled, {2'b10, d, b | c});
+    `checkb(and_pulled, {2'b10, d, b & c});
+    `checkb(or_pulled_whole, {3'b111, b | c});
+    `checkb(and_pulled_whole, {3'b111, b & c});
+    `checkb(or_runs, {1'b1, c, d | b, 1'b0, b, c | d, 1'b1});
+    `checkb(and_runs, {1'b0, c, d & b, 1'b1, b, c & d, 1'b0});
     // The drivers of the whole net drive every bit
     `checkb(or_part_whole, (en ? v : 4'b0) | {c, c, d, d | b});
     `checkb(or_whole_part, (en ? v : 4'b0) | {c, c, d, d | b});
