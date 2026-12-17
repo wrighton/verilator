@@ -1051,6 +1051,13 @@ module \esc.sub (
   endtask
 endmodule
 
+module \esc.gen (
+    interface \port.g
+);
+  logic \gen.sig ;
+  assign \gen.sig = \port.g .\sig.i ;
+endmodule
+
 class \Cls.c #(
     type \T.t = int,
     int \P.p = 1
@@ -1084,6 +1091,7 @@ module escapes;
   int esc_dpi_out;
   \esc.ifc \i.f ();
   \esc.sub \u.s (.\port.p (\i.f .\mp.m ));
+  \esc.gen \u.g (.\port.g (\i.f .\mp.m ));
   function int \f.e ();
     \f.e = 1;
   endfunction
