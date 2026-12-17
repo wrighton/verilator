@@ -181,7 +181,9 @@ void vl_finish(const char* filename, int linenum, const char* hier) VL_MT_UNSAFE
 #ifndef VL_USER_STOP  ///< Define this to override the vl_stop function
 void vl_stop(const char* filename, int linenum, const char* hier) VL_MT_UNSAFE {
     // $stop or $fatal reporting; would break current API to add param as to which
-    if (Verilated::threadContextp()->gotFinish()
+    // Report only the first error before final, also when it follows a $finish, as the error
+    // decides the exit status
+    if (Verilated::threadContextp()->gotError()
         && !Verilated::threadContextp()->executingFinal()) {
         return;
     }
