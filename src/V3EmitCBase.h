@@ -83,6 +83,13 @@ public:
         return v3Global.opt.prefix() + "_" + VIdProtect::protect("_Syms");
     }
     static string symClassVar() { return symClassName() + "* __restrict vlSymsp"; }
+    // The same without __restrict, for a function with an argument passed by reference, which
+    // may refer to the model's state that vlSymsp also reaches (IEEE 1800-2023 13.5.2)
+    static string symClassVarAliased() { return symClassName() + "* vlSymsp"; }
+    // The model argument of a function split from funcp, as declared for funcp
+    static string symClassVarOf(const AstCFunc* funcp) {
+        return funcp->argTypes() == symClassVarAliased() ? symClassVarAliased() : symClassVar();
+    }
     static string symClassAssign() {
         return symClassName() + "* const __restrict vlSymsp VL_ATTR_UNUSED = vlSelf->vlSymsp;\n";
     }
