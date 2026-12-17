@@ -26,6 +26,59 @@ module t;
   // A nested pattern
   logic [6:0] mn[2][0:1];
 
+  // A pattern default of another width than the element is converted to the element type, as
+  // by a size cast (IEEE 1800-2023 10.9.1, 6.24.1), and its force follows its operands
+  logic [7:0] pdx = 8'h0;
+  logic [6:0] pd7[3];
+  wire [6:0] pdw7[1:3];
+  logic [30:0] pd31[0:1];
+  logic [62:0] pd63[2:1];
+  logic [63:0] pd64[2];
+  logic [64:0] pd65[2];
+  logic [128:0] pd129[2];
+  logic [6:0] pda7[3];
+  assign pdw7 = '{default: 7'h0};
+  function automatic logic [7:0] pdnot(logic [7:0] v);
+    return ~v;
+  endfunction
+  function automatic logic [32:0] pdadd(logic [7:0] v, int c);
+    return {v, 25'h1ffffff} + 33'(c);
+  endfunction
+  function automatic logic [63:0] pdrep(logic [7:0] v);
+    return {8{v}};
+  endfunction
+  function automatic logic [64:0] pdrep65(logic [7:0] v);
+    return {~v[0], {8{v}}};
+  endfunction
+  initial begin
+    force pd7 = '{default: 7'(pdnot(pdx))};
+    force pdw7 = '{default: 7'(pdnot(pdx))};
+    force pd31 = '{default: 31'(pdadd(pdx, 3))};
+    force pd63 = '{default: 63'(pdrep(pdx))};
+    force pd64 = '{default: 64'(pdrep65(pdx))};
+    force pd65 = '{default: 65'({pdx, {8{pdx}}})};
+    force pd129 = '{default: 129'({pdx, {17{pdx}}})};
+    for (int i = 0; i < 6; ++i) begin
+      pdx = 8'(i * 8'h53 + 8'h11);
+      pda7 = '{default: 7'(pdnot(pdx))};
+      #1;
+      `checkh(pd7[2], 7'(~pdx));
+      `checkh(pdw7[1], 7'(~pdx));
+      `checkh(pd31[1], 31'({pdx, 25'h1ffffff} + 33'd3));
+      `checkh(pd63[1], 63'({8{pdx}}));
+      `checkh(pd64[0], {8{pdx}});
+      `checkh(pd65[1], {pdx[0], {8{pdx}}});
+      `checkh(pd129[0], {pdx[0], {16{pdx}}});
+      `checkh(pda7[0], 7'(~pdx));
+    end
+    release pd7;
+    release pdw7;
+    pdx = 8'h0;
+    #1;
+    `checkh(pd7[1], 7'h4f);
+    `checkh(pdw7[2], 7'h0);
+  end
+
   // Continuously driven
   logic [14:0] src[2:4];
   logic [14:0] fsrc[2:4];
