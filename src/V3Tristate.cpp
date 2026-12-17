@@ -6795,12 +6795,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                && (aux.assigned || !varp->isNet());
     }
     // Net a force or release of which overrides its drivers rather than driving it (IEEE
-    // 1800-2023 10.6.2): an interface strength net, a net of a module that is not a port, or a
-    // forced port with the enable of the net it connects to
+    // 1800-2023 10.6.2): a net of a module or interface that is not a port, or a forced port
+    // with the enable of the net it connects to
     bool isForceOverrideNet(AstVar* varp) {
-        const AuxAstVar& aux = m_varAux(varp);
-        return isIfaceStrengthNet(varp) || (varp->isNet() && !varp->isIO() && !aux.inIface)
-               || aux.resolvedEnVarp;
+        return (varp->isNet() && !varp->isIO()) || m_varAux(varp).resolvedEnVarp;
     }
     // A force value keeps the value-only lowering of a module net with an alias or a
     // hierarchical writer, as making the net tristate would reject that writer
@@ -9114,6 +9112,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             // A forced port's own enable takes a value whose z is not tracked as driven, as the
             // port's value lowering does
             if (forcep && !enp && m_varAux(varp).forcedPortEnVarp) {
+                enp = newAllZerosOrOnes(lhsp, true);
+            }
+            // A force of another interface net drives the bits of a value whose z is not
+            // tracked here, as its contribution as a driver did
+            if (forcep && !enp && m_varAux(varp).inIface && !isIfaceStrengthNet(varp)) {
                 enp = newAllZerosOrOnes(lhsp, true);
             }
             if (forcep && !enp) {
