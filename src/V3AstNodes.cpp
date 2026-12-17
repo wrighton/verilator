@@ -1265,10 +1265,12 @@ void AstCExpr::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_pure) str << " [PURE]";
     if (m_assertCtl) str << " [ASSERTCTL]";
+    if (m_assertActionPending) str << " [ASSERTPENDING]";
 }
 void AstCExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_pure);
     dumpJsonBoolIf(str, "assertCtl", m_assertCtl);
+    dumpJsonBoolIf(str, "assertActionPending", m_assertActionPending);
     dumpJsonGen(str);
 }
 void AstCExprUser::dump(std::ostream& str) const {

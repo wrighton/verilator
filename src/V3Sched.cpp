@@ -3474,15 +3474,42 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
 
 // Whether repeating the evaluation of a subtree with unchanged inputs could have a
 // different result or effect: impure or output-producing nodes, formatting (which
-// reads the global time format), class members, and publicly writable variables
+// reads the global time format), class members, publicly writable variables, sampled
+// variables (which each evaluation samples again), and always-true sensitivities. Two
+// sensitivities of the scheduler's own state are false whenever an evaluation returns, as the
+// evaluation runs what they trigger and nothing else sets them: a rising note of a pending
+// assertion action (V3Assert), and the commit trigger of the queue of nonblocking assignments
+// (V3Delayed).
 class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
     bool m_unsafe = false;  // Found a node that makes the subtree unsafe
 
     void visit(AstNodeVarRef* nodep) override {
-        if (nodep->varp()->isSigUserRWPublic()) m_unsafe = true;
+        if (nodep->varp()->isSigUserRWPublic() || nodep->varp()->sampled()) m_unsafe = true;
     }
     void visit(AstMemberRef*) override { m_unsafe = true; }
     void visit(AstSFormatF*) override { m_unsafe = true; }
+    // A copy of an object is a new object at each evaluation
+    void visit(AstNewCopy*) override { m_unsafe = true; }
+    void visit(AstSenItem* nodep) override {
+        if (!nodep->condp() && nodep->edgeType() == VEdgeType::ET_POSEDGE) {
+            const AstCExpr* const cexprp = VN_CAST(nodep->sensp(), CExpr);
+            if (cexprp && cexprp->assertActionPending()) return;
+        }
+        if (!nodep->condp() && nodep->edgeType() == VEdgeType::ET_TRUE) {
+            const AstCMethodHard* const methodp = VN_CAST(nodep->sensp(), CMethodHard);
+            const AstVarRef* const refp = methodp ? VN_CAST(methodp->fromp(), VarRef) : nullptr;
+            if (refp && methodp->method() == VCMethod::NBA_GENERIC_QUEUE_COMMIT_TRIGGER
+                && refp->varScopep() == v3Global.rootp()->nbaQueuep()) {
+                return;
+            }
+        }
+        // An always-true sensitivity fires whenever its condition holds, not on a change
+        if (nodep->edgeType() == VEdgeType::ET_TRUE) {
+            m_unsafe = true;
+            return;
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstNode* nodep) override {
         if (nodep->isOutputter() || !nodep->isPure() || !nodep->isPredictOptimizable()) {
             m_unsafe = true;
@@ -3522,6 +3549,50 @@ static bool libComboGuardablePort(const AstNodeDType* dtypep) {
     return dtypep->isIntegralOrPacked() && elements * dtypep->widthWords() <= MAX_WORDS;
 }
 
+// Whether a type is or holds a named event, whose triggered state each evaluation updates.
+// A packed type holds none. The members of nested types may share types many levels deep,
+// so each type is looked at once.
+static bool libComboHoldsEvent(const AstNodeDType* dtypep,
+                               std::unordered_map<const AstNodeDType*, bool>& holds) {
+    dtypep = dtypep->skipRefp();
+    if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) return basicp->isEvent();
+    if (dtypep->isIntegralOrPacked()) return false;
+    const auto pair = holds.emplace(dtypep, false);
+    if (!pair.second) return pair.first->second;
+    bool result = false;
+    if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        for (const AstMemberDType* itemp = sdtypep->membersp(); itemp && !result;
+             itemp = VN_AS(itemp->nextp(), MemberDType)) {
+            result = libComboHoldsEvent(itemp->subDTypep(), holds);
+        }
+    } else if (dtypep->subDTypep()) {
+        result = libComboHoldsEvent(dtypep->subDTypep(), holds);
+    }
+    holds[dtypep] = result;
+    return result;
+}
+
+// The variable an event expression names, if it is a plain reference
+static const AstVar* libComboEventVarp(const AstNode* nodep) {
+    const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+    return refp ? refp->varp() : nullptr;
+}
+
+// Whether the design, as elaborated, has a named event. The parser notes one in any file
+// it reads, which in a hierarchical block may be in another block's module. The events of the
+// compiler that only start reports (see findIcoReportEvents()) do not count.
+static bool libComboHasEvents(AstNetlist* netlistp,
+                              const std::unordered_set<const AstVar*>& reportEventps) {
+    std::unordered_map<const AstNodeDType*, bool> holds;
+    return netlistp->exists([&](const AstVar* varp) {
+        return !reportEventps.count(varp) && libComboHoldsEvent(varp->dtypep(), holds);
+    }) || netlistp->exists([](const AstFireEvent*) { return true; })
+           || netlistp->exists([&](const AstSenItem* itemp) {
+                  return itemp->edgeType() == VEdgeType::ET_EVENT
+                         && !reportEventps.count(libComboEventVarp(itemp->sensp()));
+              });
+}
+
 // Whether a library's combinational wrapper can skip handle->eval() when all
 // data inputs are unchanged since the previous evaluation. Skipped when
 // libComboCache already caches combo_update on the caller side.
@@ -3529,11 +3600,36 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
                               const LogicRegions& logicRegions, const LogicReplicas& logicReplicas,
                               const TimingKit& timingKit) {
     if (v3Global.libComboCache() || v3Global.opt.savable() || v3Global.opt.profExec()
-        || v3Global.opt.trace() || v3Global.opt.coverage() || v3Global.usesTiming()
-        || v3Global.hasEvents() || v3Global.hasSampled() || !logicClasses.m_postponed.empty()) {
+        || v3Global.opt.trace() || v3Global.opt.coverage() || netlistp->delaySchedulerp()
+        || !logicClasses.m_postponed.empty()) {
         return false;
     }
-    if (netlistp->exists([](const AstCFunc* fp) { return fp->dpiExportImpl(); })) return false;
+    if (v3Global.hasEvents() && libComboHasEvents(netlistp, findIcoReportEvents(logicRegions))) {
+        return false;
+    }
+    // Without delays, a suspended process resumes only on a change of a sensitivity expression,
+    // unless a dynamic trigger scheduler evaluates it at every evaluation. A fork join is kept
+    // out conservatively.
+    if (v3Global.usesTiming() && netlistp->exists([](const AstVar* varp) {
+            const AstBasicDType* const basicp = varp->basicp();
+            return basicp && (basicp->isDynamicTriggerScheduler() || basicp->isForkSync());
+        })) {
+        return false;
+    }
+    // A function called from outside an evaluation, through DPI or as public, may change the
+    // state between evaluations, or enqueue a nonblocking assignment
+    if (netlistp->exists(
+            [](const AstCFunc* fp) { return fp->dpiExportImpl() || fp->funcPublic(); })) {
+        return false;
+    }
+    // The scheduled logic, which is out of the netlist here, reads sampled variables after an
+    // evaluation samples them. Other code, such as final blocks or public functions, may read
+    // them without an evaluation sampling them first.
+    if (netlistp->exists([](const AstNodeVarRef* refp) {
+            return refp->access().isReadOrRW() && refp->varp()->sampled();
+        })) {
+        return false;
+    }
     for (const AstVarScope* const vscp : netlistp->topScopep()->scopep()->varspList()) {
         const AstVar* const varp = vscp->varp();
         if (!varp->isPrimaryIO() || !varp->isNonOutput()) continue;

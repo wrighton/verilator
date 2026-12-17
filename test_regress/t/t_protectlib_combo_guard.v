@@ -196,7 +196,9 @@ module sub_noguard_return (
   assign r_out = 0.0;
 endmodule
 
-module sub_noguard_past (
+// A sampled value read only by clocked logic, which an evaluation with unchanged inputs does
+// not run
+module sub_guard_past (
     input logic clk,
     input logic [7:0] din,
     output logic [7:0] dout,
@@ -387,7 +389,7 @@ module t (
       .dout(return_out),
       .r_out(r_ng[4])
   );
-  sub_noguard_past u_npast (
+  sub_guard_past u_npast (
       .clk(clk),
       .din(ng_in),
       .dout(past_out),
