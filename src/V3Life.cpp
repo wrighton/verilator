@@ -592,6 +592,12 @@ class LifeVisitor final : public VNVisitor {
         m_tracingCall = false;
         if (nodep->recursive()) setNoopt("recursive");
         if (nodep->noLife()) setNoopt("nolife");
+        // An assignment to an argument passed by reference, which may alias another argument
+        // passed by reference, is used by a read through that one too (IEEE 1800-2023 13.5.2)
+        for (const AstNode* argp = nodep->argsp(); argp; argp = argp->nextp()) {
+            const AstVar* const varp = VN_CAST(argp, Var);
+            if (varp && varp->isRef()) setNoopt("refarg");
+        }
         if (nodep->dpiImportPrototype() && !nodep->dpiPure()) {
             m_sideEffect = true;  // If appears on assign RHS, don't ever delete the assignment
         }
