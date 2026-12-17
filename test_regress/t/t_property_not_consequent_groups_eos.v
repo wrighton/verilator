@@ -4,9 +4,10 @@
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
 // SPDX-License-Identifier: CC0-1.0
 
-// A negated consequent of a weak operand still pending at the end of simulation fails there,
-// as the operand holds (IEEE 1800-2023 16.12.3, F.5.3), once for each attempt, also after an
-// antecedent of several matches
+// A negated consequent still pending at the end of simulation fails there, once for each
+// attempt, also after an antecedent of several matches, where its operand is a weak property,
+// which holds there (IEEE 1800-2023 16.12.3, F.5.3); not where it is a sequence, whose negation
+// passes there by the fork's end-of-simulation exception for it
 
 module t (
     input clk
@@ -19,11 +20,12 @@ module t (
       $finish;
     end
   end
-  // The antecedent of each attempt, of ticks 0 to 6, matches by tick 6; its obligations, of an
-  // operand matching on no tick before the end, are pending there
+  // The antecedent of each attempt, of ticks 0 to 6, matches by tick 6; its obligations, of a
+  // sequence matching on no tick before the end, are pending there, and pass
   assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |-> not (1'b1 ##[1:20] (cyc == 100)))
   else $display("EOS_NEGATED_GOTO");
-  // So does a negated weak until, but not a negated strong one, whose operand fails there
+  // Those of a negated weak until fail, but not of a negated strong one, whose operand fails
+  // there
   assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |-> not ((cyc < 200) until (cyc == 100)))
   else $display("EOS_NEGATED_UNTIL");
   assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |->
