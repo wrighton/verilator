@@ -952,10 +952,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
 #define FOR_EACH_CMETHOD(macro) \
     /*    id,                                 method,                   pure,   clean,  awaitable,  args */ \
     macro(_NONE,                              "_none",                  false,  CLEAN,  false,      "") \
-    macro(ARRAY_AT,                           "at",                     PURE,   CLEAN,  false,      "r") \
-    macro(ARRAY_AT_BACK,                      "atBack",                 PURE,   CLEAN,  false,      "r") \
     macro(ARRAY_AT_DEFAULT,                   "atDefault",              PURE,   CLEAN,  false,      "") \
-    macro(ARRAY_AT_WRITE,                     "atWrite",                PURE,   CLEAN,  false,      "r") \
+    macro(ARRAY_ELEM_REF,                     "elem",                   false,  CLEAN,  false,      "") \
     macro(ARRAY_FIND,                         "find",                   PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST,                   "find_first",             PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST_INDEX,             "find_first_index",       PURE,   CLEAN,  false,      "") \
@@ -987,7 +985,6 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_SORT,                         "sort",                   false,  CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE,                       "unique",                 PURE,   CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE_INDEX,                 "unique_index",           PURE,   CLEAN,  false,      "") \
-    macro(ASSOC_AT_WRITE,                     "atWrite",                false,  CLEAN,  false,      "r") \
     macro(ASSOC_AT_DEFAULT,                   "atDefault",              PURE,   CLEAN,  false,      "") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "") \
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
@@ -1065,8 +1062,6 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(COVERGROUP_WITH_NEXT,               "withNext",               false,  CLEAN,  false,      "") \
     macro(COVERGROUP_WITH_RUN,                "withRun",                false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_WITH_RUN_W,              "withRunW",               false,  CLEAN,  false,      "rr") \
-    macro(DYN_AT_WRITE_APPEND,                "atWriteAppend",          false,  CLEAN,  false,      "r") \
-    macro(DYN_AT_WRITE_APPEND_BACK,           "atWriteAppendBack",      false,  CLEAN,  false,      "r") \
     macro(DYN_ASSIGN_GROW,                    "assignFromGrow",         false,  CLEAN,  false,      "rr") \
     macro(DYN_CLEAR,                          "clear",                  false,  CLEAN,  false,      "") \
     macro(DYN_ERASE,                          "erase",                  false,  CLEAN,  false,      "r") \
@@ -1297,6 +1292,8 @@ public:
     explicit VCMethod(int _e)
         : m_e(static_cast<en>(_e)) {}  // Need () or GCC 4.8 false warning
     constexpr operator en() const { return m_e; }
+    // Element access through a pin, for an element passed to a ref argument
+    bool isRefElementAccess() const VL_PURE { return m_e == ARRAY_ELEM_REF; }
     const char* ascii() const VL_PURE {
         static constexpr const char* const values[] = {
 #define VL_CMETHOD_NAME(id, method, pure, clean, awaitable, args) method,
@@ -1344,17 +1341,6 @@ public:
                 ""  //
         };
         return values[m_e];
-    }
-    // Indexed element access to an array or queue, including writable and back-indexed forms.
-    bool isDynElementAccess() const VL_PURE {
-        switch (m_e) {
-        case ARRAY_AT:
-        case ARRAY_AT_BACK:
-        case ARRAY_AT_WRITE:
-        case DYN_AT_WRITE_APPEND:
-        case DYN_AT_WRITE_APPEND_BACK: return true;
-        default: return false;
-        }
     }
     // Return array method for given name
     static VCMethod arrayMethod(const string& name);

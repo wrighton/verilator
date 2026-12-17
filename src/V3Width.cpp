@@ -6012,10 +6012,6 @@ class WidthVisitor final : public VNVisitor {
                 exprp = selp->fromp();
             } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
                 exprp = refp->fromp();
-            } else if (const AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
-                // An element of a dynamic array or queue.
-                if (!methodp->method().isDynElementAccess()) break;
-                exprp = methodp->fromp();
             } else {
                 break;
             }
@@ -14763,7 +14759,7 @@ class WidthVisitor final : public VNVisitor {
         while (true) {
             if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
                 if ((VN_IS(selp, AssocSel) || VN_IS(selp, WildcardSel))
-                    && !selp->isLValue()) {
+                    && !selp->writesAccessor()) {
                     return true;
                 }
                 exprp = selp->fromp();

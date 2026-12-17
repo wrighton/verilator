@@ -266,6 +266,28 @@ public:
     }
 };
 
+// A table belongs to a concrete model instance and is bound under the context lock.
+class VlAssertCtlTable final {
+    friend class VerilatedContext;
+
+public:
+    struct Target final {
+        VlAssertControl* statep;
+        uint32_t depth;
+        uint32_t ordinal = 0;  // Position in the original selector target order
+    };
+
+private:
+    std::vector<Target> m_targets;
+    std::vector<uint32_t> m_skipShared;  // Slots replaced by this caller's mixed targets
+    uint32_t m_minDepth = std::numeric_limits<uint32_t>::max();  // Cached under the context lock
+
+    void cacheMinDepth(VerilatedMutex& mutex) VL_REQUIRES(mutex) {
+        (void)mutex;
+        for (const Target& target : m_targets) m_minDepth = std::min(m_minDepth, target.depth);
+    }
+};
+
 // The arguments of the previous call of a DPI import marked /*verilator dpi_cache*/ from one
 // instance, its inputs then its outputs, as bytes. A call with the same inputs reuses the outputs.
 // Not synchronized: scheduling never runs the calls of one wrapper at the same time.
@@ -296,28 +318,6 @@ public:
     void validate() VL_MT_UNSAFE { m_valid = true; }
     void skipped() VL_MT_UNSAFE { ++m_skipped; }
     uint64_t skippedCount() const VL_MT_UNSAFE { return m_skipped; }
-};
-
-// A table belongs to a concrete model instance and is bound under the context lock.
-class VlAssertCtlTable final {
-    friend class VerilatedContext;
-
-public:
-    struct Target final {
-        VlAssertControl* statep;
-        uint32_t depth;
-        uint32_t ordinal = 0;  // Position in the original selector target order
-    };
-
-private:
-    std::vector<Target> m_targets;
-    std::vector<uint32_t> m_skipShared;  // Slots replaced by this caller's mixed targets
-    uint32_t m_minDepth = std::numeric_limits<uint32_t>::max();  // Cached under the context lock
-
-    void cacheMinDepth(VerilatedMutex& mutex) VL_REQUIRES(mutex) {
-        (void)mutex;
-        for (const Target& target : m_targets) m_minDepth = std::min(m_minDepth, target.depth);
-    }
 };
 
 // Type trait: whether T is a user-defined custom struct
@@ -1170,6 +1170,8 @@ public:  // But for internal use only
     // model, if set, so the model using this library instance evaluates it again
     void (*__Vm_vpiWriteCbp)(void*) = nullptr;
     void* __Vm_vpiWriteCbDatap = nullptr;  // Argument of __Vm_vpiWriteCbp
+    // Count of writes through the VPI into this model, or into a library instance it uses
+    QData __Vm_vpiWriteEpoch = 0;
     explicit VerilatedSyms(VerilatedContext* contextp);  // Pass null for default context
     ~VerilatedSyms();
     VL_UNCOPYABLE(VerilatedSyms);

@@ -392,9 +392,6 @@ public:
         m_name = m_scopep->identifier();
         m_defname = m_scopep->defname();
     }
-    static const char* vpiFullnamep(const char* namep) VL_PURE {
-        return (std::strncmp(namep, "TOP.", 4) == 0) ? namep + 4 : namep;
-    }
     ~VerilatedVpioScope() override = default;
     // cppcheck-suppress duplInheritedMember
     static VerilatedVpioScope* castp(vpiHandle h) {
@@ -3912,7 +3909,8 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
 // After a write through the VPI into 'vop', have the model using the instance of a library that
 // holds it evaluate the instance again
 static void vl_vpi_written(const VerilatedVpioVar* vop) {
-    const VerilatedSyms* const symsp = vop->scopep()->symsp();
+    VerilatedSyms* const symsp = vop->scopep()->symsp();
+    ++symsp->__Vm_vpiWriteEpoch;
     if (VL_UNLIKELY(symsp->__Vm_vpiWriteCbp)) symsp->__Vm_vpiWriteCbp(symsp->__Vm_vpiWriteCbDatap);
 }
 

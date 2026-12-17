@@ -985,13 +985,13 @@ public:
         VL_RESTORER(m_refCopySelp);
         m_refCopySelp = nullptr;
         // Out of range writes go to a temporary (IEEE 1800-2023 7.4.6)
-        std::string atFunc = nodep->writesAccessor() ? ".atWrite" : ".at";
-        // A pin, a temporary of the call's full-expression, keeps the element passed by
-        // reference while the call runs (IEEE 1800-2023 13.5.2)
-        if (nodep->refPin()) atFunc = constPin ? ".atRef" : ".atWriteRef";
-        putns(nodep, atFunc + "(");
+        const std::string atFunc = constPin                  ? ".atRef("
+                                   : nodep->refPin()         ? ".atWriteRef("
+                                   : nodep->writesAccessor() ? ".atWrite("
+                                                             : ".at(";
+        putns(nodep, atFunc);
         iterateAndNextConstNull(nodep->bitp());
-        puts(nodep->refPin() ? ").elem()" : ")");
+        puts(")");
     }
     void visit(AstQueueSel* nodep) override {
         // Only read by a const ref, so pinned without being made writable, not appended
@@ -1003,6 +1003,12 @@ public:
         VL_RESTORER(m_refCopySelp);
         m_refCopySelp = nullptr;
         std::string atFunc = ".at";
+        if (constPin) {
+            putns(nodep, nodep->fromBack() ? ".atBackRef(" : ".atRef(");
+            iterateAndNextConstNull(nodep->bitp());
+            puts(")");
+            return;
+        }
         if (nodep->writer()) {
             // Made writable for a select from it, so does not append, except as the writable
             // form of '$'
@@ -1012,10 +1018,13 @@ public:
             atFunc = ".atWriteAppend";
         }
         if (nodep->fromBack()) atFunc += "Back";
-        if (nodep->refPin()) atFunc += "Ref";
+        if (nodep->refPin()) {
+            UASSERT_OBJ(nodep->isLValue(), nodep, "Pinned queue element should be written");
+            atFunc += "Ref";
+        }
         putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
-        puts(nodep->refPin() ? ").elem()" : ")");
+        puts(")");
     }
     void visit(AstWildcardSel* nodep) override { emitAssocSel(nodep); }
     // Iterate 'fromp', which an element pinned without being created, or one it is selected
@@ -1031,8 +1040,7 @@ public:
     }
     // Associative or wildcard array element; a pin of an element only read does not create it,
     // nor the elements it is selected from
-    template <typename T_Sel>
-    void emitAssocSel(T_Sel* nodep) {
+    void emitAssocSel(AstNodeSel* nodep) {
         const AstNodeSel* const warnSelp = nodep->refPin() ? nodep : m_refCopySelp;
         const bool copyWarn = warnSelp && warnSelp->refCopySite() && !nodep->writesAccessor();
         iterateRefFrom(nodep->fromp(), copyWarn ? warnSelp : nullptr);
@@ -1053,7 +1061,7 @@ public:
             putsQuoted(protect(warnSelp->fileline()->filename()));
             puts(", " + std::to_string(warnSelp->fileline()->lineno()));
         }
-        puts(nodep->refPin() ? ").elem()" : ")");
+        puts(")");
     }
     void visit(AstCCall* nodep) override {
         const AstCFunc* const funcp = nodep->funcp();

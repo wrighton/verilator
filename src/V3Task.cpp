@@ -1597,40 +1597,6 @@ class TaskVisitor final : public VNVisitor {
         return assp;
     }
 
-    // Pin the queue, dynamic or associative array element that ref argument 'pinp' is or
-    // selects within, keeping a removed element alive for the call (IEEE 1800-2023 13.5.2)
-    static void pinElement(AstNodeExpr* pinp) {
-        while (true) {
-            if (const AstArraySel* const selp = VN_CAST(pinp, ArraySel)) {
-                pinp = selp->fromp();
-            } else if (const AstStructSel* const selp = VN_CAST(pinp, StructSel)) {
-                pinp = selp->fromp();
-            } else {
-                break;
-            }
-        }
-        // An element only read, by a const ref, is pinned by a read-only accessor
-        if (AstDynArraySel* const selp = VN_CAST(pinp, DynArraySel)) {
-            selp->refPin(true);
-        } else if (AstQueueSel* const selp = VN_CAST(pinp, QueueSel)) {
-            selp->refPin(true);
-        } else if (AstAssocSel* const selp = VN_CAST(pinp, AssocSel)) {
-            selp->refPin(true);
-        } else if (AstWildcardSel* const selp = VN_CAST(pinp, WildcardSel)) {
-            selp->refPin(true);
-        }
-    }
-
-    void changeAtWriteRecurse(AstNodeExpr* const exprp) {
-        // Change nested at methods to writable variant
-        if (AstCMethodHard* const cMethodp = VN_CAST(exprp, CMethodHard)) {
-            if (cMethodp->method() == VCMethod::ARRAY_AT) {
-                cMethodp->method(VCMethod::ARRAY_AT_WRITE);
-            }
-            changeAtWriteRecurse(cMethodp->fromp());
-        }
-    }
-
     // Wrap a typeless mailbox message argument with the name of its type
     void addMailboxMessageType(AstArg* argp, const AstVar* portp) {
         AstNodeExpr* const pinp = argp->exprp();
@@ -1673,6 +1639,34 @@ class TaskVisitor final : public VNVisitor {
         argp->exprp(newp);
     }
 
+    // Make the selects of elements of queues and dynamic arrays leading to exprp writable,
+    // so a pinned element can be selected from them, as writable selects do not insert
+    static void writerRecurse(AstNodeExpr* exprp) {
+        while (VN_IS(exprp, DynArraySel) || VN_IS(exprp, QueueSel)) {
+            AstNodeSel* const selp = VN_AS(exprp, NodeSel);
+            if (!selp->isLValue()) selp->writer(true, true);
+            exprp = selp->fromp();
+        }
+    }
+
+    // Make an access to an element of a queue, dynamic or associative array, passed to a ref
+    // argument, access it through a pin, which keeps a removed element alive while the call
+    // runs (IEEE 1800-2023 13.5.2); return whether it does. For a const ref, an element is only
+    // read, so the selects leading to it are not made writable, and an associative array
+    // element is not created if missing, unless V3Width made the select create it.
+    static bool pinElement(AstNodeExpr* exprp, bool constRef) {
+        if (!VN_IS(exprp, DynArraySel) && !VN_IS(exprp, QueueSel) && !VN_IS(exprp, AssocSel)
+            && !VN_IS(exprp, WildcardSel)) {
+            return false;
+        }
+        AstNodeSel* const selp = VN_AS(exprp, NodeSel);
+        if (!constRef && (VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel))) {
+            writerRecurse(selp->fromp());
+        }
+        selp->refPin(true);
+        return true;
+    }
+
     void connectPort(const AstNodeFTaskRef* refp, AstVar* portp, AstArg* argp, AstNode* beginp,
                      bool inlineTask) {
         AstNodeExpr* pinp = argp->exprp();
@@ -1707,16 +1701,39 @@ class TaskVisitor final : public VNVisitor {
                 VL_DO_DANGLING(argp->unlinkFrBack()->deleteTree(), argp);  // Args no longer needed
             }
             if (portp->isRef() || portp->isConstRef()) {
-                const bool refArgOk = VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)
-                                      || VN_IS(pinp, StructSel) || VN_IS(pinp, ArraySel)
-                                      || VN_IS(pinp, DynArraySel) || VN_IS(pinp, QueueSel)
-                                      || VN_IS(pinp, AssocSel) || VN_IS(pinp, WildcardSel);
+                bool refArgOk = false;
+                if (VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)) {
+                    refArgOk = true;
+                } else if (inlineTask ? refPinElementArray(pinp) != nullptr
+                                      : pinElement(pinp, portp->isConstRef())) {
+                    // Inlined, bound to the location of the element, see decideElementRefCalls
+                    refArgOk = true;
+                } else if (VN_IS(pinp, StructSel) || VN_IS(pinp, ArraySel)) {
+                    refArgOk = true;
+                    // Selected within an element of a container, e.g. 'q[0].member'
+                    AstNodeExpr* basep = pinp;
+                    while (true) {
+                        if (AstArraySel* const selp = VN_CAST(basep, ArraySel)) {
+                            basep = selp->fromp();
+                        } else if (AstStructSel* const selp = VN_CAST(basep, StructSel)) {
+                            basep = selp->fromp();
+                        } else {
+                            break;
+                        }
+                    }
+                    if (pinElement(basep, portp->isConstRef())) {
+                        VNRelinker relinker;
+                        basep->unlinkFrBack(&relinker);
+                        AstCMethodHard* const elemp = new AstCMethodHard{basep->fileline(), basep,
+                                                                         VCMethod::ARRAY_ELEM_REF};
+                        elemp->dtypeFrom(basep);
+                        relinker.relink(elemp);
+                    }
+                }
                 if (refArgOk) {
                     if (AstVarRef* const varrefp = VN_CAST(pinp, VarRef)) {
                         varrefp->access(VAccess::READWRITE);
                     }
-                    // Inlined, bound to the location of the element, see decideElementRefCalls
-                    if (!inlineTask) pinElement(pinp);
                 } else {
                     pinp->v3error("Function/task ref argument is not of allowed type");
                 }

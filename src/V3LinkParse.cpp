@@ -710,6 +710,7 @@ class LinkParseVisitor final : public VNVisitor {
             && !nodep->isFuncReturn() && !nodep->isInternal()) {
             if (v3Global.opt.publicFlatRW()) {
                 nodep->sigUserRWPublic(true);
+                nodep->sigFlatRWPublic(true);
             } else if (v3Global.opt.publicParams() && nodep->isParam()) {
                 nodep->sigUserRWPublic(true);
             } else if (m_modp && v3Global.opt.publicDepth()) {
@@ -867,10 +868,12 @@ class LinkParseVisitor final : public VNVisitor {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
             m_varp->sigUserRWPublic(true);
             m_varp->sigModPublic(true);
+            m_varp->sigCppPublic(true);
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         } else if (nodep->attrType() == VAttrType::VAR_PUBLIC_FLAT) {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
             m_varp->sigUserRWPublic(true);
+            m_varp->sigCppPublic(true);
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         } else if (nodep->attrType() == VAttrType::VAR_PUBLIC_FLAT_RD) {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
@@ -879,6 +882,7 @@ class LinkParseVisitor final : public VNVisitor {
         } else if (nodep->attrType() == VAttrType::VAR_PUBLIC_FLAT_RW) {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
             m_varp->sigUserRWPublic(true);
+            m_varp->sigFlatRWPublic(true);
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         } else if (nodep->attrType() == VAttrType::VAR_SFORMAT) {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
@@ -1236,17 +1240,6 @@ class LinkParseVisitor final : public VNVisitor {
     }
     void visit(AstCover* nodep) override { visitIterateNoValueMod(nodep); }
     void visit(AstRestrict* nodep) override { visitIterateNoValueMod(nodep); }
-    void visit(AstPropSpec* nodep) override {
-        cleanFileline(nodep);
-        AstSClocked* const clockedp = VN_CAST(nodep->propp(), SClocked);
-        if (clockedp && !nodep->sensesp()) {
-            nodep->addSensesp(clockedp->sensesp()->unlinkFrBackWithNext());
-            clockedp->replaceWith(clockedp->exprp()->unlinkFrBack());
-            VL_DO_DANGLING(pushDeletep(clockedp), clockedp);
-        }
-        iterateChildren(nodep);
-    }
-
     void visit(AstGenBlock* nodep) override {
         V3Control::applyCoverageBlock(m_modp, nodep);
         cleanFileline(nodep);
@@ -1291,8 +1284,7 @@ class LinkParseVisitor final : public VNVisitor {
             m_genblkAbove = 0;
             m_genblkNum = 0;
             collectGenblkDeclNames(nodep->itemsp());
-            if (nodep->genforp())
-                collectGenblkDeclNames(nodep->genforp()->itemsp());
+            if (nodep->genforp()) collectGenblkDeclNames(nodep->genforp()->itemsp());
             iterateChildren(nodep);
         } else {
             iterateChildren(nodep);
@@ -1489,6 +1481,19 @@ class LinkParseVisitor final : public VNVisitor {
             if (nodep->stmtsp()) alwaysp->addStmtsp(nodep->stmtsp()->unlinkFrBackWithNext());
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         }
+    }
+    void visit(AstPropSpec* nodep) override {
+        cleanFileline(nodep);
+        // A parenthesized clocking event leading the property, '(' clocking_event property_expr
+        // ')' (IEEE 1800-2023 16.12), clocks the property as if not parenthesized
+        if (!nodep->sensesp()) {
+            if (AstSClocked* const clockedp = VN_CAST(nodep->propp(), SClocked)) {
+                nodep->addSensesp(clockedp->sensesp()->unlinkFrBackWithNext());
+                clockedp->replaceWith(clockedp->exprp()->unlinkFrBack());
+                VL_DO_DANGLING(pushDeletep(clockedp), clockedp);
+            }
+        }
+        iterateChildren(nodep);
     }
     void visit(AstClocking* nodep) override {
         cleanFileline(nodep);

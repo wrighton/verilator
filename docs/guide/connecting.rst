@@ -513,6 +513,11 @@ Any data written via ``vpi_put_value`` with ``vpiInertialDelay`` will be
 deferred for later. These delayed values can be flushed to the model with
 ``VerilatedVpi::doInertialPuts()``.
 
+With :vlopt:`-fvpi-write-invalidation`, the logic reading public read-write
+signals that only the VPI writes runs after a write through the VPI into
+the model, so C++ code must not write such signals directly in the model;
+see that option.
+
 
 .. _vpi example:
 
