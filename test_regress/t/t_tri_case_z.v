@@ -36,6 +36,71 @@ module pull_mid (
 endmodule
 
 module t;
+  // Test: items that are not constants: a net, matching z only with z, and a function call,
+  // evaluated even where the expression has z
+  wire [6:0] na;
+  wire [6:0] nb;
+  logic na_en = 0;
+  logic nb_en = 0;
+  logic [6:0] nb_dv = 7'h11;
+  localparam logic [6:0] K5 = 7'h05;
+  assign na = na_en ? 7'h11 : 'z;
+  assign nb = nb_en ? nb_dv : 'z;
+  int n_calls = 0;
+  function automatic logic [6:0] fid(input logic [6:0] x);
+    ++n_calls;
+    return x;
+  endfunction
+  initial begin
+    int r;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    r = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 1);
+    r = 0;
+    case (na)
+      fid(K5): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    `checkd(n_calls, 2);
+    nb_en = 1;
+    nb_dv = 7'h00;
+    na_en = 1;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 2);
+    nb_dv = 7'h11;
+    #1;
+    r = 0;
+    case (na)
+      nb: r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    r = 0;
+    case (na)
+      fid(nb): r = 1;
+      default: r = 2;
+    endcase
+    `checkd(r, 1);
+    `checkd(n_calls, 3);
+  end
+
   logic [3:0] vz;  // Procedurally high impedance
   logic [3:0] vp;  // Never high impedance
   logic [3:0] item;

@@ -10436,8 +10436,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Whether the item condition 'condp' of case statement 'nodep' matches its expression
     // 'exprp' with enable 'enp' (IEEE 1800-2023 12.5): in a case statement, z matches only z, so
     // an item with z needs '(en == bits not z) && ((value & bits not z) == item with z as 0)',
-    // another '(en == all ones) && (value == item)', and one with x never matches; in casez or
-    // casex, z in either matches any bit, and in casex x too, so an item needs
+    // an item reading a variable '(en == item en) && (value == item)', another constant or pure
+    // item '(en == all ones) && (value == item)', one with x never matches, and an item with side
+    // effects, evaluated in any case, is compared as a value; in casez or casex, z in either
+    // matches any bit, and in casex x too, so an item needs
     // '((((value ^ item bits) & bits not x or z) | x bits in casez) & en) == 0'.
     AstNodeExpr* newCaseMatchp(const AstCase* nodep, AstNodeExpr* exprp, AstNodeExpr* enp,
                                AstNodeExpr* condp) {
@@ -10486,9 +10488,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 new AstEq{flp, new AstConst{flp, valueNum},
                           new AstAnd{flp, exprp->cloneTreePure(false), maskp->cloneTree(false)}}};
         }
-        return new AstLogAnd{
-            flp, new AstEq{flp, newAllZerosOrOnes(condp, true), enp->cloneTreePure(false)},
-            AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
+        if (!condp->isPure()) return AstEq::newTyped(flp, exprp->cloneTreePure(false), condp);
+        AstNodeExpr* const condEnp = VN_IS(selectBasep(condp), NodeVarRef)
+                                         ? getEnExprBasedOnOriginalp(condp)
+                                         : newAllZerosOrOnes(condp, true);
+        return new AstLogAnd{flp, new AstEq{flp, condEnp, enp->cloneTreePure(false)},
+                             AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
     }
     // The expression a select or extension, or a chain of them, reads
     static AstNodeExpr* selectBasep(AstNodeExpr* exprp) {
