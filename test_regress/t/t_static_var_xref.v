@@ -21,7 +21,26 @@ package test_pkg;
       visit.compiled_regex = 0;
     endfunction
   endclass
+
+  // A static variable of a function of the package, from a class in it
+  function int pf();
+    static int pc;
+    ++pc;
+    return pc;
+  endfunction
+  class pf_peek;
+    static function int peek();
+      return pf.pc;
+    endfunction
+  endclass
 endpackage
+
+// A static variable of a function of the compilation unit, referenced from a module
+function int unit_func();
+  static int cnt;
+  ++cnt;
+  return cnt;
+endfunction
 
 // Static variables in named blocks of tasks and functions can be referenced
 // hierarchically
@@ -32,6 +51,19 @@ endpackage
 
 // Static variables in an automatic task retain storage after a call.
 module t;
+  // A static variable of a function of the module, from a class in it
+  function int mf();
+    static int mc;
+    ++mc;
+    return mc;
+  endfunction
+  class C;
+    function int peek();
+      return mf.mc;
+    endfunction
+  endclass
+  C c;
+
   task st(input int si);
     begin : blk
       int ba;
@@ -81,6 +113,18 @@ module t;
     return b * 2;
   endfunction
 
+  // A static variable of a function in a generate block, from within the block
+  if (1) begin : g
+    function int gf();
+      static int n;
+      ++n;
+      return n;
+    endfunction
+    function int gn();
+      return gf.n;
+    endfunction
+  end
+
   initial begin
     st(3);
     `checkd(st.blk.ba, 3);
@@ -115,6 +159,18 @@ module t;
       `checkd(r, 14);
       r = static_func(r);
       `checkd(static_func.b, 14);
+      r = unit_func();
+      r = unit_func();
+      `checkd(unit_func.cnt, 2);
+      r = g.gf();
+      r = g.gf();
+      `checkd(g.gn(), 2);
+      c = new;
+      r = mf();
+      r = mf();
+      `checkd(c.peek(), 2);
+      r = test_pkg::pf();
+      `checkd(test_pkg::pf_peek::peek(), 1);
     end
     $write("*-* All Finished *-*\n");
     $finish;

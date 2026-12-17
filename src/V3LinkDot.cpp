@@ -5311,6 +5311,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         AstNode* m_unlinkedScopep;  // Unresolved scope, needs corresponding VarXRef
         AstDisable* m_disablep;  // Disable statement under which the reference is
         bool m_dotErr;  // Error found in dotted resolution, ignore upwards
+        // Function/task of another module found searching upwards, the path is through
+        const AstNodeFTask* m_upwardFTaskp;
         string m_dotText;  // String of dotted names found in below parseref
         DotStates() { init(nullptr); }
         ~DotStates() = default;
@@ -5330,6 +5332,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_genIfBlk = false;
             m_unlinkedScopep = nullptr;
             m_disablep = nullptr;
+            m_upwardFTaskp = nullptr;
         }
         string ascii() const {
             static const char* const names[]
@@ -5364,6 +5367,33 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
 
     // METHODS - Variables
+    // The module, not class, a symbol is in, through blocks and the instances of modules
+    static const AstNodeModule* symModulep(const VSymEnt* symp) {
+        for (; symp; symp = symp->parentp()) {
+            if (const AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) return cellp->modp();
+            if (VN_IS(symp->nodep(), NodeModule) && !VN_IS(symp->nodep(), Class)) {
+                return VN_AS(symp->nodep(), NodeModule);
+            }
+        }
+        return nullptr;
+    }
+    // Report a variable named through a function/task of another module found upwards
+    void upwardFTaskVarError(AstNode* nodep, const AstVar* varp) {
+        // Formals have their subroutine's lifetime
+        const VLifetime lifetime
+            = varp->isIO() ? m_ds.m_upwardFTaskp->lifetime() : varp->lifetime();
+        if (lifetime.isAutomatic()) {
+            nodep->v3error("Automatic variable " << varp->prettyNameQ()
+                                                 << " cannot be referenced hierarchically"
+                                                    " (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).");
+        } else {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Upward hierarchical reference through task"
+                                         " or function "
+                                             << m_ds.m_upwardFTaskp->prettyNameQ()
+                                             << " of another module");
+        }
+        m_ds.m_dotErr = true;
+    }
     // Return the symbol a simple name in the declaration at m_declFlp refers to
     VSymEnt* findDeclaredBefore(VSymEnt* foundp, const string& name) const {
         // IEEE 1800-2023 6.18: a name declared later in the same task, function or block is not
@@ -7750,6 +7780,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 ok = true;
                 m_ds.m_dotSymp = foundp;
                 m_ds.m_dotPos = DP_SCOPE;
+                // One found searching upwards from an instance (IEEE 1800-2023 23.8) has no
+                // path, which the variable of another module needs
+                const AstNodeModule* const ftaskModp = symModulep(foundp->parentp());
+                if (m_ds.m_dotText.empty() && ftaskModp && !VN_IS(ftaskModp, Package)
+                    && ftaskModp != symModulep(m_modSymp)) {
+                    m_ds.m_upwardFTaskp = VN_AS(foundp->nodep(), NodeFTask);
+                }
             } else if (allowFTask
                        && (VN_IS(foundp->nodep(), NodeFTask)
                            || VN_IS(foundp->nodep(), NodeSchema))) {
@@ -7819,6 +7856,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
 
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 } else if (allowVar) {
+                    if (m_ds.m_upwardFTaskp) upwardFTaskVarError(nodep, varp);
                     VSymEnt* scopeSymp = m_ds.m_dotSymp;
                     while (VN_IS(scopeSymp->nodep(), NodeBlock)) scopeSymp = scopeSymp->parentp();
                     if (!first
