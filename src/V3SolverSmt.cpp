@@ -13562,12 +13562,16 @@ private:
     AstNodeStmt* newHeldp(AstNodeExpr* sidep, AstNodeExpr* otherp, FileLine* fl) const {
         if (otherp->user1()) return nullptr;
         // Not of e reading through a handle, which may be null where the constraint does not
-        // read it, or calling a function, or with a side effect: the call evaluates it too
+        // read it, other than the calling object's of a randomize() with, which is not null;
+        // or calling a function, or with a side effect: the call evaluates it too
         if (!otherp->isPure() || otherp->exists([](const AstNode* nodep) {
-                return VN_IS(nodep, MemberRef) || VN_IS(nodep, NodeFTaskRef)
-                       || VN_IS(nodep, NodeCCall) || VN_IS(nodep, CMethodHard)
-                       || VN_IS(nodep, MethodCall) || VN_IS(nodep, Rand)
-                       || VN_IS(nodep, NullCheck);
+                if (const AstMemberRef* const memberp = VN_CAST(nodep, MemberRef)) {
+                    const AstVarRef* const fromp = VN_CAST(memberp->fromp(), VarRef);
+                    return !fromp || fromp->varp()->name() != "__Vthis";
+                }
+                return VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, NodeCCall)
+                       || VN_IS(nodep, CMethodHard) || VN_IS(nodep, MethodCall)
+                       || VN_IS(nodep, Rand) || VN_IS(nodep, NullCheck);
             })) {
             return nullptr;
         }

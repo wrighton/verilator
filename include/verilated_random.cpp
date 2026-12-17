@@ -2170,18 +2170,18 @@ bool VlRandomizerState::restartUnheldRandc(VlSolverSession& sess, std::vector<bo
         std::string reply;
         if (!sess.readSExpr(reply)) return false;
         os << "(pop 1)\n";
-        std::set<std::string> held;
+        std::set<std::string> trueLiterals;
         std::istringstream is{reply};
         char c = 0;
         is >> c;
         while (is >> c && c == '(') {
             const std::string literal = readSMTTerm(is);
-            if (readSMTLastTerm(is) == "true") held.insert(literal);
+            if (readSMTLastTerm(is) == "true") trueLiterals.insert(literal);
         }
         bool dropped = false;
         bool any = false;
         for (size_t i = 0; i < probed.size(); ++i) {
-            const bool holds = probed[i] && held.count("__Vr" + std::to_string(i));
+            const bool holds = probed[i] && trueLiterals.count("__Vr" + std::to_string(i));
             dropped = dropped || holds;
             probed[i] = probed[i] && !holds;
             any = any || probed[i];
