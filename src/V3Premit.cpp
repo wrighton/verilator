@@ -53,6 +53,8 @@ class PremitVisitor final : public VNVisitor {
     AstCFunc* m_cfuncp = nullptr;  // Current block
     size_t m_tmpVarCnt = 0;  // Number of temporary variables created inside a function
     AstNode* m_stmtp = nullptr;  // Current statement
+    // Expression statement whose result is under visit, evaluated after its statements
+    AstExprStmt* m_resultOfp = nullptr;
     bool m_assignLhs = false;  // Inside assignment lhs, don't breakup extracts
     bool m_inCons = false;  // Inside a NodeCons, so not the root of a value
 
@@ -153,15 +155,22 @@ class PremitVisitor final : public VNVisitor {
             varp = newTmpFor(nodep);
             // Assignment to put before the referencing statement
             AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::WRITE};
-            AstAssign* const assignp = new AstAssign{flp, refp, nodep};
-            // Insert before the statement
-            m_stmtp->addHereThisAsNext(assignp);
+            insertBeforeValue(new AstAssign{flp, refp, nodep});
             // Replace node with VarRef to new Var
             relinker.relink(new AstVarRef{flp, varp, VAccess::READ});
         }
 
         // Return the temporary variable
         return varp;
+    }
+
+    // Insert a statement computing part of the value under visit, so before it is evaluated
+    void insertBeforeValue(AstNodeStmt* stmtp) {
+        if (m_resultOfp) {
+            m_resultOfp->addStmtsp(stmtp);
+        } else {
+            m_stmtp->addHereThisAsNext(stmtp);
+        }
     }
 
     void replaceWithOvrShift(AstNodeBiop* nodep) {
@@ -298,8 +307,10 @@ class PremitVisitor final : public VNVisitor {
     if ((stmtp)->user1SetOnce()) return; \
     VL_RESTORER(m_assignLhs); \
     VL_RESTORER(m_stmtp); \
+    VL_RESTORER(m_resultOfp); \
     m_assignLhs = false; \
-    m_stmtp = (stmtp);
+    m_stmtp = (stmtp); \
+    m_resultOfp = nullptr;
 
     void visit(AstNodeAssign* nodep) override {
         START_STATEMENT_OR_RETURN(nodep);
@@ -406,6 +417,12 @@ class PremitVisitor final : public VNVisitor {
     void visit(AstShiftRS* nodep) override { visitShift(nodep); }
 
     void visit(AstConst* nodep) override { checkNode(nodep); }
+    void visit(AstExprStmt* nodep) override {
+        iterateAndNextNull(nodep->stmtsp());
+        VL_RESTORER(m_resultOfp);
+        m_resultOfp = nodep;
+        iterate(nodep->resultp());
+    }
     // Operators
     void visit(AstNodeTermop* nodep) override { checkNode(nodep); }
     void visit(AstNodeUniop* nodep) override {
@@ -550,7 +567,7 @@ class PremitVisitor final : public VNVisitor {
             // Creae 'if' and insert it before the statement
             AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
             AstIf* const ifp = new AstIf{flp, condp, thenAsspp, elseAsspp};
-            m_stmtp->addHereThisAsNext(ifp);
+            insertBeforeValue(ifp);
             // Replace the AstCond with the result variable
             nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
