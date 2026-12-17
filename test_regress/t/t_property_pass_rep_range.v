@@ -11,8 +11,9 @@
 
 // An implication into a consequent of several match lengths, as of a consecutive repetition
 // range, passes an attempt once, at the first match of its consequent (IEEE 1800-2023 16.12.6,
-// 16.14.1), not again at a longer match, and a cover of it covers the attempt once. Each tick's
-// passes, failures and covers are checked against a model of each attempt.
+// 16.14.1), not again at a longer match, and a cover of it covers the attempt once; its pass
+// statement runs on a vacuous success too (16.14.3). Each tick's passes, failures and covers
+// are checked against a model of each attempt.
 module t (
     input clk
 );
@@ -132,6 +133,8 @@ module t (
         for (int i = 0; i < ROWS; ++i) begin
           if (!hc[s]) begin
             ++expPasses[i][s];  // A vacuous success
+            if (i == 3) ++expCovers[0][s];
+            if (i == 0) ++expCovers[1][s];
             continue;
           end
           case (i)

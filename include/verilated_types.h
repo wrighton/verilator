@@ -4385,6 +4385,11 @@ private:
         QData m_finals[2];  // States ending a match, of the antecedent and the consequent
         QData m_consequentStart;  // Threads of a new obligation
         bool m_negated;  // The consequent is negated
+        bool m_matches;  // Each match counts, of a cover sequence, see VL_ATTEMPTS_MATCHES
+        QData m_accepts;  // Consequent states an accept_on accepts on, see VL_ATTEMPTS_ACCEPT
+        bool m_accepting;  // Nonvacuous only by a match, see VL_ATTEMPTS_ACCEPTS
+        QData m_marks;  // Consequent states taking a marked transition, see VL_ATTEMPTS_MARK
+        bool m_marking;  // Nonvacuous only by a marked transition, see VL_ATTEMPTS_MARKS
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
@@ -4434,6 +4439,10 @@ public:
               bool start, bool keep, bool failOn) {
         stepTable(cur, table.data(), atoms, start, keep, failOn);
     }
+    // Set this to the attempts of cur after a tick on which an abort ends every attempt in
+    // flight and, if start, the one starting, as vacuous passes if accept, else as failures;
+    // cur is not this
+    void stepAbort(const VlAssertAttempts& cur, bool accept, bool start);
     // Take the attempts of next; true the first time they merge different states
     bool commit(const VlAssertAttempts& next) {
         const bool first = next.m_overflow && !m_warned;

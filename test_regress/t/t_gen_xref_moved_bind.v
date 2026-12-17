@@ -11,7 +11,8 @@
 
 // Labeled covers in a generate loop of a bound module, referring upward to the module they
 // are bound to by its name (IEEE 1800-2023 23.8), with that module below a generate block.
-// With cover actions run, a cover counts as a procedural count of the same samples.
+// With cover actions run, a cover counts as a procedural count of the same samples: of its
+// successes, also its vacuous ones (IEEE 1800-2023 16.14.3).
 
 module counters #(
     parameter int N = 2
@@ -30,6 +31,7 @@ module counters_cov #(
 ) ();
   int ncov[N];
   int nexp[N];
+  int nvac[N];
   property p_wrap(value);
     @(posedge counters.clk) disable iff (!counters.rst_n) value == '1 |=> value == '0;
   endproperty
@@ -38,6 +40,7 @@ module counters_cov #(
       if (counters.rst_n && $past(counters.rst_n) && $past(counters.cnt[i]) == '1
           && counters.cnt[i] == '0)
         nexp[i]++;
+      if (counters.rst_n && counters.cnt[i] != '1) nvac[i]++;
     end
     // Without an action, so the assertion passes remove its label block
     wrap_quiet : cover property (p_wrap(counters.cnt[i]));
@@ -92,7 +95,8 @@ module t;
     end
 `ifdef COUNT_COVERS
     for (int i = 0; i < 2; i++) begin
-      `checkd(u_up.gen.u_mid.u_cnt.u_cov.ncov[i], u_up.gen.u_mid.u_cnt.u_cov.nexp[i]);
+      `checkd(u_up.gen.u_mid.u_cnt.u_cov.ncov[i],
+              u_up.gen.u_mid.u_cnt.u_cov.nexp[i] + u_up.gen.u_mid.u_cnt.u_cov.nvac[i]);
     end
 `endif
     `checkd(u_up.gen.u_mid.u_cnt.u_cov.nexp[0], 2);
