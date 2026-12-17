@@ -3754,8 +3754,8 @@ statement_item<nodeStmtp>:          // IEEE: statement_item
                           if ($1 == uniq_UNIQUE) $2->uniquePragma(true);
                           if ($1 == uniq_UNIQUE0) $2->unique0Pragma(true);
                           if ($1 == uniq_PRIORITY) $2->priorityPragma(true); }
-        |       unique_priorityE caseStart caseAttrE yINSIDE case_inside_itemList yENDCASE
-                        { $$ = $2; if ($5) $2->addItemsp($5);
+        |       unique_priorityE caseStart caseAttrE yINSIDE caseAttrE case_inside_itemList yENDCASE
+                        { $$ = $2; if ($6) $2->addItemsp($6);
                           if (!$2->caseSimple()) $4->v3error("Illegal to have inside on a casex/casez");
                           $2->caseInsideSet();
                           if ($1 == uniq_UNIQUE) $2->uniquePragma(true);
