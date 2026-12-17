@@ -13602,6 +13602,31 @@ private:
         callp->dtypeSetVoid();
         return callp->makeStmt();
     }
+    // Of 'ext(x) == e', x a variable definableVarRef() takes, extended, and e reading random
+    // values but not x, through no handle or call, the call telling that x follows the variables
+    // definableVarRef() takes e reads (see follows); else nullptr
+    AstNodeStmt* newFollowsp(AstNodeExpr* sidep, AstNodeExpr* otherp, FileLine* fl) const {
+        if (!VN_IS(sidep, Extend) && !VN_IS(sidep, ExtendS)) return nullptr;
+        AstNodeExpr* termp = sidep;
+        while (VN_IS(termp, Extend) || VN_IS(termp, ExtendS)) {
+            termp = VN_AS(termp, NodeUniop)->lhsp();
+        }
+        AstVarRef* const refp = definableVarRef(termp);
+        if (!refp || !otherp->user1()) return nullptr;
+        const DefinitionReadsVisitor reads{otherp, refp->varp()};
+        if (reads.opaque() || reads.rejected() || reads.readps().empty()) return nullptr;
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_FOLLOWS, refp->cloneTreePure(false)};
+        VN_AS(callp->pinsp(), VarRef)->access(VAccess::READ);
+        for (AstVarRef* const readp : reads.readps()) {
+            AstVarRef* const newp = readp->cloneTreePure(false);
+            newp->access(VAccess::READ);
+            callp->addPinsp(newp);
+        }
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
     // Of a hard constraint, the calls telling, of each 'x == e' it is or is a conjunction of, x
     // a variable definableVarRef() takes and e reading random values but not x, that x is a
     // function of the variables definableVarRef() takes e reads, or equals the one e is; and of
@@ -13627,8 +13652,17 @@ private:
                     stmtsp = AstNode::addNext(stmtsp, heldp);
                     break;
                 }
-                AstVarRef* const refp = definableVarRef(sidep);
-                if (!refp) continue;
+                AstVarRef* refp = definableVarRef(sidep);
+                if (!refp) {
+                    // A variable extended equals the low bits of e, if any: a phase's trials
+                    // need not pin it (see follows), but spreading does not take it as defined
+                    if (AstNodeStmt* const followsp
+                        = newFollowsp(sidep, otherp, nodep->fileline())) {
+                        stmtsp = AstNode::addNext(stmtsp, followsp);
+                        break;
+                    }
+                    continue;
+                }
                 // Also of e reading no random value of this object, as a member through a handle
                 const DefinitionReadsVisitor reads{otherp, refp->varp()};
                 if (!reads.opaque() && !otherp->user1()) continue;

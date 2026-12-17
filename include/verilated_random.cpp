@@ -9030,6 +9030,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     // Its variables that may follow others (see definedVars), by their storage, as here
     m_defined.insert(m_defined.end(), from.m_defined.begin(), from.m_defined.end());
     m_held.insert(m_held.end(), from.m_held.begin(), from.m_held.end());
+    m_follows.insert(m_follows.end(), from.m_follows.begin(), from.m_follows.end());
     m_opaque.insert(m_opaque.end(), from.m_opaque.begin(), from.m_opaque.end());
     m_definedValid = false;
     auto& nested = m_nested[path];
@@ -9558,6 +9559,7 @@ void VlRandomizerState::clearConstraints() {
     m_spreadAliases.clear();
     m_defined.clear();
     m_held.clear();
+    m_follows.clear();
     m_opaque.clear();
     m_definedValid = false;
     m_spreadGuards.clear();
@@ -10287,8 +10289,8 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
 
         std::map<std::string, std::string> layerValues;
         if (keepBase && sampled) {
-            const VlSolverStatus status
-                = sampleLayer(sess, rngr, phaseVars, isFinalPhase ? nullptr : &layerValues);
+            const VlSolverStatus status = sampleLayer(sess, rngr, phaseVars, solvedValues,
+                                                      isFinalPhase ? nullptr : &layerValues);
             rebuild = status == VlSolverStatus::UNSAT || status == VlSolverStatus::UNKNOWN;
             if (rebuild) continue;
             if (status != VlSolverStatus::SAT) return false;
@@ -10403,6 +10405,66 @@ VlRandomizerState::phaseHeldBits(const std::vector<std::string>& phaseVars) {
     return bitsr;
 }
 
+std::vector<bool>
+VlRandomizerState::phaseDerived(const std::vector<std::string>& phaseVars,
+                                const std::vector<std::string>& heldBits,
+                                const std::map<std::string, std::string>& solved) {
+    std::vector<bool> derivedr(phaseVars.size());
+    if (m_defined.empty() && m_follows.empty()) return derivedr;
+    // Of each scalar of the phase, by storage; a randc one keeps its draw over its cycle, and one
+    // with bits held, of the constraint holding them, its other bits drawn
+    std::unordered_map<const void*, size_t> index;
+    for (size_t v = 0; v < phaseVars.size(); ++v) {
+        const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
+        if (varp->dimension() != 0) continue;
+        if (m_randcVarNames.count(varp->name())) continue;
+        index.emplace(varp->VlRandomVar::datap(0), v);
+    }
+    // The scalars of earlier phases, at the values they took
+    std::unordered_set<const void*> fixed;
+    for (const auto& entry : solved) {
+        const auto it = m_vars.find(entry.first);
+        if (it != m_vars.end() && it->second->dimension() == 0) {
+            fixed.insert(it->second->VlRandomVar::datap(0));
+        }
+    }
+    // The variables tied by the definitions taken, towards a representative, to take none that
+    // would make a cycle, in which none would be pinned
+    std::vector<size_t> parent(phaseVars.size());
+    for (size_t v = 0; v < parent.size(); ++v) parent[v] = v;
+    const auto root = [&parent](size_t v) {
+        while (parent[v] != v) v = parent[v] = parent[parent[v]];
+        return v;
+    };
+    std::vector<size_t> uses;
+    for (const std::vector<Defined>* const listp : {&m_defined, &m_follows}) {
+        for (const Defined& defined : *listp) {
+            const auto it = index.find(defined.varp);
+            if (it == index.end()) continue;
+            const size_t v = it->second;
+            if (derivedr[v] || heldBits[v].find_first_not_of('x') != std::string::npos) continue;
+            uses.clear();
+            bool usable = true;
+            for (const void* const readp : defined.readps) {
+                const auto useIt = index.find(readp);
+                if (useIt != index.end()) {
+                    uses.push_back(useIt->second);
+                } else if (!fixed.count(readp)) {
+                    usable = false;  // Of a later phase, or not a scalar
+                    break;
+                }
+            }
+            if (!usable) continue;
+            bool cycle = false;
+            for (const size_t use : uses) cycle |= root(use) == root(v);
+            if (cycle) continue;
+            for (const size_t use : uses) parent[root(use)] = root(v);
+            derivedr[v] = true;
+        }
+    }
+    return derivedr;
+}
+
 // Sample a phase's scalars from the kept base, in scopes that leave the base unchanged.
 // A solver started fresh for each phase varies its model with the pins, but a kept solver
 // returns models near its last one, so the variation must come from the constraints sent.
@@ -10412,11 +10474,14 @@ VlRandomizerState::phaseHeldBits(const std::vector<std::string>& phaseVars) {
 // feasible assignments (rejection sampling). The bits of a variable an unconditional hard
 // constraint holds equal to a value (see held) take it, their only one, as any other would make
 // the trial unsatisfiable, which leaves the distribution of the others as it was, and of the
-// variables' other bits. An intermediate phase takes the assignment into
+// variables' other bits. Likewise a variable a hard constraint equates to a function of others
+// pinned or of earlier phases (see phaseDerived) is not pinned but follows them, its only
+// value, read from the model. An intermediate phase takes the assignment into
 // valuesp; the final phase writes the model to the variables. Returns SAT when an assignment was
 // taken, UNSAT or UNKNOWN when none was, and FAIL when a reply was unusable.
 VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr,
                                               const std::vector<std::string>& phaseVars,
+                                              const std::map<std::string, std::string>& solved,
                                               std::map<std::string, std::string>* const valuesp)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
@@ -10429,6 +10494,14 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
     std::vector<bool> heldWhole(phaseVars.size());
     for (size_t v = 0; v < phaseVars.size(); ++v) {
         heldWhole[v] = heldBits[v].find('x') == std::string::npos;
+    }
+    const std::vector<bool> derived = phaseDerived(phaseVars, heldBits, solved);
+    std::vector<PinTerm> derivedTerms;  // Of the variables derived, whose values the model has
+    for (size_t v = 0; v < phaseVars.size(); ++v) {
+        if (derived[v]) {
+            const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
+            derivedTerms.push_back(PinTerm{varp, 0, 0, varp->width(), 0});
+        }
     }
     std::vector<std::string> trial(phaseVars.size());
     std::vector<IData> words;
@@ -10457,7 +10530,9 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
                            : VL_BITISSET_I(words[VL_BITWORD_I(b)], b) ? '1'
                                                                       : '0';
             }
-            if (!heldWhole[v]) os << "(assert (= " << varp->name() << ' ' << literal << "))\n";
+            if (!heldWhole[v] && !derived[v]) {
+                os << "(assert (= " << varp->name() << ' ' << literal << "))\n";
+            }
         }
         os << "(check-sat)\n";
         VlSolverStatus status = sess.readStatus();
@@ -10468,6 +10543,20 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
         if (status == VlSolverStatus::SAT) {
             ++stats.accepts;
             if (!valuesp && !applyModel(sess)) status = VlSolverStatus::FAIL;
+            if (valuesp && !derivedTerms.empty()) {
+                os << "(get-value (";
+                for (const PinTerm& term : derivedTerms) os << term.varp->name() << ' ';
+                os << "))\n";
+                std::vector<std::string> values;
+                if (readValues(sess, derivedTerms, values)) {
+                    size_t k = 0;
+                    for (size_t v = 0; v < phaseVars.size(); ++v) {
+                        if (derived[v]) trial[v] = values[k++];
+                    }
+                } else {
+                    status = VlSolverStatus::FAIL;
+                }
+            }
         }
         sess.pop();
         if (status != VlSolverStatus::UNSAT) {
