@@ -144,6 +144,37 @@ class WideHeld;
   constraint c_ab {fb == fa + 1;}
 endclass
 
+// Held by a value of the calling object's of a randomize() with, beside phases whose trials fit
+// one in sixteen
+class Burst;
+  rand bit [3:0] fa;
+  rand bit [3:0] fb;
+  rand bit [94:0] len;
+  constraint c_order {solve fa before fb;}
+  constraint c_ab {fb != fa;}
+endclass
+
+class BurstSeq;
+  bit [94:0] arlen;
+  Burst req;
+  function int go(int i);
+    req = new;
+    arlen = 95'(i) * 95'h1_0000_0000_0001;
+    return req.randomize() with {len == arlen + 1;};
+  endfunction
+endclass
+
+// A variable held whole, of a phase before another reading it, and a constraint holding one
+// that is turned off
+class HeldEarly;
+  rand bit [71:0] hw;
+  rand bit [71:0] hx;
+  rand bit [3:0] fa;
+  constraint c_hw {hw == 72'h3c_0000_0000_0000_0001;}
+  constraint c_order {solve hw before hx; solve hx before fa;}
+  constraint c_hx {hx == hw + 1;}
+endclass
+
 // Ordering only the arguments of a std::randomize(), never the class
 class StdOrders;
   int sa;
@@ -258,6 +289,33 @@ module t;
         `checkd(&h.w, 1'b1);
         `checkd(h.fb, 4'(h.fa + 1));
       end
+    end
+    else if ($value$plusargs("caller=%d", calls)) begin
+      automatic BurstSeq seq = new;
+      for (int i = 0; i < calls; ++i) begin
+        `checkd(seq.go(i), 1);
+        `checkh(seq.req.len, seq.arlen + 1);
+        `checkd(seq.req.fb != seq.req.fa, 1'b1);
+      end
+    end
+    else if ($value$plusargs("heldearly=%d", calls)) begin
+      automatic HeldEarly h = new;
+      automatic int rc;
+      automatic int varied = 0;
+      for (int i = 0; i < calls; ++i) begin
+        rc = h.randomize();
+        `checkd(rc, 1);
+        `checkh(h.hw, 72'h3c_0000_0000_0000_0001);
+        `checkh(h.hx, 72'h3c_0000_0000_0000_0002);
+      end
+      h.c_hw.constraint_mode(0);
+      for (int i = 0; i < calls; ++i) begin
+        rc = h.randomize();
+        `checkd(rc, 1);
+        `checkh(h.hx, h.hw + 1);
+        if (h.hw != 72'h3c_0000_0000_0000_0001) ++varied;
+      end
+      `checkd(varied > 0, 1'b1);
     end
     else if ($value$plusargs("ranged=%d", calls)) begin
       NarrowRanged n;

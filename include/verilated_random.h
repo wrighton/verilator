@@ -1934,6 +1934,10 @@ public:
     /// Mark var, a random variable a hard constraint equates to a value read through a handle or
     /// a function call, which may read any variable: then spreading leaves no variable reading
     /// it, directly or through others, to follow (see definedVars)
+    template <typename T>
+    void spread_opaque(const T& var) {
+        m_opaque.push_back(&var);
+    }
     /// Of an unconditional hard constraint holding the width bits of var, a random variable of
     /// varWidth bits, from its bit lsb, equal to value, which reads no random value: a trial
     /// sampling a phase of var takes those bits from value (see sampleLayer)
@@ -1941,10 +1945,6 @@ public:
     void held(const T& var, IData varWidth, IData lsb, IData width, const T_Value& value) {
         m_held.push_back({static_cast<const void*>(&var), static_cast<int>(varWidth),
                           static_cast<int>(lsb), static_cast<int>(width), heldWords(value)});
-    }
-    template <typename T>
-    void spread_opaque(const T& var) {
-        m_opaque.push_back(&var);
     }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
@@ -3445,6 +3445,7 @@ public:
     VL_RANDOMIZER_FORWARD(fast_range)
     VL_RANDOMIZER_FORWARD(fresh_const)
     VL_RANDOMIZER_FORWARD(func_round_final)
+    VL_RANDOMIZER_FORWARD(held)
     VL_RANDOMIZER_FORWARD(hold_softs)
     VL_RANDOMIZER_FORWARD(inline_begin)
     VL_RANDOMIZER_FORWARD(inline_capture)
@@ -3490,7 +3491,6 @@ public:
     VL_RANDOMIZER_FORWARD(spread_defined)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
-    VL_RANDOMIZER_FORWARD(held)
     VL_RANDOMIZER_FORWARD(spread_opaque)
     VL_RANDOMIZER_FORWARD(spread_row_begin)
     VL_RANDOMIZER_FORWARD(spread_row_guard)
