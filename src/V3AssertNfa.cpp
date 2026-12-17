@@ -67,6 +67,9 @@ struct SvaAttemptLocal final {
 using SvaAttemptLocals = std::unordered_map<const AstVar*, SvaAttemptLocal>;
 // Of the pass, null outside it
 SvaAttemptLocals* s_attemptLocalsp = nullptr;
+// The count of the assertion control calls, if any; logic reading the control state reads it too,
+// so that the logic runs again on a call
+AstVar* s_ctlEpochp = nullptr;
 // Whether nodep reads a local variable per attempt
 bool readsAttemptLocal(const AstNode* nodep) {
     if (!s_attemptLocalsp || s_attemptLocalsp->empty()) return false;
@@ -393,10 +396,24 @@ static VAssertCtlQuery assertPassOnQuery(bool vacuous) {
     return vacuous ? VAssertCtlQuery::PASS_VACUOUS : VAssertCtlQuery::PASS_NONVACUOUS;
 }
 
+// getp, a read of the assertion control state, also reading the count of the control calls
+static AstNodeExpr* newCtlReadp(FileLine* flp, AstNodeExpr* getp) {
+    if (!s_ctlEpochp) return getp;
+    AstCExpr* const readp = new AstCExpr{flp, AstCExpr::Pure{}, "((void)", getp->width()};
+    AstVarRef* const epochRefp = new AstVarRef{flp, s_ctlEpochp, VAccess::READ};
+    epochRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+    readp->add(epochRefp);
+    readp->add(", ");
+    readp->add(getp);
+    readp->add(")");
+    return readp;
+}
+
 static AstNodeExpr* assertOnCond(AstVar* statep, FileLine* flp, VAssertType type,
                                  VAssertDirectiveType directiveType) {
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
-    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type, directiveType, statep);
+    return newCtlReadp(flp, V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::ON, type,
+                                                             directiveType, statep));
 }
 
 static AstNodeExpr* assertKillGet(AstVar* statep, FileLine* flp, VAssertType type,
@@ -410,8 +427,8 @@ static AstNodeExpr* assertPassOnCond(AstVar* statep, FileLine* flp, VAssertType 
     UASSERT(static_cast<int>(directiveType) & VAssertDirectiveType::SV_MASK,
             "Non-directive NFA must not install assertion action controls");
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
-    return V3AssertCommon::newAssertCtlGetp(flp, assertPassOnQuery(vacuous), type, directiveType,
-                                            statep);
+    return newCtlReadp(flp, V3AssertCommon::newAssertCtlGetp(flp, assertPassOnQuery(vacuous), type,
+                                                             directiveType, statep));
 }
 
 static AstNodeExpr* assertFailOnCond(AstVar* statep, FileLine* flp, VAssertType type,
@@ -419,8 +436,8 @@ static AstNodeExpr* assertFailOnCond(AstVar* statep, FileLine* flp, VAssertType 
     UASSERT(static_cast<int>(directiveType) & VAssertDirectiveType::SV_MASK,
             "Non-directive NFA must not install assertion action controls");
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
-    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::FAIL_ON, type, directiveType,
-                                            statep);
+    return newCtlReadp(flp, V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::FAIL_ON, type,
+                                                             directiveType, statep));
 }
 
 // exprp, a copy of conditions the lowering of a property evaluates, without the sequence match
@@ -5508,8 +5525,8 @@ struct SvaGroupProperty final {
     // The consequent is negated: an obligation fails on its first match, and succeeds when no
     // thread of it is left (IEEE 1800-2023 16.12.3)
     bool m_negated = false;
-    // A negation of only a sequence, not of a consequent, whose attempts pending at the end of
-    // simulation do not fail, as for the merged automaton
+    // A negation of only a sequence, also in a consequent, whose attempts pending at the end of
+    // simulation do not fail, by the fork's end-of-simulation exception for it
     bool m_negatedSequence = false;
     // Of a cover sequence: an obligation passes on each tick it matches, and ends without an
     // outcome, so each match of each attempt counts (IEEE 1800-2023 16.14.3)
@@ -5594,7 +5611,7 @@ class SvaNfaLowering final {
     const bool m_mayKill;  // An $assertkill may end the attempts of the assertions
     bool m_acksKill = false;  // The last assertion lowered ends its attempts on a kill
     // The count of the $assertkill calls, if the design has one, see LowerCtx
-    AstVar* const m_killEpochp;
+    AstVar* const m_ctlEpochp;
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
     size_t m_statLinkEdgeVisits = 0;  // Incoming edges visited while resolving Links
     size_t m_statImpliedGuards = 0;  // Guard checks omitted as implied by the vertex state
@@ -5623,7 +5640,7 @@ class SvaNfaLowering final {
         AstNodeExpr* vacuousTriggerp;  // With countAttemptPasses, a boolean antecedent, if any
         // With killVarp, the $unit count of the $assertkill calls of the design, see
         // AssertNfaVisitor::visit(AstAssertCtl*)
-        AstVar* killEpochp = nullptr;
+        AstVar* ctlEpochp = nullptr;
         AstNodeModule* modp = nullptr;  // Module of the reads of the registers, see regRead
         std::unordered_map<const AstVar*, AstVar*> regReads{};  // Register -> its read
         // The count of the $assertkill calls the reads saw, which the clock event acknowledges
@@ -5749,9 +5766,9 @@ class SvaNfaLowering final {
     static AstNodeExpr* newKillCountp(LowerCtx& c) {
         AstNodeExpr* const getp
             = assertKillGet(c.controlVarp, c.flp, c.assertType, c.directiveType);
-        if (!c.killEpochp) return getp;
+        if (!c.ctlEpochp) return getp;
         AstCExpr* const countp = new AstCExpr{c.flp, AstCExpr::Pure{}, "((void)", 32};
-        AstVarRef* const epochRefp = new AstVarRef{c.flp, c.killEpochp, VAccess::READ};
+        AstVarRef* const epochRefp = new AstVarRef{c.flp, c.ctlEpochp, VAccess::READ};
         epochRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
         countp->add(epochRefp);
         countp->add(", ");
@@ -8440,6 +8457,64 @@ private:
         }
     }
 
+    // True if an attempt of node pending at the end of simulation holds there, as its operators
+    // are weak (IEEE 1800-2023 F.5.3), a negation of a sequence by the fork's exception for it;
+    // not a followed-by, which fails there by the fork's end-of-simulation rule, a negation of a
+    // property, or a reject_on, which this does not model. Sets property if node is a property
+    // operator, so not a sequence, whose negation holds there.
+    static bool holdsPendingAtEnd(const SvaAttemptNode& node, bool& property) {
+        using Kind = SvaAttemptNode::Kind;
+        switch (node.kind) {
+        case Kind::SEQUENCE: return true;
+        case Kind::IMPLICATION:
+            property = true;
+            return !node.followedBy && holdsPendingAtEnd(*node.lhsp, property);
+        case Kind::ACCEPT: property = true; return holdsPendingAtEnd(*node.lhsp, property);
+        case Kind::NOT: {
+            property = true;
+            bool operandProperty = false;
+            return holdsPendingAtEnd(*node.lhsp, operandProperty) && !operandProperty;
+        }
+        case Kind::AND:
+        case Kind::OR:
+            return holdsPendingAtEnd(*node.lhsp, property)
+                   && holdsPendingAtEnd(*node.rhsp, property);
+        default: return false;
+        }
+    }
+    // Run the fail action of an assertion at the end of simulation once for each attempt in
+    // flight in the vector register regp, which holds those started with the fail action on,
+    // not of the attempts an $assertkill since the last tick ends; an $assertoff leaves the
+    // attempts in flight (IEEE 1800-2023 20.11)
+    void addPendingFailsAtEnd(AstNodeCoverOrAssert* assertp, LowerCtx& c, AstVar* regp) {
+        FileLine* const flp = c.flp;
+        AstVar* const pendingp
+            = new AstVar{flp, VVarType::MODULETEMP, regp->name() + "__pending", m_u32DTypep};
+        pendingp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(pendingp);
+        AstNodeStmt* stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                            new AstCountOnes{flp, new AstVarRef{flp, regp, VAccess::READ}}};
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp,
+                            new AstNeq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                       newTypedConstp(flp, m_u32DTypep, 0)}});
+        loopp->addStmtsp(newFinalFailp(assertp, /*failOnNow=*/false));
+        loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                       new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                                  newTypedConstp(flp, m_u32DTypep, 1)}});
+        stmtsp->addNext(loopp);
+        // A disable rising after the last tick has cleared the register (see newAttemptRegp)
+        if (c.killVarp) {
+            stmtsp = new AstIf{
+                flp,
+                new AstEq{flp, new AstVarRef{flp, c.killVarp, VAccess::READ}, newKillCountp(c)},
+                stmtsp};
+        }
+        m_modp->addStmtsp(new AstFinal{flp, stmtsp});
+    }
+
 public:
     // Lower a property per attempt: each operand of it resolves within a fixed number of ticks
     // of the attempt start, so its attempts in flight are kept as vectors by start tick.
@@ -8463,7 +8538,7 @@ public:
                    false,
                    false,
                    nullptr};
-        c.killEpochp = m_killEpochp;
+        c.ctlEpochp = m_ctlEpochp;
         c.modp = m_modp;
         // One bit more than the latency, and two at least, as a register of a bit is not a vector
         const int width = std::max(tree.latency + 1, 2);
@@ -8489,10 +8564,26 @@ public:
             = newAttemptTempp(a, disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
                                                     flp, disableExprp->cloneTreePure(false)})
                                               : new AstConst{flp, AstConst::BitTrue{}});
-        const AttemptEvents events = lowerAttempt(
-            a, tree, 0,
-            new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
-                          new AstVarRef{flp, okVarp, VAccess::READ}});
+        // A negation of a weak property fails each attempt pending at the end of simulation, as
+        // its operand holds there (IEEE 1800-2023 16.12.3, F.5.3), so the attempts in flight,
+        // started and not yet passed or failed, are kept; a strong asserted property is not
+        // supported
+        bool property = false;
+        const bool failsAtEnd = VN_IS(assertp, Assert) && tree.kind == SvaAttemptNode::Kind::NOT
+                                && holdsPendingAtEnd(*tree.lhsp, property) && property;
+        AstNodeExpr* startp
+            = new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+                            new AstVarRef{flp, okVarp, VAccess::READ}};
+        AstVar* const startVarp = failsAtEnd ? newAttemptTempp(a, startp) : nullptr;
+        // An attempt keeps whether its fail action was on when it started (IEEE 1800-2023 20.11)
+        AstVar* const failOnStartVarp
+            = failsAtEnd ? newAttemptTempp(
+                               a, new AstLogAnd{flp, new AstVarRef{flp, startVarp, VAccess::READ},
+                                                assertFailOnCond(c.controlVarp, flp, c.assertType,
+                                                                 c.directiveType)})
+                         : nullptr;
+        if (startVarp) startp = new AstVarRef{flp, startVarp, VAccess::READ};
+        const AttemptEvents events = lowerAttempt(a, tree, 0, startp);
         const auto newOutcomep = [&](AstVar* vacp, AstVar* nonvacp) {
             AstVar* const allp = newAttemptOrp(a, vacp, nonvacp);
             return newAttemptTempp(
@@ -8502,6 +8593,17 @@ public:
         AstVar* const failsp = newOutcomep(events.failVacp, events.failp);
         AstVar* const passesp = newOutcomep(events.succVacp, events.succp);
         AstVar* const nonvacPassesp = newOutcomep(nullptr, events.succp);
+        AstVar* pendingRegp = nullptr;
+        if (failsAtEnd) {
+            pendingRegp = newAttemptRegp(a, a.vecDTypep);
+            AstNodeExpr* const decidedp
+                = new AstOr{flp, newAttemptRefp(a, failsp), newAttemptRefp(a, passesp)};
+            setAttemptRegp(a, pendingRegp,
+                           new AstAnd{flp,
+                                      new AstOr{flp, newAttemptRefp(a, pendingRegp),
+                                                newAttemptStartp(a, 0, failOnStartVarp)},
+                                      new AstNot{flp, decidedp}});
+        }
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, a.combsp));
         if (a.regsp) addStateAlways(c, a.regsp, a.clearsp);
         emitKillAckNba(c);
@@ -8515,6 +8617,7 @@ public:
                                              new AstVarRef{flp, a.eosRegp, VAccess::READ}},
                                newFinalFailp(assertp)}});
         }
+        if (pendingRegp) addPendingFailsAtEnd(assertp, c, a.regps.at(pendingRegp));
         V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
         V3Stats::addStatSum("Assertions, NFA per-attempt register bits", a.regBits);
 
@@ -8647,7 +8750,7 @@ public:
                    false,
                    false,
                    nullptr};
-        c.killEpochp = m_killEpochp;
+        c.ctlEpochp = m_ctlEpochp;
         c.modp = m_modp;
         AstNodeDType* const groupsDTypep = m_modp->findBasicDType(VBasicDTypeKwd::ASSERT_ATTEMPTS);
         const auto newVarp = [&](const std::string& name, AstNodeDType* dtypep) {
@@ -8880,12 +8983,12 @@ public:
     // The last assertion lowered ends its attempts on a kill itself, see emitKillAckNba
     void setAcksKill() { m_acksKill = true; }
     SvaNfaLowering(AstNodeModule* modp, V3UniqueNames& actionNames, bool mayKill,
-                   AstVar* killEpochp)
+                   AstVar* ctlEpochp)
         : m_modp{modp}
         , m_u32DTypep{modp->findBasicDType(VBasicDTypeKwd::UINT32)}
         , m_actionNames{actionNames}
         , m_mayKill{mayKill}
-        , m_killEpochp{killEpochp} {}
+        , m_ctlEpochp{ctlEpochp} {}
     ~SvaNfaLowering() {
         V3Stats::addStatSum("Assertions, NFA delay ring edge visits", m_statDelayRingEdgeVisits);
         V3Stats::addStatSum("Assertions, NFA link edge visits", m_statLinkEdgeVisits);
@@ -9256,7 +9359,7 @@ public:
             flp,           senTreep,           disableExprp,           matchCondp,     assertType,
             directiveType, killVarp,           assertp->controlVarp(), graph,          exactCounts,
             exactAbortp,   trackAntecedentEnd, countAttemptPasses,     vacuousTriggerp};
-        c.killEpochp = m_killEpochp;
+        c.ctlEpochp = m_ctlEpochp;
         c.modp = m_modp;
         c.inlineKill = killVarp && (v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty());
         c.countRunsItems = countMatches && hasOperandMatchItems(assertp->propp());
@@ -11175,7 +11278,7 @@ class AssertNfaVisitor final : public VNVisitor {
     size_t m_statShortenedReps = 0;  // Repetitions of 'and' operands shortened
     // The count of the calls that may kill assertions, in $unit, if the design has one: the
     // logic of the assertions reads it, so it runs again on a call
-    AstVar* m_killEpochp = nullptr;
+    AstVar* m_ctlEpochp = nullptr;
     // An $assertkill may end the attempts of the assertions. One of another model may end
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
@@ -12799,10 +12902,10 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         SvaGroupProperty prop;
         prop.m_negated = negated;
-        prop.m_negatedSequence
-            = negated && !parts.hasImplication && !bodyp->exists([](const AstNodeExpr* np) {
-                  return VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, Implication);
-              });
+        prop.m_negatedSequence = negated && !bodyp->exists([](const AstNodeExpr* np) {
+            return VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, Implication)
+                   || VN_IS(np, PropAlways);
+        });
         prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp, flatAborts ? &flatp->aborts : nullptr)) {
@@ -13541,7 +13644,7 @@ class AssertNfaVisitor final : public VNVisitor {
         AstVar* killSeenp = nullptr;
         AstVar* killedVarp = nullptr;
         AstVar* killCountVarp = nullptr;  // The count of the kills this evaluation saw
-        if (m_killEpochp) {
+        if (m_ctlEpochp && m_mayKill) {
             // Its actions run for the attempts a kill after its evaluation ends on the next tick
             m_loweringp->setAcksKill();
             killSeenp = newVarp("__kill", u32DTypep);
@@ -13550,7 +13653,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 = V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::KILL, assertp->userType(),
                                                    assertp->directive(), assertp->controlVarp());
             AstCExpr* const countp = new AstCExpr{flp, AstCExpr::Pure{}, "((void)", 32};
-            AstVarRef* const epochRefp = new AstVarRef{flp, m_killEpochp, VAccess::READ};
+            AstVarRef* const epochRefp = new AstVarRef{flp, m_ctlEpochp, VAccess::READ};
             epochRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
             countp->add(epochRefp);
             countp->add(", ");
@@ -14497,7 +14600,7 @@ class AssertNfaVisitor final : public VNVisitor {
             m_defaultClockingp = V3AssertCommon::moduleDefaultClockingp(nodep);
         }
         m_defaultDisablep = nodep->defaultDisablep();
-        SvaNfaLowering lowering{nodep, m_actionNames, m_mayKill, m_killEpochp};
+        SvaNfaLowering lowering{nodep, m_actionNames, m_mayKill, m_ctlEpochp};
         m_loweringp = &lowering;
         iterateChildren(nodep);
     }
@@ -14572,12 +14675,11 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
-        if (!mayKill(nodep)) return;
         FileLine* const flp = nodep->fileline();
         AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
-        AstVarRef* const writep = new AstVarRef{flp, m_killEpochp, VAccess::WRITE};
+        AstVarRef* const writep = new AstVarRef{flp, m_ctlEpochp, VAccess::WRITE};
         writep->classOrPackagep(unitp);
-        AstVarRef* const readp = new AstVarRef{flp, m_killEpochp, VAccess::READ};
+        AstVarRef* const readp = new AstVarRef{flp, m_ctlEpochp, VAccess::READ};
         readp->classOrPackagep(unitp);
         nodep->addNextHere(new AstAssignDly{
             flp, writep,
@@ -14586,14 +14688,17 @@ class AssertNfaVisitor final : public VNVisitor {
 
 public:
     explicit AssertNfaVisitor(AstNetlist* nodep) {
-        if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
+        if (nodep->exists([](const AstAssertCtl*) { return true; })) {
             AstVar* const epochp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
-                                              "__VassertKillEpoch", nodep->findUInt32DType()};
+                                              "__VassertCtlEpoch", nodep->findUInt32DType()};
             epochp->isInternal(true);
             epochp->lifetime(VLifetime::STATIC_EXPLICIT);
             nodep->dollarUnitPkgp()->addStmtsp(epochp);
-            m_killEpochp = epochp;
-            m_mayKill = true;
+            m_ctlEpochp = epochp;
+            s_ctlEpochp = epochp;
+            if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
+                m_mayKill = true;
+            }
         }
         s_attemptLocalsp = &m_attemptLocals;
         iterate(nodep);
@@ -14607,6 +14712,7 @@ public:
     }
     ~AssertNfaVisitor() override {
         s_attemptLocalsp = nullptr;
+        s_ctlEpochp = nullptr;
         V3Stats::addStatSum("Assertions, local variable state summaries over limit",
                             m_ftaskInfo.statStateVarsUnknown);
         V3Stats::addStatSum("Assertions, NFA 'and' operand repetitions shortened",
