@@ -1,0 +1,3 @@
+[5] %Error: t_assert_synth_parallel_none_full.v:18: Assertion failed in t: synthesis full_case parallel_case, but non-match found for '1'h1'
+-Info: t/t_assert_synth_parallel_none_full.v:18: Verilog $stop, ignored due to +verilator+error+limit
+*-* All Finished *-*
