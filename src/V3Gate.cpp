@@ -236,6 +236,7 @@ class GateBuildVisitor final : public VNVisitorConst {
     bool m_inSampled = false;  // Underneath AstSampled
     bool m_inLoop = false;  // Underneath AstLoop
     bool m_inAssignDlyLhs = false;  // Underneath the LHS of an AstAssignDly
+    const AstNode* m_handleRefp = nullptr;  // Handle variable of the current member write
 
     // METHODS
     void checkNode(AstNode* nodep) {
@@ -355,6 +356,8 @@ class GateBuildVisitor final : public VNVisitorConst {
             }
         }
 
+        // A member write reads its handle, though the reference is marked written
+        if (nodep == m_handleRefp) vVtxp->setConsumed("Handle");
         // We use weight of one, or GATE_LOOP_READ_WEIGHT for a read in a loop; if we ref
         // the var more than once, when we simplify, the weights are added
         if (nodep->access().isWriteOrRW()) {
@@ -387,11 +390,14 @@ class GateBuildVisitor final : public VNVisitorConst {
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstMemberRef* nodep) override {
+        VL_RESTORER(m_handleRefp);
         // A write through a class handle or a virtual interface, as of a member or by
         // triggering an event member, is an effect others see, though it writes no variable here
         if (nodep->access().isWriteOrRW()) {
             UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
             m_logicVertexp->setConsumed("ClassWrite");
+            // It reads the variable holding the handle
+            m_handleRefp = nodep->fromp()->getVAccessTargetRecurse();
         }
         visit(static_cast<AstNode*>(nodep));
     }

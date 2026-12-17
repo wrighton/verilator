@@ -493,6 +493,7 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     CodeVertex* m_vtxp = nullptr;  // Vertex of the current process or function
     bool m_inLoop = false;  // True in loops
     bool m_inTarget = false;  // True under the target of an NBA or event trigger
+    const AstNode* m_handleRefp = nullptr;  // Handle variable of the current member write
 
     // METHODS
 
@@ -701,14 +702,19 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     }
 
     void visit(AstVarRef* nodep) override {
-        // Only care about write refs, other than of NBA targets
-        if (!nodep->access().isWriteOrRW() || m_inTarget) return;
+        // Only care about write refs, other than of NBA targets, or of a member write's handle,
+        // which is only read
+        if (!nodep->access().isWriteOrRW() || m_inTarget || nodep == m_handleRefp) return;
         // Record write reference
         UASSERT_OBJ(m_vtxp, nodep, "Write not in a process or function");
         m_vtxp->m_wrps.push_back(nodep);
     }
     void visit(AstMemberRef* nodep) override {
-        iterateChildrenConst(nodep);
+        {
+            VL_RESTORER(m_handleRefp);
+            m_handleRefp = nodep->fromp()->getVAccessTargetRecurse();
+            iterateChildrenConst(nodep);
+        }
         // Only care about write refs, other than of NBA targets
         if (!nodep->access().isWriteOrRW() || m_inTarget) return;
         // Record write reference
