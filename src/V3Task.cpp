@@ -2803,6 +2803,18 @@ class TaskVisitor final : public VNVisitor {
         // Mark the fact that this function is std::process::kill()
         if (nodep->isProcessKill()) cfuncp->isProcessKill(true);
 
+        // An argument passed by reference may alias the model's state vlSymsp also reaches
+        // (IEEE 1800-2023 13.5.2), so vlSymsp is not declared __restrict
+        if (cfuncp->argTypes() == EmitCUtil::symClassVar()) {
+            for (const AstNode* argp = cfuncp->argsp(); argp; argp = argp->nextp()) {
+                const AstVar* const varp = VN_CAST(argp, Var);
+                if (varp && (varp->isRef() || varp->isConstRef())) {
+                    cfuncp->argTypes(EmitCUtil::symClassVarAliased());
+                    break;
+                }
+            }
+        }
+
         // Delete rest of cloned task and return new func
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         UINFOTREE(9, cfuncp, "", "userFunc");
