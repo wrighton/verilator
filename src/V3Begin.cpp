@@ -616,9 +616,19 @@ class BeginVisitor final : public VNVisitor {
                 const std::string& scope = it->second;
                 std::string dotted = refp->dotted();
                 if (!scope.empty()) {
-                    const std::string blocks = "." + VString::replaceSubstr(scope, "__DOT__", ".");
-                    UASSERT_OBJ(VString::endsWith(dotted, blocks), refp, "Path lacks the blocks");
-                    dotted.resize(dotted.size() - blocks.size());
+                    const std::string blocks = VString::replaceSubstr(scope, "__DOT__", ".");
+                    if (dotted == blocks || VString::endsWith(blocks, "." + dotted)) {
+                        // From a fork branch of the task, made a task of its own, by a path of
+                        // the variable's blocks from one of them: the variable
+                        AstVarRef* const newp
+                            = new AstVarRef{refp->fileline(), refp->varp(), refp->access()};
+                        refp->replaceWith(newp);
+                        VL_DO_DANGLING(pushDeletep(refp), refp);
+                        continue;
+                    }
+                    UASSERT_OBJ(VString::endsWith(dotted, "." + blocks), refp,
+                                "Path lacks the blocks");
+                    dotted.resize(dotted.size() - blocks.size() - 1);
                 }
                 const size_t pos = dotted.rfind('.');
                 UASSERT_OBJ(pos != std::string::npos, refp, "Path lacks the function/task");
