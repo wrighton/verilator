@@ -36,6 +36,7 @@
 #include "V3UniqueNames.h"
 
 #include <unordered_map>
+#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -74,6 +75,14 @@ class BeginVisitor final : public VNVisitor {
     std::string m_ftaskName;  // Current function/task's name, as declared
     // Blocks of the current function/task each of its variables is declared in
     std::unordered_map<const AstVar*, std::string> m_ftaskVarScopes;
+    // References in the current function/task to a variable not declared in it before them,
+    // decided at its end, as the variable may be declared in it after them; not in the
+    // variable's blocks, which declare their variables before their statements
+    std::vector<AstVarXRef*> m_ftaskLaterRefps;
+    // Names of the data objects of packages, of the current class, and of the current module
+    // declared so far, which the first name of a path resolves to instead of a block of a
+    // function/task not declared yet (IEEE 1800-2023 23.7)
+    std::unordered_set<std::string> m_dataNames;
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
     AstNode* m_liftedp = nullptr;  // Local nodes we are lifting into m_ftaskp
     string m_displayScope;  // Name of %m in $display/AstScopeName
@@ -212,6 +221,15 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_unnamedScope);
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
+        VL_RESTORER_COPY(m_dataNames);
+        if (VN_IS(nodep, Class)) {
+            // Members of a class are visible throughout it
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    m_dataNames.emplace(varp->name());
+                }
+            }
+        }
         VL_RESTORER_CLEAR(m_inlineNames);
         iterateChildren(nodep);
         // Must be parsed before any AstCells, so put them first
@@ -231,6 +249,7 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_ftaskName);
         m_ftaskName = nodep->name();
         VL_RESTORER_CLEAR(m_ftaskVarScopes);
+        VL_RESTORER_CLEAR(m_ftaskLaterRefps);
         // %m uses the original name; m_displayScope already has the enclosing blocks
         VL_RESTORER_COPY(m_displayScope);
         if (nodep->forkBranch()) {
@@ -263,6 +282,7 @@ class BeginVisitor final : public VNVisitor {
         m_inPersistentRhs = false;
         m_liftedp = nullptr;
         iterateChildren(nodep);
+        for (AstVarXRef* const refp : m_ftaskLaterRefps) visitXRef(refp);
         nodep->foreach([&](AstInitialStatic* const initp) {
             initp->unlinkFrBack();
             m_ftaskp->addHereThisAsNext(initp);
@@ -357,7 +377,11 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstVar* nodep) override {
         if (nodep->user1SetOnce()) return;
-        if (m_ftaskp) m_ftaskVarScopes.emplace(nodep, m_unnamedScope);
+        if (m_ftaskp) {
+            m_ftaskVarScopes.emplace(nodep, m_unnamedScope);
+        } else {
+            m_dataNames.emplace(nodep->name());
+        }
         // If static variable, move it outside a function.
         if (nodep->lifetime().isStatic() && m_ftaskp) {
             const std::string newName
@@ -487,6 +511,15 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstVarXRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_ftaskp && !m_ftaskVarScopes.count(nodep->varp())) {
+            // Not where the first name resolves to a data object, left unresolved
+            if (m_dataNames.count(nodep->dotted().substr(0, nodep->dotted().find('.')))) return;
+            m_ftaskLaterRefps.push_back(nodep);
+            return;
+        }
+        visitXRef(nodep);
+    }
+    void visitXRef(AstVarXRef* nodep) {
         if (m_ftaskp && isFTaskLocalPath(nodep)) {
             // The variable itself, as it is in the same function/task
             AstVarRef* const newp
@@ -563,6 +596,15 @@ class BeginVisitor final : public VNVisitor {
 
     // CONSTRUCTORS
     explicit BeginVisitor(AstNetlist* nodep) {
+        for (AstNodeModule* modp = nodep->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (!VN_IS(modp, Package)) continue;
+            for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    m_dataNames.emplace(varp->name());
+                }
+            }
+        }
         iterate(nodep);
         V3Stats::addStat("Begin, scope characters appended", m_statScopeChars);
         // Fix up references, now that all renames are done
