@@ -436,4 +436,52 @@ module t;
     `checkh(cond_calls, 7);
   end
 
+  // A size cast of a call's value zero-extends it, to any width (IEEE 1800-2023 6.24.1), and a
+  // force of it follows the call's arguments
+  logic wide_bit = 1'b0;
+  logic [7:0] wide_byte = 8'h0;
+  function automatic logic wide_not(logic value);
+    return ~value;
+  endfunction
+  function automatic logic [63:0] wide_rep(logic [7:0] value);
+    return {8{value}};
+  endfunction
+  logic [62:0] wide63 = '1;
+  logic [63:0] wide64 = '1;
+  logic [64:0] wide65 = '1;
+  logic [128:0] wide129 = '1;
+  logic [64:0] wide_elem[3:1] = '{default: '1};
+  logic [128:0] wide_elem129[2] = '{default: '1};
+  logic [94:0] wide_driver = '1;
+  wire [94:0] wide_net = wide_driver;
+  initial begin
+    #1;
+    force wide63 = 63'(wide_rep(wide_byte));
+    force wide64 = 64'(wide_not(wide_bit));
+    force wide65 = 65'(wide_rep(wide_byte));
+    force wide129 = 129'(wide_not(wide_bit));
+    force wide_elem[2] = 65'(wide_not(wide_bit));
+    force wide_elem129[1] = 129'(wide_rep(wide_byte));
+    force wide_net = 95'(wide_rep(wide_byte));
+    for (int i = 0; i < 4; ++i) begin
+      `checkh(wide63, 63'({8{wide_byte}}));
+      `checkh(wide64, {63'h0, ~wide_bit});
+      `checkh(wide65, {1'b0, {8{wide_byte}}});
+      `checkh(wide129, {128'h0, ~wide_bit});
+      `checkh(wide_elem[2], {64'h0, ~wide_bit});
+      `checkh(wide_elem[3], '1);
+      `checkh(wide_elem129[1], {65'h0, {8{wide_byte}}});
+      `checkh(wide_net, {31'h0, {8{wide_byte}}});
+      wide_bit = ~wide_bit;
+      wide_byte = 8'(i * 8'h35 + 8'h9b);
+      #1;
+    end
+    release wide65;
+    release wide_net;
+    wide_byte = 8'h0;
+    #1;
+    `checkh(wide65, 65'h0_3a3a3a3a3a3a3a3a);
+    `checkh(wide_net, '1);
+  end
+
 endmodule
