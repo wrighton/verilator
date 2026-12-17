@@ -1,0 +1,13 @@
+*-* All Finished *-*
+[4] %Error: t_assert_ctl_tick_final.v:32: Assertion failed in t
+-Info: t/t_assert_ctl_tick_final.v:32: Verilog $stop, ignored due to +verilator+error+limit
+[4] %Error: t_assert_ctl_tick_final.v:32: Assertion failed in t
+[4] %Error: t_assert_ctl_tick_final.v:34: Assertion failed in t
+[4] %Error: t_assert_ctl_tick_final.v:34: Assertion failed in t
+[4] negated task
+[4] negated task
+[4] negated function
+[4] negated function
+[4] negated event trigger
+[4] negated event trigger
+[4] strong task
