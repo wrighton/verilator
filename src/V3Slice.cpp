@@ -59,10 +59,14 @@ class SliceVisitor final : public VNVisitor {
     VDouble0 m_statAssigns;  // Statistic tracking
     VDouble0 m_statSliceElementSkips;  // Statistic tracking
     VDouble0 m_statRhsReadOnce;  // Statistic tracking
+    VDouble0 m_statRhsLocals;  // Statistic tracking
     V3SharedTmps m_rhsTmps{"__VsliceRhs", VVarType::BLOCKTEMP};  // Sources of split assignments
+    size_t m_localNum = 0;  // Number of the next source variable local to a function or fork item
 
     // STATE - for current visit position (use VL_RESTORER)
     AstScope* m_scopep = nullptr;  // Current scope
+    AstCFunc* m_cfuncp = nullptr;  // Current function
+    AstForkItem* m_forkItemp = nullptr;  // Current fork item
     AstNode* m_assignp = nullptr;  // Assignment we are under
     bool m_assignError = false;  // True if the current assign already has an error
     bool m_okConsArray = false;  // Allow ConsArray children
@@ -233,18 +237,45 @@ class SliceVisitor final : public VNVisitor {
         });
     }
 
+    // Create the variable a split assignment reads its converted queue into. Each call of a
+    // function, and each process a fork item starts, has its own automatic variables (IEEE
+    // 1800-2023 6.21, 9.3.2), and calls can run at the same time, so there it is a local.
+    AstVarScope* newConvertedVarScope(FileLine* flp, AstNodeDType* dtypep) {
+        if (!m_cfuncp && !m_forkItemp) return m_rhsTmps.make(flp, m_scopep, dtypep);
+        AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                        "__VsliceLocal_" + std::to_string(m_localNum++), dtypep};
+        varp->funcLocal(true);
+        if (m_forkItemp) {
+            m_forkItemp->addDeclsp(varp);
+        } else {
+            m_cfuncp->addVarsp(varp);
+        }
+        AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
+        m_scopep->addVarsp(vscp);
+        return vscp;
+    }
+
     // Read the source of procedural assignment 'nodep', which is about to be split, once into a
-    // temporary, which the split then reads, when it is not repeatable or a blocking assignment
-    // waits for an intra-assignment timing control, which the temporary's assignment then waits
-    // for once, so the elements or members are all written together (IEEE 1800-2023 9.4.5). A
+    // temporary, which the split then reads, when it is not repeatable, converts a queue into a
+    // slice, which each element would otherwise convert whole, or a blocking assignment waits
+    // for an intra-assignment timing control, which the temporary's assignment then waits for
+    // once, so the elements or members are all written together (IEEE 1800-2023 9.4.5). A
     // continuous or forced source is not read once.
     void readRhsOnce(AstNodeAssign* nodep) {
         if (!VN_IS(nodep, Assign) && !VN_IS(nodep, AssignDly)) return;
         const bool delayed = VN_IS(nodep, Assign) && nodep->timingControlp();
-        if (!delayed && nodep->rhsp()->isRepeatable()) return;
+        // A delayed or not repeatable source is read once in any case
+        const bool already = delayed || !nodep->rhsp()->isRepeatable();
+        if (!already
+            && !(VN_IS(nodep->lhsp(), SliceSel)
+                 && nodep->rhsp()->exists([](const AstCvtQueueToUnpack*) { return true; }))) {
+            return;
+        }
         UASSERT_OBJ(m_scopep, nodep, "Not under scope");
         FileLine* const flp = nodep->rhsp()->fileline();
-        AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep());
+        AstVarScope* const vscp = already ? m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep())
+                                          : newConvertedVarScope(flp, nodep->rhsp()->dtypep());
+        if (vscp->varp()->isFuncLocal()) ++m_statRhsLocals;
         AstAssign* const assignp = new AstAssign{
             flp, new AstVarRef{flp, vscp, VAccess::WRITE}, nodep->rhsp()->unlinkFrBack(),
             delayed ? nodep->timingControlp()->unlinkFrBack() : nullptr};
@@ -372,6 +403,18 @@ class SliceVisitor final : public VNVisitor {
     void visit(AstScope* nodep) override {
         VL_RESTORER(m_scopep);
         m_scopep = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstCFunc* nodep) override {
+        VL_RESTORER(m_cfuncp);
+        VL_RESTORER(m_forkItemp);
+        m_cfuncp = nodep;
+        m_forkItemp = nullptr;
+        iterateChildren(nodep);
+    }
+    void visit(AstForkItem* nodep) override {
+        VL_RESTORER(m_forkItemp);
+        m_forkItemp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstNodeAssign* nodep) override {
@@ -546,6 +589,7 @@ public:
         V3Stats::addStat("Optimizations, Slice array skips due to size limit",
                          m_statSliceElementSkips);
         V3Stats::addStat("Optimizations, Slice sources read once", m_statRhsReadOnce);
+        V3Stats::addStat("Optimizations, Slice sources read once into locals", m_statRhsLocals);
     }
 };
 
