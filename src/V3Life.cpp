@@ -141,6 +141,8 @@ class LifeBlock final {
     LifeState* const m_statep;  // Current global state
     const uint64_t m_generation;  // Unique per block; entries of this generation are current here
     bool m_noopt = false;  // Opaque operation seen; invalidates the block above at exit
+    bool m_aliasRead = false;  // Read through an argument passed by reference (see aliasRead)
+    bool m_aliasWrite = false;  // Write through an argument passed by reference (see aliasWrite)
     bool m_replacedVref = false;  // Replaced a variable reference since last clearing
     VNDeleter m_deleter;  // Used to delay deletion of nodes
 
@@ -153,7 +155,8 @@ public:
 
     // STATIC METHODS
     static bool dontOptimize(const AstVar* varp) {
-        return varp->isSigPublic() || varp->sensIfacep();
+        // An argument passed by reference may alias another variable, read in its stead
+        return varp->isSigPublic() || varp->sensIfacep() || varp->isRef();
     }
 
     // METHODS
@@ -236,6 +239,32 @@ public:
         if (entr.isNew()) entr.init(false);
         entr.complexAssign();
     }
+    // Whether an argument passed by reference may alias the variable: not one local to the
+    // function, nor an argument passed by value, which none of its arguments refers to
+    static bool aliasable(const AstVarScope* vscp) {
+        const AstVar* const varp = vscp->varp();
+        return !varp->isFuncLocal() || varp->isRef() || varp->isConstRef();
+    }
+    // A read through an argument passed by reference, const or not, which may alias any
+    // variable of its type: each assignment before it may be used
+    void aliasRead() {
+        m_aliasRead = true;
+        for (auto& itr : m_map) {
+            if (itr.second.isNew() || !aliasable(itr.first)) continue;
+            itr.second.update(m_generation);
+            itr.second.consumed();
+        }
+    }
+    // A write through an argument passed by reference, which may alias any variable of its
+    // type: no value of a variable assigned before it is known
+    void aliasWrite() {
+        m_aliasWrite = true;
+        for (auto& itr : m_map) {
+            if (itr.second.isNew() || !aliasable(itr.first)) continue;
+            itr.second.update(m_generation);
+            itr.second.complexAssign();
+        }
+    }
     void consumedFind(AstVarScope* nodep) {
         LifeVarEntry& entr = entry(nodep);
         if (entr.isNew()) entr.init(false);
@@ -245,6 +274,9 @@ public:
         // Any varrefs under a if/else branch affect statements outside and after the if/else
         UASSERT(m_aboveLifep, "Pushing life when already at the top level");
         if (m_noopt) m_aboveLifep->noopt();
+        // Of variables only the block above has entries for
+        if (m_aliasRead) m_aboveLifep->aliasRead();
+        if (m_aliasWrite) m_aboveLifep->aliasWrite();
         if (m_map.size() > m_aboveLifep->m_map.size()) {
             // Iterating the larger map would make nested blocks, like long if/else chains,
             // quadratic. Instead move it above, where its entries are of another generation,
@@ -351,6 +383,7 @@ class LifeVisitor final : public VNVisitor {
         if (VN_IS(lhsp, VarRef) && !m_sideEffect && !m_noopt) {
             AstVarScope* const vscp = VN_AS(lhsp, VarRef)->varScopep();
             UASSERT_OBJ(vscp, nodep, "Scope lost on variable");
+            if (vscp->varp()->isRef()) m_lifep->aliasWrite();  // See visit(AstVarRef)
             m_lifep->simpleAssign(vscp, nodep);
         } else {
             iterateAndNextNull(lhsp);
@@ -365,10 +398,14 @@ class LifeVisitor final : public VNVisitor {
         //
         AstVarScope* const vscp = nodep->varScopep();
         UASSERT_OBJ(vscp, nodep, "Scope not assigned");
+        // An argument passed by reference may alias other variables (IEEE 1800-2023 13.5.2)
+        const bool aliasing = nodep->varp()->isRef() || nodep->varp()->isConstRef();
         if (nodep->access().isWriteOrRW()) {
             m_sideEffect = true;  // $sscanf etc may have RHS vars that are lvalues
+            if (aliasing) m_lifep->aliasWrite();
             m_lifep->complexAssign(vscp);
         } else {
+            if (aliasing) m_lifep->aliasRead();
             VL_DO_DANGLING(m_lifep->varUsageReplace(vscp, nodep), nodep);
         }
     }
