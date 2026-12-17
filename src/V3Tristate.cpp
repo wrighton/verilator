@@ -4788,23 +4788,38 @@ class TristateVisitor final : public TristateBaseVisitor {
         aux.outStrength0 = refs.front().m_strength0;
         aux.outStrength1 = refs.front().m_strength1;
     }
-    // The strength all the drivers drive both values with, or strong if they differ
+    // The strength all the drivers drive both values with, or strong if they differ; a driver
+    // with highz strength for one value drives only the other (IEEE 1800-2023 28.11)
     static VStrength commonStrength(const RefStrengthVec& refs) {
         if (refs.empty()) return VStrength::STRONG;
-        const VStrength strength = refs.front().m_strength;
+        const auto drivenStrength = [](const RefStrength& ref) {
+            if (ref.m_strength0 == VStrength::HIGHZ) return ref.m_strength1;
+            if (ref.m_strength1 == VStrength::HIGHZ) return ref.m_strength0;
+            return ref.m_strength0 == ref.m_strength1 && ref.m_strength == ref.m_strength0
+                       ? ref.m_strength
+                       : VStrength{VStrength::STRONG};
+        };
+        const VStrength strength = drivenStrength(refs.front());
+        if (strength == VStrength::HIGHZ) return VStrength::STRONG;
         for (const RefStrength& ref : refs) {
-            if (ref.m_strength != strength || ref.m_strength0 != strength
-                || ref.m_strength1 != strength) {
-                return VStrength::STRONG;
-            }
+            if (drivenStrength(ref) != strength) return VStrength::STRONG;
         }
         return strength;
     }
-    // Drive the net a port connects to with the strength of the port's drivers
-    static void addPortStrength(AstAssignW* reconnectp, VStrength strength) {
-        if (!reconnectp || !VN_IS(reconnectp->lhsp(), VarRef) || strength == VStrength::STRONG)
-            return;
-        reconnectp->strengthSpecp(new AstStrengthSpec{reconnectp->fileline(), strength, strength});
+    // Drive the net a port connects to with the strength, or unequal strengths, of the port's
+    // drivers: a net of this module, or a net of an interface, whose drivers keep their
+    // strengths until it is resolved
+    void addPortStrength(AstAssignW* reconnectp, AstVar* portp) {
+        if (!reconnectp) return;
+        if (!VN_IS(reconnectp->lhsp(), VarRef) && !isIfaceNetLhs(reconnectp->lhsp())) return;
+        const AuxAstVar& aux = m_varAux(portp);
+        const bool unequal
+            = aux.outStrength0 != VStrength::STRONG || aux.outStrength1 != VStrength::STRONG;
+        const VStrength strength0 = unequal ? aux.outStrength0 : aux.outStrength;
+        const VStrength strength1 = unequal ? aux.outStrength1 : aux.outStrength;
+        if (strength0 == VStrength::STRONG && strength1 == VStrength::STRONG) return;
+        reconnectp->strengthSpecp(
+            new AstStrengthSpec{reconnectp->fileline(), strength0, strength1});
     }
     // Aggregate each continuous driver of unequal strengths in [beginp, endp) alone, and return
     // its driven 0s and 1s as terms of their strengths, strongest first
@@ -7918,8 +7933,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 int width;
                 const bool toWiredNet
                     = nodep->modVarp()->isWritable() && wiredElemp(nodep->exprp(), lsb, width);
-                const VStrength outStrength = m_varAux(nodep->modVarp()).outStrength;
-                addPortStrength(reconnectPin(nodep, false, toWiredNet), outStrength);
+                addPortStrength(reconnectPin(nodep, false, toWiredNet), nodep->modVarp());
                 addRenPin(nodep, origExprp, nullptr);
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
@@ -8056,7 +8070,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFOTREE(9, outpinp, "", "pin-opr");
                 AstAssignW* const reconnectp = V3Inst::pinReconnectSimple(
                     outpinp, m_cellp, true);  // Note may change outpinp->exprp()
-                addPortStrength(reconnectp, outStrength);
+                addPortStrength(reconnectp, nodep->modVarp());
                 outAssignp = reconnectp;
                 // A port connection is no continuous assignment the own drivers of an
                 // interface net could disconnect (IfaceOwn::fixedContrib)
