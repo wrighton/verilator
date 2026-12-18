@@ -61,6 +61,8 @@ struct UnrollStats final {
     Stat m_nPragmaDisabled{"Pragma unroll_disable"};
     Stat m_nUnrolledLoops{"Unrolled loops"};
     Stat m_nUnrolledIters{"Unrolled iterations"};
+    Stat m_nAliasChecks{"Bindings checked for ref argument aliases"};
+    Stat m_nAliasLogged{"Bindings logged for ref argument aliases"};
     Stat m_bitScanLowered{"Lowered priority-encoder to mostsetbitp1"};
     Stat m_countOnesLowered{"Lowered count-set-bits to countones"};
 };
@@ -75,8 +77,25 @@ class UnrolllBindings final {
     // STATE
     // Map from AstVarScope::user1() to current variable value, nullptr if not bound - idx 0 unused
     std::vector<AstConst*> m_curr{nullptr};
+    // The widths of the ref arguments written in the loop: only bindings of these widths are
+    // logged
+    std::unordered_set<int> m_refWidths;
+    // The width and the index of each binding of a variable not local to the function, of one of
+    // m_refWidths, in the order set - possibly stale or repeated
+    std::vector<std::pair<int, size_t>> m_nonLocalLog;
+    // By width, the position in m_nonLocalLog before which a write through a ref argument of that
+    // width removed the bindings
+    std::unordered_map<int, size_t> m_clearedTo;
+    // A binding checkpoint
+    struct Checkpoint final {
+        std::vector<AstConst*> m_curr;  // The bindings
+        size_t m_logSize;  // The size of m_nonLocalLog
+        std::unordered_map<int, size_t> m_clearedTo;  // The cleared positions in m_nonLocalLog
+    };
     // Stack of binding checkpoints
-    std::vector<std::vector<AstConst*>> m_checkpoints;
+    std::vector<Checkpoint> m_checkpoints;
+    // Number of bindings logged in m_nonLocalLog
+    size_t m_nLogged = 0;
 
 public:
     // CONSTRUCTOR
@@ -88,14 +107,41 @@ public:
     // METHODS
     void clear() {
         m_curr.resize(1);
+        m_refWidths.clear();
+        m_nonLocalLog.clear();
+        m_clearedTo.clear();
         m_checkpoints.clear();
         AstNode::user1ClearTree();
     }
 
-    void checkpoint() { m_checkpoints.push_back(m_curr); }
+    // Whether 'varp' is a ref argument, so a write through it may change another such argument,
+    // or a variable not local to the function (IEEE 1800-2023 13.5.2). A const ref argument is
+    // not written, and output and inout arguments are copied (13.5).
+    static bool byReference(const AstVar* varp) { return varp->isFuncLocal() && varp->isRef(); }
+    // Remove the bindings of the variables a write through ref argument 'refVarp' may change:
+    // those not local to the function, of an equivalent type, so of the same width (IEEE
+    // 1800-2023 6.22.2, 13.5.2). Return the number checked; each binding set is checked once.
+    size_t clearAliased(const AstVar* refVarp) {
+        const int width = refVarp->width();
+        size_t& fromr = m_clearedTo[width];
+        const size_t checked = m_nonLocalLog.size() - fromr;
+        for (; fromr < m_nonLocalLog.size(); ++fromr) {
+            if (m_nonLocalLog[fromr].first == width) m_curr[m_nonLocalLog[fromr].second] = nullptr;
+        }
+        return checked;
+    }
+    // Log the bindings of variables not local to the function of the width of ref argument
+    // 'refVarp', written in the loop
+    void addRefArg(const AstVar* refVarp) { m_refWidths.insert(refVarp->width()); }
+    size_t nLogged() const { return m_nLogged; }
+
+    void checkpoint() { m_checkpoints.push_back({m_curr, m_nonLocalLog.size(), m_clearedTo}); }
 
     void revert() {
-        m_curr = std::move(m_checkpoints.back());
+        Checkpoint& cp = m_checkpoints.back();
+        m_curr = std::move(cp.m_curr);
+        m_nonLocalLog.resize(cp.m_logSize);
+        m_clearedTo = std::move(cp.m_clearedTo);
         m_checkpoints.pop_back();
     }
 
@@ -108,6 +154,11 @@ public:
         }
         UINFO(6, "Binding SET " << vscp->name() << " / " << vscp->user1() << " := " << valp);
         m_curr[vscp->user1()] = valp;
+        const int width = vscp->varp()->width();
+        if (!vscp->varp()->isFuncLocal() && m_refWidths.count(width)) {
+            m_nonLocalLog.emplace_back(width, vscp->user1());
+            ++m_nLogged;
+        }
     }
 
     AstConst* get(AstVarScope* vscp) {
@@ -290,6 +341,10 @@ class UnrollOneVisitor final : VNVisitor {
             // Process variable references
             AstVarRef* const refp = VN_CAST(np, VarRef);
             if (!refp) return;
+            // A write through an argument passed by reference may change what it aliases
+            if (refp->access().isWriteOrRW() && UnrolllBindings::byReference(refp->varp())) {
+                m_stats.m_nAliasChecks += m_bindings.clearAliased(refp->varp());
+            }
             // Ignore if the referenced variable has no binding
             AstConst* const valp = m_bindings.get(refp->varScopep());
             if (!valp) return;
@@ -384,7 +439,12 @@ class UnrollOneVisitor final : VNVisitor {
             // If a simple variable assignment, update the binding
             AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
             AstConst* const valp = VN_CAST(V3Const::constifyEdit(nodep->rhsp()), Const);
-            if (lhsp && valp && !lhsp->varp()->isForced() && !lhsp->varp()->isSigUserRWPublic()) {
+            // An argument passed by reference has no binding, as a write of what it aliases
+            // changes it
+            if (lhsp && UnrolllBindings::byReference(lhsp->varp())) {
+                process(nodep->lhsp());
+            } else if (lhsp && valp && !lhsp->varp()->isForced()
+                       && !lhsp->varp()->isSigUserRWPublic()) {
                 m_bindings.set(lhsp->varScopep(), valp);
             } else if (process(nodep->lhsp())) {
                 // Fold the substituted index of a selected bit range
@@ -571,6 +631,16 @@ class UnrollAllVisitor final : VNVisitor {
     void visit(AstLoop* nodep) override {
         // Gather variable bindings from the preceding statements
         m_bindings.clear();
+        // Only the widths of the ref arguments written in the loop need their bindings logged
+        nodep->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW() && UnrolllBindings::byReference(refp->varp())) {
+                m_bindings.addRefArg(refp->varp());
+            }
+        });
+        // An earlier write to a variable not local to the function may be overwritten through a
+        // ref argument since
+        // the widths of the ref arguments written since
+        std::unordered_set<int> aliasWidths;
         for (AstNode *succp = nodep, *currp = nodep->backp(); true;
              succp = currp, currp = currp->backp()) {
             // If the current statement is in higher list, proceed carefully
@@ -587,8 +657,14 @@ class UnrollAllVisitor final : VNVisitor {
             if (!valp) break;
             AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
             if (!lhsp) break;
-            // Don't bind if volatile
+            // Don't bind if volatile, or an argument passed by reference
+            if (UnrolllBindings::byReference(lhsp->varp())) {
+                aliasWidths.insert(lhsp->varp()->width());
+                continue;
+            }
             if (lhsp->varp()->isForced() || lhsp->varp()->isSigUserRWPublic()) continue;
+            if (!aliasWidths.empty()) ++m_stats.m_nAliasChecks;
+            if (!lhsp->varp()->isFuncLocal() && aliasWidths.count(lhsp->varp()->width())) continue;
             // Don't overwrite a later binding
             if (m_bindings.get(lhsp->varScopep())) continue;
             // Set up the binding
@@ -619,7 +695,10 @@ class UnrollAllVisitor final : VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
     // CONSTRUCTOR
-    explicit UnrollAllVisitor(AstNetlist* netlistp) { iterate(netlistp); }
+    explicit UnrollAllVisitor(AstNetlist* netlistp) {
+        iterate(netlistp);
+        m_stats.m_nAliasLogged += m_bindings.nLogged();
+    }
 
 public:
     static void apply(AstNetlist* netlistp) { UnrollAllVisitor{netlistp}; }
