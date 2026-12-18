@@ -4901,6 +4901,9 @@ class LinkDotIfaceVisitor final : public VNVisitor {
     VSymEnt* m_curSymp = nullptr;  // Symbol Entry for current table, where to lookup/insert
     // AstModportVarRefs to delete once all interface instances are processed
     std::vector<AstModportVarRef*> m_doneModportVarRefps;
+    // Statements other than scopes of each interface iterated, see iterateIface
+    std::unordered_map<const AstIface*, std::vector<AstNode*>> m_ifaceStmtps;
+    VDouble0 m_statStmts;  // Interface statements and scopes iterated
     // Expression ports of the current modport by name, to report duplicates, as the symbols
     // of two ports naming one variable are the same
     std::unordered_map<std::string, const AstModportVarRef*> m_exprPortps;
@@ -5187,13 +5190,27 @@ public:
         UINFO(4, __FUNCTION__ << ": ");
     }
     ~LinkDotIfaceVisitor() override {
+        V3Stats::addStatSum("LinkDot, interface statements iterated", m_statStmts);
         for (AstModportVarRef* nodep : m_doneModportVarRefps) {
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
         }
     }
     void iterateIface(AstIface* nodep, VSymEnt* curSymp) {
         m_curSymp = curSymp;
-        iterate(nodep);
+        // An interface module holds the scopes of all its instances, so iterating them for each
+        // instance would take time quadratic in their number: they are iterated with the first
+        // instance, and for the others only the statements that are not scopes
+        const auto pair = m_ifaceStmtps.emplace(nodep, std::vector<AstNode*>{});
+        if (pair.second) {
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                ++m_statStmts;
+                if (!VN_IS(stmtp, Scope)) pair.first->second.push_back(stmtp);
+            }
+            iterate(nodep);
+        } else {
+            m_statStmts += pair.first->second.size();
+            for (AstNode* const stmtp : pair.first->second) iterate(stmtp);
+        }
     }
 };
 
