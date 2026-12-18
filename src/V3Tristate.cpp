@@ -4235,6 +4235,9 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     std::unordered_set<const AstVar*> m_unconnectedPortps;  // Ports an instance leaves unconnected
+    // Bits of the nets of m_drivenBitsModp that assignments drive
+    std::unordered_map<const AstVar*, std::vector<bool>> m_drivenBits;
+    const AstNodeModule* m_drivenBitsModp = nullptr;
     VDouble0 m_statTriSigs;  // stat tracking
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
@@ -4417,15 +4420,73 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     bool readsConnectionEn(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
-        // An inout port of an interface each instance connects too; an interface's other ports
-        // may be driven in it, as by a clocking block, unconnected
-        const bool ifaceInout = VN_IS(m_modp, Iface) && varp->declDirection() == VDirection::INOUT
+        // An inout port, or an input net port it does not write, of an interface each instance
+        // connects too, not written through a reference; an interface's other ports may be
+        // driven in it, as by a clocking block, unconnected
+        const bool ifaceInout = VN_IS(m_modp, Iface) && ifaceConnectionPort(varp)
                                 && !m_unconnectedPortps.count(varp) && !aux.xrefWritten;
         return (VN_IS(m_modp, Module) || ifaceInout) && m_modp->level() > 2 && !m_modp->hierBlock()
                && varp->isIO()
                && ((!varp->declDirection().isWritable() && !aux.drivenInside)
                    || varp->declDirection() == VDirection::INOUT)
                && !aux.resolvedEnVarp;
+    }
+    // Mark the bits of a net that lhsp, written by an assignment, drives; all of it if not a
+    // constant select of a net
+    void noteDrivenBits(const AstNodeExpr* lhsp) {
+        if (const AstSel* const selp = VN_CAST(lhsp, Sel)) {
+            const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+            const AstConst* const lsbp = VN_CAST(selp->lsbp(), Const);
+            if (refp && lsbp) {
+                std::vector<bool>& bits = m_drivenBits[refp->varp()];
+                bits.resize(refp->varp()->width());
+                const int lsb = lsbp->toSInt();
+                for (int bit = std::max(lsb, 0);
+                     bit < std::min(lsb + selp->widthConst(), refp->varp()->width()); ++bit) {
+                    bits[bit] = true;
+                }
+                return;
+            }
+        }
+        lhsp->foreach([this](const AstVarRef* refp) {
+            m_drivenBits[refp->varp()].assign(refp->varp()->width(), true);
+        });
+    }
+    // The variables of this module that exprp, an instance's connection, selects constant bits
+    // of or concatenates
+    static void connectionNets(AstNodeExpr* exprp, std::vector<AstVar*>& netps) {
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            netps.push_back(refp->varp());
+        } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (VN_IS(selp->lsbp(), Const)) connectionNets(selp->fromp(), netps);
+        } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            connectionNets(concatp->lhsp(), netps);
+            connectionNets(concatp->rhsp(), netps);
+        }
+    }
+    // Whether some bits of net varp of this module no assignment drives
+    bool partlyUndriven(const AstVar* varp) {
+        if (m_drivenBitsModp != m_modp) {
+            m_drivenBitsModp = m_modp;
+            m_drivenBits.clear();
+            m_modp->foreach([this](const AstNodeAssign* assp) { noteDrivenBits(assp->lhsp()); });
+            // An aliased net is driven as its alias is, and must not become tristate
+            m_modp->foreach([this](const AstAlias* aliasp) {
+                aliasp->foreach([this](const AstVarRef* refp) {
+                    m_drivenBits[refp->varp()].assign(refp->varp()->width(), true);
+                });
+            });
+        }
+        const auto it = m_drivenBits.find(varp);
+        if (it == m_drivenBits.end()) return true;
+        return std::find(it->second.begin(), it->second.end(), false) != it->second.end();
+    }
+    // Whether port varp of an interface reads the net its connection resolves to: an inout, or
+    // an input net nothing writes
+    static bool ifaceConnectionPort(const AstVar* varp) {
+        return varp->declDirection() == VDirection::INOUT
+               || (varp->declDirection() == VDirection::INPUT
+                   && varp->direction() == VDirection::INPUT && varp->isNet());
     }
     // Whether port varp is also driven by its module: an inout, or an input it writes, whose
     // drivers V3Width left to be resolved with the incoming value
@@ -9572,6 +9633,19 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
             nodep->user2Or(U2_GRAPHING);
+            // A net with bits no assignment drives, connected to an input reading its connection's
+            // enable, has the enable of a tristate net, its undriven bits z
+            if (m_varAux(nodep->modVarp()).renVarp && nodep->modVarp()->isNonOutput()) {
+                // The nets the connection selects or concatenates bits of
+                std::vector<AstVar*> netps;
+                connectionNets(VN_AS(nodep->exprp(), NodeExpr), netps);
+                for (AstVar* const varp : netps) {
+                    if (varp->isNet() && !varp->isIO() && !m_varAux(varp).xrefWritten
+                        && partlyUndriven(varp)) {
+                        m_tgraph.setTristate(varp);
+                    }
+                }
+            }
             // Find child module's new variables.
             AstVar* const enModVarp = static_cast<AstVar*>(nodep->modVarp()->user1p());
             if (!enModVarp) {
@@ -10473,7 +10547,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     // '((((value ^ item bits) & bits not x or z) | x bits in casez) & en) == 0'.
     AstNodeExpr* newCaseMatchp(const AstCase* nodep, AstNodeExpr* exprp, AstNodeExpr* enp,
                                AstNodeExpr* condp) {
-        FileLine* const flp = condp->fileline();
+        // Items made comparisons fold to equal constants where the enable is constant, which
+        // are no overlap of the items
+        FileLine* const flp = new FileLine{condp->fileline()};
+        flp->warnOff(V3ErrorCode::CASEOVERLAP, true);
         AstConst* const constp = VN_CAST(condp, Const);
         if (nodep->casez() || nodep->casex()) {
             AstNodeExpr* diffp;
@@ -10551,7 +10628,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             varp = memberRefp->varp();  // Through a virtual interface
             // A port with the read enable of its connection, see compareIfaceCaseEnables
             const AuxAstVar& aux = m_varAux(varp);
-            if (varp->declDirection() == VDirection::INOUT && aux.renVarp && !aux.resolvedEnVarp
+            if (ifaceConnectionPort(varp) && aux.renVarp && !aux.resolvedEnVarp
                 && !varp->isForced()) {
                 return varp;
             }
@@ -10920,7 +10997,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const varp = m_ifaceCaseVarps.at(nodep);
             // An inout port compares the enable of its connection
             const AuxAstVar& aux = m_varAux(varp);
-            if (varp->declDirection() == VDirection::INOUT && aux.renVarp && !aux.resolvedEnVarp
+            if (ifaceConnectionPort(varp) && aux.renVarp && !aux.resolvedEnVarp
                 && !varp->isForced()) {
                 AstNodeModule* const ifaceModp = findParentModule(varp);
                 addEnModportVarRefs(ifaceModp, varp, aux.renVarp);
