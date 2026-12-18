@@ -509,29 +509,101 @@ static bool assertionRelativeScopePath(const VSymEnt* symp, const VSymEnt* rootp
     return true;
 }
 
-static string lexicalDisablePath(AstNode* const targetp) {
-    std::vector<string> names;
-    for (AstNode* curp = targetp; curp; curp = curp->aboveLoopp()) {
-        if (AstNodeBlock* const blockp = VN_CAST(curp, NodeBlock)) {
-            if (blockp->name() != "") names.push_back(blockp->name());
-        } else if (AstNodeFTask* const ftaskp = VN_CAST(curp, NodeFTask)) {
-            names.push_back(ftaskp->name());
-        } else if (VN_IS(curp, NodeModule)) {
-            break;
+//######################################################################
+// Record the named block or function/task, or module, above each named block and function/task
+
+class LinkDotLexicalAboveVisitor final : public VNVisitorConst {
+    // Named node or module above each named node, as LinkDotLexicalPaths::m_aboveps
+    std::unordered_map<const AstNode*, const AstNode*>& m_aboveps;
+    VDouble0& m_statSteps;  // Named nodes recorded, as LinkDotLexicalPaths::m_statSteps
+    const AstNode* m_abovep = nullptr;  // Named node or module above
+
+public:
+    // Whether nodep is a named block or a function/task, a scope of a path
+    static bool isNamed(const AstNode* nodep) {
+        return VN_IS(nodep, NodeFTask) || (VN_IS(nodep, NodeBlock) && !nodep->name().empty());
+    }
+
+private:
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_abovep);
+        m_abovep = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (!isNamed(nodep)) {
+            iterateChildrenConst(nodep);
+            return;
         }
+        ++m_statSteps;
+        m_aboveps.emplace(nodep, m_abovep);
+        VL_RESTORER(m_abovep);
+        m_abovep = nodep;
+        iterateChildrenConst(nodep);
     }
-    string path;
-    for (auto it = names.crbegin(); it != names.crend(); ++it) {
-        path = VString::dot(path, ".", *it);
+
+public:
+    LinkDotLexicalAboveVisitor(AstNetlist* netlistp,
+                               std::unordered_map<const AstNode*, const AstNode*>& aboveps,
+                               VDouble0& statSteps)
+        : m_aboveps{aboveps}
+        , m_statSteps{statSteps} {
+        iterateConst(netlistp);
     }
-    return path;
-}
-static string targetInstancePath(AstNode* const targetp, const string& targetPath) {
-    const string lexicalPath = lexicalDisablePath(targetp);
-    if (lexicalPath == "" || targetPath == lexicalPath) return "";
-    const string suffix = "." + lexicalPath;
-    if (!VString::endsWith(targetPath, suffix)) return "";
-    return targetPath.substr(0, targetPath.size() - suffix.size());
+};
+
+//######################################################################
+// The instance prefixes of dotted paths of disable targets: the part before the names of the
+// named nodes above the target within its module. Those are recorded once for the design, at the
+// first dotted target, as walking up past the nodes before each would take time quadratic in the
+// number of targets. The nodes recorded are freed only by pushDeletep, after
+// LinkDotResolveVisitor.
+
+class LinkDotLexicalPaths final {
+    // See LinkDotLexicalAboveVisitor
+    std::unordered_map<const AstNode*, const AstNode*> m_aboveps;
+    bool m_recorded = false;  // m_aboveps made
+    VDouble0 m_statSteps;  // Named nodes recorded and matched
+
+public:
+    ~LinkDotLexicalPaths() {
+        V3Stats::addStatSum("LinkDot, Disable target lexical path nodes walked", m_statSteps);
+    }
+    // The part of dotted path targetPath of targetp before the names of the named nodes above
+    // targetp within its module, and of targetp if named, from the outermost, joined by dots,
+    // or empty if it does not end with them after a dot
+    string instancePrefix(const AstNode* const targetp, const string& targetPath) {
+        if (!m_recorded) {
+            m_recorded = true;
+            LinkDotLexicalAboveVisitor{v3Global.rootp(), m_aboveps, m_statSteps};
+        }
+        size_t end = targetPath.size();
+        bool matched = false;
+        const AstNode* curp = targetp;
+        while (curp && !VN_IS(curp, NodeModule)) {
+            const auto it = m_aboveps.find(curp);
+            // Every named node is recorded, none being made after the first dotted target
+            UASSERT_OBJ(it != m_aboveps.end() || !LinkDotLexicalAboveVisitor::isNamed(curp), curp,
+                        "Named disable target not recorded");
+            if (it == m_aboveps.end()) return "";
+            ++m_statSteps;
+            const string& name = curp->name();
+            if (end <= name.size() || targetPath[end - name.size() - 1] != '.'
+                || targetPath.compare(end - name.size(), name.size(), name) != 0) {
+                return "";
+            }
+            end -= name.size() + 1;
+            matched = true;
+            curp = it->second;
+        }
+        return matched ? targetPath.substr(0, end) : "";
+    }
+};
+static string targetInstancePath(LinkDotLexicalPaths& lexicalPaths, AstNode* const targetp,
+                                 const string& targetPath) {
+    // Only a dotted path may name an instance
+    if (targetPath.find('.') == string::npos) return "";
+    return lexicalPaths.instancePrefix(targetp, targetPath);
 }
 
 // ######################################################################
@@ -5488,6 +5560,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             return sstr.str();
         }
     } m_ds;  // State to preserve across recursions
+    LinkDotLexicalPaths m_lexicalPaths;  // Paths of disable targets
 
     // Whether a modport of the interface of interface port 'varp' has a port 'name', which the
     // port reaches if its connection names that modport (IEEE 1800-2023 25.5.4)
@@ -11675,7 +11748,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 nodep->targetRefp()->unlinkFrBack()->deleteTree();
                 nodep->targetPath(targetPath);  // For V3EmitV to emit it as written
                 if (!hasPartSelect) {
-                    const string instancePath = targetInstancePath(nodep->targetp(), targetPath);
+                    const string instancePath
+                        = targetInstancePath(m_lexicalPaths, nodep->targetp(), targetPath);
                     if (!instancePath.empty()) {
                         // Keep only the instance prefix so V3LinkJump can reference the selected
                         // instance's process queue without reparsing the disable target.
