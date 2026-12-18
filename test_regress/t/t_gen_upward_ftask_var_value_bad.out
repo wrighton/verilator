@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_gen_upward_ftask_var_value_bad.v:10:14: Unsupported: Value of a static variable of a function/task referred to by an upward name: 'f.x'
+                                                              : ... note: In instance 't.u'
+   10 |     #1 r = f.x;
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
