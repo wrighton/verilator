@@ -1,0 +1,20 @@
+%Error: t/t_interface_array_sel_index_bad.v:18:10: Selection index out of range of interface array: 2 outside 1:-2 (IEEE 1800-2023 23.6)
+                                                 : ... note: In instance 't'
+   18 |     v = i[2];
+      |          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_array_sel_index_bad.v:19:10: Selection index out of range of interface array: -3 outside 1:-2 (IEEE 1800-2023 23.6)
+                                                 : ... note: In instance 't'
+   19 |     v = i[-3];
+      |          ^
+%Warning-WIDTHEXPAND: t/t_interface_array_sel_index_bad.v:21:15: Operator ADD expects 32 or 4 bits on the LHS, but LHS's CONST '2'h1' generates 2 bits.
+                                                               : ... note: In instance 't'
+   21 |     v = i[2'd1+4'd9];
+      |               ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_interface_array_sel_index_bad.v:21:10: Selection index out of range of interface array: 10 outside 1:-2 (IEEE 1800-2023 23.6)
+                                                 : ... note: In instance 't'
+   21 |     v = i[2'd1+4'd9];
+      |          ^
+%Error: Exiting due to
