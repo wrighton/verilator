@@ -291,6 +291,10 @@ static AstNodeExpr* assertOnCond(FileLine* flp, VAssertType type,
                         V3AssertCommon::assertCtlGetCall("ASSERT_CTL_ON", type, directiveType), 1};
 }
 
+// The simulation time, in the units of the context, as every module reads it alike
+static AstNodeExpr* newContextTimep(FileLine* flp) {
+    return new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->time()", 64};
+}
 static AstNodeExpr* assertKillGet(FileLine* flp, VAssertType type,
                                   VAssertDirectiveType directiveType) {
     return new AstCExpr{flp, AstCExpr::Pure{},
@@ -1799,6 +1803,7 @@ static bool countsMatches(const AstNodeCoverOrAssert* assertp) {
 
 class SvaNfaLowering final {
     AstNodeModule* const m_modp;  // Module to add state vars and always blocks to
+    AstVar* const m_killTimep;  // The time of the last call that may kill, see LowerCtx
     AstNodeDType* const m_u32DTypep;  // Shared unsigned counter dtype
     V3UniqueNames m_names{"__Vnfa"};  // Unique names for generated variables
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
@@ -1817,6 +1822,8 @@ class SvaNfaLowering final {
         VAssertDirectiveType directiveType;  // Directive type for control tasks
         AstVar* killVarp;  // Last observed kill generation
         SvaGraph& graph;  // NFA graph
+        // The $unit time of the last call that may kill, if the design has one, see killActive
+        AstVar* killTimep = nullptr;
     };
 
     // Build a match-now expression: stateSig[i] && $sampled(condp)
@@ -1886,14 +1893,31 @@ class SvaNfaLowering final {
         ifp->branchPred(VBranchPred::BP_UNLIKELY);
         return ifp;
     }
-    static AstNodeExpr* killActive(LowerCtx& c) {
+    // Whether an $assertkill came since the last clock event acknowledged it
+    static AstNodeExpr* newKilledp(LowerCtx& c) {
         return new AstNeq{c.flp, new AstVarRef{c.flp, c.killVarp, VAccess::READ},
                           assertKillGet(c.flp, c.assertType, c.directiveType)};
     }
-    static AstNodeExpr* notKillActive(LowerCtx& c) { return new AstLogNot{c.flp, killActive(c)}; }
-    static AstNodeExpr* gateNotKill(LowerCtx& c, AstNodeExpr* exprp) {
-        if (!exprp) return nullptr;
-        return new AstLogAnd{c.flp, exprp, notKillActive(c)};
+    // Whether the last call that may kill came in this time step
+    static AstNodeExpr* newKilledNowp(LowerCtx& c) {
+        AstVarRef* const timeRefp = new AstVarRef{c.flp, c.killTimep, VAccess::READ};
+        timeRefp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+        return new AstEq{c.flp, timeRefp, newContextTimep(c.flp)};
+    }
+    // Whether an $assertkill came before this time step since the last clock event. One in it,
+    // as by an action block on the clock event, ends the attempts on the next one.
+    static AstNodeExpr* killActive(LowerCtx& c) {
+        if (!c.killTimep) return newKilledp(c);
+        return new AstLogAnd{c.flp, newKilledp(c), new AstLogNot{c.flp, newKilledNowp(c)}};
+    }
+    // A register of the attempts in flight, empty on the tick after an $assertkill, which so
+    // ends them, but not an attempt starting on that tick (IEEE 1800-2023 20.11)
+    static AstNodeExpr* regRead(LowerCtx& c, AstVar* varp) {
+        AstCond* const condp
+            = new AstCond{c.flp, killActive(c), newTypedConstp(c.flp, varp->dtypep(), 0),
+                          new AstVarRef{c.flp, varp, VAccess::READ}};
+        condp->dtypeFrom(varp);
+        return condp;
     }
     static AstNodeExpr* nextRingIndex(FileLine* flp, AstNodeExpr* idxExprp, uint32_t size) {
         const auto u32Const = [flp](uint32_t value) {
@@ -1920,35 +1944,35 @@ class SvaNfaLowering final {
         if (vtxp->datap()->delayRingCounts) return new AstArraySel{flp, refp, idxExprp};
         return new AstSel{flp, refp, idxExprp, 1};
     }
-    static AstNodeExpr* delayRingHeadCount(FileLine* flp, SvaStateVertex* vtxp) {
-        AstNodeExpr* const headp
-            = new AstVarRef{flp, vtxp->datap()->delayRingHeadVarp, VAccess::READ};
+    static AstNodeExpr* delayRingHeadCount(LowerCtx& c, SvaStateVertex* vtxp) {
+        FileLine* const flp = c.flp;
+        AstNodeExpr* const headp = regRead(c, vtxp->datap()->delayRingHeadVarp);
         if (vtxp->datap()->delayRingCounts) return headp;
         return new AstExtend{flp, headp, vtxp->datap()->delayRingLiveCountVarp->dtypep()->width()};
     }
-    static AstNodeExpr* delayRingAtLastIndex(FileLine* const flp, AstVar* const idxp,
+    static AstNodeExpr* delayRingAtLastIndex(LowerCtx& c, AstVar* const idxp,
                                              const uint32_t size) {
-        return new AstEq{flp, new AstVarRef{flp, idxp, VAccess::READ},
+        FileLine* const flp = c.flp;
+        return new AstEq{flp, regRead(c, idxp),
                          new AstConst{flp, AstConst::WidthedValue{}, 32, size - 1}};
     }
-    static AstNodeExpr* delayRingOutputCount(FileLine* const flp, SvaStateVertex* const vtxp) {
+    static AstNodeExpr* delayRingOutputCount(LowerCtx& c, SvaStateVertex* const vtxp) {
+        FileLine* const flp = c.flp;
         AstVar* const idxp = vtxp->datap()->delayRingIdxVarp;
         const uint32_t size = vtxp->m_delayRingSize;
-        AstNodeExpr* outgoingValidp
-            = new AstVarRef{flp, vtxp->datap()->delayRingWrappedVarp, VAccess::READ};
+        AstNodeExpr* outgoingValidp = regRead(c, vtxp->datap()->delayRingWrappedVarp);
         if (!vtxp->m_isFixedDelayRing) {
             outgoingValidp
-                = new AstLogOr{flp, outgoingValidp, delayRingAtLastIndex(flp, idxp, size)};
+                = new AstLogOr{flp, outgoingValidp, delayRingAtLastIndex(c, idxp, size)};
         }
         AstVar* const liveCountVarp = vtxp->datap()->delayRingLiveCountVarp;
-        return new AstCond{flp, outgoingValidp, delayRingHeadCount(flp, vtxp),
+        return new AstCond{flp, outgoingValidp, delayRingHeadCount(c, vtxp),
                            newTypedConstp(flp, liveCountVarp->dtypep(), 0)};
     }
-    static AstNodeExpr* delayRingHasLiveThreadsp(FileLine* const flp,
-                                                 AstVar* const liveCountVarp) {
+    static AstNodeExpr* delayRingHasLiveThreadsp(LowerCtx& c, AstVar* const liveCountVarp) {
         // active = live_count != 0;
-        return new AstNeq{flp, new AstVarRef{flp, liveCountVarp, VAccess::READ},
-                          newTypedConstp(flp, liveCountVarp->dtypep(), 0)};
+        return new AstNeq{c.flp, regRead(c, liveCountVarp),
+                          newTypedConstp(c.flp, liveCountVarp->dtypep(), 0)};
     }
 
     // Phase 3 output signals
@@ -2019,7 +2043,6 @@ class SvaNfaLowering final {
 
             UASSERT_OBJ(nextStatep, vtxp,
                         "Registered vertex has no clocked incoming contribution");
-            nextStatep = gateNotKill(c, nextStatep);
 
             AstAssignDly* const assignp = new AstAssignDly{
                 c.flp, new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::WRITE}, nextStatep};
@@ -2089,15 +2112,12 @@ class SvaNfaLowering final {
             // Only this block accesses the storage. Other processes read the cached head, so
             // the ring can be updated in place without an NBA shadow copy.
             AstAssign* const writeIncomingp = new AstAssign{
-                c.flp,
-                delayRingSlot(c.flp, vtxp, new AstVarRef{c.flp, idxp, VAccess::READ},
-                              VAccess::WRITE),
-                incomingp};
+                c.flp, delayRingSlot(c.flp, vtxp, regRead(c, idxp), VAccess::WRITE), incomingp};
             AstNodeStmt* updateBodyp = writeIncomingp;
             // live_count <= live_count - outgoing_count + incoming_count;
-            AstNodeExpr* const outgoingp = delayRingOutputCount(c.flp, vtxp);
+            AstNodeExpr* const outgoingp = delayRingOutputCount(c, vtxp);
             AstNodeExpr* const afterOutgoingp
-                = new AstSub{c.flp, new AstVarRef{c.flp, liveCountVarp, VAccess::READ}, outgoingp};
+                = new AstSub{c.flp, regRead(c, liveCountVarp), outgoingp};
             AstNodeExpr* const oldAfterOutgoingp = afterOutgoingp->cloneTreePure(false);
             AstAdd* const nextLiveCountp = new AstAdd{c.flp, afterOutgoingp, incomingCountp};
             if (storesCounts) {
@@ -2111,8 +2131,7 @@ class SvaNfaLowering final {
             }
             // Cache the outgoing slot for the next index after the write. Reading after
             // writing also handles one-slot rings and two-slot range rings without alias cases.
-            AstNodeExpr* nextHeadIdxp
-                = nextRingIndex(c.flp, new AstVarRef{c.flp, idxp, VAccess::READ}, size);
+            AstNodeExpr* nextHeadIdxp = nextRingIndex(c.flp, regRead(c, idxp), size);
             if (!vtxp->m_isFixedDelayRing) {
                 nextHeadIdxp = nextRingIndex(c.flp, nextHeadIdxp, size);
             }
@@ -2122,20 +2141,19 @@ class SvaNfaLowering final {
             updateBodyp->addNext(new AstAssignDly{
                 c.flp, new AstVarRef{c.flp, liveCountVarp, VAccess::WRITE}, nextLiveCountp});
             // wrapped <= wrapped || idx == size - 1;
-            updateBodyp->addNext(
-                new AstAssignDly{c.flp, new AstVarRef{c.flp, wrappedp, VAccess::WRITE},
-                                 new AstLogOr{c.flp, new AstVarRef{c.flp, wrappedp, VAccess::READ},
-                                              delayRingAtLastIndex(c.flp, idxp, size)}});
-            // idx <= next_idx;
             updateBodyp->addNext(new AstAssignDly{
-                c.flp, new AstVarRef{c.flp, idxp, VAccess::WRITE},
-                nextRingIndex(c.flp, new AstVarRef{c.flp, idxp, VAccess::READ}, size)});
+                c.flp, new AstVarRef{c.flp, wrappedp, VAccess::WRITE},
+                new AstLogOr{c.flp, regRead(c, wrappedp), delayRingAtLastIndex(c, idxp, size)}});
+            // idx <= next_idx;
+            updateBodyp->addNext(new AstAssignDly{c.flp,
+                                                  new AstVarRef{c.flp, idxp, VAccess::WRITE},
+                                                  nextRingIndex(c.flp, regRead(c, idxp), size)});
             if (vtxp->m_delayRingAdvanceCondp) {
                 updateBodyp
                     = new AstIf{c.flp, sampledClone(vtxp->m_delayRingAdvanceCondp), updateBodyp};
             }
 
-            AstNodeExpr* clearCondp = killActive(c);
+            AstNodeExpr* clearCondp = nullptr;
             if (vtxp->m_delayRingClearCondp) {
                 clearCondp = orExprs(c.flp, clearCondp, sampledClone(vtxp->m_delayRingClearCondp));
             }
@@ -2157,9 +2175,13 @@ class SvaNfaLowering final {
             clearCountp->addNext(new AstAssignDly{c.flp,
                                                   new AstVarRef{c.flp, idxp, VAccess::WRITE},
                                                   newTypedConstp(c.flp, idxp->dtypep(), 0)});
-            updateBodyp = new AstIf{c.flp, clearCondp, clearCountp, updateBodyp};
-
-            addStateAlways(c, updateBodyp, asyncDisable ? clearCountp->cloneTree(true) : nullptr);
+            AstNodeStmt* const asyncClearp = asyncDisable ? clearCountp->cloneTree(true) : nullptr;
+            if (clearCondp) {
+                updateBodyp = new AstIf{c.flp, clearCondp, clearCountp, updateBodyp};
+            } else {
+                VL_DO_DANGLING(clearCountp->deleteTree(), clearCountp);
+            }
+            addStateAlways(c, updateBodyp, asyncClearp);
         }
     }
 
@@ -2208,20 +2230,29 @@ class SvaNfaLowering final {
             AstIf* const setRIfp = new AstIf{c.flp, gateRp, setRp, nullptr};
             setLIfp->addNext(setRIfp);
 
-            AstNodeExpr* clearCondp = new AstLogOr{c.flp, killActive(c),
-                                                   avp->datap()->stateSigp->cloneTreePure(false)};
+            AstNodeExpr* clearCondp = avp->datap()->stateSigp->cloneTreePure(false);
             if (c.disableExprp) {
                 clearCondp = orExprs(c.flp, clearCondp, c.disableExprp->cloneTreePure(false));
             }
-            AstIf* const topp = new AstIf{c.flp, clearCondp, clearLp, setLIfp};
+            // After an $assertkill, only the matches of the attempts starting now are kept
+            AstNodeStmt* const killLp = new AstAssignDly{
+                c.flp, new AstVarRef{c.flp, avp->datap()->doneLVarp, VAccess::WRITE},
+                gateLp->cloneTreePure(false)};
+            killLp->addNext(new AstAssignDly{
+                c.flp, new AstVarRef{c.flp, avp->datap()->doneRVarp, VAccess::WRITE},
+                gateRp->cloneTreePure(false)});
+            AstIf* const topp = new AstIf{c.flp, clearCondp, clearLp,
+                                          new AstIf{c.flp, killActive(c), killLp, setLIfp}};
             addStateAlways(c, topp, asyncDisable ? clearLp->cloneTree(true) : nullptr);
         }
     }
 
     void emitKillAckNba(LowerCtx& c) {
-        AstAssignDly* const ackp
+        AstNodeStmt* ackp
             = new AstAssignDly{c.flp, new AstVarRef{c.flp, c.killVarp, VAccess::WRITE},
                                assertKillGet(c.flp, c.assertType, c.directiveType)};
+        // Not of a call in this time step, which ends the attempts on the next clock event
+        if (c.killTimep) ackp = new AstIf{c.flp, new AstLogNot{c.flp, newKilledNowp(c)}, ackp};
         m_modp->addStmtsp(
             newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), ackp));
     }
@@ -2263,7 +2294,7 @@ class SvaNfaLowering final {
                 sigs.terminalActivep
                     = orExprs(c.flp, sigs.terminalActivep, srcSigp->cloneTreePure(false));
                 // reject |= (wrapped || idx == size - 1) && head && final_condition;
-                AstNodeExpr* expireContribp = delayRingOutputCount(c.flp, fromVtxp);
+                AstNodeExpr* expireContribp = delayRingOutputCount(c, fromVtxp);
                 expireContribp = andCond(c.flp, expireContribp, tedgep->m_condp);
                 sigs.rejectBasep = orExprs(c.flp, sigs.rejectBasep, expireContribp);
                 VL_DO_DANGLING(srcSigp->deleteTree(), srcSigp);
@@ -2286,8 +2317,7 @@ class SvaNfaLowering final {
                                                AstNodeExpr* const enablep) {
         AstNodeExpr* const activeThreadCountp
             = delayRingLiveCountVarp
-                  ? static_cast<AstNodeExpr*>(
-                        new AstVarRef{c.flp, delayRingLiveCountVarp, VAccess::READ})
+                  ? static_cast<AstNodeExpr*>(regRead(c, delayRingLiveCountVarp))
                   : new AstExtend{c.flp, stateExprp->cloneTreePure(false), m_u32DTypep->width()};
         return addCountp(c.flp, nullptr, activeThreadCountp, enablep);
     }
@@ -2305,10 +2335,9 @@ class SvaNfaLowering final {
             if (firstGuardIdx == guardps.size() && !vtxp->m_abortRejectp) continue;
             AstNodeExpr* stateExprp = nullptr;
             if (vtxp->datap()->stateVarp) {
-                stateExprp = new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::READ};
+                stateExprp = regRead(c, vtxp->datap()->stateVarp);
             } else if (vtxp->datap()->delayRingVarp && vtxp->m_isFixedDelayRing) {
-                stateExprp
-                    = delayRingHasLiveThreadsp(c.flp, vtxp->datap()->delayRingLiveCountVarp);
+                stateExprp = delayRingHasLiveThreadsp(c, vtxp->datap()->delayRingLiveCountVarp);
             } else {
                 UASSERT_OBJ(vtxp->datap()->stateSigp, vtxp,
                             "Throughout-conds vertex missing state representation");
@@ -2391,26 +2420,16 @@ class SvaNfaLowering final {
                     c.flp, sigs.threadFailCountp,
                     new AstExtend{c.flp, rawFailp->cloneTreePure(false), m_u32DTypep->width()});
             }
-            AstNodeExpr* const failp = gateNotKill(c, rawFailp);
-            sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, failp);
+            sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, rawFailp);
         }
 
         computeThroughoutReject(c, sigs, needThroughoutThreadFailCount);
-        if (sigs.threadFailCountp) {
-            sigs.threadFailCountp
-                = addCountp(c.flp, nullptr, sigs.threadFailCountp, notKillActive(c));
-        }
         if (sigs.matchCountp) {
             if (c.matchCondp) {
                 sigs.matchCountp = gateCheckedCountp(
                     c.flp, sigs.matchCountp, sigs.matchCountOverflowp, sampledClone(c.matchCondp));
             }
-            sigs.matchCountp = gateCheckedCountp(c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
-                                                 notKillActive(c));
         }
-        sigs.terminalActivep = gateNotKill(c, sigs.terminalActivep);
-        sigs.rejectBasep = gateNotKill(c, sigs.rejectBasep);
-        sigs.throughoutRejectp = gateNotKill(c, sigs.throughoutRejectp);
 
         // Clean up intermediate state signals. These are orphan subtrees
         // (never linked into the enclosing AST); deleteTree() is immediate
@@ -2488,10 +2507,10 @@ class SvaNfaLowering final {
                 = buildMatchNow(c.flp, lhsTermp->datap()->stateSigp, vtxp->m_andLhsCondp);
             AstNodeExpr* const matchRp
                 = buildMatchNow(c.flp, rhsTermp->datap()->stateSigp, vtxp->m_andRhsCondp);
-            AstNodeExpr* const doneLOrp = new AstLogOr{
-                c.flp, new AstVarRef{c.flp, vtxp->datap()->doneLVarp, VAccess::READ}, matchLp};
-            AstNodeExpr* const doneROrp = new AstLogOr{
-                c.flp, new AstVarRef{c.flp, vtxp->datap()->doneRVarp, VAccess::READ}, matchRp};
+            AstNodeExpr* const doneLOrp
+                = new AstLogOr{c.flp, regRead(c, vtxp->datap()->doneLVarp), matchLp};
+            AstNodeExpr* const doneROrp
+                = new AstLogOr{c.flp, regRead(c, vtxp->datap()->doneRVarp), matchRp};
             // Both operands matched since the attempt started. The done latches are cleared
             // once this holds, so they are never both set and one operand matches now.
             vtxp->datap()->stateSigp = new AstLogAnd{c.flp, doneLOrp, doneROrp};
@@ -2561,23 +2580,21 @@ class SvaNfaLowering final {
         for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             SvaStateVertex* const vtxp = static_cast<SvaStateVertex*>(&vtxr);
             if (vtxp->datap()->stateVarp) {
-                vtxp->datap()->stateSigp
-                    = new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::READ};
+                vtxp->datap()->stateSigp = regRead(c, vtxp->datap()->stateVarp);
                 vtxp->datap()->stateCountSigp = new AstExtend{
-                    c.flp, new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::READ},
-                    m_u32DTypep->width()};
+                    c.flp, regRead(c, vtxp->datap()->stateVarp), m_u32DTypep->width()};
             } else if (vtxp->datap()->delayRingVarp) {
                 if (vtxp->m_isFixedDelayRing) {
                     // state_count = wrapped ? head : 0; state = state_count != 0;
-                    AstNodeExpr* const countp = delayRingOutputCount(c.flp, vtxp);
+                    AstNodeExpr* const countp = delayRingOutputCount(c, vtxp);
                     vtxp->datap()->stateSigp = new AstNeq{c.flp, countp->cloneTreePure(false),
                                                           newTypedConstp(c.flp, m_u32DTypep, 0)};
                     vtxp->datap()->stateCountSigp = countp;
                 } else {
                     vtxp->datap()->stateSigp
-                        = delayRingHasLiveThreadsp(c.flp, vtxp->datap()->delayRingLiveCountVarp);
-                    vtxp->datap()->stateCountSigp = new AstVarRef{
-                        c.flp, vtxp->datap()->delayRingLiveCountVarp, VAccess::READ};
+                        = delayRingHasLiveThreadsp(c, vtxp->datap()->delayRingLiveCountVarp);
+                    vtxp->datap()->stateCountSigp
+                        = regRead(c, vtxp->datap()->delayRingLiveCountVarp);
                 }
             }
         }
@@ -2672,9 +2689,10 @@ public:
         return resultExprp;
     }
 
-    explicit SvaNfaLowering(AstNodeModule* modp)
+    SvaNfaLowering(AstNodeModule* modp, AstVar* killTimep)
         : m_modp{modp}
-        , m_u32DTypep{modp->findBasicDType(VBasicDTypeKwd::UINT32)} {}
+        , m_u32DTypep{modp->findBasicDType(VBasicDTypeKwd::UINT32)}
+        , m_killTimep{killTimep} {}
     ~SvaNfaLowering() {
         V3Stats::addStatSum("Assertions, NFA delay ring edge visits", m_statDelayRingEdgeVisits);
         V3Stats::addStatSum("Assertions, NFA link edge visits", m_statLinkEdgeVisits);
@@ -2840,6 +2858,7 @@ public:
         // Build lowering context for phase sub-functions.
         LowerCtx c{flp,        senTreep,      disableExprp, matchCondp,
                    assertType, directiveType, killVarp,     graph};
+        c.killTimep = m_killTimep;
 
         // Phase 1: Resolve combinational Links.
         AstNodeExpr* const triggerExprp
@@ -2869,10 +2888,10 @@ public:
             if (!vtx[i]->m_strongPending) continue;
             AstNodeExpr* pendingExprp = nullptr;
             if (vtx[i]->datap()->stateVarp) {
-                pendingExprp = new AstVarRef{flp, vtx[i]->datap()->stateVarp, VAccess::READ};
+                pendingExprp = regRead(c, vtx[i]->datap()->stateVarp);
             } else if (vtx[i]->m_strongAlwaysRing) {
                 pendingExprp
-                    = delayRingHasLiveThreadsp(flp, vtx[i]->datap()->delayRingLiveCountVarp);
+                    = delayRingHasLiveThreadsp(c, vtx[i]->datap()->delayRingLiveCountVarp);
             } else {
                 continue;
             }
@@ -2921,6 +2940,8 @@ class AssertNfaVisitor final : public VNVisitor {
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
+    // The time of the last call that may kill assertions, in $unit, if the design has one
+    AstVar* m_killTimep = nullptr;
 
     template <typename T_Node>
     void visitSampledValue(T_Node* const nodep) {
@@ -3442,7 +3463,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // A class nested in a module is in the scope of the module's default clocking
         if (!VN_IS(nodep, Class)) m_defaultClockingp = nullptr;
         m_defaultDisablep = nodep->defaultDisablep();
-        SvaNfaLowering lowering{nodep};
+        SvaNfaLowering lowering{nodep, m_killTimep};
         m_loweringp = &lowering;
         iterateChildren(nodep);
     }
@@ -3460,8 +3481,15 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstPast* nodep) override { visitSampledValue(nodep); }
     void visit(AstRose* nodep) override { visitSampledValue(nodep); }
     void visit(AstStable* nodep) override { visitSampledValue(nodep); }
-    void visit(AstAssert* nodep) override { processAssertion(nodep); }
-    void visit(AstCover* nodep) override { processAssertion(nodep); }
+    void visit(AstAssert* nodep) override {
+        // Its actions are not visited otherwise
+        nodep->foreach([this](AstAssertCtl* ctlp) { addKillTime(ctlp); });
+        processAssertion(nodep);
+    }
+    void visit(AstCover* nodep) override {
+        nodep->foreach([this](AstAssertCtl* ctlp) { addKillTime(ctlp); });
+        processAssertion(nodep);
+    }
     void visit(AstRestrict* nodep) override {
         // Restrict property is ignored by simulators (IEEE 1800-2023 16.12.2).
         // Remove here so temporal SExpr don't leak to V3AssertPre.
@@ -3470,8 +3498,34 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstAssertIntrinsic* nodep) override {}
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
+    static bool mayKill(const AstAssertCtl* ctlp) {
+        return ctlp->ctlType() == VAssertCtlType::KILL
+               || ctlp->ctlType() == VAssertCtlType::_TO_BE_EVALUATED;
+    }
+    void visit(AstAssertCtl* nodep) override {
+        iterateChildren(nodep);
+        addKillTime(nodep);
+    }
+    // After a call that may kill, its time, see SvaNfaLowering::killActive
+    void addKillTime(AstAssertCtl* nodep) {
+        if (!mayKill(nodep)) return;
+        FileLine* const flp = nodep->fileline();
+        AstVarRef* const writep = new AstVarRef{flp, m_killTimep, VAccess::WRITE};
+        writep->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+        nodep->addNextHere(new AstAssign{flp, writep, newContextTimep(flp)});
+    }
+
 public:
-    explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit AssertNfaVisitor(AstNetlist* nodep) {
+        if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
+            m_killTimep = new AstVar{nodep->fileline(), VVarType::MODULETEMP, "__VassertKillTime",
+                                     nodep->findUInt64DType()};
+            m_killTimep->isInternal(true);
+            m_killTimep->lifetime(VLifetime::STATIC_EXPLICIT);
+            nodep->dollarUnitPkgp()->addStmtsp(m_killTimep);
+        }
+        iterate(nodep);
+    }
 };
 
 //######################################################################
