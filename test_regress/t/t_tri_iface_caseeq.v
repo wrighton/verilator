@@ -60,6 +60,28 @@ interface ifc_pull;
   tri1 [1:0] v;
 endinterface
 
+// An inout port, compared in its interface, and through a reference or a virtual interface
+// elsewhere: it compares the net its connection resolves to
+interface ifc_port (
+    inout wire [3:0] d
+);
+  wire is11zz = d === 4'b11zz;
+  wire is1110 = d === 4'b1110;
+endinterface
+// An inout port compared only through a virtual interface
+interface ifc_vport (
+    inout wire [3:0] d
+);
+endinterface
+module port_ref_rd (
+    ifc_port p,
+    output logic is11zz,
+    output logic is1110
+);
+  assign is11zz = p.d === 4'b11zz;
+  assign is1110 = p.d === 4'b1110;
+endmodule
+
 // Nets read only through virtual interfaces
 interface ifc_vif;
   wire [1:0] n;
@@ -238,5 +260,45 @@ module t;
     `checkh(vchk1.n00(), 1'b0);
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+  // Test: an inout port of an interface, its connection pulled up on the upper bits and driven
+  // on the lower ones
+  wire [3:0] n_port;
+  pullup (n_port[3]);
+  pullup (n_port[2]);
+  logic port_en = 1'b0;
+  assign n_port[1:0] = port_en ? 2'b10 : 2'bzz;
+  ifc_port i_port (n_port);
+  logic port_is11zz, port_is1110;
+  port_ref_rd u_port_ref_rd (
+      i_port,
+      port_is11zz,
+      port_is1110
+  );
+  virtual ifc_port vi_port = i_port;
+  wire [3:0] n_vport;
+  pullup (n_vport[3]);
+  pullup (n_vport[2]);
+  assign n_vport[1:0] = port_en ? 2'b10 : 2'bzz;
+  ifc_vport i_vport (n_vport);
+  virtual ifc_vport vi_vport = i_vport;
+  initial begin
+    #1;
+    `checkh(i_port.is11zz, 1'b1);
+    `checkh(i_port.is1110, 1'b0);
+    `checkh(port_is11zz, 1'b1);
+    `checkh(i_port.d === 4'b11zz, 1'b1);
+    `checkh(vi_port.d === 4'b11zz, 1'b1);
+    `checkh(vi_vport.d === 4'b11zz, 1'b1);
+    port_en = 1'b1;
+    #1;
+    `checkh(i_port.is11zz, 1'b0);
+    `checkh(i_port.is1110, 1'b1);
+    `checkh(port_is1110, 1'b1);
+    `checkh(i_port.d === 4'b1110, 1'b1);
+    `checkh(vi_port.d === 4'b1110, 1'b1);
+    `checkh(vi_port.d === 4'b11zz, 1'b0);
+    `checkh(vi_vport.d === 4'b1110, 1'b1);
+    `checkh(vi_vport.d === 4'b11zz, 1'b0);
   end
 endmodule
