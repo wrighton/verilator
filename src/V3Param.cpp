@@ -3922,7 +3922,10 @@ class ParamVisitor final : public VNVisitor {
                                << sp->prettyNameQ());
                 return;
             }
-            indices.push_back(constp->toSInt());
+            // Signed as its type, which a folded cast may give to an unsigned number
+            V3Number num{constp->num()};
+            num.isSigned(constp->isSigned());
+            indices.push_back(num.toSInt());
         }
         // Nested iface-array ports may carry a __Viftop suffix that's not in m_unlinkedTxt.
         const string viftopSuffix = "__Viftop";
