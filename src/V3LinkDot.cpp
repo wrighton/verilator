@@ -578,6 +578,16 @@ public:
     }
 };
 
+string V3LinkDot::signedDotted(const string& dotted) {
+    // Each index marked as "<signed>__Vwrap<unsigned>" as its signed value
+    string result = dotted;
+    const string marker = wrapMarker();
+    for (size_t pos; (pos = result.find(marker)) != string::npos;) {
+        result.erase(pos, result.find("__KET__", pos) - pos);
+    }
+    return result;
+}
+
 //######################################################################
 // LinkDot state, as a visitor of each AstNode
 
@@ -625,6 +635,8 @@ private:
     VSymGraph m_syms;  // Symbol table by hierarchy
     VSymGraph m_mods;  // Symbol table of all module names
     VSymEnt* m_dunitEntp = nullptr;  // $unit entry
+    string m_dottedFound;  // Path findDotted last found, see dottedFound
+    std::unordered_set<string> m_wrapWarned;  // Locations and names warned by wrappedIdent
     VSymEnt* m_packageEntp = nullptr;  // Root of global package names
     std::multimap<std::string, VSymEnt*>
         m_nameScopeSymMap;  // Map of scope referenced by non-pretty textual name
@@ -1455,10 +1467,70 @@ public:
         }
         return nullptr;
     }
+    // The names of the elements an identifier with indexes marked by V3LinkDot::wrapMarker may
+    // name: first that of all the signed values, the value of the first marked index varying
+    // first
+    static std::vector<string> wrappedIdents(const string& ident) {
+        std::vector<string> identps{""};
+        const string marker = V3LinkDot::wrapMarker();
+        size_t pos = 0;
+        while (true) {
+            const size_t bra = ident.find("__BRA__", pos);
+            const size_t ket = bra == string::npos ? string::npos : ident.find("__KET__", bra);
+            const string text
+                = ident.substr(pos, (ket == string::npos ? ident.size() : bra + 7) - pos);
+            for (string& identr : identps) identr += text;
+            if (ket == string::npos) break;
+            const string index = ident.substr(bra + 7, ket - bra - 7);
+            const size_t mark = index.find(marker);
+            if (mark == string::npos) {
+                for (string& identr : identps) identr += index + "__KET__";
+            } else {
+                std::vector<string> nextps;
+                for (const string& prefix : identps) {
+                    nextps.push_back(prefix + index.substr(0, mark) + "__KET__");
+                }
+                for (const string& prefix : identps) {
+                    nextps.push_back(prefix + index.substr(mark + marker.size()) + "__KET__");
+                }
+                identps = nextps;
+            }
+            pos = ket + 7;
+        }
+        return identps;
+    }
+    // The name an identifier with indexes marked by V3LinkDot::wrapMarker names, as found from
+    // lookupSymp: of the signed values where they name an element, else of the values taken as
+    // unsigned, with a NONSTD warning, else of the signed values, to report not found
+    string wrappedIdent(FileLine* refLocationp, VSymEnt* lookupSymp, const string& ident,
+                        bool firstId) {
+        const std::vector<string> identps = wrappedIdents(ident);
+        for (const string& candidate : identps) {
+            if (!(firstId ? findWithAltFallback(lookupSymp, candidate, "")
+                          : findWithAltFlat(lookupSymp, candidate, ""))) {
+                continue;
+            }
+            if (candidate != identps.front() && !forScopeCreation()
+                && m_wrapWarned.emplace(refLocationp->ascii() + " " + candidate).second) {
+                refLocationp->v3warn(NONSTD, "Signed index out of range of instance array: "
+                                                 << AstNode::prettyNameQ(identps.front())
+                                                 << "; selecting "
+                                                 << AstNode::prettyNameQ(candidate)
+                                                 << ", as the index taken as unsigned"
+                                                 << " (IEEE 1800-2023 6.24.1, 23.6)");
+            }
+            return candidate;
+        }
+        return identps.front();
+    }
+    // The path findDotted last found, with the names of the elements of indexes of signed types
+    // it selected (see V3LinkDot::wrapMarker)
+    const string& dottedFound() const { return m_dottedFound; }
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
                         string& baddot, VSymEnt*& okSymp, bool firstId,
                         const AstCell** assertCtlBoundarypp = nullptr, bool exactIndices = false,
                         bool* upwardp = nullptr) {
+        m_dottedFound.clear();
         // Given a dotted hierarchy name, return where in scope it is
         // Note when dotname=="" we just fall through and return lookupSymp
         // If upwardp is given, set true when found above the instance (IEEE 1800-2023 23.8)
@@ -1480,6 +1552,10 @@ public:
                 ident = leftname;
                 leftname = "";
             }
+            if (ident.find(V3LinkDot::wrapMarker()) != string::npos) {
+                ident = wrappedIdent(refLocationp, lookupSymp, ident, firstId);
+            }
+            m_dottedFound = VString::dot(m_dottedFound, ".", ident);
             baddot = ident;  // So user can see where they botched it
             okSymp = lookupSymp;
             string altIdent;
@@ -5844,6 +5920,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
                                                 okSymp, firstId, nullptr, false,
                                                 upwardp);  // Maybe nullptr
+        // Indexes of signed types, decided as found (see V3LinkDot::wrapMarker), kept so
+        if (dotSymp && dotted.find(V3LinkDot::wrapMarker()) != string::npos) {
+            if (AstVarXRef* const refp = VN_CAST(nodep, VarXRef)) {
+                refp->dotted(m_statep->dottedFound());
+            } else if (AstEnumItemRef* const refp = VN_CAST(nodep, EnumItemRef)) {
+                refp->dotted(m_statep->dottedFound());
+            }
+        }
         if (!dotSymp) {
             if (resolveAfterParam() || unelaborated()) return nullptr;  // Not reported here
             nodep->v3error(
@@ -9244,6 +9328,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 dotSymp = m_statep->findDotted(nodep->fileline(), dotSymp, nodep->dotted(), baddot,
                                                okSymp, true, nullptr, false,
                                                &upward);  // Maybe nullptr
+                // Indexes of signed types, decided as found (see V3LinkDot::wrapMarker), kept so
+                if (nodep->dotted().find(V3LinkDot::wrapMarker()) != string::npos) {
+                    nodep->dotted(dotSymp ? m_statep->dottedFound()
+                                          : V3LinkDot::signedDotted(nodep->dotted()));
+                }
                 // A task or function of a hierarchical block is not a port, so not accessible,
                 // and the block's library, which a run Verilating the blocks replaces it with,
                 // declares none. Not if findDotted reported the path already, as for a path

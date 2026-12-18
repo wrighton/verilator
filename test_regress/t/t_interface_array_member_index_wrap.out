@@ -1,0 +1,72 @@
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:38:32: Signed index out of range of instance array: 'p[-2]'; selecting 'p[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   38 |     assign got[k] = p[2'(k+1)].x;
+      |                                ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:38:32: Signed index out of range of instance array: 'p[-1]'; selecting 'p[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   38 |     assign got[k] = p[2'(k+1)].x;
+      |                                ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:64:32: Signed index out of range of instance array: 'i[-2]'; selecting 'i[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   64 |     assign got[k] = i[2'(k+1)].x;
+      |                                ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:64:32: Signed index out of range of instance array: 'i[-1]'; selecting 'i[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   64 |     assign got[k] = i[2'(k+1)].x;
+      |                                ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:77:36: Signed index out of range of instance array: 'j[-2]'; selecting 'j[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   77 |       assign gotif[k] = j[2'(k+1)].x;
+      |                                    ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:77:36: Signed index out of range of instance array: 'j[-1]'; selecting 'j[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   77 |       assign gotif[k] = j[2'(k+1)].x;
+      |                                    ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:85:37: Signed index out of range of instance array: 'j[-2]'; selecting 'j[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   85 |       assign gotfor[k] = j[2'(k+1)].x;
+      |                                     ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:85:37: Signed index out of range of instance array: 'j[-1]'; selecting 'j[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   85 |       assign gotfor[k] = j[2'(k+1)].x;
+      |                                     ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:93:34: Signed index out of range of instance array: 'gb[-2]'; selecting 'gb[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   93 |     assign gotb[k] = gb[2'(k+1)].x;
+      |                                  ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:93:34: Signed index out of range of instance array: 'gb[-1]'; selecting 'gb[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   93 |     assign gotb[k] = gb[2'(k+1)].x;
+      |                                  ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:99:35: Signed index out of range of instance array: 'i[-2]'; selecting 'i[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   99 |     assign goto[k] = o.i[2'(k+1)].x;
+      |                                   ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:99:35: Signed index out of range of instance array: 'i[-1]'; selecting 'i[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+   99 |     assign goto[k] = o.i[2'(k+1)].x;
+      |                                   ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:104:36: Signed index out of range of instance array: 'i[-2]'; selecting 'i[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  104 |     assign gotd[k] = ud.i[2'(k+1)].x;
+      |                                    ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:104:36: Signed index out of range of instance array: 'i[-1]'; selecting 'i[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  104 |     assign gotd[k] = ud.i[2'(k+1)].x;
+      |                                    ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:115:43: Signed index out of range of instance array: 'i2[1][-2]'; selecting 'i2[1][2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  115 |     assign got2[k] = i2[2'(k+1)][2'(k+2)].x;
+      |                                           ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:115:43: Signed index out of range of instance array: 'i2[-2][-1]'; selecting 'i2[2][3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  115 |     assign got2[k] = i2[2'(k+1)][2'(k+2)].x;
+      |                                           ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:115:43: Signed index out of range of instance array: 'i2[-1][0]'; selecting 'i2[3][0]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  115 |     assign got2[k] = i2[2'(k+1)][2'(k+2)].x;
+      |                                           ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:119:44: Signed index out of range of instance array: 'i2[-2][-2]'; selecting 'i2[2][2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  119 |     assign got22[k] = i2[2'(k+1)][2'(k+1)].x;
+      |                                            ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:119:44: Signed index out of range of instance array: 'i2[-1][-1]'; selecting 'i2[3][3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  119 |     assign got22[k] = i2[2'(k+1)][2'(k+1)].x;
+      |                                            ^
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:124:33: Signed index out of range of instance array: 'i[-2]'; selecting 'i[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  124 |     assign gotf[k] = i[2'(k+1)].get();
+      |                                 ^~~
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:124:33: Signed index out of range of instance array: 'i[-1]'; selecting 'i[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  124 |     assign gotf[k] = i[2'(k+1)].get();
+      |                                 ^~~
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:129:33: Signed index out of range of instance array: 'i[-2]'; selecting 'i[2]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  129 |     assign gote[k] = i[2'(k+1)].EB;
+      |                                 ^~
+%Warning-NONSTD: t/t_interface_array_member_index_wrap.v:129:33: Signed index out of range of instance array: 'i[-1]'; selecting 'i[3]', as the index taken as unsigned (IEEE 1800-2023 6.24.1, 23.6)
+  129 |     assign gote[k] = i[2'(k+1)].EB;
+      |                                 ^~
+%Error: Exiting due to
