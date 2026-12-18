@@ -4735,6 +4735,8 @@ public:
 private:
     // Most states of an automaton under construction, before unreachable ones are removed
     static constexpr int MAX_BUILD_STATES = 1024;
+    // Most transitions while building, which a chain of fusions multiplies
+    static constexpr size_t MAX_BUILD_TRANS = 65536;
     // Largest repetition or delay count
     static constexpr uint32_t MAX_COUNT = 64;
     struct Atom final {
@@ -4787,7 +4789,7 @@ private:
         m_overLimit = true;
     }
     void checkSize(const Nfa& nfa) {
-        if (nfa.m_states > MAX_BUILD_STATES) overLimit();
+        if (nfa.m_states > MAX_BUILD_STATES || nfa.m_trans.size() > MAX_BUILD_TRANS) overLimit();
     }
     static Nfa shifted(const Nfa& nfa, int offset) {
         Nfa result = nfa;
@@ -4873,6 +4875,10 @@ private:
             for (const Trans& rhsTrans : rhsShifted.m_trans) {
                 if (!rhsInit[rhsTrans.src]) continue;
                 result.m_trans.push_back({trans.src, trans.guard | rhsTrans.guard, rhsTrans.dst});
+            }
+            if (result.m_trans.size() > MAX_BUILD_TRANS) {
+                overLimit();
+                return result;
             }
         }
         result.m_trans.insert(result.m_trans.end(), rhsShifted.m_trans.begin(),
@@ -5364,17 +5370,23 @@ public:
                         "Ranged eventually should have been replaced by prepareAssertionProp");
             matchp = eventuallyp->exprp();
             strongr = eventuallyp->isStrong();
+        } else if (AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways)) {
+            // 'always p' stays while p holds and never matches (IEEE 1800-2023 16.12.11)
+            if (!alwaysp->isPlainAlways()) return false;
+            stayp = alwaysp->propp();
+            strongr = false;
         } else {
             return false;
         }
-        if (!isBooleanLeaf(matchp) || (stayp && !isBooleanLeaf(stayp))) return false;
+        if ((matchp && !isBooleanLeaf(matchp)) || (stayp && !isBooleanLeaf(stayp))) return false;
         const uint64_t stayGuard = stayp ? atomBit(stayp, false) : 0;
-        const uint64_t matchGuard = atomBit(matchp, false) | (overlapping ? stayGuard : 0);
+        const uint64_t matchGuard
+            = matchp ? atomBit(matchp, false) | (overlapping ? stayGuard : 0) : 0;
         if (m_failed) return false;  // Over the limit of atoms, as an operand
         nfar = Nfa{};
         nfar.m_states = 1;
         nfar.m_init.push_back(0);
-        nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
+        if (matchp) nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
         nfar.m_trans.push_back({0, stayGuard, 0});
         return true;
     }
@@ -5571,6 +5583,11 @@ struct SvaGroupProperty final {
                 m_overLimit = true;
                 return false;
             }
+        }
+        // Each automaton numbers its states by the bits of a word of the threads
+        if (m_consequent.m_states > SvaGroupNfaBuilder::MAX_STATES) {
+            m_overLimit = true;
+            return false;
         }
         m_atomps = builder.newAtomps();
         return true;
@@ -8690,15 +8707,18 @@ public:
         }
         if (!atomsp) atomsp = new AstConst{flp, AstConst::Unsized64{}, 0};
         // An abort accepts or rejects every attempt it does not find disabled or killed, also
-        // the one starting (IEEE 1800-2023 16.12.14)
+        // the one starting, which a disable or kill of those before it does not end (IEEE
+        // 1800-2023 16.12.14)
         AstNodeStmt* abortStepp = nullptr;
         AstNodeExpr* abortFirep = nullptr;
         if (abortp) {
-            abortFirep = new AstLogAnd{flp, newAbortsFirep(flp, abortp, false),
-                                       keepp->cloneTreePure(false)};
+            abortFirep = new AstLogAnd{
+                flp, newAbortsFirep(flp, abortp, false),
+                new AstLogOr{flp, keepp->cloneTreePure(false), startp->cloneTreePure(false)}};
             AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
             abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
             abortArgsp->addNext(startp->cloneTreePure(false));
+            abortArgsp->addNext(keepp->cloneTreePure(false));
             AstCMethodHard* const callp = newGroupMethodp(
                 flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP_ABORT, abortArgsp);
             callp->dtypeSetVoid();
@@ -11180,6 +11200,9 @@ class AssertNfaVisitor final : public VNVisitor {
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
     bool m_mayKill = v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty();
+    // An action control may turn off the actions of the attempts, which the attempt groups
+    // apply on their decisions rather than from their starts (IEEE 1800-2023 20.11)
+    bool m_mayControlActions = m_mayKill;
     V3AssertReactive m_reactive;  // Makes the actions run in the Reactive region
 
     template <typename T_Node>
@@ -14012,7 +14035,10 @@ class AssertNfaVisitor final : public VNVisitor {
             while (const AstAbortOn* const innerp = VN_CAST(operandp, AbortOn)) {
                 operandp = innerp->propp();
             }
-            if (hasUnboundedWait(operandp) && !propertyNotp(operandp) && !readsTriggered(abortp)) {
+            if ((hasUnboundedWait(operandp)
+                 || (!m_mayControlActions && VN_IS(operandp, Implication)
+                     && !oneThreadPerAttempt(operandp, false)))
+                && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;
                 FlatConsequent flat;
@@ -14562,6 +14588,14 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstAssertIntrinsic* nodep) override {}
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
+    static bool mayControlActions(const AstAssertCtl* ctlp) {
+        const AstConst* const constp = VN_CAST(ctlp->controlTypep(), Const);
+        const int type = ctlp->ctlType() != VAssertCtlType::_TO_BE_EVALUATED ? ctlp->ctlType()
+                         : constp ? static_cast<int>(constp->toUInt())
+                                  : -1;
+        return type < 0 || type == VAssertCtlType::PASS_OFF || type == VAssertCtlType::FAIL_OFF
+               || type == VAssertCtlType::VACUOUS_OFF;
+    }
     static bool mayKill(const AstAssertCtl* ctlp) {
         if (ctlp->ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {
             return ctlp->ctlType() == VAssertCtlType::KILL;
@@ -14594,6 +14628,9 @@ public:
             nodep->dollarUnitPkgp()->addStmtsp(epochp);
             m_killEpochp = epochp;
             m_mayKill = true;
+        }
+        if (nodep->exists([](const AstAssertCtl* ctlp) { return mayControlActions(ctlp); })) {
+            m_mayControlActions = true;
         }
         s_attemptLocalsp = &m_attemptLocals;
         iterate(nodep);
