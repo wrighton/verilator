@@ -20,5 +20,7 @@ program t;
         $write("Ran after finish\n");
       end
     join_none
+    // The program ends once its initial procedures end (IEEE 1800-2023 24.7)
+    wait fork;
   end
 endprogram

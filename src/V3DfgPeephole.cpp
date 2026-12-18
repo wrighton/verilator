@@ -1919,7 +1919,9 @@ class V3DfgPeephole final : public DfgVisitor {
             }
         }
 
-        if (isOnes(fromp)) {
+        // V3Unknown guards an out-of-range lsb, but a wider select can still be
+        // partly out of range, where its bits are not ones
+        if (isOnes(fromp) && vtxp->width() == 1) {
             APPLYING(FOLD_MUX_FROM_ONES) {
                 replace(makeOnes(flp, vtxp->width()));
                 return;
