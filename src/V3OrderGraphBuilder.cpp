@@ -103,6 +103,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
     bool m_inClocked = false;  // Processing clocked logic
     bool m_inPre = false;  // Underneath AlwaysPre
     bool m_inPost = false;  // Underneath AstAlwaysPost
+    bool m_logicHandleAccess = false;  // Current logic ordered before the global NBA commit
     const bool m_parallel;  // Ordering for multi-threaded execution (record variable accesses)
 
     // What covergroup reference formal arguments are bound to at construction
@@ -114,6 +115,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
 
     void iterateLogic(AstNodeProcedure* nodep) {
         UASSERT_OBJ(!m_logicVxp, nodep, "Should not nest");
+        m_logicHandleAccess = false;
         // Reset VarUsage and VarAccess
         AstNode::user2ClearTree();
         AstNode::user4ClearTree();
@@ -285,15 +287,38 @@ class OrderGraphBuilder final : public VNVisitorConst {
         accountVarAccess(v3Global.rootp()->nbaQueuep(), VAccess::READWRITE, nodep);
     }
 
+    // Clocked logic accessing a class member through a handle, directly or in a method, may
+    // access a member that a nonblocking assignment updates through the global queue of NBAs (see
+    // V3Delayed). Like a direct access, it runs before the commit of the queue, which updates in
+    // the NBA region after the Active region (IEEE 1800-2023 4.4.2.2, 4.4.2.3, 10.4.2).
+    void accountHandleAccess() {
+        if (!m_inClocked || m_inPre || m_inPost || m_logicHandleAccess) return;
+        AstVarScope* const queueVscp = v3Global.rootp()->nbaQueuep();
+        if (!queueVscp) return;
+        m_logicHandleAccess = true;
+        OrderVarVertex* const postVxp = getVarVertex(queueVscp, VarVertexType::POST);
+        m_graphp->addHardEdge(m_logicVxp, postVxp, WEIGHT_POST);
+    }
+    void accountClassCall(const AstNodeCCall* nodep) {
+        const AstNodeModule* const modp = nodep->funcp()->scopep()->modp();
+        if (VN_IS(modp, Class) || VN_IS(modp, ClassPackage)) accountHandleAccess();
+    }
+
+    void visit(AstMemberRef* nodep) override {
+        iterateChildrenConst(nodep);
+        if (VN_IS(nodep->fromp()->dtypep()->skipRefp(), ClassRefDType)) accountHandleAccess();
+    }
     void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
+        accountClassCall(nodep);
     }
     // A covergroup sample() is not inlined and may read design signals through cross-scope
     // references held by the covergroup. This attributes those references to the calling block.
     void visit(AstCMethodCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
+        accountHandleAccess();
         AstCFunc* const funcp = nodep->funcp();
         if (!funcp->isCovergroupSample()) return;
         // Since sample is a built-in, we never expect recursion.
