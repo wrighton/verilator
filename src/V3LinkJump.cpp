@@ -34,6 +34,7 @@
 #include "V3LinkJump.h"
 
 #include "V3Error.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 #include "V3VNUserAllocator.h"
 
@@ -45,6 +46,43 @@
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
+
+// The depth of nodes, each found once, the node above each node walked past recorded, as walking
+// up past the nodes before each node in its list for each of many nodes would take time quadratic
+// in their number. Only for a tree that does not change while in use.
+class LinkJumpDepths final {
+    std::unordered_map<const AstNode*, int> m_depths;  // Depth of each node walked past
+    size_t m_steps = 0;  // Nodes walked past
+
+public:
+    // The number of nodes above nodep and nodep, as counted by AstNode::aboveLoopp
+    int depth(const AstNode* nodep) {
+        std::vector<const AstNode*> walkedps;  // Nodes walked past, nodep first
+        std::vector<bool> firsts;  // Whether each is the first in its list
+        int depth = 0;
+        for (const AstNode* curp = nodep; curp;) {
+            const auto it = m_depths.find(curp);
+            if (it != m_depths.end()) {
+                depth = it->second;
+                break;
+            }
+            const AstNode* const backp = curp->backp();
+            const bool first = !backp || backp->nextp() != curp;
+            walkedps.push_back(curp);
+            firsts.push_back(first);
+            if (!first) ++m_steps;
+            curp = backp;
+        }
+        // From the top: the first in a list is one deeper than the node above it, and the others
+        // as deep as the first
+        for (size_t i = walkedps.size(); i-- > 0;) {
+            if (firsts[i]) ++depth;
+            m_depths.emplace(walkedps[i], depth);
+        }
+        return m_depths.at(nodep);
+    }
+    size_t steps() const { return m_steps; }
+};
 
 class LinkJumpVisitor final : public VNVisitor {
     // NODE STATE
@@ -69,6 +107,16 @@ class LinkJumpVisitor final : public VNVisitor {
     int m_modRepeatNum = 0;  // Repeat counter
     VOptionBool m_unrollFull;  // Pragma full, disable, or default unrolling
     std::vector<AstNode*> m_blockStack;  // All blocks and fork items above current node
+    // Blocks directly under a procedure or a fork item that is not a disable wrapper, so
+    // possibly the outermost scope of a process, see isOutermostBlock
+    std::unordered_set<const AstBegin*> m_processBegins;
+    // Module of each node walked past finding the module of a node, see findOwnerModulep. Nodes
+    // freed by this visitor are freed only by pushDeletep, after it, so none here is freed and
+    // its address taken by another node in another module before it ends
+    std::unordered_map<const AstNode*, AstNodeModule*> m_ownerModps;
+    uint64_t m_aboveSteps = 0;  // Nodes walked past finding nodes above others
+    uint64_t m_outermostSteps = 0;  // Nodes walked recording and looking up m_processBegins
+    uint64_t m_ownerCheckSteps = 0;  // Nodes walked checking findOwnerModulep results, see there
     // Names for queues needed for 'disable' handling
     V3UniqueNames m_queueNames{"__VprocessQueue"};
     std::unordered_map<const AstTask*, AstVar*> m_taskDisableQueues;  // Per-task process queues
@@ -139,6 +187,14 @@ class LinkJumpVisitor final : public VNVisitor {
         } else {
             underp->unlinkFrBack(&repHandle);
         }
+        // No block recorded as directly under a procedure or fork item is moved, see
+        // isOutermostBlock
+        for (AstNode* movedp = underp; movedp;
+             movedp = under_and_next ? movedp->nextp() : nullptr) {
+            const AstBegin* const movedBeginp = VN_CAST(movedp, Begin);
+            UASSERT_OBJ(!movedBeginp || !m_processBegins.count(movedBeginp), movedp,
+                        "Block directly under a process moved under a jump block");
+        }
         AstJumpBlock* const blockp = new AstJumpBlock{nodep->fileline(), VN_AS(underp, NodeStmt)};
         if (endOfIter) {
             nodep->user1p(blockp);
@@ -183,17 +239,68 @@ class LinkJumpVisitor final : public VNVisitor {
         }
         return false;
     }
-    static int nodeDepth(const AstNode* nodep) {
-        int depth = 0;
-        for (; nodep; nodep = nodep->aboveLoopp()) ++depth;
-        return depth;
-    }
-    static AstNodeModule* findOwnerModulep(AstNode* nodep) {
-        for (AstNode* curp = nodep; curp; curp = curp->aboveLoopp()) {
-            if (AstNodeModule* const modp = VN_CAST(curp, NodeModule)) return modp;
+    // The module of nodep. Walking up past the nodes before each node in its list for each of
+    // many targets would take time quadratic in their number, so the module of each node walked
+    // past is recorded, which stays so as statements are moved only within their module.
+    AstNodeModule* findOwnerModulep(AstNode* nodep) {
+        std::vector<const AstNode*> walkedps;
+        AstNodeModule* modp = nullptr;
+        for (AstNode* curp = nodep; curp;) {
+            const auto it = m_ownerModps.find(curp);
+            if (it != m_ownerModps.end()) {
+                modp = it->second;
+                break;
+            }
+            walkedps.push_back(curp);
+            AstNode* const backp = curp->backp();
+            // Stop at the node above, not at one before in the list, as a class declared before
+            if (backp && backp->nextp() != curp) {
+                if (AstNodeModule* const backModp = VN_CAST(backp, NodeModule)) {
+                    modp = backModp;
+                    break;
+                }
+            }
+            curp = backp;
+            ++m_aboveSteps;
         }
-        nodep->v3fatalSrc("Disable target is not under a module");
-        return nullptr;  // LCOV_EXCL_LINE
+        UASSERT_OBJ(modp, nodep, "Disable target is not under a module");
+        for (const AstNode* const walkedp : walkedps) m_ownerModps.emplace(walkedp, modp);
+        // With --debug-check, results are checked against the module found walking up from
+        // nodep past every node before, a walk too slow for every result, while the nodes walked
+        // so stay within a bound linear in those walked finding the results
+        if (VL_UNLIKELY(v3Global.opt.debugCheck())
+            && m_ownerCheckSteps <= 4 * m_aboveSteps + 4096) {
+            AstNode* abovep = nullptr;
+            for (AstNode* curp = nodep; curp;) {
+                ++m_ownerCheckSteps;
+                AstNode* const backp = curp->backp();
+                if (backp && backp->nextp() != curp && VN_IS(backp, NodeModule)) {
+                    abovep = backp;
+                    break;
+                }
+                curp = backp;
+            }
+            UASSERT_OBJ(abovep == modp, nodep, "Recorded module of a node is not its module");
+        }
+        return modp;
+    }
+    // Whether beginp is directly under a procedure, or a fork item that is not a disable wrapper
+    // (which runs part of the enclosing process), so may be a process's outermost scope. Found
+    // from the blocks recorded so before the visit, as finding the node above each block may walk
+    // past many nodes. None is moved under a jump block: no jump goes to the end of a procedure,
+    // and one to the end of such a fork item, holding one statement, goes to the end of the
+    // block when that statement is one, see innerForkItemEndp.
+    bool isOutermostBlock(const AstBegin* beginp) {
+        ++m_outermostSteps;
+        return m_processBegins.count(beginp);
+    }
+    void addProcessBegins(const AstNode* stmtsp) {
+        for (const AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+            ++m_outermostSteps;
+            if (const AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
+                m_processBegins.emplace(beginp);
+            }
+        }
     }
     static std::string targetInstancePath(const AstDisable* const nodep) {
         if (const AstVarXRef* const xrefp = VN_CAST(nodep->targetRefp(), VarXRef)) {
@@ -595,7 +702,7 @@ class LinkJumpVisitor final : public VNVisitor {
         beginp->addStmtsp(loopp);
         // Replacement AstBegin will be iterated next
         nodep->replaceWith(beginp);
-        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstLoop* nodep) override {
         if (!m_unrollFull.isDefault()) nodep->unroll(m_unrollFull);
@@ -716,11 +823,7 @@ class LinkJumpVisitor final : public VNVisitor {
             // A block directly under a procedure or fork item may be a process's outermost
             // scope. Wrap its body before the disable is lowered below, so later passes can tell
             // whether the block ran to its end.
-            const AstNode* const abovep = beginp->aboveLoopp();
-            // A disable wrapper runs part of the enclosing process
-            const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
-            const bool outermost
-                = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            const bool outermost = isOutermostBlock(beginp);
             if (beginp->stmtsp()) countDisable(nodep, beginp, outermost);
             if (outermost && beginp->stmtsp() && !beginp->user4SetOnce()) {
                 // Relinked, as the body may be under iteration
@@ -767,7 +870,7 @@ class LinkJumpVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (m_inFork) {
             nodep->replaceWith(new AstFinishFork{nodep->fileline()});
-            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (m_loopp) {
             // Jump to the end of the loop (post-finish)
             AstJumpBlock* const blockp = getJumpBlock(m_loopp, false);
@@ -783,17 +886,40 @@ class LinkJumpVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     explicit LinkJumpVisitor(AstNetlist* nodep) {
+        // No fork item is a disable wrapper yet, as they are made by the visit
+        nodep->foreach([&](const AstNode* np) {
+            if (const AstNodeProcedure* const procp = VN_CAST(np, NodeProcedure)) {
+                addProcessBegins(procp->stmtsp());
+            } else if (const AstForkItem* const itemp = VN_CAST(np, ForkItem)) {
+                addProcessBegins(itemp->stmtsp());
+            }
+        });
         iterate(nodep);
         // Make the processes after the visit, so it does not move statements being visited.
         // Inner processes first, as moving jumps out of them adds jumps to the outer ones.
-        using Process = std::pair<AstNode*, AstVar*>;
-        const auto deeperFirst = [](const Process& a, const Process& b) {
-            return nodeDepth(a.first) > nodeDepth(b.first);
-        };
-        std::stable_sort(m_disableProcesses.begin(), m_disableProcesses.end(), deeperFirst);
-        for (const auto& itr : m_disableProcesses) makeDisableProcess(itr.first, itr.second);
+        std::vector<std::pair<int, size_t>> depths;  // Depth and index of each
+        {
+            LinkJumpDepths nodeDepths;
+            for (size_t i = 0; i < m_disableProcesses.size(); ++i) {
+                depths.emplace_back(nodeDepths.depth(m_disableProcesses[i].first), i);
+            }
+            m_aboveSteps += nodeDepths.steps();
+        }
+        std::stable_sort(depths.begin(), depths.end(),
+                         [](const std::pair<int, size_t>& a, const std::pair<int, size_t>& b) {
+                             return a.first > b.first;
+                         });
+        for (const auto& itr : depths) {
+            makeDisableProcess(m_disableProcesses[itr.second].first,
+                               m_disableProcesses[itr.second].second);
+        }
     }
-    ~LinkJumpVisitor() override = default;
+    ~LinkJumpVisitor() override {
+        V3Stats::addStatSum("LinkJump, Nodes walked past finding nodes above",
+                            static_cast<double>(m_aboveSteps));
+        V3Stats::addStatSum("LinkJump, Nodes walked finding outermost blocks",
+                            static_cast<double>(m_outermostSteps));
+    }
 };
 
 //######################################################################
