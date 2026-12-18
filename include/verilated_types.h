@@ -1536,6 +1536,31 @@ struct VlContainsCustomStruct<VlQueue<T_Value, N_MaxSize>> : VlContainsCustomStr
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
 //
+
+// The element of an associative array last stepped to, as the bytes of its iterator, or
+// 0 if none is valid. Atomic, as concurrent loops only reading the array set it. A copy of an
+// array has none, nor has an array assigned to or moved from.
+class VlAssocLast final {
+    std::atomic<uintptr_t> m_last{0};
+
+public:
+    VlAssocLast() = default;
+    VlAssocLast(const VlAssocLast&) {}
+    VlAssocLast(VlAssocLast&& rhs) noexcept { rhs.clear(); }
+    VlAssocLast& operator=(const VlAssocLast&) {
+        clear();
+        return *this;
+    }
+    VlAssocLast& operator=(VlAssocLast&& rhs) noexcept {
+        clear();
+        rhs.clear();
+        return *this;
+    }
+    VL_ATTR_ALWINLINE uintptr_t get() const { return m_last.load(std::memory_order_relaxed); }
+    void set(uintptr_t last) { m_last.store(last, std::memory_order_relaxed); }
+    void clear() { m_last.store(0, std::memory_order_relaxed); }
+};
+
 template <typename T_Key, typename T_Value>
 class VlAssocArray final {
 private:
@@ -1553,6 +1578,70 @@ private:
     Map m_map;  // State of the assoc array
     T_Value m_defaultValue;  // Default value
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
+    // Element last stepped to; forgotten with every change that can invalidate iterators
+    mutable VlAssocLast m_last;
+
+    // Whether an iterator can be kept in m_last; if not, every access finds its element
+    using LastFits
+        = std::integral_constant<bool, std::is_trivially_copyable<const_iterator>::value
+                                           && sizeof(const_iterator) <= sizeof(uintptr_t)>;
+    // Whether index is that of the element last stepped to, or with orBefore of the one
+    // before it, as a foreach loop reads its element after stepping to the next; its iterator is
+    // then itr
+    // Whether the array keeps the element last stepped to. Not a small one, where finding an
+    // element costs about as much as testing the one kept.
+    bool lastKept() const { return m_map.size() > 8; }
+    // Inlined, so that a lookup with no element kept costs only the test of bits. Only an array
+    // keeping its element last stepped to has one, as only a deletion makes it smaller.
+    VL_ATTR_ALWINLINE bool lastAt(const T_Key& index, const_iterator& itr,
+                                  bool orBefore = false) const {
+        const uintptr_t bits = m_last.get();
+        if (!bits) return false;
+        return lastAt(index, itr, orBefore, bits, LastFits{});
+    }
+    bool lastAt(const T_Key&, const_iterator&, bool, uintptr_t, std::false_type) const {
+        return false;
+    }
+    // A miss forgets the element, so further lookups away from where stepping left off each
+    // cost only the tests above
+    VL_ATTR_NOINLINE bool lastAt(const T_Key& index, const_iterator& itr, bool orBefore,
+                                 uintptr_t bits, std::true_type) const {
+        const_iterator it;
+        std::memcpy(static_cast<void*>(&it), &bits, sizeof(it));
+        if (sameKey(it->first, index, SameKeyByEqual{})) {
+            itr = it;
+            return true;
+        }
+        if (orBefore && it != m_map.cbegin()) {
+            --it;
+            if (sameKey(it->first, index, SameKeyByEqual{})) {
+                itr = it;
+                return true;
+            }
+        }
+        m_last.clear();
+        return false;
+    }
+    // Whether keys are the same: by == for strings ordered by <, which stops at their lengths
+    // when they differ, else by the order
+    using SameKeyByEqual
+        = std::integral_constant<bool,
+                                 std::is_same<T_Key, std::string>::value
+                                     && std::is_same<std::less<T_Key>, std::less<T_Key>>::value>;
+    static bool sameKey(const T_Key& lhs, const T_Key& rhs, std::true_type) { return lhs == rhs; }
+    bool sameKey(const T_Key& lhs, const T_Key& rhs, std::false_type) const {
+        const auto& less = m_map.key_comp();
+        return !less(lhs, rhs) && !less(rhs, lhs);
+    }
+    void lastSet(const_iterator it) const {
+        if (lastKept()) lastSet(it, LastFits{});
+    }
+    void lastSet(const_iterator, std::false_type) const {}
+    void lastSet(const_iterator it, std::true_type) const {
+        uintptr_t bits = 0;
+        std::memcpy(&bits, &it, sizeof(it));
+        m_last.set(bits);
+    }
 
 public:
     // CONSTRUCTORS
@@ -1585,10 +1674,20 @@ public:
     int size() const { return m_map.size(); }
     bool empty() const { return m_map.empty(); }
     // Clear array. Verilog: function void delete([input index])
-    void clear() { m_map.clear(); }
-    void erase(const T_Key& index) { m_map.erase(index); }
+    void clear() {
+        m_last.clear();
+        m_map.clear();
+    }
+    void erase(const T_Key& index) {
+        m_last.clear();
+        m_map.erase(index);
+    }
     // Return 0/1 if element exists. Verilog: function int exists(input index)
-    int exists(const T_Key& index) const { return m_map.find(index) != m_map.end(); }
+    int exists(const T_Key& index) const {
+        const_iterator it;
+        if (lastAt(index, it, true)) return 1;
+        return m_map.find(index) != m_map.end();
+    }
     // inside (set membership operator)
     bool inside(const T_Value& value) const {
         return std::any_of(m_map.cbegin(), m_map.cend(),
@@ -1599,31 +1698,41 @@ public:
         const auto it = m_map.cbegin();
         if (it == m_map.end()) return 0;
         indexr = it->first;
+        lastSet(it);
         return 1;
     }
     // Return last element.  Verilog: function int last(ref index)
     int last(T_Key& indexr) const {
-        const auto it = m_map.crbegin();
-        if (it == m_map.crend()) return 0;
+        if (m_map.empty()) return 0;
+        const const_iterator it = std::prev(m_map.cend());
         indexr = it->first;
+        lastSet(it);
         return 1;
     }
     // Return next element. Verilog: function int next(ref index)
     int next(T_Key& indexr) const {
-        auto it = m_map.find(indexr);
-        if (VL_UNLIKELY(it == m_map.end())) return 0;
+        const_iterator it;
+        if (!lastAt(indexr, it)) {
+            it = m_map.find(indexr);
+            if (VL_UNLIKELY(it == m_map.end())) return 0;
+        }
         ++it;
         if (VL_UNLIKELY(it == m_map.end())) return 0;
         indexr = it->first;
+        lastSet(it);
         return 1;
     }
     // Return prev element. Verilog: function int prev(ref index)
     int prev(T_Key& indexr) const {
-        auto it = m_map.find(indexr);
-        if (VL_UNLIKELY(it == m_map.end())) return 0;
+        const_iterator it;
+        if (!lastAt(indexr, it)) {
+            it = m_map.find(indexr);
+            if (VL_UNLIKELY(it == m_map.end())) return 0;
+        }
         if (VL_UNLIKELY(it == m_map.begin())) return 0;
         --it;
         indexr = it->first;
+        lastSet(it);
         return 1;
     }
     // Setting. Verilog: assoc[index] = v
@@ -1639,7 +1748,9 @@ public:
     }
     // Accessing. Verilog: v = assoc[index]
     const T_Value& at(const T_Key& index) const {
-        const auto it = m_map.find(index);
+        const_iterator it;
+        if (lastAt(index, it, true)) return it->second;
+        it = m_map.find(index);
         if (it == m_map.end()) return m_defaultValue;
         return it->second;
     }
