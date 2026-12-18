@@ -1,0 +1,7 @@
+%Warning-WIDTHEXPAND: t/t_interface_array_sel_index_warn.v:22:15: Operator ADD expects 32 or 4 bits on the LHS, but LHS's CONST '2'h0' generates 2 bits.
+                                                                : ... note: In instance 't'
+   22 |     v = i[2'd0+4'd1];
+      |               ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: Exiting due to
