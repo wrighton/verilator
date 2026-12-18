@@ -437,7 +437,10 @@ class LinkJumpVisitor final : public VNVisitor {
             }
             // Packages and classes have no process with such reports
             AstNodeModule* const ownerp = findOwnerModulep(beginp);
-            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) return;
+            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
             FileLine* const fl = beginp->fileline();
             AstVar* const countp
                 = new AstVar{fl, VVarType::MODULETEMP, m_disableCountNames.get(beginp->name()),
@@ -699,11 +702,15 @@ class LinkJumpVisitor final : public VNVisitor {
             // A block directly under a procedure or fork item may be a process's outermost
             // scope. Wrap its body before the disable is lowered below, so later passes can tell
             // whether the block ran to its end.
-            const AstNode* const abovep = beginp->aboveLoopp();
-            // A disable wrapper runs part of the enclosing process
-            const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
-            const bool outermost
-                = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            // Only needed at its first disable, which decides its count and wraps its body; found
+            // then only, as finding the parent passes the statements before the block
+            bool outermost = false;
+            if (beginp->stmtsp() && !beginp->disableCountp() && !m_uncountedBegins.count(beginp)) {
+                const AstNode* const abovep = beginp->aboveLoopp();
+                // A disable wrapper runs part of the enclosing process
+                const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
+                outermost = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            }
             if (beginp->stmtsp()) countDisable(nodep, beginp, outermost);
             if (outermost && beginp->stmtsp() && !beginp->user4SetOnce()) {
                 // Relinked, as the body may be under iteration
