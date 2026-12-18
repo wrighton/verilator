@@ -160,6 +160,7 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     bool m_isCovergroupSample : 1;  // Covergroup sample() method
     bool m_isProcessKill : 1;  // std::process::kill() method
     bool m_unelaborated : 1;  // Body removed, as in an interface not elaborated (V3LinkDot)
+    bool m_overrideImpure : 1;  // An override reachable by a virtual call has side effects
     VBaseOverride m_baseOverride;  // BaseOverride (inital/final/extends)
     VLifetime m_lifetime;  // Default lifetime of local vars
     VIsCached m_purity;  // Pure state
@@ -199,7 +200,8 @@ protected:
         , m_needsVlProcess{false}
         , m_isCovergroupSample{false}
         , m_isProcessKill{false}
-        , m_unelaborated{false} {
+        , m_unelaborated{false}
+        , m_overrideImpure{false} {
         cname(name);  // Might be overridden by dpi import/export
     }
 
@@ -294,6 +296,8 @@ public:
     bool sameNode(const AstNode* samep) const override {
         return unelaborated() == VN_DBG_AS(samep, NodeFTask)->unelaborated();
     }
+    bool overrideImpure() const { return m_overrideImpure; }
+    void overrideImpure(bool flag) { m_overrideImpure = flag; }
     void baseOverride(const VBaseOverride& flag) { m_baseOverride = flag; }
     VBaseOverride baseOverride() const { return m_baseOverride; }
     void lifetime(const VLifetime& flag) { m_lifetime = flag; }
