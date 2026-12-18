@@ -77,6 +77,8 @@ class UnrolllBindings final {
     std::vector<AstConst*> m_curr{nullptr};
     // Stack of binding checkpoints
     std::vector<std::vector<AstConst*>> m_checkpoints;
+    // The variable of each binding, by AstVarScope::user1() - idx 0 unused
+    std::vector<AstVarScope*> m_vscps{nullptr};
 
 public:
     // CONSTRUCTOR
@@ -88,8 +90,25 @@ public:
     // METHODS
     void clear() {
         m_curr.resize(1);
+        m_vscps.resize(1);
         m_checkpoints.clear();
         AstNode::user1ClearTree();
+    }
+
+    // Whether 'varp' is a ref argument, so a write through it may change another such argument,
+    // or a variable not local to the function (IEEE 1800-2023 13.5.2). A const ref argument is
+    // not written, and output and inout arguments are copied (13.5.1).
+    static bool byReference(const AstVar* varp) { return varp->isFuncLocal() && varp->isRef(); }
+    // Whether a write through ref argument 'refVarp' may change 'varp': one not local to the
+    // function, of an equivalent type, so of the same width (IEEE 1800-2023 6.22.2, 13.5.2)
+    static bool mayAlias(const AstVar* refVarp, const AstVar* varp) {
+        return !varp->isFuncLocal() && varp->width() == refVarp->width();
+    }
+    // Remove the bindings of the variables a write through ref argument 'refVarp' may change
+    void clearAliased(const AstVar* refVarp) {
+        for (size_t i = 1; i < m_curr.size() && i < m_vscps.size(); ++i) {
+            if (m_curr[i] && mayAlias(refVarp, m_vscps[i]->varp())) m_curr[i] = nullptr;
+        }
     }
 
     void checkpoint() { m_checkpoints.push_back(m_curr); }
@@ -106,6 +125,10 @@ public:
             vscp->user1(m_curr.size());
             m_curr.push_back(nullptr);
         }
+        if (static_cast<size_t>(vscp->user1()) >= m_vscps.size()) {
+            m_vscps.resize(vscp->user1() + 1, nullptr);
+        }
+        m_vscps[vscp->user1()] = vscp;
         UINFO(6, "Binding SET " << vscp->name() << " / " << vscp->user1() << " := " << valp);
         m_curr[vscp->user1()] = valp;
     }
@@ -290,6 +313,10 @@ class UnrollOneVisitor final : VNVisitor {
             // Process variable references
             AstVarRef* const refp = VN_CAST(np, VarRef);
             if (!refp) return;
+            // A write through an argument passed by reference may change what it aliases
+            if (refp->access().isWriteOrRW() && UnrolllBindings::byReference(refp->varp())) {
+                m_bindings.clearAliased(refp->varp());
+            }
             // Ignore if the referenced variable has no binding
             AstConst* const valp = m_bindings.get(refp->varScopep());
             if (!valp) return;
@@ -384,7 +411,12 @@ class UnrollOneVisitor final : VNVisitor {
             // If a simple variable assignment, update the binding
             AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
             AstConst* const valp = VN_CAST(V3Const::constifyEdit(nodep->rhsp()), Const);
-            if (lhsp && valp && !lhsp->varp()->isForced() && !lhsp->varp()->isSigUserRWPublic()) {
+            // An argument passed by reference has no binding, as a write of what it aliases
+            // changes it
+            if (lhsp && UnrolllBindings::byReference(lhsp->varp())) {
+                process(nodep->lhsp());
+            } else if (lhsp && valp && !lhsp->varp()->isForced()
+                       && !lhsp->varp()->isSigUserRWPublic()) {
                 m_bindings.set(lhsp->varScopep(), valp);
             } else if (process(nodep->lhsp())) {
                 // Fold the substituted index of a selected bit range
@@ -571,6 +603,9 @@ class UnrollAllVisitor final : VNVisitor {
     void visit(AstLoop* nodep) override {
         // Gather variable bindings from the preceding statements
         m_bindings.clear();
+        // An earlier write to a variable not local to the function may be overwritten through a
+        // ref argument since
+        std::vector<const AstVar*> aliasWrittenps;
         for (AstNode *succp = nodep, *currp = nodep->backp(); true;
              succp = currp, currp = currp->backp()) {
             // If the current statement is in higher list, proceed carefully
@@ -587,8 +622,18 @@ class UnrollAllVisitor final : VNVisitor {
             if (!valp) break;
             AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
             if (!lhsp) break;
-            // Don't bind if volatile
+            // Don't bind if volatile, or an argument passed by reference
+            if (UnrolllBindings::byReference(lhsp->varp())) {
+                aliasWrittenps.push_back(lhsp->varp());
+                continue;
+            }
             if (lhsp->varp()->isForced() || lhsp->varp()->isSigUserRWPublic()) continue;
+            if (std::any_of(aliasWrittenps.begin(), aliasWrittenps.end(),
+                            [&](const AstVar* refVarp) {
+                                return UnrolllBindings::mayAlias(refVarp, lhsp->varp());
+                            })) {
+                continue;
+            }
             // Don't overwrite a later binding
             if (m_bindings.get(lhsp->varScopep())) continue;
             // Set up the binding
