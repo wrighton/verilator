@@ -5521,12 +5521,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     // a hierarchical reference, or a net of this module assigned one (newDrivenNetEnp), also
     // under operators passing it on; nullptr if always driven
     AstNodeExpr* newDriverValueEnp(AstNodeAssign* nodep) {
-        const AstVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), VarRef);
+        const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
         AstNodeExpr* const rhsp = nodep->rhsp();
         // Else under operators passing a z on, from the enables of their operands
         const bool viaOperators = !followableEn(rhsp);
-        if (!VN_IS(nodep, AssignW) || !lhsRefp || !m_tgraph.isTristate(lhsRefp->varp())
-            || (viaOperators && !followableDriverEn(rhsp))) {
+        // Also of a driver through a reference of an interface net its drivers resolve
+        const bool tristate = lhsRefp
+                              && (VN_IS(lhsRefp, VarXRef) ? m_varAux(lhsRefp->varp()).ifaceTristate
+                                                          : m_tgraph.isTristate(lhsRefp->varp()));
+        if (!VN_IS(nodep, AssignW) || !tristate || (viaOperators && !followableDriverEn(rhsp))) {
             return nullptr;
         }
         VL_RESTORER(m_inDriverEn);
@@ -6451,13 +6454,24 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->addStmtsp(new AstAlways{enp});
     }
 
+    // Whether net varp ands its drivers: a wand or triand (IEEE 1800-2023 6.6.3)
+    static bool isWiredAnd(const AstVar* varp) { return varp->isWiredNet() && !varp->isWor(); }
     static void addIfaceRank(IfaceExportContext& ctx, const VStrength strength,
                              AstVar* const datap, AstVar* const enp) {
         IfaceRankBucket& bucket = ctx.ranks[strength];
         FileLine* const fl = ctx.targetp->fileline();
+        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
+        if (isWiredAnd(ctx.targetp)) {
+            // A driver's bits it does not drive take no part, so as 1s
+            AstNodeExpr* const dataTermp
+                = new AstOr{fl, new AstVarRef{fl, datap, VAccess::READ},
+                            new AstNot{fl, new AstVarRef{fl, enp, VAccess::READ}}};
+            bucket.datap = bucket.datap ? new AstAnd{fl, bucket.datap, dataTermp} : dataTermp;
+            bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
+            return;
+        }
         AstNodeExpr* const dataTermp = new AstAnd{fl, new AstVarRef{fl, datap, VAccess::READ},
                                                   new AstVarRef{fl, enp, VAccess::READ}};
-        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
         bucket.datap = bucket.datap ? new AstOr{fl, bucket.datap, dataTermp} : dataTermp;
         bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
     }
@@ -10817,7 +10831,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const auto it = m_ifaceOwn.find(invarp);
         if (it == m_ifaceOwn.end()) return false;
         const IfaceOwn& own = it->second;
-        if (own.driverps.empty() || own.otherDriver || invarp->isWiredNet()) return false;
+        if (own.driverps.empty() || own.otherDriver) return false;
         if (own.fixedContrib && hasWholeOwnDriver(own)) return false;
         bool reads = false;
         for (const AstNodeAssign* const assignp : own.driverps) {
@@ -10875,8 +10889,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         FileLine* const fl = invarp->fileline();
         size_t n = contribs.size();  // Names after those of the external contributions
         const IfaceOwn& own = m_ifaceOwn.at(invarp);
-        // Own drivers have the default strong strength
-        if (hasWholeOwnDriver(own)) {
+        // Own drivers have the default strong strength; a wired net's resolve with the others
+        if (hasWholeOwnDriver(own) && !invarp->isWiredNet()) {
             contribs.erase(std::remove_if(contribs.begin(), contribs.end(),
                                           [](const IfaceContribution& contrib) {
                                               return contrib.strength <= VStrength::STRONG;
@@ -11129,12 +11143,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AstNodeExpr* rankDatap = nullptr;
                 AstNodeExpr* rankEnp = nullptr;
                 for (const IfaceContribution* const contribp : ranks[rank]) {
-                    AstNodeExpr* const datap
-                        = new AstAnd{fl, new AstVarRef{fl, contribp->outVarp, VAccess::READ},
-                                     new AstVarRef{fl, contribp->enVarp, VAccess::READ}};
-                    rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    AstNodeExpr* const outp = new AstVarRef{fl, contribp->outVarp, VAccess::READ};
+                    AstNodeExpr* const enVarRefp
+                        = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
+                    if (isWiredAnd(invarp)) {
+                        // A wand or triand ands its drivers, their undriven bits taking no part
+                        AstNodeExpr* const datap = new AstOr{fl, outp, new AstNot{fl, enVarRefp}};
+                        rankDatap = rankDatap ? new AstAnd{fl, rankDatap, datap} : datap;
+                    } else {
+                        AstNodeExpr* const datap = new AstAnd{fl, outp, enVarRefp};
+                        rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    }
                     AstNodeExpr* const enp = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
                     rankEnp = rankEnp ? new AstOr{fl, rankEnp, enp} : enp;
+                }
+                // Bits no driver of the rank drives are 0, as for an or
+                if (isWiredAnd(invarp)) {
+                    rankDatap = new AstAnd{fl, rankDatap, rankEnp->cloneTreePure(false)};
                 }
                 if (seenVarp) {
                     rankDatap = new AstAnd{
@@ -11359,6 +11384,37 @@ public:
                 }
             });
         });
+        // So does a wired net of an interface with drivers in more than one place, one across
+        // hierarchy, whose drivers resolve by its function as contributions; one driver alone
+        // gives the net its value and enable, see visitXrefWriterEn. A forced net, and an
+        // unpacked array of nets, keep their drivers.
+        std::unordered_map<AstVar*, int> wiredDrivers;  // Driving assignments of each
+        std::unordered_set<AstVar*> wiredXrefps;  // Of those, the ones driven across hierarchy
+        std::unordered_set<const AstVar*> forcedps;
+        const auto noteWiredWrite = [&](const AstNode* lhsp, bool forced) {
+            lhsp->foreach([&](const AstNodeVarRef* refp) {
+                AstVar* const varp = refp->varp();
+                if (!varp->isWiredNet() || !refp->access().isWriteOrRW()) return;
+                if (forced) {
+                    forcedps.emplace(varp);
+                    return;
+                }
+                if (!VN_IS(findParentModule(varp), Iface)) return;
+                ++wiredDrivers[varp];
+                if (VN_IS(refp, VarXRef)) wiredXrefps.emplace(varp);
+            });
+        };
+        nodes.foreach([&](const AstNodeAssign* assp) {
+            noteWiredWrite(assp->lhsp(), VN_IS(assp, AssignForce));
+        });
+        netlistp->foreach([&](const AstRelease* relp) { noteWiredWrite(relp->lhsp(), true); });
+        for (AstVar* const varp : wiredXrefps) {
+            if (wiredDrivers[varp] < 2 || forcedps.count(varp)
+                || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                continue;
+            }
+            m_varAux(varp).ifaceTristate = true;
+        }
         // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
         for (AstNode* const nodep : netlistp->modulespList()) {
