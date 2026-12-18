@@ -79,7 +79,12 @@ class BeginVisitor final : public VNVisitor {
     string m_displayScope;  // Name of %m in $display/AstScopeName
     string m_namedScope;  // Name of begin blocks above us
     string m_unnamedScope;  // Name of begin blocks, including unnamed blocks
+    // m_unnamedScope without the label blocks of concurrent assertions and the blocks the
+    // assertion passes put their statements in, as references record their scope
+    string m_unlabeledScope;
     std::map<const AstNodeFTask*, string> m_forkBranchScopes;  // m_displayScope at the call
+    // m_unnamedScope and m_unlabeledScope at the call of each fork branch task
+    std::unordered_map<const AstNodeFTask*, std::pair<string, string>> m_forkCallScopes;
     int m_ifDepth = 0;  // Current if depth
     VDouble0 m_statScopeChars;  // Characters appended to the scopes of blocks
     bool m_inStaticInit = false;  // Initializer executes outside its containing subroutine
@@ -93,17 +98,20 @@ class BeginVisitor final : public VNVisitor {
         const size_t m_display;  // Length of m_displayScope to restore
         const size_t m_named;  // Length of m_namedScope to restore
         const size_t m_unnamed;  // Length of m_unnamedScope to restore
+        const size_t m_unlabeled;  // Length of m_unlabeledScope to restore
 
     public:
         explicit ScopeLengths(BeginVisitor& visitor)
             : m_visitor{visitor}
             , m_display{visitor.m_displayScope.size()}
             , m_named{visitor.m_namedScope.size()}
-            , m_unnamed{visitor.m_unnamedScope.size()} {}
+            , m_unnamed{visitor.m_unnamedScope.size()}
+            , m_unlabeled{visitor.m_unlabeledScope.size()} {}
         ~ScopeLengths() {
             m_visitor.m_displayScope.resize(m_display);
             m_visitor.m_namedScope.resize(m_named);
             m_visitor.m_unnamedScope.resize(m_unnamed);
+            m_visitor.m_unlabeledScope.resize(m_unlabeled);
         }
     };
 
@@ -121,7 +129,8 @@ class BeginVisitor final : public VNVisitor {
         m_statScopeChars += b.size();
     }
 
-    void dotNames(const std::string& name, FileLine* const flp, const char* const blockName) {
+    void dotNames(const std::string& name, FileLine* const flp, const char* const blockName,
+                  bool label = false) {
         UINFO(8, "nname " << m_namedScope);
         // If unneeded unnamed block, whatever that means :)
         if (name == "") return;
@@ -137,6 +146,10 @@ class BeginVisitor final : public VNVisitor {
                 dotAppend(m_namedScope, ident);
             }
             dotAppend(m_unnamedScope, ident);
+            if (!label) {
+                if (!m_unlabeledScope.empty()) m_unlabeledScope += "__DOT__";
+                m_unlabeledScope += ident;
+            }
             // Create CellInline for dotted var resolution
             // Cloned assertion actions repeat their blocks, so the same name can recur.
             if (!m_ftaskp && m_inlineNames.emplace(m_unnamedScope).second) {
@@ -210,6 +223,7 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_displayScope);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER_CLEAR(m_unlabeledScope);
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
         VL_RESTORER_CLEAR(m_inlineNames);
@@ -257,6 +271,7 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER(m_inPersistentRhs);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER_CLEAR(m_unlabeledScope);
 
         m_ftaskp = nodep;
         m_inStaticInit = false;
@@ -333,7 +348,10 @@ class BeginVisitor final : public VNVisitor {
         // Begin blocks were only useful in variable creation, change names and delete
         UINFO(8, "  " << nodep);
         const ScopeLengths lengths{*this};
-        dotNames(nodep->name(), nodep->fileline(), "__BEGIN__");
+        // The label block of a concurrent assertion (see verilog.y concurrent_assertion_item), or
+        // the block the assertion passes put its statements in
+        const bool label = nodep->implied() && !nodep->stmtLabel() && !nodep->unnamed();
+        dotNames(nodep->name(), nodep->fileline(), "__BEGIN__", label);
         iterateChildren(nodep);
 
         // Cleanup
@@ -485,8 +503,61 @@ class BeginVisitor final : public VNVisitor {
         const std::string& dotted = refp->dotted();
         return path == dotted || VString::endsWith(path, "." + dotted);
     }
+    // The scope of refp, a reference written in a concurrent assertion. It records its scope
+    // without the assertion's label block, which the assertion passes remove, or replace by a
+    // block of their own, when they move statements out of it, or move an action block calling
+    // a task into the task of a fork branch, where blocks are not flattened, so its recorded
+    // scope may name no flattened block, or another block of the same name.
+    // - Still in the blocks it was written in, or, in a fork branch task, called from them, it
+    //   takes the scope of all the blocks above it, or above the call.
+    // - Moved out of them, one naming by its first component a block of the assertion's
+    //   statements takes the scope it is in, which holds those blocks, and another the scope
+    //   of the assertion, recorded with the reference.
+    template <typename T_Ref>
+    std::string movedScope(const T_Ref* refp) const {
+        const std::string& inlinedDots = refp->inlinedDots();
+        if (!refp->inAssert()) return inlinedDots;
+        std::string current = m_unnamedScope;
+        std::string unlabeled = m_unlabeledScope;
+        if (m_ftaskp) {
+            if (!m_ftaskp->forkBranch()) return inlinedDots;
+            const auto it = m_forkCallScopes.find(m_ftaskp);
+            if (it == m_forkCallScopes.end()) return inlinedDots;
+            current = it->second.first;
+            unlabeled = it->second.second;
+        }
+        if (inlinedDots == unlabeled) return current;
+        if (m_ftaskp
+            && (unlabeled.empty() || VString::startsWith(inlinedDots, unlabeled + "__DOT__"))) {
+            // The blocks below the call, of which the call keeps those flattened, as a named
+            // block holding the call's static variables (see V3Fork)
+            std::string scope = VString::dot(
+                current, "__DOT__",
+                unlabeled.empty() ? inlinedDots
+                                  : inlinedDots.substr(unlabeled.size() + std::strlen("__DOT__")));
+            while (scope != current && !m_inlineNames.count(scope)) {
+                const size_t pos = scope.rfind("__DOT__");
+                scope.resize(pos == std::string::npos ? 0 : pos);
+            }
+            return scope;
+        }
+        // The blocks of the assertion's statements above the reference, as written
+        const std::string& assertScope = refp->assertScope();
+        if (!assertScope.empty() && inlinedDots != assertScope
+            && !VString::startsWith(inlinedDots, assertScope + "__DOT__")) {
+            return inlinedDots;
+        }
+        const std::string blocks = inlinedDots.substr(assertScope.size());
+        const std::string first = refp->dotted().substr(0, refp->dotted().find('.'));
+        if (!first.empty()
+            && (blocks + "__DOT__").find("__DOT__" + first + "__DOT__") != std::string::npos) {
+            return current;
+        }
+        return assertScope;
+    }
     void visit(AstVarXRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        nodep->inlinedDots(movedScope(nodep));
         if (m_ftaskp && isFTaskLocalPath(nodep)) {
             // The variable itself, as it is in the same function/task
             AstVarRef* const newp
@@ -510,9 +581,13 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstNodeFTaskRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (!nodep->dotted().empty()) nodep->inlinedDots(movedScope(nodep));
         m_ftaskRefps.push_back(nodep);
-        if (nodep->taskp()->forkBranch())
+        if (nodep->taskp()->forkBranch()) {
             m_forkBranchScopes.emplace(nodep->taskp(), m_displayScope);
+            m_forkCallScopes.emplace(nodep->taskp(),
+                                     std::make_pair(m_unnamedScope, m_unlabeledScope));
+        }
         iterateChildren(nodep);
     }
     void visit(AstIfaceRefDType* nodep) override {
@@ -613,6 +688,10 @@ class BeginXRefScopeVisitor final : public VNVisitor {
     // The label block of the concurrent assertion visited. It declares nothing, and the
     // assertion passes remove it, so it is not part of the scope.
     const AstNode* m_assertLabelp = nullptr;
+    // The scope of the concurrent assertion visited, recorded too, as the assertion passes may
+    // move the statements of its action out of their blocks, and out of this scope
+    std::string m_assertScope;
+    bool m_inAssert = false;  // Under a concurrent assertion
 
     // VISITORS
     void visit(AstNodeModule* nodep) override {
@@ -632,7 +711,13 @@ class BeginXRefScopeVisitor final : public VNVisitor {
     }
     void visit(AstAlways* nodep) override {
         VL_RESTORER(m_assertLabelp);
+        VL_RESTORER_COPY(m_assertScope);
+        VL_RESTORER(m_inAssert);
         m_assertLabelp = nodep->keyword() == VAlwaysKwd::ASSERT_COVER ? nodep->stmtsp() : nullptr;
+        if (m_assertLabelp && !m_inSubroutine) {
+            m_assertScope = m_scope;
+            m_inAssert = true;
+        }
         iterateChildren(nodep);
     }
     void visit(AstNodeBlock* nodep) override {
@@ -642,9 +727,15 @@ class BeginXRefScopeVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
     }
-    void visit(AstVarXRef* nodep) override { nodep->inlinedDots(m_scope); }
+    void visit(AstVarXRef* nodep) override {
+        nodep->inlinedDots(m_scope);
+        if (m_inAssert) nodep->assertScope(m_assertScope);
+    }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (!nodep->dotted().empty()) nodep->inlinedDots(m_scope);
+        if (!nodep->dotted().empty()) {
+            nodep->inlinedDots(m_scope);
+            if (m_inAssert) nodep->assertScope(m_assertScope);
+        }
         iterateChildren(nodep);
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }

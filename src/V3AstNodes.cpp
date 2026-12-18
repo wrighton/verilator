@@ -4235,6 +4235,7 @@ void AstNodeFTaskRef::dump(std::ostream& str) const {
     str << " -> ";
     if (dotted() != "") str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
+    if (inAssert()) str << " assert.=" << assertScope() << " - ";
     if (taskp()) {
         taskp()->dump(str);
     } else {
@@ -4250,6 +4251,8 @@ void AstNodeFTaskRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, noParens);
     dumpJsonStrFunc(str, dotted);
     dumpJsonStrFunc(str, inlinedDots);
+    dumpJsonBoolFuncIf(str, inAssert);
+    dumpJsonStrFunc(str, assertScope);
     dumpJsonGen(str);
 }
 bool AstNodeFTaskRef::getPurityRecurse() const {
@@ -6428,6 +6431,7 @@ void AstVarXRef::dump(std::ostream& str) const {
     if (upward()) str << " [UPWARD]";
     str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
+    if (inAssert()) str << " assert.=" << assertScope() << " - ";
     if (!resolvedDotted().empty()) str << " resolved.=" << resolvedDotted() << " - ";
     if (varScopep()) {
         varScopep()->dump(str);
@@ -6447,6 +6451,8 @@ void AstVarXRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, upward);
     dumpJsonStrFunc(str, dotted);
     dumpJsonStrFunc(str, inlinedDots);
+    dumpJsonBoolFuncIf(str, inAssert);
+    dumpJsonStrFunc(str, assertScope);
     dumpJsonStrFunc(str, resolvedDotted);
     dumpJsonGen(str);
 }
