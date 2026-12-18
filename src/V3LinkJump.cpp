@@ -296,8 +296,19 @@ class LinkJumpVisitor final : public VNVisitor {
 
         AstVar* const processQueuep = newProcessQueuep(nodep, fl, VVarType::MODULETEMP);
         processQueuep->lifetime(VLifetime::STATIC_EXPLICIT);
-        ownerp->addStmtsp(processQueuep);
+        addPerInstance(nodep, ownerp, processQueuep);
         return processQueuep;
+    }
+    // Declare 'varp', a variable for 'nodep' in module 'ownerp', in the generate loop around
+    // 'nodep', if any, so each iteration of the loop has its own
+    static void addPerInstance(AstNode* nodep, AstNodeModule* ownerp, AstVar* varp) {
+        for (AstNode* curp = nodep; curp && curp != ownerp; curp = curp->aboveLoopp()) {
+            if (AstGenFor* const genp = VN_CAST(curp, GenFor)) {
+                genp->addItemsp(varp);
+                return;
+            }
+        }
+        ownerp->addStmtsp(varp);
     }
     AstVar* getOrCreateTaskDisableQueuep(AstTask* const taskp, FileLine* const fl) {
         const auto it = m_taskDisableQueues.find(taskp);
@@ -401,17 +412,7 @@ class LinkJumpVisitor final : public VNVisitor {
                              beginp->findUInt32DType()};
             countp->lifetime(VLifetime::STATIC_EXPLICIT);
             countp->setIgnoreSchedWrite();
-            // In the generate loop around it, if any, so each of its iterations has its own
-            AstGenFor* genp = nullptr;
-            for (AstNode* curp = beginp; curp && curp != ownerp && !genp;
-                 curp = curp->aboveLoopp()) {
-                genp = VN_CAST(curp, GenFor);
-            }
-            if (genp) {
-                genp->addItemsp(countp);
-            } else {
-                ownerp->addStmtsp(countp);
-            }
+            addPerInstance(beginp, ownerp, countp);
             beginp->disableCountp(countp);
         }
         FileLine* const fl = nodep->fileline();
