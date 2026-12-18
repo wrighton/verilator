@@ -7847,7 +7847,18 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // VarXRef. This is so that V3Begin won't move it out of the function/task's scope.
                 // If already hierarchical, keep the function/task in the VarXRef's path, which
                 // V3Begin adjusts when it moves the variable.
-                if (m_ds.m_dotText != "") {
+                // A function/task of another module, found upward, may be another one from each
+                // instance, so it is referred to by name, for V3Param to specialize per context
+                const AstNode* ownerp = foundp->nodep();
+                while (ownerp && !VN_IS(ownerp, NodeModule)) {
+                    // Up to the node it is under, past the nodes before it in its list
+                    while (ownerp->backp() && ownerp->backp()->nextp() == ownerp) {
+                        ownerp = ownerp->backp();
+                    }
+                    ownerp = ownerp->backp();
+                }
+                if (m_ds.m_dotText != ""
+                    || (VN_IS(ownerp, Module) && ownerp != m_modp && VN_IS(m_modp, Module))) {
                     m_ds.m_dotText = VString::dot(m_ds.m_dotText, ".", nodep->name());
                 }
                 ok = true;

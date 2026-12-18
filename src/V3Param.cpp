@@ -387,6 +387,8 @@ class ParamProcessor final {
     VStringSet m_virtIfaceNames;  // Interfaces with a virtual interface reference
     // Context of upward references each module specialized for one was copied for, by name
     std::unordered_map<string, string> m_upwardContexts;
+    // Module a copy made for the context of its instance is instantiated in (see relinkUpwardRefs)
+    std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_upwardParents;
     // Module each specialization was cloned from. Clones are deleted only after the pass.
     std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_cloneSources;
     // Type or typedef of a template -> the same in its default clone. Templates are not deleted
@@ -3578,6 +3580,38 @@ private:
         }
         return moduleCalcName(srcModp, longname);
     }
+    // The node nodep is under, which may be in the middle of a list
+    static const AstNode* parentOf(const AstNode* nodep) {
+        while (nodep->backp() && nodep->backp()->nextp() == nodep) nodep = nodep->backp();
+        return nodep->backp();
+    }
+    // In a copy of a module made for the context of its instance in m_modp, point each upward
+    // reference to a static variable of a function/task above at that variable, as a generate
+    // condition may read it before V3LinkDot resolves the references of the copy
+    void relinkUpwardRefs(AstNodeModule* modp) {
+        m_upwardParents[modp] = m_modp;
+        modp->foreach([&](AstVarXRef* refp) {
+            if (refp->dotted().empty() || refp->dotted().find('.') != std::string::npos) return;
+            // Only one to a variable of a function/task of that name, outside the module
+            const AstNode* curFTaskp = refp->varp();
+            while (curFTaskp && !VN_IS(curFTaskp, NodeFTask)) curFTaskp = parentOf(curFTaskp);
+            if (!curFTaskp || curFTaskp->name() != refp->dotted()) return;
+            // The function/task is in the module of the nearest instance above having it
+            for (const AstNodeModule* ctxModp = m_modp; ctxModp;) {
+                for (AstNode* stmtp = ctxModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    AstNodeFTask* const ftaskp = VN_CAST(stmtp, NodeFTask);
+                    if (!ftaskp || ftaskp->name() != refp->dotted()) continue;
+                    ftaskp->foreach([&](AstVar* varp) {
+                        if (varp->name() == refp->name() && !varp->isIO()) refp->varp(varp);
+                    });
+                    return;
+                }
+                const auto it = m_upwardParents.find(ctxModp);
+                ctxModp = it == m_upwardParents.end() ? nullptr : it->second;
+            }
+        });
+    }
+
     AstNodeModule* nodeDeparamCommon(AstNode* nodep, AstNodeModule* srcModp, AstPin* paramsp,
                                      AstPin* pinsp, bool any_overrides,
                                      bool givesNoValue = false) {
@@ -3732,6 +3766,7 @@ private:
 
         const bool cloned = (newModp != srcModp);
         UINFO(9, "nodeDeparamCommon result: " << newModp->prettyNameQ() << " cloned=" << cloned);
+        if (cloned && !upwardContext.empty()) relinkUpwardRefs(newModp);
 
         // ParamVisitor skips the body of a class still marked hasGParam(), relying on it
         // being visited through a reference instead.  A class reached only by a deferred
