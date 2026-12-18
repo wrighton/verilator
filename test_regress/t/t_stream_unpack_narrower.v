@@ -19,4 +19,11 @@ module t;
     packed_data = {>>{packed_data2}};
   end
 
+  initial begin
+    logic [7:0] row[3];
+    row = '{1, 2, 3};
+    {>>{stream}} = {>>{row}};
+    {<<8{stream}} = {>>{row}};
+  end
+
 endmodule

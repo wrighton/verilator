@@ -26,4 +26,12 @@
                                                        : ... note: In instance 't'
    19 |     packed_data = {>>{packed_data2}};
       |                 ^
+%Warning-WIDTHEXPAND: t/t_stream_unpack_narrower.v:25:18: Stream target requires 32 bits, but source expression only provides 24 bits (IEEE 1800-2023 11.4.14.3)
+                                                        : ... note: In instance 't'
+   25 |     {>>{stream}} = {>>{row}};
+      |                  ^
+%Warning-WIDTHEXPAND: t/t_stream_unpack_narrower.v:26:19: Stream target requires 32 bits, but source expression only provides 24 bits (IEEE 1800-2023 11.4.14.3)
+                                                        : ... note: In instance 't'
+   26 |     {<<8{stream}} = {>>{row}};
+      |                   ^
 %Error: Exiting due to

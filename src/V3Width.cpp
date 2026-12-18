@@ -20766,6 +20766,18 @@ public:
             }
         }
         if (AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {
+            // A source stream of one fixed-size unpacked array is converted to the target
+            // through the array's packed value, as to an unpacked array target (IEEE 1800-2023
+            // 11.4.14.1, 11.4.14.3)
+            if (AstNodeStream* const srcStreamp = VN_CAST(nodep->rhsp(), NodeStream)) {
+                const AstNodeDType* const operandDTypep = srcStreamp->lhsp()->dtypep()->skipRefp();
+                if (VN_IS(operandDTypep, UnpackArrayDType)
+                    && operandDTypep->isStreamableFixedAggregate()
+                    && !operandDTypep->containsUnpackedStruct()) {
+                    packIfUnpacked(srcStreamp->lhsp());
+                    srcStreamp->dtypeFrom(srcStreamp->lhsp());
+                }
+            }
             const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
             AstNodeDType* const lhsStreamDTypep = streamp->lhsp()->dtypep()->skipRefp();
             if (badStreamTargetArray(nodep, lhsStreamDTypep)) return;
