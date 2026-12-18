@@ -662,6 +662,11 @@ private:
     };
     // Keyed by the original formal in a concrete scope, not the canonical alias.
     std::unordered_map<const AstVarScope*, ForceConnectionError> m_forceConnectionErrors;
+    std::vector<const AstVarScope*> m_forceConnectionOrder;  // Errors in the order found
+    // Each error by the root of its scoped formal's alias set: ports joined into one net share
+    // the connection, so a force through any of them reaches it
+    std::unordered_map<const AstVarScope*, const ForceConnectionError*> m_forceRootErrors;
+    bool m_forceRootErrorsBuilt = false;  // m_forceRootErrors holds every error
     const VLinkDotStep m_step;  // Operational step
     std::unique_ptr<LinkDotAssertCtlSites> m_assertCtlSitesp;  // Parameter-elaborated sites
 
@@ -674,11 +679,25 @@ public:
                   .emplace(vscp, ForceConnectionError{pinp->fileline(), pinp->forcePin()})
                   .second;
         UASSERT_OBJ(inserted, pinp, "Duplicate force connection for scoped formal");
+        UASSERT_OBJ(!m_forceRootErrorsBuilt, pinp, "Force connection after first check");
+        m_forceConnectionOrder.push_back(vscp);
     }
-    void checkForceConnection(const AstVarScope* vscp, const AstNodeVarRef* refp) const {
-        const auto it = m_forceConnectionErrors.find(vscp);
-        if (it == m_forceConnectionErrors.end()) return;
-        const ForceConnectionError& error = it->second;
+    static const AstVarScope* aliasRootp(const AstVarScope* vscp) {
+        while (vscp->user2p() && vscp->user2p() != vscp) vscp = VN_AS(vscp->user2p(), VarScope);
+        return vscp;
+    }
+    void checkForceConnection(const AstVarScope* vscp, const AstNodeVarRef* refp) {
+        if (!m_forceRootErrorsBuilt) {
+            m_forceRootErrorsBuilt = true;
+            // The first error found reports a set holding several, independent of map order
+            for (const AstVarScope* const errVscp : m_forceConnectionOrder) {
+                m_forceRootErrors.emplace(aliasRootp(errVscp),
+                                          &m_forceConnectionErrors.at(errVscp));
+            }
+        }
+        const auto it = m_forceRootErrors.find(aliasRootp(vscp));
+        if (it == m_forceRootErrors.end()) return;
+        const ForceConnectionError& error = *it->second;
         refp->v3warn(E_UNSUPPORTED, "Unsupported: Force/release of inout port "
                                         << AstNode::prettyNameQ(vscp->scopep()->name() + "."
                                                                 + vscp->varp()->name())

@@ -1,0 +1,30 @@
+%Error-UNSUPPORTED: t/t_force_inout_relay_unsup.v:12:17: Unsupported: Force/release of inout port 't.part.c.p' not connected as one plain net.
+                                                       : ... note: In instance 't.part.c'
+   12 |   initial force p = 7'h00;
+      |                 ^
+                    t/t_force_inout_relay_unsup.v:45:19: ... Inout port connection.
+   45 |   relay_if part (.p(wide[6:0]));
+      |                   ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_inout_relay_unsup.v:12:17: Unsupported: Force/release of inout port 't.open.c.p' left unconnected with local drivers.
+                                                       : ... note: In instance 't.open.c'
+   12 |   initial force p = 7'h00;
+      |                 ^
+                    t/t_force_inout_relay_unsup.v:46:26: ... Inout port connection.
+   46 |   driven_relay_if open (.p());
+      |                          ^
+%Error-UNSUPPORTED: t/t_force_inout_relay_unsup.v:12:17: Unsupported: Force/release of inout port 't.mod.r.c.p' not connected as one plain net.
+                                                       : ... note: In instance 't.mod.r.c'
+   12 |   initial force p = 7'h00;
+      |                 ^
+                    t/t_force_inout_relay_unsup.v:37:16: ... Inout port connection.
+   37 |   relay_if r (.p(q));
+      |                ^
+%Error-UNSUPPORTED: t/t_force_inout_relay_unsup.v:12:17: Unsupported: Force/release of inout port 't.local_net.c.p' not connected as one plain net.
+                                                       : ... note: In instance 't.local_net.c'
+   12 |   initial force p = 7'h00;
+      |                 ^
+                    t/t_force_inout_relay_unsup.v:31:15: ... Inout port connection.
+   31 |   leaf_if c (.p(n));
+      |               ^
+%Error: Exiting due to

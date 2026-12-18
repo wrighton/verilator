@@ -27,29 +27,37 @@
                                                       : ... note: In instance 't.side'
   140 |   wire f = p[idx(i)];
       |             ^
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:172:12: Unsupported: Force of net 'p' whose value passes into a net with drivers of other strengths.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:193:12: Unsupported: Force of net 'p' whose value passes into a net with drivers of other strengths.
                                                       : ... note: In instance 't.strength'
-  172 |   assign q = p;
+  193 |   assign q = p;
       |            ^
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:182:8: Unsupported: Force of port 'p' whose value passes through a wired net.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:203:8: Unsupported: Force of port 'p' whose value passes through a wired net.
                                                      : ... note: In instance 't.wired'
-  182 |   wand a;
+  203 |   wand a;
       |        ^
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:212:10: Unsupported: Force of port 'p' whose value passes into a net a hierarchical reference also drives.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:233:10: Unsupported: Force of port 'p' whose value passes into a net a hierarchical reference also drives.
                                                       : ... note: In instance 't.xwrite'
-  212 |   wire q = p;
+  233 |   wire q = p;
       |          ^
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:266:24: Unsupported: Force of port 'n' whose value passes into a net an output drives.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:287:24: Unsupported: Force of port 'n' whose value passes into a net an output drives.
                                                       : ... note: In instance 't'
-  266 |   pass_out_sink out_b (out_dst);
+  287 |   pass_out_sink out_b (out_dst);
       |                        ^~~~~~~
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:274:30: Unsupported: Force of port 'n' whose value passes into a net an output drives.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:295:30: Unsupported: Force of port 'n' whose value passes into a net an output drives.
                                                       : ... note: In instance 't'
-  274 |   pass_out_sink_if out_if_b (out_if_dst);
+  295 |   pass_out_sink_if out_if_b (out_if_dst);
       |                              ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:290:27: Unsupported: Force of port 'p' whose value passes through outputs of nested instances.
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:301:34: Unsupported: Force of port 'n' whose value passes into a net an output drives.
                                                       : ... note: In instance 't'
-  290 |   pass_fwd_sink fwd_leaf (fwd_o);
+  301 |   pass_out_relay_if out_relay_b (out_relay_dst);
+      |                                  ^~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:303:24: Unsupported: Force of port 'p' whose value passes through a bitwise operator.
+                                                      : ... note: In instance 't'
+  303 |   assign zrelay_n = n2 & 2'b01;
+      |                        ^
+%Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:320:27: Unsupported: Force of port 'p' whose value passes through outputs of nested instances.
+                                                      : ... note: In instance 't'
+  320 |   pass_fwd_sink fwd_leaf (fwd_o);
       |                           ^~~~~
 %Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:62:14: Unsupported tristate construct: ASSIGNFORCE
                                                      : ... note: In instance 't.iface'
