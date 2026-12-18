@@ -6348,13 +6348,24 @@ class TristateVisitor final : public TristateBaseVisitor {
         contribs.push_back({strength, contribEnp, contribOutp});
     }
 
+    // Whether net varp ands its drivers: a wand or triand (IEEE 1800-2023 6.6.3)
+    static bool wiredAnd(const AstVar* varp) { return varp->isWiredNet() && !varp->isWor(); }
     static void addIfaceRank(IfaceExportContext& ctx, const VStrength strength,
                              AstVar* const datap, AstVar* const enp) {
         IfaceRankBucket& bucket = ctx.ranks[strength];
         FileLine* const fl = ctx.targetp->fileline();
+        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
+        if (wiredAnd(ctx.targetp)) {
+            // A driver's bits it does not drive take no part, so as 1s
+            AstNodeExpr* const dataTermp
+                = new AstOr{fl, new AstVarRef{fl, datap, VAccess::READ},
+                            new AstNot{fl, new AstVarRef{fl, enp, VAccess::READ}}};
+            bucket.datap = bucket.datap ? new AstAnd{fl, bucket.datap, dataTermp} : dataTermp;
+            bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
+            return;
+        }
         AstNodeExpr* const dataTermp = new AstAnd{fl, new AstVarRef{fl, datap, VAccess::READ},
                                                   new AstVarRef{fl, enp, VAccess::READ}};
-        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
         bucket.datap = bucket.datap ? new AstOr{fl, bucket.datap, dataTermp} : dataTermp;
         bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
     }
@@ -11010,12 +11021,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AstNodeExpr* rankDatap = nullptr;
                 AstNodeExpr* rankEnp = nullptr;
                 for (const IfaceContribution* const contribp : ranks[rank]) {
-                    AstNodeExpr* const datap
-                        = new AstAnd{fl, new AstVarRef{fl, contribp->outVarp, VAccess::READ},
-                                     new AstVarRef{fl, contribp->enVarp, VAccess::READ}};
-                    rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    AstNodeExpr* const outp = new AstVarRef{fl, contribp->outVarp, VAccess::READ};
+                    AstNodeExpr* const enVarRefp
+                        = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
+                    if (wiredAnd(invarp)) {
+                        // A wand or triand ands its drivers, their undriven bits taking no part
+                        AstNodeExpr* const datap = new AstOr{fl, outp, new AstNot{fl, enVarRefp}};
+                        rankDatap = rankDatap ? new AstAnd{fl, rankDatap, datap} : datap;
+                    } else {
+                        AstNodeExpr* const datap = new AstAnd{fl, outp, enVarRefp};
+                        rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    }
                     AstNodeExpr* const enp = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
                     rankEnp = rankEnp ? new AstOr{fl, rankEnp, enp} : enp;
+                }
+                // Bits no driver of the rank drives are 0, as for an or
+                if (wiredAnd(invarp)) {
+                    rankDatap = new AstAnd{fl, rankDatap, rankEnp->cloneTreePure(false)};
                 }
                 if (seenVarp) {
                     rankDatap = new AstAnd{
@@ -11200,15 +11222,20 @@ public:
         // A z written across hierarchy to an interface net makes it tristate for every module
         // driving it, so record those nets before any module is processed; a module driving
         // the net with a plain assign may come before the one writing the z
+        // So does any driver across hierarchy of a wired interface net, whose drivers in several
+        // modules resolve by its function as contributions
         nodes.foreach([&](const AstNodeAssign* assp) {
             // A force is no driver: its value is paired with the read state by the force
-            if (VN_IS(assp, AssignForce) || !zReachesValue(assp->rhsp())) return;
+            if (VN_IS(assp, AssignForce)) return;
+            const bool zValue = zReachesValue(assp->rhsp());
             assp->lhsp()->foreach([&](const AstVarXRef* xrefp) {
                 if (!xrefp->access().isWriteOrRW()) return;
                 AstVar* const varp = xrefp->varp();
                 if (VN_IS(findParentModule(varp), Iface)) {
-                    m_varAux(varp).ifaceTristate = true;
-                } else if (varp->direction() == VDirection::INPUT && !varp->isForced()) {
+                    if (zValue || (varp->isWiredNet() && !varp->isIO())) {
+                        m_varAux(varp).ifaceTristate = true;
+                    }
+                } else if (zValue && varp->direction() == VDirection::INPUT && !varp->isForced()) {
                     // A forced input's drivers across hierarchy are its force domain's
                     m_varAux(varp).portContrib = true;
                 }
