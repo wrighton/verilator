@@ -403,7 +403,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1a4, SUB_B, 2'h1);
+                               32'sh1a5, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1795,6 +1795,7 @@ class VDer extends VBase;
     virtual function int vfunc();
         begin : label7
             vfunc = /*CRESET*/;
+            $display("vfunc");
             vfunc = 32'sh1;
             disable label7;
         end

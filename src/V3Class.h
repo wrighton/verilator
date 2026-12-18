@@ -31,6 +31,7 @@ public:
     static void checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* defClassp,
                                   const AstClass* refClassp) VL_MT_DISABLED;
     static void classAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void markOverrideImpure(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard
