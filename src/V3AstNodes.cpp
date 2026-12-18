@@ -3783,6 +3783,28 @@ bool AstNodeDType::isNonPackedArray() const {
     return VN_IS(this, UnpackArrayDType) || VN_IS(this, DynArrayDType) || VN_IS(this, QueueDType)
            || VN_IS(this, AssocArrayDType) || VN_IS(this, WildcardArrayDType);
 }
+bool AstNodeDType::isReverseOf(const AstNodeDType* otherp) const {
+    bool reversed = false;
+    const AstNodeDType* thisp = skipRefp();
+    otherp = otherp->skipRefp();
+    while (true) {
+        const AstUnpackArrayDType* const thisArrayp = VN_CAST(thisp, UnpackArrayDType);
+        const AstUnpackArrayDType* const thatArrayp = VN_CAST(otherp, UnpackArrayDType);
+        if (thisArrayp && thatArrayp) {
+            if (thisArrayp->elementsConst() != thatArrayp->elementsConst()) return false;
+            if (thisArrayp->declRange().ascending() != thatArrayp->declRange().ascending()) {
+                reversed = true;
+            }
+        } else if (!(VN_IS(thisp, AssocArrayDType) && VN_IS(otherp, AssocArrayDType))
+                   && !(VN_IS(thisp, WildcardArrayDType) && VN_IS(otherp, WildcardArrayDType))) {
+            // Same shape only with the same number of dimensions
+            return reversed && !thisArrayp && !thatArrayp;
+        }
+        // Associative arrays have each value converted
+        thisp = thisp->subDTypep()->skipRefp();
+        otherp = otherp->subDTypep()->skipRefp();
+    }
+}
 bool AstNodeDType::isStreamableFixedAggregate() const {
     const AstNodeDType* const dtypep = skipRefp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
@@ -5756,19 +5778,6 @@ void AstUnpackArrayDType::dump(std::ostream& str) const {
 void AstUnpackArrayDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isCompound);
     dumpJsonGen(str);
-}
-bool AstUnpackArrayDType::isReverseOf(const AstNodeDType* otherp) const {
-    bool reversed = false;
-    const AstUnpackArrayDType* thisp = this;
-    const AstUnpackArrayDType* thatp = VN_CAST(otherp->skipRefp(), UnpackArrayDType);
-    while (thisp && thatp) {
-        if (thisp->elementsConst() != thatp->elementsConst()) return false;
-        if (thisp->declRange().ascending() != thatp->declRange().ascending()) reversed = true;
-        thisp = VN_CAST(thisp->subDTypep()->skipRefp(), UnpackArrayDType);
-        thatp = VN_CAST(thatp->subDTypep()->skipRefp(), UnpackArrayDType);
-    }
-    // Same shape only with the same number of dimensions
-    return reversed && !thisp && !thatp;
 }
 string AstUnpackArrayDType::prettyDTypeName(bool full) const {
     std::ostringstream os;

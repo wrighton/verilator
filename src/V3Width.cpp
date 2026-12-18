@@ -3793,12 +3793,10 @@ class WidthVisitor final : public VNVisitor {
         const AstUnpackArrayDType* const fromDtp
             = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
         AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
-        const AstUnpackArrayDType* const elemArrayp
-            = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-        if (elemArrayp && elemArrayp->isReverseOf(fromDtp->subDTypep())) {
+        if (elemDtp->isReverseOf(fromDtp->subDTypep())) {
             // Match inner dimensions before converting the outer dimension to a queue.
             AstUnpackArrayDType*& orderedDtp
-                = m_unpackedConversionDTypes[{elemArrayp, fromDtp->declRange()}];
+                = m_unpackedConversionDTypes[{elemDtp->skipRefp(), fromDtp->declRange()}];
             if (!orderedDtp) {
                 orderedDtp = new AstUnpackArrayDType{
                     nodep->fileline(), elemDtp,
@@ -11560,12 +11558,10 @@ class WidthVisitor final : public VNVisitor {
         // whose conversion to the target reverses them
         AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
         if (!subDtp || subDtp->similarDType(elemDtp)) return valuep;
-        if (elemDtp->isNonPackedArray()) {
-            const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-            if (!rowp || !rowp->isReverseOf(subDtp)
-                || VN_IS(valuep->dtypep()->skipRefp(), UnpackArrayDType)) {
-                return valuep;
-            }
+        if (elemDtp->isNonPackedArray()
+            && (!elemDtp->isReverseOf(subDtp)
+                || VN_IS(valuep->dtypep()->skipRefp(), UnpackArrayDType))) {
+            return valuep;
         }
         FileLine* const fl = valuep->fileline();
         // The elements are mapped in index order, so those of a fixed-size array whose range
@@ -17130,8 +17126,7 @@ class WidthVisitor final : public VNVisitor {
             v3Global.rootp()->typeTablep()->addTypesp(ascendingp);
             dtypep = ascendingp;
         }
-        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
-        if (!arrayp || !arrayp->isReverseOf(exprp->dtypep())) return exprp;
+        if (!dtypep->isReverseOf(exprp->dtypep())) return exprp;
         VNRelinker relinker;
         exprp->unlinkFrBack(&relinker);
         AstNodeExpr* const newp = new AstCvtUnpackToUnpack{exprp->fileline(), exprp, dtypep};

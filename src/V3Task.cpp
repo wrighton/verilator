@@ -1512,9 +1512,7 @@ class TaskVisitor final : public VNVisitor {
                 newvscp->dtypep()};
         }
         // A reversed array is assigned by the left-to-right order of elements (IEEE 1800-2023 7.6)
-        const AstUnpackArrayDType* const arrayp
-            = VN_CAST(newvscp->dtypep()->skipRefp(), UnpackArrayDType);
-        if (arrayp && arrayp->isReverseOf(inPinClonep->dtypep())) {
+        if (newvscp->dtypep()->isReverseOf(inPinClonep->dtypep())) {
             inPinClonep
                 = new AstCvtUnpackToUnpack{pinp->fileline(), inPinClonep, newvscp->dtypep()};
         }
@@ -1587,9 +1585,7 @@ class TaskVisitor final : public VNVisitor {
         // Put output assignment AFTER function call
         AstNodeExpr* const outPinClonep = outPinp->cloneTree(true);
         // A reversed array is assigned by the left-to-right order of elements (IEEE 1800-2023 7.6)
-        const AstUnpackArrayDType* const arrayp
-            = VN_CAST(outPinp->dtypep()->skipRefp(), UnpackArrayDType);
-        if (arrayp && arrayp->isReverseOf(postRhsp->dtypep())) {
+        if (outPinp->dtypep()->isReverseOf(postRhsp->dtypep())) {
             postRhsp = new AstCvtUnpackToUnpack{pinp->fileline(), postRhsp, outPinp->dtypep()};
         }
         AstAssign* const assp = new AstAssign{pinp->fileline(), outPinClonep, postRhsp};

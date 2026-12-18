@@ -1665,7 +1665,8 @@ class AstCvtUnpackToUnpack final : public AstNodeExpr {
     // from comparing the two types dimension by dimension. E.g. from 'int a[2:1][1:2]', to
     // 'int b[2:1][2:1]' reverses only the inner dimension, and to 'int c[1:2][1:2]' only the
     // outer one. A conversion of an inner dimension is not inserted lower down instead, which
-    // would need the arrays split into elements.
+    // would need the arrays split into elements. Associative arrays whose values are such
+    // arrays have each value, and their default value, converted.
     // @astgen op1 := fromp : AstNodeExpr
 public:
     AstCvtUnpackToUnpack(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp)

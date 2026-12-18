@@ -5494,11 +5494,9 @@ class ConstVisitor final : public VNVisitor {
             = toArrayp->declRange().ascending() != fromArrayp->declRange().ascending();
         const uint64_t lastIndex = toArrayp->elementsConst() - 1;
         AstNodeDType* const subDTypep = toArrayp->subDTypep();
-        const AstUnpackArrayDType* const subArrayp
-            = VN_CAST(subDTypep->skipRefp(), UnpackArrayDType);
         const auto convert = [&](AstNodeExpr* valuep) -> AstNodeExpr* {
             valuep->unlinkFrBack();
-            if (!subArrayp || !subArrayp->isReverseOf(valuep->dtypep())) return valuep;
+            if (!subDTypep->isReverseOf(valuep->dtypep())) return valuep;
             return new AstCvtUnpackToUnpack{valuep->fileline(), valuep, subDTypep};
         };
         AstConsArray* const newp

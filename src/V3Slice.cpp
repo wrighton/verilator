@@ -131,9 +131,7 @@ class SliceVisitor final : public VNVisitor {
             AstNodeExpr* const elemp
                 = cloneAndSel(cvtp->fromp(), elements, elemIdx, needPure, rvalue);
             AstNodeDType* const subDTypep = arrayp->subDTypep();
-            const AstUnpackArrayDType* const subArrayp
-                = VN_CAST(subDTypep->skipRefp(), UnpackArrayDType);
-            if (!subArrayp || !subArrayp->isReverseOf(elemp->dtypep())) return elemp;
+            if (!subDTypep->isReverseOf(elemp->dtypep())) return elemp;
             return new AstCvtUnpackToUnpack{nodep->fileline(), elemp, subDTypep};
         } else if (const AstCvtPackedToArray* const cvtp = VN_CAST(nodep, CvtPackedToArray)) {
             UINFO(9, "  cloneCvtPackedToArray(" << elements << "," << elemIdx << ") " << nodep);

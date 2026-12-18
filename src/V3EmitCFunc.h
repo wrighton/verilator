@@ -719,17 +719,26 @@ public:
     void visit(AstCvtQueueToUnpack* nodep) override {
         // Whether each unpacked dimension is reversed, the first for the outermost
         std::vector<bool> reverses;
+        // Flags needed down to the last dynamic array or queue, which each take one
+        size_t neededFlags = 0;
         const AstNodeDType* toDtp = nodep->dtypep()->skipRefp();
         const AstNodeDType* fromDtp = nodep->fromp()->dtypep()->skipRefp();
-        while (const AstUnpackArrayDType* const toArrayp = VN_CAST(toDtp, UnpackArrayDType)) {
-            // A dynamic array or queue is indexed from the left, as is a source unpacked array
-            const AstUnpackArrayDType* const fromArrayp = VN_CAST(fromDtp, UnpackArrayDType);
-            reverses.push_back(!fromArrayp ? !toArrayp->declRange().ascending()
-                                           : toArrayp->declRange().ascending()
-                                                 != fromArrayp->declRange().ascending());
-            toDtp = toArrayp->subDTypep()->skipRefp();
+        while (true) {
+            if (const AstUnpackArrayDType* const toArrayp = VN_CAST(toDtp, UnpackArrayDType)) {
+                // A dynamic array or queue is indexed from the left, as is a source unpacked array
+                const AstUnpackArrayDType* const fromArrayp = VN_CAST(fromDtp, UnpackArrayDType);
+                if (!fromArrayp) neededFlags = reverses.size() + 1;
+                reverses.push_back(!fromArrayp ? !toArrayp->declRange().ascending()
+                                               : toArrayp->declRange().ascending()
+                                                     != fromArrayp->declRange().ascending());
+            } else if (!VN_IS(toDtp, AssocArrayDType) && !VN_IS(toDtp, WildcardArrayDType)) {
+                break;
+            }
+            // Associative arrays have each value converted, so their levels take no flag
+            toDtp = toDtp->subDTypep()->skipRefp();
             fromDtp = fromDtp->subDTypep()->skipRefp();
         }
+        while (reverses.size() > neededFlags && !reverses.back()) reverses.pop_back();
         putns(nodep, "VL_CVT_Q_TO_UNPACK<");
         puts(nodep->dtypep()->cType("", false, false));
         for (const bool reverse : reverses) puts(reverse ? ", 1" : ", 0");
@@ -740,13 +749,19 @@ public:
     void visit(AstCvtUnpackToUnpack* nodep) override {
         // Whether each dimension is reversed, the first for the outermost, up to the last that is
         std::vector<bool> reverses;
-        const AstUnpackArrayDType* top = VN_AS(nodep->dtypep()->skipRefp(), UnpackArrayDType);
-        const AstUnpackArrayDType* fromp
-            = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
-        while (top) {
-            reverses.push_back(top->declRange().ascending() != fromp->declRange().ascending());
-            top = VN_CAST(top->subDTypep()->skipRefp(), UnpackArrayDType);
-            fromp = VN_CAST(fromp->subDTypep()->skipRefp(), UnpackArrayDType);
+        // Associative arrays have each value converted, so their levels take no flag
+        const AstNodeDType* toDtp = nodep->dtypep()->skipRefp();
+        const AstNodeDType* fromDtp = nodep->fromp()->dtypep()->skipRefp();
+        while (true) {
+            if (const AstUnpackArrayDType* const toArrayp = VN_CAST(toDtp, UnpackArrayDType)) {
+                const AstUnpackArrayDType* const fromArrayp = VN_AS(fromDtp, UnpackArrayDType);
+                reverses.push_back(toArrayp->declRange().ascending()
+                                   != fromArrayp->declRange().ascending());
+            } else if (!VN_IS(toDtp, AssocArrayDType) && !VN_IS(toDtp, WildcardArrayDType)) {
+                break;
+            }
+            toDtp = toDtp->subDTypep()->skipRefp();
+            fromDtp = fromDtp->subDTypep()->skipRefp();
         }
         while (!reverses.back()) reverses.pop_back();
         putns(nodep, "VL_CVT_UNPACK_TO_UNPACK<");

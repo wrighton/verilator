@@ -327,6 +327,13 @@ inline VlQueue<T> VL_CVT_UNPACK_TO_Q_REVERSED(const VlUnpacked<T, N_Depth>& q) V
     return ret;
 }
 
+// An associative array has each value, and its default value, converted by the remaining
+// dimensions
+template <int... T_Reverse, typename T_Key, typename T_Value, typename T_KeyLess>
+inline void
+_vl_cvt_unpack_to_unpack(VlAssocArray<T_Key, T_Value, T_KeyLess>& to,
+                         const VlAssocArray<T_Key, T_Value, T_KeyLess>& from) VL_MT_SAFE;
+
 // Copy dynamic array or queue to a fixed-size unpacked array, reversing each dimension whose
 // template argument is non-zero, outermost dimension is first
 template <typename T_To, typename T_From>
@@ -351,6 +358,13 @@ inline void _vl_cvt_q_to_unpack(VlUnpacked<T, N_Depth>& to,
     }
 }
 
+// Associative array values below a dynamic array or queue have the target's type
+template <int... T_Reverse, typename T_Key, typename T_Value, typename T_KeyLess>
+inline void _vl_cvt_q_to_unpack(VlAssocArray<T_Key, T_Value, T_KeyLess>& to,
+                                const VlAssocArray<T_Key, T_Value, T_KeyLess>& from) VL_MT_SAFE {
+    _vl_cvt_unpack_to_unpack<T_Reverse...>(to, from);
+}
+
 // Return unpacked array copied from a dynamic array or queue
 template <typename T_To, int... T_Reverse, typename T_From>
 inline T_To VL_CVT_Q_TO_UNPACK(const T_From& from) VL_MT_SAFE {
@@ -370,13 +384,23 @@ inline void _vl_cvt_unpack_to_unpack(VlUnpacked<T, N_Depth>& to,
         _vl_cvt_unpack_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i], from[i]);
     }
 }
+template <int... T_Reverse, typename T_Key, typename T_Value, typename T_KeyLess>
+inline void
+_vl_cvt_unpack_to_unpack(VlAssocArray<T_Key, T_Value, T_KeyLess>& to,
+                         const VlAssocArray<T_Key, T_Value, T_KeyLess>& from) VL_MT_SAFE {
+    to = from;
+    if (sizeof...(T_Reverse) == 0) return;
+    _vl_cvt_unpack_to_unpack<T_Reverse...>(to.atDefault(), from.atDefault());
+    for (const auto& it : from) {
+        _vl_cvt_unpack_to_unpack<T_Reverse...>(to.atWrite(it.first), it.second);
+    }
+}
 
-// Return copy of unpacked array with elements shuffled,
-// reversing each dimension whose template argument is non-zero, outermost dimension is first
-template <int... T_Reverse, typename T, std::size_t N_Depth>
-inline VlUnpacked<T, N_Depth>
-VL_CVT_UNPACK_TO_UNPACK(const VlUnpacked<T, N_Depth>& from) VL_MT_SAFE {
-    VlUnpacked<T, N_Depth> to;
+// Return copy of unpacked array with elements shuffled, reversing each unpacked dimension whose
+// template argument is non-zero, outermost dimension is first; associative arrays take no argument
+template <int... T_Reverse, typename T>
+inline T VL_CVT_UNPACK_TO_UNPACK(const T& from) VL_MT_SAFE {
+    T to;
     _vl_cvt_unpack_to_unpack<T_Reverse...>(to, from);
     return to;
 }

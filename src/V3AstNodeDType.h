@@ -165,6 +165,9 @@ public:
     virtual bool isAggregateType() const { return false; }
     // True for unpacked, dynamic, queue, and associative arrays (not packed arrays)
     bool isNonPackedArray() const;
+    // True iff 'otherp' has the same shape of unpacked arrays, and of associative arrays holding
+    // them, with at least one unpacked dimension reversed ascending/descending.
+    bool isReverseOf(const AstNodeDType* otherp) const;
     // DPI representation of this type, or of its elements if an unpacked array
     bool isDpiBitVec() const;  // DPI uses svBitVecVal
     bool isDpiLogicVec() const;  // DPI uses svLogicVecVal
@@ -1734,9 +1737,6 @@ public:
     }
     bool similarDTypeNode(const AstNodeDType* samep) const override;
     bool isAggregateType() const override { return true; }
-    // True iff 'otherp' is an array of the same shape, with
-    // at least one dimension reversed ascending/descending.
-    bool isReverseOf(const AstNodeDType* otherp) const;
     // Outer dimension comes first. The first element is this node.
     std::vector<AstUnpackArrayDType*> unpackDimensions();
     void isCompound(bool flag) { m_isCompound = flag; }
