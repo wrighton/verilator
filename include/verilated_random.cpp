@@ -1965,10 +1965,14 @@ size_t VlRandomizerState::hashConstraints(const std::vector<std::string>& extras
         h ^= std::hash<int>{}(var.second->width()) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(var.second->dimension()) + 0x9e3779b9 + (h << 6) + (h >> 2);
     }
-    // Keys are one per array element, so a resized queue gets a different hash.
+    // Keys are one per array element, so a resized queue gets a different hash; and an
+    // element's indices, so an associative array holding other keys does (see emitKeySets)
     for (const auto& elem : m_arr_vars) {
         h ^= std::hash<std::string>{}(elem.first.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(elem.first.second) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        for (const IData index : elem.second->m_indices) {
+            h ^= std::hash<IData>{}(index) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        }
     }
     // The reads through non-rand class handles, whose values and storage are not in the text
     for (const Candidate& cand : m_candidates) {
