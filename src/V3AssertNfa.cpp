@@ -3594,7 +3594,10 @@ private:
             // oneThreadPerAttempt).
             const bool alone = m_countsThreads && m_outerAbortStack.empty()
                                && !bodyp->exists([](const AstAbortOn*) { return true; });
-            std::unordered_set<const SvaStateVertex*> acceptedps;
+            // Every source is accepted, by its own edge or through the sources its threads
+            // came from, whichever order they are visited in
+            const std::unordered_set<const SvaStateVertex*> acceptedps{abortSources.begin(),
+                                                                       abortSources.end()};
             for (SvaStateVertex* const srcp : abortSources) {
                 // The thread at the end of the body is accepted by the final condition, which
                 // holds as the abort fires, when counted so; of a delay ring there, the others
@@ -3609,7 +3612,6 @@ private:
                                || !enteredOnlyFrom(srcp, acceptedps, preEdges))) {
                     guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, fireVarp, flp));
                 }
-                acceptedps.insert(srcp);
             }
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
             midSources.push_back(acceptSinkp);
@@ -3619,7 +3621,20 @@ private:
                 finalCondp
                     = new AstLogOr{flp, finalCondp, finalAbortFire(condp, inAbortChain, flp)};
             }
-            return {bodyResult.termVertexp, finalCondp, std::move(midSources)};
+            // Where threads are counted, the acceptance counts those at the end of the body
+            // too, which then do not also match through it on that tick; unless that end runs
+            // match items, which run at each end, accepted or not (IEEE 1800-2023 16.11)
+            SvaStateVertex* termVtxp = bodyResult.termVertexp;
+            if (alone && !m_acceptsByFinal
+                && !(bodyResult.finalCondp
+                     && bodyResult.finalCondp->exists(
+                         [](const AstExprStmt* stmtp) { return stmtp->matchItems(); }))) {
+                termVtxp = scopedCreateVertex();
+                termVtxp->m_isUnbounded = bodyResult.termVertexp->m_isUnbounded;
+                guardedLink(bodyResult.termVertexp, termVtxp,
+                            new AstLogNot{flp, sampledAbortFire(condp, fireVarp, flp)});
+            }
+            return {termVtxp, finalCondp, std::move(midSources)};
         }
 
         // rejectOnFail treats m_condp as the success condition and fires on
@@ -14243,7 +14258,11 @@ class AssertNfaVisitor final : public VNVisitor {
                      }
                      return VN_IS(np, SConsRep) || VN_IS(np, SGotoRep);
                  });
-        builder.countsThreads(countsBoolOrThreads || countsNegatedThreads);
+        // An abort at the top of a property of one thread an attempt counts them too, accepting
+        // each of its live threads once
+        const bool countsAbortThreads
+            = VN_IS(seqBodyp, AbortOn) && oneThreadPerAttempt(seqBodyp, true);
+        builder.countsThreads(countsBoolOrThreads || countsNegatedThreads || countsAbortThreads);
         builder.acceptsByFinal(countsNegatedThreads);
         builder.countsPasses(
             negated || (assertAssertp && assertAssertp->passsp() && !countsBoolOrThreads));
