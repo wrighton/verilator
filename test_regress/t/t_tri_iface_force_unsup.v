@@ -196,6 +196,19 @@ module u_plain_z;
   initial force n = 2'bz1;
 endmodule
 
+// An inout port of an interface compared with z through a reference cannot be forced z
+interface cmp_if (
+    inout wire [1:0] d
+);
+endinterface
+module u_port_cmp;
+  wire [1:0] n;
+  assign n[1] = 1'b1;
+  cmp_if c (n);
+  wire isz = c.d === 2'b1z;
+  initial force c.d = 2'bz1;
+endmodule
+
 // The value of a force of a tristate net of a module needs a known enable too
 module u_local_net;
   bit d = 1'b0;
@@ -232,6 +245,7 @@ module t;
   u_forced_tristate_src forced_tristate_src ();
   u_local_net local_net ();
   u_plain_z plain_z ();
+  u_port_cmp port_cmp ();
   tgt_if port_tgt (1'b0);
   wire [1:0] port_io;
   assign port_io = 2'bzz;
