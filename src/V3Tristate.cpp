@@ -998,9 +998,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // Whether net varp ands its drivers: a wand or triand (IEEE 1800-2023 6.6.3)
+    static bool wiredAnd(const AstVar* varp) { return varp->isWiredNet() && !varp->isWor(); }
+
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
                                   RefStrengthVec::iterator beginStrength,
-                                  RefStrengthVec::iterator endStrength) {
+                                  RefStrengthVec::iterator endStrength, bool wiredAndp = false) {
         // Separate procedural processes are independent drivers, but ordered assignments within
         // one process form a single driver. Create data and enable variables for each driver, then
         // aggregate independent drivers using | to form assignments to varp and envarp.
@@ -1103,14 +1106,21 @@ class TristateVisitor final : public TristateBaseVisitor {
             FileLine* const fl = driver.m_refsp.front()->m_varrefp->fileline();
             AstNodeExpr* const ref1p = new AstVarRef{fl, newLhsp, VAccess::READ};
             AstNodeExpr* const ref2p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
-            AstNodeExpr* const andp = new AstAnd{fl, ref1p, ref2p};
-
-            // or this to the others
-            orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+            if (wiredAndp) {
+                // A wand or triand ands its drivers, a driver's undriven bits taking no part
+                AstNodeExpr* const termp = new AstOr{fl, ref1p, new AstNot{fl, ref2p}};
+                orp = (!orp) ? termp : new AstAnd{fl, orp, termp};
+            } else {
+                AstNodeExpr* const andp = new AstAnd{fl, ref1p, ref2p};
+                // or this to the others
+                orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+            }
 
             AstNodeExpr* const ref3p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
             enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
         }
+        // Bits no driver of a wand drives are 0, as for an or
+        if (wiredAndp) orp = new AstAnd{orp->fileline(), orp, enp->cloneTreePure(false)};
         AstAssignW* const assp = new AstAssignW{
             varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE}, orp};
         UINFO(9, "       newassp " << assp);
@@ -1254,7 +1264,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->addStmtsp(enVarStrengthp);
 
             aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                     endStrength);
+                                     endStrength, isIfaceTri && wiredAnd(invarp));
 
             AstNodeExpr* exprCurrentStrengthp;
             if (enp) {
@@ -2436,8 +2446,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             // created its __en) tristate here. Interface nets collect the driver as a
             // contribution; a non-interface cross-module tri driver is rejected
             // (E_UNSUPPORTED) later in insertTristates.
+            // A wired net of an interface resolves its drivers in modules by its function, so
+            // is tristate too.
             if (nodep->access().isWriteOrRW() && VN_IS(nodep, VarXRef)
-                && (m_varAux(nodep->varp()).ifaceTristate || nodep->varp()->user1p())) {
+                && (m_varAux(nodep->varp()).ifaceTristate || nodep->varp()->user1p()
+                    || (nodep->varp()->isWiredNet() && !nodep->varp()->isIO()
+                        && VN_IS(findParentModule(nodep->varp()), Iface)))) {
                 m_tgraph.setTristate(nodep->varp());
             }
         } else {
@@ -2621,13 +2635,21 @@ class TristateVisitor final : public TristateBaseVisitor {
 
                 AstNodeExpr* const outRefp = new AstVarRef{fl, contribOutp, VAccess::READ};
                 AstNodeExpr* const enRefp = new AstVarRef{fl, contribEnp, VAccess::READ};
-                AstNodeExpr* const andp = new AstAnd{fl, outRefp, enRefp};
-
-                orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+                if (wiredAnd(invarp)) {
+                    // A wand or triand ands its drivers, their undriven bits taking no part
+                    AstNodeExpr* const termp = new AstOr{fl, outRefp, new AstNot{fl, enRefp}};
+                    orp = (!orp) ? termp : new AstAnd{fl, orp, termp};
+                } else {
+                    AstNodeExpr* const andp = new AstAnd{fl, outRefp, enRefp};
+                    orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+                }
 
                 AstNodeExpr* const enRef2p = new AstVarRef{fl, contribEnp, VAccess::READ};
                 enp = (!enp) ? enRef2p : new AstOr{fl, enp, enRef2p};
             }
+
+            // Bits no driver of a wand drives are 0, as for an or
+            if (wiredAnd(invarp)) orp = new AstAnd{fl, orp, enp->cloneTreePure(false)};
 
             // Create or get __en var for this interface signal
             AstVar* envarp = VN_CAST(invarp->user1p(), Var);
