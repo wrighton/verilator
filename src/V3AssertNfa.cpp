@@ -5364,17 +5364,23 @@ public:
                         "Ranged eventually should have been replaced by prepareAssertionProp");
             matchp = eventuallyp->exprp();
             strongr = eventuallyp->isStrong();
+        } else if (AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways)) {
+            // 'always p' stays while p holds and never matches (IEEE 1800-2023 16.12.11)
+            if (!alwaysp->isPlainAlways()) return false;
+            stayp = alwaysp->propp();
+            strongr = false;
         } else {
             return false;
         }
-        if (!isBooleanLeaf(matchp) || (stayp && !isBooleanLeaf(stayp))) return false;
+        if ((matchp && !isBooleanLeaf(matchp)) || (stayp && !isBooleanLeaf(stayp))) return false;
         const uint64_t stayGuard = stayp ? atomBit(stayp, false) : 0;
-        const uint64_t matchGuard = atomBit(matchp, false) | (overlapping ? stayGuard : 0);
+        const uint64_t matchGuard
+            = matchp ? atomBit(matchp, false) | (overlapping ? stayGuard : 0) : 0;
         if (m_failed) return false;  // Over the limit of atoms, as an operand
         nfar = Nfa{};
         nfar.m_states = 1;
         nfar.m_init.push_back(0);
-        nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
+        if (matchp) nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
         nfar.m_trans.push_back({0, stayGuard, 0});
         return true;
     }
@@ -8690,15 +8696,18 @@ public:
         }
         if (!atomsp) atomsp = new AstConst{flp, AstConst::Unsized64{}, 0};
         // An abort accepts or rejects every attempt it does not find disabled or killed, also
-        // the one starting (IEEE 1800-2023 16.12.14)
+        // the one starting, which a disable or kill of those before it does not end (IEEE
+        // 1800-2023 16.12.14)
         AstNodeStmt* abortStepp = nullptr;
         AstNodeExpr* abortFirep = nullptr;
         if (abortp) {
-            abortFirep = new AstLogAnd{flp, newAbortsFirep(flp, abortp, false),
-                                       keepp->cloneTreePure(false)};
+            abortFirep = new AstLogAnd{
+                flp, newAbortsFirep(flp, abortp, false),
+                new AstLogOr{flp, keepp->cloneTreePure(false), startp->cloneTreePure(false)}};
             AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
             abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
             abortArgsp->addNext(startp->cloneTreePure(false));
+            abortArgsp->addNext(keepp->cloneTreePure(false));
             AstCMethodHard* const callp = newGroupMethodp(
                 flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP_ABORT, abortArgsp);
             callp->dtypeSetVoid();
@@ -14012,7 +14021,9 @@ class AssertNfaVisitor final : public VNVisitor {
             while (const AstAbortOn* const innerp = VN_CAST(operandp, AbortOn)) {
                 operandp = innerp->propp();
             }
-            if (hasUnboundedWait(operandp) && !propertyNotp(operandp) && !readsTriggered(abortp)) {
+            if ((hasUnboundedWait(operandp)
+                 || (VN_IS(operandp, Implication) && !oneThreadPerAttempt(operandp, false)))
+                && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;
                 FlatConsequent flat;
