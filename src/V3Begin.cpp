@@ -156,6 +156,7 @@ class BeginVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         if (nodep->user1SetOnce()) return;
         UINFO(8, "  " << nodep);
+        const std::string origName = nodep->name();
         // Rename it
         if (m_unnamedScope != "") {
             nodep->name(dot(m_unnamedScope, nodep->name()));
@@ -173,7 +174,9 @@ class BeginVisitor final : public VNVisitor {
         m_ftaskNamedScope = m_namedScope;
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
-        m_displayScope = dot(m_displayScope, nodep->name());
+        // %m in it is of its scope, which holds the blocks it is renamed by, and its name, or of
+        // a fork branch it was made from, that of the fork (IEEE 1800-2023 21.2.1.5)
+        if (!nodep->forkTask()) m_displayScope = dot(m_displayScope, origName);
 
         m_ftaskp = nodep;
         m_liftedp = nullptr;
