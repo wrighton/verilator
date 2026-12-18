@@ -2981,7 +2981,9 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     m_newThreads.resize(to.m_first);
     if (tick.m_matches) return;  // Ends without an outcome
     if (failed) {
-        saturatedAdd(m_fails, to.m_count);
+        // An attempt started with the fail action off runs no fail action (IEEE 1800-2023
+        // 20.11)
+        saturatedAdd(m_fails, to.m_count - to.m_failOffCount);
     } else {
         saturatedAdd(m_passes, to.m_count);
         if (to.m_matched) saturatedAdd(m_nonvacuousPasses, to.m_count);
@@ -3043,18 +3045,27 @@ void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
     if (next) m_threads.push_back(next);
 }
 
-void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep) {
+void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep,
+                                 bool failOn) {
     // Not a step of the table, which steps again next
     m_stepCurp = nullptr;
     m_groups.clear();
     m_threads.clear();
     m_overflow = false;
     QData count = start ? 1 : 0;
+    // Of those, the ones started with the fail action on
+    QData failOnCount = start && failOn ? 1 : 0;
     if (keep) {
-        for (const Group& group : cur.m_groups) count += group.m_count;
+        for (const Group& group : cur.m_groups) {
+            count += group.m_count;
+            failOnCount += group.m_count - group.m_failOffCount;
+        }
     }
-    const IData attempts = count > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(count);
-    m_fails = accept ? 0 : attempts;
+    const auto clamped = [](QData value) {
+        return value > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(value);
+    };
+    const IData attempts = clamped(count);
+    m_fails = accept ? 0 : clamped(failOnCount);
     // An accepted attempt succeeds vacuously (IEEE 1800-2023 16.14.8)
     m_passes = accept ? attempts : 0;
     m_nonvacuousPasses = 0;

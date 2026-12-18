@@ -8719,6 +8719,8 @@ public:
             abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
             abortArgsp->addNext(startp->cloneTreePure(false));
             abortArgsp->addNext(keepp->cloneTreePure(false));
+            abortArgsp->addNext(
+                assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType));
             AstCMethodHard* const callp = newGroupMethodp(
                 flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP_ABORT, abortArgsp);
             callp->dtypeSetVoid();
@@ -11200,9 +11202,12 @@ class AssertNfaVisitor final : public VNVisitor {
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
     bool m_mayKill = v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty();
-    // An action control may turn off the actions of the attempts, which the attempt groups
-    // apply on their decisions rather than from their starts (IEEE 1800-2023 20.11)
+    // An action control may turn off the pass actions of the attempts, which the attempt
+    // groups apply on their decisions rather than from their starts (IEEE 1800-2023 20.11)
     bool m_mayControlActions = m_mayKill;
+    // The attempts of the assertion finishing apply the fail control from their starts, so its
+    // fail action is not gated on the decision (see VlAssertAttempts)
+    bool m_failsPerStart = false;
     V3AssertReactive m_reactive;  // Makes the actions run in the Reactive region
 
     template <typename T_Node>
@@ -11617,11 +11622,13 @@ class AssertNfaVisitor final : public VNVisitor {
         // thread. AstAssert handles the first, so replay the rest, before the fail action
         // below gets the pass action prefix.
         if (failCountp) {
-            addActionReplay(
-                senTreep, failCountp,
-                newIfAssertFailOn(assertp->controlVarp(),
-                                  V3AssertCommon::cloneAction(assertp->failsp(), m_actionNames),
-                                  assertp->directive(), assertp->userType()));
+            AstNodeStmt* const failsp
+                = V3AssertCommon::cloneAction(assertp->failsp(), m_actionNames);
+            addActionReplay(senTreep, failCountp,
+                            m_failsPerStart
+                                ? failsp
+                                : newIfAssertFailOn(assertp->controlVarp(), failsp,
+                                                    assertp->directive(), assertp->userType()));
         }
         if (passCountp) {
             FileLine* const flp = assertp->fileline();
@@ -12779,6 +12786,11 @@ class AssertNfaVisitor final : public VNVisitor {
                             nullptr, countp, nullptr, nullptr, nullptr, vacuousCountp);
             return;
         }
+        // The attempts count only the failures of those started with the fail action on (IEEE
+        // 1800-2023 20.11)
+        VL_RESTORER(m_failsPerStart);
+        m_failsPerStart = true;
+        assertAssertp->failsGated(true);
         finishDirective(assertp, PropertyParts{}, senTreep,
                         SvaNfaLowering::assembleResult(assertp, false, nullptr, signals, nullptr),
                         nullptr, nullptr, failCountp, nullptr, nullptr);
@@ -14595,8 +14607,7 @@ class AssertNfaVisitor final : public VNVisitor {
         const int type = ctlp->ctlType() != VAssertCtlType::_TO_BE_EVALUATED ? ctlp->ctlType()
                          : constp ? static_cast<int>(constp->toUInt())
                                   : -1;
-        return type < 0 || type == VAssertCtlType::PASS_OFF || type == VAssertCtlType::FAIL_OFF
-               || type == VAssertCtlType::VACUOUS_OFF;
+        return type < 0 || type == VAssertCtlType::PASS_OFF || type == VAssertCtlType::VACUOUS_OFF;
     }
     static bool mayKill(const AstAssertCtl* ctlp) {
         if (ctlp->ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {

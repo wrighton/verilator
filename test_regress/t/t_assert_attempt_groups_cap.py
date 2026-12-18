@@ -15,6 +15,9 @@ test.sim_time = 100000
 
 test.compile()
 
-test.execute(expect_filename=test.golden_filename)
+test.execute()
+
+# Two assertions warn on one tick, in an order the threads of the model may change
+test.files_identical_sorted(test.run_log_filename, test.golden_filename, is_logfile=True)
 
 test.passes()

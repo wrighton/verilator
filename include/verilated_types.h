@@ -4440,9 +4440,9 @@ public:
         stepTable(cur, table.data(), atoms, start, keep, failOn);
     }
     // Set this to the attempts of cur after a tick on which an abort ends every attempt in
-    // flight that continues, if keep, and, if start, the one starting, as vacuous passes if
-    // accept, else as failures; cur is not this
-    void stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep);
+    // flight that continues, if keep, and, if start, the one starting, with the fail action on
+    // if failOn, as vacuous passes if accept, else as failures; cur is not this
+    void stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep, bool failOn);
     // Take the attempts of next; true the first time they merge different states
     bool commit(const VlAssertAttempts& next) {
         const bool first = next.m_overflow && !m_warned;
