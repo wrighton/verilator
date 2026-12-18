@@ -3591,6 +3591,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         AstNode* m_unlinkedScopep;  // Unresolved scope, needs corresponding VarXRef
         AstDisable* m_disablep;  // Disable statement under which the reference is
         bool m_dotErr;  // Error found in dotted resolution, ignore upwards
+        bool m_upwardFTask;  // Through a function/task of another module, found upward
         string m_dotText;  // String of dotted names found in below parseref
         DotStates() { init(nullptr); }
         ~DotStates() = default;
@@ -3601,6 +3602,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_dotp = nullptr;
             m_super = false;
             m_dotErr = false;
+            m_upwardFTask = false;
             m_dotText = "";
             m_unresolvedCell = false;
             m_unresolvedClass = unresolvedClass;
@@ -5187,6 +5189,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 ok = true;
                 m_ds.m_dotSymp = foundp;
                 m_ds.m_dotPos = DP_SCOPE;
+                // A function/task of another module, found upward, may be another one from each
+                // instance, so it is referred to by name, for V3Param to specialize per context
+                const AstNode* ownerp = foundp->nodep();
+                while (ownerp && !VN_IS(ownerp, NodeModule)) {
+                    // Up to the node it is under, past the nodes before it in its list
+                    while (ownerp->backp() && ownerp->backp()->nextp() == ownerp) {
+                        ownerp = ownerp->backp();
+                    }
+                    ownerp = ownerp->backp();
+                }
+                if (VN_IS(ownerp, Module) && ownerp != m_modp && VN_IS(m_modp, Module)) {
+                    m_ds.m_dotText = VString::dot(m_ds.m_dotText, ".", nodep->name());
+                    m_ds.m_upwardFTask = true;
+                }
             } else if (allowFTask
                        && (VN_IS(foundp->nodep(), NodeFTask)
                            || VN_IS(foundp->nodep(), NodeSchema))) {
@@ -5245,6 +5261,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             = new AstVarXRef{nodep->fileline(), nodep->name(), m_ds.m_dotText,
                                              VAccess::READ};  // lvalue'ness computed later
                         refp->varp(varp);
+                        // Only static variables can be referenced hierarchically
+                        if (m_ds.m_upwardFTask && varp->lifetime().isAutomatic()) {
+                            refp->v3error("Hierarchical reference to automatic variable "
+                                          << varp->prettyNameQ()
+                                          << " from outside its scope (IEEE 1800-2023 6.21).");
+                        }
                         // Not linked again after V3LinkLValue, so that reports writing it
                         if (const AstModportVarRef* const mvarp
                             = VN_CAST(foundp->nodep(), ModportVarRef)) {
