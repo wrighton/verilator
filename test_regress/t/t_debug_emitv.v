@@ -756,6 +756,13 @@ module t (/*AUTOARG*/
       end
     join_none
   end
+
+  initial begin
+    fork
+      automatic int decl = 1;
+      $display("fork decl %0d", decl);
+    join
+  end
 endmodule
 
 module param_mod #(

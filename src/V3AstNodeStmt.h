@@ -1490,6 +1490,7 @@ public:
 class AstBegin final : public AstNodeBlock {
     // A 'begin'/'end' named block.
     const bool m_implied;  // Not inserted by user
+    bool m_wrapsFork = false;  // Made around a fork for its dynamic scope, not a scope of %m
 public:
     AstBegin(FileLine* fl, const string& name, AstNodeStmt* stmtsp, bool implied)
         : ASTGEN_SUPER_Begin(fl, name)
@@ -1500,6 +1501,8 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool implied() const { return m_implied; }
+    bool wrapsFork() const { return m_wrapsFork; }
+    void wrapsFork(bool flag) { m_wrapsFork = flag; }
 };
 class AstFork final : public AstNodeBlock {
     // A 'fork'/'join*' named block. Note that this is a strict superset of

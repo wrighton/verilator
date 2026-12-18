@@ -220,6 +220,7 @@ private:
                                  + (forkp->name().empty() ? "" : forkp->name() + "_")  //
                                  + std::to_string(m_id);
         AstBegin* const beginp = new AstBegin{forkp->fileline(), name, nullptr, true};
+        beginp->wrapsFork(true);
         beginp->addDeclsp(m_instance.m_handlep);
         forkp->replaceWith(beginp);
         // Create the dynamic scope in the Begin
@@ -539,7 +540,7 @@ class ForkVisitor final : public VNVisitor {
 
     // STATE - for current AstNodeModule
     AstNodeModule* m_modp = nullptr;  // Class/module we are currently under
-    AstTask* m_tasksp = nullptr;  // Tasks exrtracted under current module
+    AstTask* m_tasksp = nullptr;  // Tasks extracted under current module or generate block
     size_t m_nForkTasks = 0;  // Sequence numbers for task names
 
     // STATE - for current AstFork item
@@ -678,6 +679,13 @@ class ForkVisitor final : public VNVisitor {
         if (m_tasksp) nodep->addStmtsp(m_tasksp);
     }
 
+    void visit(AstGenBlock* nodep) override {
+        // Extract into the generate block, where its hierarchical references resolve
+        VL_RESTORER(m_tasksp);
+        m_tasksp = nullptr;
+        iterateChildren(nodep);
+        if (m_tasksp) nodep->addItemsp(m_tasksp);
+    }
     void visit(AstFork* nodep) override {
         m_hasNestedFork = true;
         // IEEE 1800-2023 9.3.2: In all cases, processes spawned by a fork-join block shall not

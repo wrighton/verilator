@@ -1610,6 +1610,17 @@ module t;
             join_none
         end
     end
+    initial begin
+        begin
+            fork : unnamedblk8
+            int decl;
+            decl = 32'sh1;
+            begin
+                $display("fork decl %0d", decl);
+            end
+            join
+        end
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
