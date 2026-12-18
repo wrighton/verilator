@@ -2867,6 +2867,8 @@ void VlAssertAttempts::mergeGroups() {
         if (lastp && sameState(*lastp, from)) {
             m_groups.back().m_count += from.m_count;
             m_groups.back().m_failOffCount += from.m_failOffCount;
+            m_groups.back().m_passOffCount += from.m_passOffCount;
+            m_groups.back().m_vacuousOffCount += from.m_vacuousOffCount;
             continue;
         }
         lastp = &from;
@@ -2893,7 +2895,8 @@ bool VlAssertAttempts::sameGroups(const VlAssertAttempts& other) const {
         const Group& b = other.m_groups[i];
         if (a.m_count != b.m_count || a.m_antecedent != b.m_antecedent || a.m_first != b.m_first
             || a.m_obligations != b.m_obligations || a.m_matched != b.m_matched
-            || a.m_failOffCount != b.m_failOffCount) {
+            || a.m_failOffCount != b.m_failOffCount || a.m_passOffCount != b.m_passOffCount
+            || a.m_vacuousOffCount != b.m_vacuousOffCount) {
             return false;
         }
     }
@@ -2916,6 +2919,8 @@ void VlAssertAttempts::mergeOverLimit() {
             Group& unionr = m_newGroups.back();
             unionr.m_count += from.m_count;
             unionr.m_failOffCount += from.m_failOffCount;
+            unionr.m_passOffCount += from.m_passOffCount;
+            unionr.m_vacuousOffCount += from.m_vacuousOffCount;
             unionr.m_antecedent |= from.m_antecedent;
             unionr.m_matched = unionr.m_matched || from.m_matched;
         }
@@ -2931,6 +2936,8 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     Group to;
     to.m_count = from.m_count;
     to.m_failOffCount = from.m_failOffCount;
+    to.m_passOffCount = from.m_passOffCount;
+    to.m_vacuousOffCount = from.m_vacuousOffCount;
     to.m_antecedent = vlAttemptsAdvance(from.m_antecedent, tick.m_succps[0]);
     to.m_first = static_cast<uint32_t>(m_newThreads.size());
     to.m_obligations = 0;
@@ -2969,10 +2976,14 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
         const QData sum = sumr + count;
         sumr = sum > 0xffffffffULL ? 0xffffffffU : static_cast<IData>(sum);
     };
+    // Of the attempts started with the action on, see step
+    const QData failCount = m_stepLaunch ? to.m_count - to.m_failOffCount : to.m_count;
+    const QData passCount = m_stepLaunch ? to.m_count - to.m_passOffCount : to.m_count;
+    const QData vacuousCount = m_stepLaunch ? to.m_count - to.m_vacuousOffCount : to.m_count;
     // Each attempt of the group matches once on this tick, which counts as a nonvacuous pass
     if (matchedNow) {
-        saturatedAdd(m_passes, to.m_count);
-        saturatedAdd(m_nonvacuousPasses, to.m_count);
+        saturatedAdd(m_passes, passCount);
+        saturatedAdd(m_nonvacuousPasses, passCount);
     }
     if (!failed && (to.m_antecedent || to.m_obligations)) {
         m_newGroups.push_back(to);
@@ -2981,10 +2992,12 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     m_newThreads.resize(to.m_first);
     if (tick.m_matches) return;  // Ends without an outcome
     if (failed) {
-        saturatedAdd(m_fails, to.m_count);
+        saturatedAdd(m_fails, failCount);
+    } else if (to.m_matched) {
+        saturatedAdd(m_passes, passCount);
+        saturatedAdd(m_nonvacuousPasses, passCount);
     } else {
-        saturatedAdd(m_passes, to.m_count);
-        if (to.m_matched) saturatedAdd(m_nonvacuousPasses, to.m_count);
+        saturatedAdd(m_passes, vacuousCount);
     }
 }
 
@@ -3039,18 +3052,25 @@ void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
     m_passes = passed ? 1 : 0;
     m_nonvacuousPasses = m_passes;
     if (!antecedent && !next) return;
-    m_groups.push_back(Group{1, antecedent, 0, next ? 1U : 0U, matched, 0});
+    m_groups.push_back(Group{1, antecedent, 0, next ? 1U : 0U, matched, 0, 0, 0});
     if (next) m_threads.push_back(next);
 }
 
-void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start) {
+void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep,
+                                 bool launch, bool failOn, bool vacuousOn) {
     // Not a step of the table, which steps again next
     m_stepCurp = nullptr;
     m_groups.clear();
     m_threads.clear();
     m_overflow = false;
-    QData count = start ? 1 : 0;
-    for (const Group& group : cur.m_groups) count += group.m_count;
+    // Of the attempts started with the action of the outcome on, see step
+    QData count = start && (!launch || (accept ? vacuousOn : failOn)) ? 1 : 0;
+    if (keep) {
+        for (const Group& group : cur.m_groups) {
+            count += group.m_count;
+            if (launch) count -= accept ? group.m_vacuousOffCount : group.m_failOffCount;
+        }
+    }
     const IData attempts = count > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(count);
     m_fails = accept ? 0 : attempts;
     // An accepted attempt succeeds vacuously (IEEE 1800-2023 16.14.8)
@@ -3059,10 +3079,12 @@ void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool 
 }
 
 void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms,
-                                 bool start, bool keep, bool failOn) {
+                                 bool start, bool keep, bool launch, bool failOn, bool passOn,
+                                 bool vacuousOn) {
     // A combinational step may run again on the same inputs
     if (m_stepCurp == &cur && m_stepCommits == cur.m_commits && m_stepAtoms == atoms
-        && m_stepStart == start && m_stepKeep == keep && m_stepFailOn == failOn) {
+        && m_stepStart == start && m_stepKeep == keep && m_stepFailOn == failOn
+        && m_stepLaunch == launch && m_stepPassOn == passOn && m_stepVacuousOn == vacuousOn) {
         return;
     }
     m_stepCurp = &cur;
@@ -3071,6 +3093,9 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
     m_stepStart = start;
     m_stepKeep = keep;
     m_stepFailOn = failOn;
+    m_stepLaunch = launch;
+    m_stepPassOn = passOn;
+    m_stepVacuousOn = vacuousOn;
     m_groups.clear();
     m_threads.clear();
     m_fails = 0;
@@ -3135,6 +3160,8 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
         from.m_obligations = 0;
         from.m_matched = false;
         from.m_failOffCount = failOn ? 0 : 1;
+        from.m_passOffCount = passOn ? 0 : 1;
+        from.m_vacuousOffCount = vacuousOn ? 0 : 1;
         stepGroup(tick, from, nullptr);
     }
     mergeGroups();

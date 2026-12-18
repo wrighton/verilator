@@ -1,0 +1,14 @@
+-Info: t/t_property_abort_always_unsup.v:15:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their states; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                             : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) a [-> 2] |-> ((##[0:2] b |-> ((a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]))) or e));
+      |   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_abort_always_unsup.v:15:90: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+                                                           : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) a [-> 2] |-> ((##[0:2] b |-> ((a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]) ##0 (a [* 1:2] or c [* 1:2]))) or e));
+      |                                                                                          ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+-Info: t/t_property_abort_always_unsup.v:16:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their states; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                             : ... note: In instance 't'
+%Error-UNSUPPORTED: t/t_property_abort_always_unsup.v:16:90: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+                                                           : ... note: In instance 't'
+%Error: Exiting due to

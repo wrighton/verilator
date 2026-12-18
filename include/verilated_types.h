@@ -4378,6 +4378,8 @@ private:
         // Of the attempts, those started with the fail action off, which an action control
         // applies to from their start (IEEE 1800-2023 20.11)
         QData m_failOffCount;
+        QData m_passOffCount;  // Of the attempts, those started with the pass action off
+        QData m_vacuousOffCount;  // Of the attempts, those started with vacuous passes off
     };
     // The transitions of the automata on one tick
     struct Tick final {
@@ -4411,13 +4413,16 @@ private:
     bool m_stepStart = false;
     bool m_stepKeep = false;
     bool m_stepFailOn = false;
+    bool m_stepPassOn = false;
+    bool m_stepLaunch = false;  // Of the last step, see step
+    bool m_stepVacuousOn = false;
     Tick m_tick{};  // Transitions on the atoms of the last step
     QData m_tickAtoms = 0;  // Atoms of m_tick
     const QData* m_tickTablep = nullptr;  // Table of m_tick, if any
 
     // METHODS
     void stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms, bool start,
-                   bool keep, bool failOn);
+                   bool keep, bool launch, bool failOn, bool passOn, bool vacuousOn);
     void stepGroup(const Tick& tick, const Group& from, const QData* obligationsp);
     void stepMerged(const Tick& tick, const VlAssertAttempts& cur, QData antecedentStart,
                     bool start, bool keep);
@@ -4433,16 +4438,21 @@ private:
 public:
     // Set this to the attempts of cur after one tick, where the atom bits of the guards hold as
     // in atoms. The table holds the automata, see V3AssertNfa. A new attempt starts if start,
-    // with the fail action on if failOn, the attempts of cur continue if keep.
+    // with the fail action on if failOn, and the nonvacuous and vacuous pass actions on if
+    // passOn and vacuousOn, the attempts of cur continue if keep. If launch, the outcomes count
+    // only the attempts started with their action on, else the fail action state is of the
+    // attempts pending at the end only.
     template <std::size_t N_Depth>
     void step(const VlAssertAttempts& cur, const VlUnpacked<QData, N_Depth>& table, QData atoms,
-              bool start, bool keep, bool failOn) {
-        stepTable(cur, table.data(), atoms, start, keep, failOn);
+              bool start, bool keep, bool launch, bool failOn, bool passOn, bool vacuousOn) {
+        stepTable(cur, table.data(), atoms, start, keep, launch, failOn, passOn, vacuousOn);
     }
     // Set this to the attempts of cur after a tick on which an abort ends every attempt in
-    // flight and, if start, the one starting, as vacuous passes if accept, else as failures;
-    // cur is not this
-    void stepAbort(const VlAssertAttempts& cur, bool accept, bool start);
+    // flight that continues, if keep, and, if start, the one starting, as vacuous passes if
+    // accept, else as failures, if launch each counted where its action was on at its start, the
+    // starting one's as in failOn and vacuousOn; cur is not this
+    void stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool keep, bool launch,
+                   bool failOn, bool vacuousOn);
     // Take the attempts of next; true the first time they merge different states
     bool commit(const VlAssertAttempts& next) {
         const bool first = next.m_overflow && !m_warned;

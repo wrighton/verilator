@@ -1,0 +1,4 @@
+-Info: t/t_property_abort_always_ctl_info.v:15:3: Attempts of this assertion are not told apart, as the design controls assertion actions; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 20.11).
+                                                : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) sync_accept_on (b) (a [* 2] |-> always e));
+      |   ^~~~~~
