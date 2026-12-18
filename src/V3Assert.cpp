@@ -443,6 +443,48 @@ public:
 };
 
 //######################################################################
+// Find the first statement of an action that waits
+
+class AssertEosWaitVisitor final : public VNVisitorConst {
+    // STATE
+    const AstNode* m_waitp = nullptr;  // First waiting statement or call of a task that waits
+    std::unordered_set<const AstNodeFTask*> m_taskps;  // Tasks visited
+
+    // VISITORS
+    void visit(AstFork* nodep) override {
+        // The processes of a join_none fork do not start before the parent blocks
+        if (!nodep->joinType().joinNone()) iterateChildrenConst(nodep);
+    }
+    void visit(AstWait* nodep) override {
+        const AstConst* const condp = VN_CAST(nodep->condp(), Const);
+        if (!condp || condp->isZero()) m_waitp = nodep;
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        iterateChildrenConst(nodep);
+        AstNodeFTask* const taskp = nodep->taskp();
+        if (m_waitp || !taskp || !m_taskps.insert(taskp).second) return;
+        iterateAndNextConstNull(taskp->stmtsp());
+        if (m_waitp) m_waitp = nodep;
+    }
+    void visit(AstNode* nodep) override {
+        if (m_waitp) return;
+        if (nodep->isTimingControl()) {
+            m_waitp = nodep;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    explicit AssertEosWaitVisitor(AstNode* nodep) { iterateAndNextConstNull(nodep); }
+
+public:
+    static const AstNode* firstWaitp(AstNode* nodep) {
+        return AssertEosWaitVisitor{nodep}.m_waitp;
+    }
+};
+
+//######################################################################
 // AssertVisitor
 
 class AssertVisitor final : public VNVisitor {
@@ -486,6 +528,8 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statAssertOnHoisted;  // Statistic tracking
     bool m_inSampled = false;  // True inside a sampled expression
     bool m_inRestrict = false;  // True inside restrict assertion
+    bool m_inEosFinal = false;  // True inside the end of simulation checks of a PExpr
+    std::unordered_set<const FileLine*> m_eosWarnedps;  // Statements warned as ASSERTEOSDLY
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
     AstNodeStmt* m_failsp = nullptr;  // Current fail statement
     AstNodeCoverOrAssert* m_assertp = nullptr;  // Current assertion
@@ -1577,6 +1621,24 @@ class AssertVisitor final : public VNVisitor {
         m_inSampled = false;
         iterateChildren(nodep);
     }
+    // The action stmtsp run so that it stops at its first wait, if any, but the end of
+    // simulation checks after it still run, as the final block executes in zero time (IEEE
+    // 1800-2023 9.2.3): as a process started at once, which ends the simulation suspended
+    AstNodeStmt* newEosActionp(AstNodeStmt* stmtsp) {
+        const AstNode* const waitp = AssertEosWaitVisitor::firstWaitp(stmtsp);
+        if (!waitp) return stmtsp;
+        // Once for each statement, also of an action of several attempts; a cover runs none
+        // there
+        if (!VN_IS(m_assertp, Cover) && m_eosWarnedps.insert(waitp->fileline()).second) {
+            waitp->v3warn(ASSERTEOSDLY, "Timing control in action block of a strong "
+                                        "property, which also runs at end of "
+                                        "simulation, where it stops there");
+        }
+        AstFork* const forkp = new AstFork{stmtsp->fileline(), VJoinType::JOIN_NONE};
+        forkp->immediateStart(true);
+        forkp->addForksp(new AstForkItem{stmtsp->fileline(), stmtsp});
+        return forkp;
+    }
     void visit(AstPExprClause* nodep) override {
         AstNodeStmt* stmtsp = nullptr;
         if (nodep->pass() && m_passsp) {
@@ -1588,6 +1650,9 @@ class AssertVisitor final : public VNVisitor {
             stmtsp = m_failsp->cloneTree(true);
             stmtsp = newIfAssertFailOn(stmtsp, m_assertp->directive(), m_assertp->userType());
         }
+        // At the end of simulation no time passes, so an action stops at its first timing
+        // control that waits, and the actions after it still run (see ASSERTEOSDLY)
+        if (stmtsp && m_inEosFinal) stmtsp = newEosActionp(stmtsp);
         if (stmtsp) {
             stmtsp->foreachAndNext([](AstNodeVarRef* const refp) {
                 // References inside action blocks shouldn't be implicitly sampled
@@ -1605,7 +1670,10 @@ class AssertVisitor final : public VNVisitor {
         if (m_inRestrict) {
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
         } else {
-            iterateChildren(nodep);
+            iterateAndNextNull(nodep->bodyp());
+            VL_RESTORER(m_inEosFinal);
+            m_inEosFinal = true;
+            iterateAndNextNull(nodep->finalp());
         }
     }
 
