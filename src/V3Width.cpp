@@ -84,6 +84,7 @@
 #include "V3Number.h"
 #include "V3PreShell.h"
 #include "V3Randomize.h"
+#include "V3Stats.h"
 #include "V3String.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
@@ -368,6 +369,10 @@ class WidthVisitor final : public VNVisitor {
     using DTypeMap = std::map<const std::string, AstPatternItem*>;
 
     // STATE
+    // Element variables of each one dimensional interface array split by V3Param, from the left
+    std::unordered_map<const AstVar*, std::vector<AstVar*>> m_splitIfaceElemVars;
+    VDouble0 m_statIfaceElemRefs;  // References made to element variables of interface arrays
+    VDouble0 m_statIfaceElemVars;  // Element variables of interface arrays found by position
     V3UniqueNames m_enumTempNames;  // Captured enum expressions
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
@@ -1821,6 +1826,40 @@ class WidthVisitor final : public VNVisitor {
     }
 
     void visit(AstSelBit* nodep) override {
+        // Element of an array of interfaces split by V3Param, by an index folding to a
+        // constant, without its whole value
+        if (isSplitIfaceArrayRef(nodep->fromp())) {
+            // Folded as a copy, leaving the index as it was for the path for the whole array
+            AstNodeExpr* bitp = nodep->bitp();
+            if (!VN_IS(bitp, Const)) {
+                AstBegin* const holderp = new AstBegin{bitp->fileline(), "", nullptr, false};
+                AstNodeExpr* const copyp = bitp->cloneTree(false);
+                // Its warnings are the index's, reported by the path for the whole array if
+                // the copy does not fold to a constant
+                copyp->foreach([](AstNode* np) {
+                    FileLine* const flp = new FileLine{np->fileline()};
+                    for (int code = V3ErrorCode::EC_FIRST_WARN; code < V3ErrorCode::_ENUM_MAX;
+                         ++code) {
+                        flp->warnOff(V3ErrorCode{code}, true);
+                    }
+                    np->fileline(flp);
+                });
+                holderp->addStmtsp(new AstStmtExpr{bitp->fileline(), copyp});
+                AstStmtExpr* const stmtp = VN_AS(holderp->stmtsp(), StmtExpr);
+                V3Const::constifyParamsNoWarnEdit(stmtp->exprp());  // May relink pointed to node
+                bitp = stmtp->exprp();
+                AstNodeExpr* const newp = newSplitIfaceArrayElement(nodep->fromp(), bitp);
+                VL_DO_DANGLING(pushDeletep(holderp), holderp);
+                if (newp) {
+                    VL_DO_DANGLING(replaceSplitIfaceSelect(nodep, newp), nodep);
+                    return;
+                }
+            } else if (AstNodeExpr* const newp = newSplitIfaceArrayElement(nodep->fromp(), bitp)) {
+                nodep->replaceWith(newp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+        }
         // Just a quick check as after V3Param these nodes instead are AstSel's
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
@@ -12341,6 +12380,7 @@ class WidthVisitor final : public VNVisitor {
             UASSERT_OBJ(varp && varp->name() == name + suffix, refp,
                         "Missing element variable of interface array " << name);
             elemVarpr = VN_CAST(varp->nextp(), Var);
+            ++m_statIfaceElemRefs;
             AstNodeVarRef* newp;
             if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
                 newp = new AstVarXRef{flp, varp, xrefp->dotted(), refp->access()};
@@ -12361,6 +12401,90 @@ class WidthVisitor final : public VNVisitor {
                           newIfaceArrayValue(refp, arrp->subDTypep(), s, suffix, elemVarpr));
         }
         return consp;
+    }
+
+    // Replace select nodep of an interface array variable split by V3Param by newp, the reference
+    // to the element it selects, widthing its index in its place as the path for the whole array
+    // does, for the same warnings, but selecting from the variable, not from its whole value,
+    // which would make a reference to every element
+    void replaceSplitIfaceSelect(AstSelBit* nodep, AstNodeExpr* newp) {
+        FileLine* const flp = nodep->fileline();
+        AstNodeVarRef* const refp = VN_AS(nodep->fromp(), NodeVarRef);
+        AstVarRef* const fromp = new AstVarRef{flp, refp->varp(), VAccess::READ};
+        fromp->dtypeFrom(refp->varp());
+        AstSelBit* const selp = new AstSelBit{flp, fromp, nodep->bitp()->unlinkFrBack()};
+        nodep->replaceWith(selp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        userIterateAndNext(selp->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());
+        AstNode* const widthedp = V3Width::widthSelNoIterEdit(selp);
+        if (AstArraySel* const arraySelp = VN_CAST(widthedp, ArraySel)) {
+            iterateCheckSizedSelf(arraySelp, "Bit select", arraySelp->bitp(), SELF, BOTH);
+        }
+        widthedp->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(widthedp), widthedp);
+    }
+    // Whether fromp references an interface array variable split by V3Param
+    bool isSplitIfaceArrayRef(const AstNodeExpr* fromp) const {
+        const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
+        return !m_paramsOnly && refp && refp->varp() && refp->varp()->isIfaceArraySplit();
+    }
+    // A widthed reference to the element variable selected from fromp by the widthed index bitp,
+    // as declared (IEEE 1800-2023 7.4.6), when fromp is a one dimensional interface array
+    // variable split by V3Param and bitp a constant of at most 32 bits in its range. Found by its
+    // position, so selecting each of N elements takes constant time, not the time to make the
+    // AstConsArray of all N. Returns nullptr if not such a select.
+    AstNodeExpr* newSplitIfaceArrayElement(AstNodeExpr* fromp, AstNodeExpr* bitp) {
+        if (!isSplitIfaceArrayRef(fromp)) return nullptr;
+        const AstNodeVarRef* const refp = VN_AS(fromp, NodeVarRef);
+        AstVar* const varp = refp->varp();
+        if (!varp->didWidth()) userIterate(varp, nullptr);
+        const AstUnpackArrayDType* const arrp
+            = VN_CAST(varp->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrp || VN_IS(arrp->subDTypep()->skipRefp(), UnpackArrayDType)) return nullptr;
+        const AstConst* const constp = VN_CAST(bitp, Const);
+        // Others, as wider constants, by the path for the whole array
+        if (!constp || constp->num().isFourState() || constp->width() > 32) return nullptr;
+        const VNumRange range = arrp->declRange();
+        // Signed as its type, which a folded cast may give to an unsigned number
+        V3Number num{constp->num()};
+        num.isSigned(constp->isSigned());
+        const int64_t bit = static_cast<int64_t>(num.toSInt()) - range.lo();  // From lo
+        if (bit < 0 || bit >= range.elements()) return nullptr;
+        // The element variables follow the whole array variable in order, from the left
+        const auto pair = m_splitIfaceElemVars.emplace(varp, std::vector<AstVar*>{});
+        std::vector<AstVar*>& elemVarps = pair.first->second;
+        if (pair.second) {
+            AstNode* elemp = varp->nextp();
+            m_statIfaceElemVars += range.elements();
+            for (int i = 0; i < range.elements(); ++i) {
+                AstVar* const elemVarp = VN_CAST(elemp, Var);
+                UASSERT_OBJ(elemVarp, varp, "Missing element variable of interface array");
+                elemVarps.push_back(elemVarp);
+                elemp = elemVarp->nextp();
+            }
+        }
+        const int index = static_cast<int>(bit + range.lo());
+        AstVar* const elemVarp
+            = elemVarps[range.ascending() ? index - range.left() : range.left() - index];
+        std::string name = varp->name();
+        std::string suffix;
+        if (varp->isIfaceParent()) {
+            name = name.substr(0, name.rfind("__Viftop"));
+            suffix = "__Viftop";
+        }
+        UASSERT_OBJ(elemVarp->name()
+                        == name + "__BRA__" + AstNode::encodeNumber(index) + "__KET__" + suffix,
+                    refp, "Wrong element variable of interface array " << name);
+        FileLine* const flp = refp->fileline();
+        ++m_statIfaceElemRefs;
+        AstNodeVarRef* newp;
+        if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+            newp = new AstVarXRef{flp, elemVarp, xrefp->dotted(), refp->access()};
+        } else {
+            newp = new AstVarRef{flp, elemVarp, refp->access()};
+        }
+        userIterate(newp, WidthVP{SELF, BOTH}.p());
+        return newp;
     }
 
     // Replace a reference to a whole interface array variable (a __Viftop companion, or an
@@ -12602,7 +12726,11 @@ public:
             }
         }
     }
-    ~WidthVisitor() override = default;
+    ~WidthVisitor() override {
+        V3Stats::addStatSum("Width, interface array element references", m_statIfaceElemRefs);
+        V3Stats::addStatSum("Width, interface array element variables indexed",
+                            m_statIfaceElemVars);
+    }
 };
 
 //######################################################################
