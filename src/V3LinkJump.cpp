@@ -127,6 +127,11 @@ class LinkJumpVisitor final : public VNVisitor {
     std::unordered_set<const AstBegin*> m_disableProcessBegins;  // Named blocks of the above
     V3UniqueNames m_jumpNames{"__VdisableJump"};  // Names for jumps out of these processes
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
+    // Blocks whose disables need no count, found at their first disable
+    std::unordered_set<const AstBegin*> m_uncountedBegins;
+    // Whether each disable target may suspend, found at its first disable
+    std::unordered_map<const AstNode*, bool> m_maySuspends;
+    VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
 
     // METHODS
     // Get (and create if necessary) the JumpBlock for this statement
@@ -230,6 +235,12 @@ class LinkJumpVisitor final : public VNVisitor {
             if (!refp || (refp->taskp() && refp->taskp()->verilogFunction())) return false;
             return !(refp->classOrPackagep() && refp->classOrPackagep() == processClassp);
         });
+    }
+    // As maySuspend, once for each target: lowering its disables adds nothing that suspends
+    bool targetMaySuspend(const AstNode* nodep) {
+        const auto pair = m_maySuspends.emplace(nodep, false);
+        if (pair.second) pair.first->second = maySuspend(nodep);
+        return pair.first->second;
     }
     // Whether inside a user function
     bool inFunction() const { return m_ftaskp && m_ftaskp->verilogFunction(); }
@@ -540,12 +551,21 @@ class LinkJumpVisitor final : public VNVisitor {
     // disable of either (IEEE 1800-2023 16.4.4).
     void countDisable(AstDisable* const nodep, AstBegin* const beginp, bool outermost) {
         if (!beginp->disableCountp()) {
+            // Searching the block for each of its disables would take time quadratic in its size
+            if (m_uncountedBegins.count(beginp)) return;
             const bool label = beginp->stmtLabel() && isDeferredAssertion(beginp->stmtsp());
             const auto makesReport = [](const AstNode* np) { return makesDeferredReport(np); };
-            if (!label && !(outermost && beginp->exists(makesReport))) return;
+            if (!label && outermost) ++m_statSearched;
+            if (!label && !(outermost && beginp->exists(makesReport))) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
             // Packages and classes have no process with such reports
             AstNodeModule* const ownerp = findOwnerModulep(beginp);
-            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) return;
+            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
             // May look unused, as V3Param may remove all disables with generate branches that are
             // not built, and an upwards reference in a disable is linked to one instance's count
             FileLine* const fl = new FileLine{beginp->fileline()};
@@ -805,7 +825,7 @@ class LinkJumpVisitor final : public VNVisitor {
         if (AstTask* const taskp = VN_CAST(targetp, Task)) {
             // Drop it, unless the target can be executing it: the disable is in the target
             // itself, or in a function it calls (calling a task makes the target suspendable)
-            if (m_ftaskp != taskp && !inFunction() && !maySuspend(taskp)) {
+            if (m_ftaskp != taskp && !inFunction() && !targetMaySuspend(taskp)) {
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
@@ -851,7 +871,7 @@ class LinkJumpVisitor final : public VNVisitor {
                     // after disable from executing.
                     addJumpAfterKill(killStmtp, branchEndp ? branchEndp : beginp);
                 }
-            } else if (inFunction() || maySuspend(beginp)) {  // As for a task target
+            } else if (inFunction() || targetMaySuspend(beginp)) {  // As for a task target
                 if (stdProcessMissing(nodep)) return;
                 needBeginDisableProcess(beginp, nodep->fileline());
                 AstVar* const processQueuep
@@ -919,6 +939,7 @@ public:
                             static_cast<double>(m_aboveSteps));
         V3Stats::addStatSum("LinkJump, Nodes walked finding outermost blocks",
                             static_cast<double>(m_outermostSteps));
+        V3Stats::addStat("Link jump, blocks searched for deferred reports", m_statSearched);
     }
 };
 
