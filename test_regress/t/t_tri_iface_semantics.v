@@ -384,6 +384,99 @@ class mem_t;
   logic [3:0] f;
 endclass
 
+// Interface variables driven through a modport by outputs of instances, and of another
+// instance of the interface by an output that may drive z, directly or through another instance
+interface ifc_pin_var;
+  logic vw, vs;
+  modport mp(output vw, vs);
+endinterface
+interface ifc_pin_var2;
+  logic vn;
+  modport mp(output vn);
+endinterface
+module pin_w (
+    output wire d,
+    input logic a
+);
+  assign (weak0, weak1) d = a;
+endmodule
+module pin_s (
+    output wire d,
+    input logic a
+);
+  assign d = a;
+endmodule
+module pin_t (
+    output wire d,
+    input logic a,
+    input logic en
+);
+  assign d = en ? a : 1'bz;
+endmodule
+module pin_t_wrap (
+    output wire d,
+    input logic a
+);
+  pin_t u_t (
+      d,
+      a,
+      1'b1
+  );
+endmodule
+// A net of an interface an output that may drive z drives through a module's port, and another
+// module drives through an output or an assignment
+interface ifc_pin_tri;
+  tri d0, d1;
+endinterface
+module pin_tri_t (
+    ifc_pin_tri i,
+    input logic a,
+    input logic en
+);
+  pin_t u_t0 (
+      i.d0,
+      a,
+      en
+  );
+  pin_t u_t1 (
+      i.d1,
+      a,
+      en
+  );
+endmodule
+module pin_tri_s (
+    ifc_pin_tri i,
+    input logic a
+);
+  pin_s u_s (
+      i.d0,
+      a
+  );
+  assign i.d1 = a;
+endmodule
+module pin_mp (
+    ifc_pin_var.mp i,
+    input logic a
+);
+  pin_w u_w (
+      i.vw,
+      a
+  );
+  pin_s u_s (
+      i.vs,
+      a
+  );
+endmodule
+module pin_mp2 (
+    ifc_pin_var2.mp i,
+    input logic a
+);
+  pin_s u_s (
+      i.vn,
+      a
+  );
+endmodule
+
 module t;
   int pending = 0;  // Test blocks running
   // ---- Compare semantics: basic ----
@@ -470,6 +563,51 @@ module t;
   assign i_own_port.v[3:2] = o_en ? ~o_x[1:0] : 'z;
   ifc_own_member i_own_member (o_x[2:0]);
   assign i_own_member.v.hi = o_en ? ~o_x[2:0] : 'z;
+  // Test: outputs driving interface variables through a modport, from the start, while another
+  // instance of the interface has a driver that may drive z
+  logic pin_a = 1'b1;
+  ifc_pin_var i_pin ();
+  pin_mp u_pin_mp (
+      i_pin,
+      pin_a
+  );
+  ifc_pin_var i_pin_z[2] ();
+  pin_t u_pin_zw (
+      i_pin_z[1].vw,
+      pin_a,
+      1'b1
+  );
+  pin_t u_pin_zs (
+      i_pin_z[1].vs,
+      pin_a,
+      1'b1
+  );
+  ifc_pin_var2 i_pin2 ();
+  pin_mp2 u_pin_mp2 (
+      i_pin2,
+      pin_a
+  );
+  ifc_pin_var2 i_pin2_z ();
+  pin_t_wrap u_pin2_z (
+      i_pin2_z.vn,
+      pin_a
+  );
+  initial begin
+    ++pending;
+    #1;
+    `checkh(i_pin.vw, 1'b1);
+    `checkh(i_pin.vs, 1'b1);
+    `checkh(i_pin_z[1].vw, 1'b1);
+    `checkh(i_pin2.vn, 1'b1);
+    `checkh(i_pin2_z.vn, 1'b1);
+    pin_a = 1'b0;
+    #1;
+    `checkh(i_pin.vw, 1'b0);
+    `checkh(i_pin.vs, 1'b0);
+    `checkh(i_pin2.vn, 1'b0);
+    --pending;
+  end
+
   initial begin
     ++pending;
     repeat (8) begin
@@ -693,6 +831,30 @@ module t;
     `checkh(i_fx_port.v[3], u_fx.o[3]);
     `checkh(i_fx_sel.v[1], u_fx.s[1]);
     --pending;
+  end
+
+  // Test: the net takes the other driver's value while the output drives z
+  ifc_pin_tri i_pt ();
+  logic pt_a = 1'b0;
+  logic pt_en = 1'b0;
+  logic pt_b = 1'b1;
+  pin_tri_t u_ptt (
+      i_pt,
+      pt_a,
+      pt_en
+  );
+  pin_tri_s u_pts (
+      i_pt,
+      pt_b
+  );
+  initial begin
+    #1;
+    `checkh(i_pt.d0, 1'b1);
+    `checkh(i_pt.d1, 1'b1);
+    pt_b = 1'b0;
+    #1;
+    `checkh(i_pt.d0, 1'b0);
+    `checkh(i_pt.d1, 1'b0);
   end
 
   initial begin
