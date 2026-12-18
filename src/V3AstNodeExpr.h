@@ -342,6 +342,9 @@ private:
     string m_name;  // Name of variable
     string m_dotted;  // Dotted part of scope the name()ed task/func is under or ""
     string m_inlinedDots;  // Dotted hierarchy flattened out
+    // Scope of the concurrent assertion the reference was written in, see V3Begin
+    string m_assertScope;
+    bool m_inAssert = false;  // Written in a concurrent assertion, so m_assertScope is set
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_pli = false;  // Pli system call ($name)
     bool m_superReference = false;  // Called with super reference
@@ -367,6 +370,12 @@ public:
     string dotted() const { return m_dotted; }  // * = Scope name or ""
     string inlinedDots() const { return m_inlinedDots; }
     void inlinedDots(const string& flag) { m_inlinedDots = flag; }
+    bool inAssert() const { return m_inAssert; }
+    const string& assertScope() const { return m_assertScope; }
+    void assertScope(const string& scope) {
+        m_assertScope = scope;
+        m_inAssert = true;
+    }
     AstNodeFTask* taskp() const { return m_taskp; }  // [After Link] Pointer to variable
     void taskp(AstNodeFTask* taskp) { m_taskp = taskp; }
     void name(const string& name) override { m_name = name; }
@@ -7251,6 +7260,9 @@ class AstVarXRef final : public AstNodeVarRef {
     string m_name;
     string m_dotted;  // Dotted part of scope the name()'ed reference is under or ""
     string m_inlinedDots;  // Dotted hierarchy flattened out
+    // Scope of the concurrent assertion the reference was written in, see V3Begin
+    string m_assertScope;
+    bool m_inAssert = false;  // Written in a concurrent assertion, so m_assertScope is set
     string m_resolvedDotted;  // Resolved scope path relative to the module, from V3LinkDot
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_readOnlyModport = false;  // Linked via an input-only modport
@@ -7274,6 +7286,12 @@ public:
     void dotted(const string& dotted) { m_dotted = dotted; }
     string inlinedDots() const { return m_inlinedDots; }
     void inlinedDots(const string& flag) { m_inlinedDots = flag; }
+    bool inAssert() const { return m_inAssert; }
+    const string& assertScope() const { return m_assertScope; }
+    void assertScope(const string& scope) {
+        m_assertScope = scope;
+        m_inAssert = true;
+    }
     const string& resolvedDotted() const { return m_resolvedDotted; }
     void resolvedDotted(const string& path) { m_resolvedDotted = path; }
     bool containsGenBlock() const { return m_containsGenBlock; }
