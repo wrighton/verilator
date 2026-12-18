@@ -341,6 +341,11 @@ public:
     // Generates list of assignments that fills
     static AstAssign* createSenTrigVecAssignment(AstVarScope* const targetp,
                                                  std::vector<AstNodeExpr*>& trigps);
+    // Generates the assignment of word 'wordIndex' of the vector from the WORD_SIZE bits of
+    // trigps starting at 'first'
+    static AstAssign* createSenTrigWordAssignment(AstVarScope* const targetp,
+                                                  std::vector<AstNodeExpr*>& trigps, size_t first,
+                                                  size_t wordIndex);
 
     // Create a TriggerKit for the given AstSenTree vector
     static TriggerKit create(AstNetlist* netlistp,  //
