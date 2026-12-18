@@ -339,8 +339,19 @@ class LinkJumpVisitor final : public VNVisitor {
 
         AstVar* const processQueuep = newProcessQueuep(nodep, fl, VVarType::MODULETEMP);
         processQueuep->lifetime(VLifetime::STATIC_EXPLICIT);
-        ownerp->addStmtsp(processQueuep);
+        addPerInstance(nodep, processQueuep);
         return processQueuep;
+    }
+    // Declare 'varp', a variable for 'nodep', in the generate loop around 'nodep', if any, so
+    // each iteration of the loop has its own, else in its module
+    void addPerInstance(const AstNode* const nodep, AstVar* const varp) {
+        const LinkJumpOwnersVisitor::Owner* const ownersp = m_owners.ownerp(nodep);
+        UASSERT_OBJ(ownersp, nodep, "Disable target not found before lowering");
+        if (AstGenFor* const genp = ownersp->m_genForp) {
+            genp->addItemsp(varp);
+        } else {
+            ownersp->m_modp->addStmtsp(varp);
+        }
     }
     AstVar* getOrCreateTaskDisableQueuep(AstTask* const taskp, FileLine* const fl) {
         const auto it = m_taskDisableQueues.find(taskp);
@@ -447,15 +458,7 @@ class LinkJumpVisitor final : public VNVisitor {
                              beginp->findUInt32DType()};
             countp->lifetime(VLifetime::STATIC_EXPLICIT);
             countp->setIgnoreSchedWrite();
-            // In the generate loop around it, if any, so each of its iterations has its own
-            const LinkJumpOwnersVisitor::Owner* const ownersp = m_owners.ownerp(beginp);
-            UASSERT_OBJ(ownersp, beginp, "Disabled block not found before lowering");
-            AstGenFor* const genp = ownersp->m_genForp;
-            if (genp) {
-                genp->addItemsp(countp);
-            } else {
-                ownerp->addStmtsp(countp);
-            }
+            addPerInstance(beginp, countp);
             beginp->disableCountp(countp);
         }
         FileLine* const fl = nodep->fileline();
