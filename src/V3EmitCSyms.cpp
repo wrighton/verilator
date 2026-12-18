@@ -2062,6 +2062,8 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
             puts("\nvoid " + symClassName() + "::" + funcname + "(" + classname + "& os) {\n");
             puts("// Internal state\n");
             puts("os " + op + " __Vm_didInit;\n");
+            // The count of writes through the VPI, compared with its copy in the model
+            if (v3Global.opt.vpiWriteInvalidation()) puts("os " + op + " __Vm_vpiWriteEpoch;\n");
             puts("// Module instance state\n");
             for (const ScopeModPair& itpair : m_scopes) {
                 const AstScope* const scopep = itpair.first;

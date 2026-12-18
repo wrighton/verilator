@@ -1082,6 +1082,153 @@ bool icoInputDetectForPublic() {
            && v3Global.opt.fIcoChangeDetect().isDefault();
 }
 
+// The variables written in functions, such as DPI exports, functions they call and class
+// methods, directly or through a reference or output argument, rather than in the logic the
+// scheduler orders. Visits each node once. Called before scheduling creates its own functions.
+class SchedFuncWrittenVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstVar*>& m_varpsr;  // The variables written
+    bool m_collect = false;  // Under a function, or the arguments of a call to one
+
+    void visit(AstCFunc* nodep) override {
+        VL_RESTORER(m_collect);
+        m_collect = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        VL_RESTORER(m_collect);
+        // The outputs of a DPI import are results its caller assigns
+        if (!nodep->funcp()->dpiImportWrapper()) m_collect = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (m_collect && nodep->access().isWriteOrRW()) m_varpsr.emplace(nodep->varp());
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    SchedFuncWrittenVisitor(AstNetlist* netlistp, std::unordered_set<const AstVar*>& varps)
+        : m_varpsr{varps} {
+        iterateConst(netlistp);
+    }
+};
+std::unordered_set<const AstVar*> collectFuncWrittenVarps(AstNetlist* netlistp) {
+    std::unordered_set<const AstVar*> varps;
+    SchedFuncWrittenVisitor{netlistp, varps};
+    return varps;
+}
+
+// Whether a variable is assumed written from outside the model only through the VPI, which
+// increments VerilatedSyms::__Vm_vpiWriteEpoch: declared public_flat_rw (or by --public-flat-rw),
+// not also public or public_flat (or by --public), which C++ code may write directly, not a top
+// level port, not forceable, not written in a function ('funcWrittenVarps'), not sampled and not
+// a SystemC type
+bool vpiWriteOnlyPublic(const AstVar* varp,
+                        const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    return v3Global.opt.vpiWriteInvalidation() && varp->isSigFlatRWPublic()
+           && !varp->isSigCppPublic() && !v3Global.opt.allPublic() && !varp->isPrimaryIO()
+           && !varp->isForced() && !varp->isForceable() && !varp->isWrittenByDpi()
+           && !funcWrittenVarps.count(varp) && !varp->sampled() && !varp->isSc();
+}
+
+// Whether 'ico' logic does more than assign values computed by pure expressions or by DPI imports
+// declared pure (IEEE 1800-2023 35.5.2), or reads state outside the variables of the design:
+// random numbers and their seed, the command line, the time, class objects, the trigger state of
+// an event, C++ expressions, formatting. The purity of each expression is checked once, at its
+// root, so the walk is linear in the logic.
+class IcoVpiEffectVisitor final : public VNVisitorConst {
+    bool m_found = false;  // Found such a node
+    bool m_inExpr = false;  // Under an expression whose purity was checked as a whole
+
+    void visit(AstNodeCCall* nodep) override {
+        if (!(nodep->funcp()->dpiImportWrapper() && nodep->funcp()->dpiPure())) {
+            m_found = true;
+            return;
+        }
+        // The arguments are checked by themselves
+        VL_RESTORER(m_inExpr);
+        m_inExpr = false;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeExpr* nodep) override {
+        if (VN_IS(nodep, Time) || VN_IS(nodep, TimeD) || VN_IS(nodep, CExpr)
+            || VN_IS(nodep, SFormatF) || VN_IS(nodep, TestPlusArgs) || VN_IS(nodep, ValuePlusArgs)
+            || VN_IS(nodep, GetInitialRandomSeed) || nodep->isOutputter()
+            || !nodep->isPredictOptimizable()) {
+            m_found = true;
+            return;
+        }
+        if (VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType)) m_found = true;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            if (refp->varp()->isClassMember()) m_found = true;
+        } else if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+            if (callp->method() == VCMethod::EVENT_IS_TRIGGERED) m_found = true;
+        }
+        if (!m_inExpr && !nodep->isPure()) m_found = true;
+        if (m_found) return;
+        VL_RESTORER(m_inExpr);
+        m_inExpr = true;
+        iterateChildrenConst(nodep);
+    }
+    // Statements other than these, such as $display, have an effect
+    void visit(AstNode* nodep) override {
+        if (VN_IS(nodep, NodeStmt)
+            && !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignW) || VN_IS(nodep, If)
+                 || VN_IS(nodep, Loop) || VN_IS(nodep, LoopTest) || VN_IS(nodep, JumpBlock)
+                 || VN_IS(nodep, JumpGo) || VN_IS(nodep, Begin) || VN_IS(nodep, StmtExpr)
+                 || VN_IS(nodep, Comment))) {
+            m_found = true;
+        }
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+public:
+    static bool found(AstNode* logicp) {
+        IcoVpiEffectVisitor visitor;
+        visitor.iterateChildrenConst(logicp);
+        return visitor.m_found;
+    }
+};
+
+bool icoVpiHidden(AstNode* logicp, const std::unordered_set<const AstVar*>& funcWrittenVarps);
+
+// The variables feeding 'ico' logic icoVpiHidden judges so: the ones it reads, and those the logic
+// computing them reads. Each process and each variable is visited at most once, so this is linear
+// in the number of references.
+std::unordered_set<const AstVarScope*>
+findIcoVpiHiddenFed(const ProcessList& logic,
+                    const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    std::vector<std::vector<const AstVarScope*>> reads;
+    std::unordered_map<const AstVarScope*, std::vector<size_t>> writers;
+    std::unordered_set<const AstVarScope*> fedVscps;
+    std::vector<const AstVarScope*> pendingVscps;
+    for (const Process& process : logic) {
+        const size_t index = reads.size();
+        reads.emplace_back();
+        const bool hidden = icoVpiHidden(process.m_procp, funcWrittenVarps);
+        process.m_procp->foreach([&](const AstVarRef* refp) {
+            const AstVarScope* const vscp = refp->varScopep();
+            if (refp->access().isWriteOrRW()) writers[vscp].push_back(index);
+            if (refp->access().isReadOrRW()) {
+                reads[index].push_back(vscp);
+                if (hidden && fedVscps.emplace(vscp).second) pendingVscps.push_back(vscp);
+            }
+        });
+    }
+    std::vector<bool> visited(reads.size(), false);
+    while (!pendingVscps.empty()) {
+        const AstVarScope* const vscp = pendingVscps.back();
+        pendingVscps.pop_back();
+        for (const size_t index : writers[vscp]) {
+            if (visited[index]) continue;
+            visited[index] = true;
+            for (const AstVarScope* const readp : reads[index]) {
+                if (fedVscps.emplace(readp).second) pendingVscps.push_back(readp);
+            }
+        }
+    }
+    return fedVscps;
+}
+
 // Whether logic in the 'ico' region reading 'varp' gets the 'first iteration' trigger, so runs at
 // every evaluation, unless the region detects its changes: a top level input, a public variable
 // or a sampled one, as the 'ico' ordering in createIcoRegion falls back to
@@ -1556,7 +1703,8 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                 SenExprBuilder& senExprBuilder, ProcessList& logic,
                                 const LogicRegions& regions,
                                 const VirtIfaceTriggers& virtIfaceTriggers,
-                                const CovergroupRefBindings& cgRefBindings) {
+                                const CovergroupRefBindings& cgRefBindings,
+                                const std::unordered_set<const AstVar*>& funcWrittenVarps) {
     // SystemC only: Any top level inputs feeding a combinational logic must be marked,
     // so we can make them sc_sensitive
     if (v3Global.opt.systemC()) {
@@ -1600,8 +1748,34 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     IcoPublicAnalysis publicAnalysis;
     const bool publicDetect
         = v3Global.opt.fIcoChangeDetect().isTrue() && v3Global.opt.fIcoPublicChangeDetect();
+    const bool vpiWriteInvalidation = v3Global.opt.vpiWriteInvalidation();
+    std::unordered_set<const AstVarScope*> vpiHiddenFedVscps;
+    AstVarScope* vpiEpochVscp = nullptr;
+    AstSenTree* vpiEpochSenTreep = nullptr;
     if (publicDetect) {
         publicAnalysis = analyzeIcoPublic(netlistp, logic, regions, publicChangeDetect);
+    } else if (vpiWriteInvalidation) {
+        vpiHiddenFedVscps = findIcoVpiHiddenFed(logic, funcWrittenVarps);
+        std::unordered_set<const AstVarScope*> epochVscps;
+        for (const Process& process : logic) {
+            process.m_procp->foreach([&](const AstVarRef* refp) {
+                const AstVarScope* const vscp = refp->varScopep();
+                if (refp->access().isReadOrRW()
+                    && vpiWriteOnlyPublic(vscp->varp(), funcWrittenVarps)
+                    && !vpiHiddenFedVscps.count(vscp)) {
+                    epochVscps.emplace(vscp);
+                }
+            });
+        }
+        if (!epochVscps.empty()) {
+            FileLine* const flp = netlistp->fileline();
+            vpiEpochVscp = netlistp->topScopep()->createTemp("__VvpiWriteEpoch", 64);
+            vpiEpochSenTreep = new AstSenTree{
+                flp, new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                    new AstVarRef{flp, vpiEpochVscp, VAccess::READ}}};
+            icoChangeSenTreeps.push_back(vpiEpochSenTreep);
+        }
+        V3Stats::addStat("Scheduling, 'ico' VPI write epoch variables", epochVscps.size());
     }
     size_t nHiddenInputs = 0;
     const bool inputDetectForPublic = publicDetect && icoInputDetectForPublic();
@@ -1645,6 +1819,15 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
 
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
+    }
+    if (vpiEpochVscp) {
+        FileLine* const flp = netlistp->fileline();
+        AstAssign* const loadEpochp
+            = new AstAssign{flp, new AstVarRef{flp, vpiEpochVscp, VAccess::WRITE},
+                            new AstCExpr{flp, "vlSymsp->__Vm_vpiWriteEpoch", 64}};
+        AstNode* const firstp = trigKit.compBasep()->stmtsp();
+        UASSERT_OBJ(firstp, trigKit.compBasep(), "No trigger computation for the write count");
+        firstp->addHereThisAsNext(loadEpochp);
     }
     if (AstCFunc* const updatep = publicChangeDetect.m_updatep) {
         util::splitCheck(updatep);
@@ -1703,6 +1886,9 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
         auto it = inp2changedp.find(vscp);
         if (it != inp2changedp.end()) {
             triggers.insert(trigKit.senItem2TrigIdx(it->second->sensesp()));
+        } else if (vpiEpochSenTreep && vpiWriteOnlyPublic(varp, funcWrittenVarps)
+                   && !vpiHiddenFedVscps.count(vscp)) {
+            triggers.insert(trigKit.senItem2TrigIdx(vpiEpochSenTreep->sensesp()));
         } else if (varp->isPrimaryInish() || varp->isSigUserRWPublic() || varp->sampled()) {
             triggers.insert(firstIterTrigger);
         }
@@ -2727,10 +2913,14 @@ class LibLiveInVisitor final : public VNVisitorConst {
     std::unordered_set<const AstVarScope*> m_written;  // Written unconditionally so far
     std::unordered_set<const AstVarScope*>& m_liveInr;  // Read before written
     int m_condDepth = 0;  // Under a branch or loop
+    const bool m_callWrites;  // Writes by reference, such as of a call's result, also count
+    bool m_inLhs = false;  // Under the target of an assignment not writing the whole variable
 
     void visit(AstVarRef* nodep) override {
         if (nodep->access().isReadOrRW() && !m_written.count(nodep->varScopep())) {
             m_liveInr.emplace(nodep->varScopep());
+        } else if (m_callWrites && !m_inLhs && nodep->access().isWriteOnly() && m_condDepth == 0) {
+            m_written.emplace(nodep->varScopep());
         }
     }
     void visit(AstNodeAssign* nodep) override {
@@ -2740,6 +2930,8 @@ class LibLiveInVisitor final : public VNVisitorConst {
             m_written.emplace(refp->varScopep());
         } else {
             // Its indices, and a read of the variable by a partial write
+            VL_RESTORER(m_inLhs);
+            m_inLhs = true;
             iterateConst(nodep->lhsp());
         }
     }
@@ -2756,11 +2948,42 @@ class LibLiveInVisitor final : public VNVisitorConst {
     }
 
 public:
-    LibLiveInVisitor(AstNode* nodep, std::unordered_set<const AstVarScope*>& liveInr)
-        : m_liveInr{liveInr} {
+    LibLiveInVisitor(AstNode* nodep, std::unordered_set<const AstVarScope*>& liveInr,
+                     bool callWrites = false)
+        : m_liveInr{liveInr}
+        , m_callWrites{callWrites} {
         iterateConst(nodep);
     }
 };
+
+// Whether 'ico' logic may give a different result, or have another effect, when it runs again
+// with the same values of the variables it reads, so runs at every evaluation, as without the
+// option: it has an effect or reads hidden state (see IcoVpiEffectVisitor); it reads a variable
+// it wrote in an earlier run; it reads a variable written in a function ('funcWrittenVarps'),
+// which may change between evaluations; or it writes a public read-write variable C++ code may
+// write (a deposit), which is not a top level port. A write through the VPI into a variable only
+// the VPI writes runs this logic again anyway.
+bool icoVpiHidden(AstNode* logicp, const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    if (IcoVpiEffectVisitor::found(logicp)) return true;
+    std::unordered_set<const AstVarScope*> writes;
+    bool writesPublic = false;
+    bool readsFuncWritten = false;
+    logicp->foreach([&](const AstVarRef* refp) {
+        const AstVar* const varp = refp->varp();
+        if (refp->access().isReadOrRW() && funcWrittenVarps.count(varp)) readsFuncWritten = true;
+        if (!refp->access().isWriteOrRW()) return;
+        writes.emplace(refp->varScopep());
+        if (varp->isSigUserRWPublic() && !varp->isPrimaryIO()
+            && !vpiWriteOnlyPublic(varp, funcWrittenVarps)) {
+            writesPublic = true;
+        }
+    });
+    if (writesPublic || readsFuncWritten) return true;
+    std::unordered_set<const AstVarScope*> liveIn;
+    LibLiveInVisitor{logicp, liveIn, true};
+    return std::any_of(writes.begin(), writes.end(),
+                       [&](const AstVarScope* vscp) { return liveIn.count(vscp) > 0; });
+}
 
 // Whether a library evaluated again with the inputs it had at its previous evaluation, without
 // an update of its clocks between, gives the same outputs, so the combinational update of its
@@ -2770,7 +2993,8 @@ public:
 // a random number or a file read, or through functions called through DPI. A write through the
 // VPI runs the update of the clocks, whose newer results the wrapper then selects.
 bool libComboCacheable(const LogicClasses& logicClasses,
-                       const VirtIfaceTriggers& virtIfaceTriggers) {
+                       const VirtIfaceTriggers& virtIfaceTriggers,
+                       const std::unordered_set<const AstVar*>& funcWrittenVarps) {
     const auto notCacheable = [](const char* reasonp) {
         V3Stats::addStat(
             std::string{"Scheduling, library combinational results not reused, "} + reasonp, 1);
@@ -2878,22 +3102,61 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     // writing variables (see LibEffectVisitor), nor affect the outputs if reading a sampled
     // variable, which may differ at the next evaluation. With -fico-public-change-detect, any
     // top level input may feed logic reading hidden state, so has no change detection.
-    const bool publicDetect
-        = v3Global.opt.fIcoChangeDetect().isTrue() && v3Global.opt.fIcoPublicChangeDetect();
-    const auto everyEvalRead = [&](const AstVarScope* vscp) {
-        const AstVar* const varp = vscp->varp();
-        if (!icoFirstIterationRead(varp)) return false;
-        if (varp->isSigUserRWPublic() || varp->sampled()) return true;
-        return publicDetect || !icoInputChangeDetectable(vscp);
-    };
     std::unordered_map<const AstVarScope*, std::vector<size_t>> combReaders;
+    std::unordered_map<const AstVarScope*, std::vector<size_t>> combWriters;
     for (size_t index = 0; index < logics.size(); ++index) {
         const Logic& logic = logics[index];
         if (logic.m_listp != &logicClasses.m_comb && logic.m_listp != &logicClasses.m_hybrid) {
             continue;
         }
         for (const AstVarScope* const vscp : logic.m_reads) combReaders[vscp].push_back(index);
+        for (const AstVarScope* const vscp : logic.m_writes) combWriters[vscp].push_back(index);
     }
+    // Under -fvpi-write-invalidation, the readers of a variable only the VPI writes run when the
+    // VPI wrote, unless it feeds logic the 'ico' region keeps running at every evaluation (see
+    // findIcoVpiHiddenFed); this marks a superset of those, from all combinational logic.
+    std::unordered_set<const AstVarScope*> vpiEffectFed;
+    if (v3Global.opt.vpiWriteInvalidation()) {
+        std::vector<const AstVarScope*> effQueue;
+        for (size_t index = 0; index < logics.size(); ++index) {
+            const Logic& logic = logics[index];
+            if (logic.m_listp != &logicClasses.m_comb && logic.m_listp != &logicClasses.m_hybrid) {
+                continue;
+            }
+            if (!LibEffectVisitor::found(logic.m_procp)
+                && !icoVpiHidden(logic.m_procp, funcWrittenVarps)) {
+                continue;
+            }
+            for (const AstVarScope* const vscp : logic.m_reads) {
+                if (vpiEffectFed.emplace(vscp).second) effQueue.push_back(vscp);
+            }
+        }
+        std::vector<bool> effVisited(logics.size(), false);
+        while (!effQueue.empty()) {
+            const AstVarScope* const vscp = effQueue.back();
+            effQueue.pop_back();
+            const auto it = combWriters.find(vscp);
+            if (it == combWriters.end()) continue;
+            for (const size_t widx : it->second) {
+                if (effVisited[widx]) continue;
+                effVisited[widx] = true;
+                for (const AstVarScope* const rp : logics[widx].m_reads) {
+                    if (vpiEffectFed.emplace(rp).second) effQueue.push_back(rp);
+                }
+            }
+        }
+    }
+    const bool publicDetect
+        = v3Global.opt.fIcoChangeDetect().isTrue() && v3Global.opt.fIcoPublicChangeDetect();
+    const auto everyEvalRead = [&](const AstVarScope* vscp) {
+        const AstVar* const varp = vscp->varp();
+        if (!icoFirstIterationRead(varp)) return false;
+        if (vpiWriteOnlyPublic(varp, funcWrittenVarps) && !vpiEffectFed.count(vscp)) {
+            return false;
+        }
+        if (varp->isSigUserRWPublic() || varp->sampled()) return true;
+        return publicDetect || !icoInputChangeDetectable(vscp);
+    };
     std::vector<bool> everyEval(logics.size(), false);
     std::vector<bool> sampledRead(logics.size(), false);
     std::vector<size_t> evalQueue;
@@ -3320,11 +3583,15 @@ void schedule(AstNetlist* netlistp) {
     // Before gathering unlinks the processes, which the latches go in
     if (v3Global.hasEvents()) latchEventIffs(netlistp, senExprBuilder);
 
+    const std::unordered_set<const AstVar*> funcWrittenVarps
+        = v3Global.opt.vpiWriteInvalidation() ? collectFuncWrittenVarps(netlistp)
+                                              : std::unordered_set<const AstVar*>{};
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
     std::unordered_set<const AstVar*> libRegOutTaints;
     if (!v3Global.opt.libCreate().empty()) {
         libRegOutTaints = regOutTaints(logicClasses, virtIfaceTriggers);
-        v3Global.libComboCache(libComboCacheable(logicClasses, virtIfaceTriggers));
+        v3Global.libComboCache(
+            libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps));
         v3Global.libEvalEffects(libEvalEffects(netlistp, logicClasses, timingKit));
     }
 
@@ -3396,7 +3663,7 @@ void schedule(AstNetlist* netlistp) {
     // Step 9: Create the input combinational logic
     const IcoPublicFollow icoPublicFollow
         = createIcoRegion(netlistp, staticp, senExprBuilder, logicReplicas.m_ico, logicRegions,
-                          virtIfaceTriggers, cgRefBindings);
+                          virtIfaceTriggers, cgRefBindings, funcWrittenVarps);
 
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-ico");
 
