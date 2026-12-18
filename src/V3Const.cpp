@@ -3597,7 +3597,14 @@ class ConstVisitor final : public VNVisitor {
     }
 
     void visit(AstSenItem* nodep) override {
-        iterateChildren(nodep);
+        // Folded with the purity V3Task checks event expressions with
+        if (nodep->sensp()
+            && nodep->sensp()->exists([](const AstNodeFTaskRef*) { return true; })) {
+            const VPurityNamedMethod namedMethod;
+            iterateChildren(nodep);
+        } else {
+            iterateChildren(nodep);
+        }
         if (!m_doNConst) return;
         if (AstConst* const constp = VN_CAST(nodep->sensp(), Const)) {
             // posedge/negedge on an expression that folded to constant either
