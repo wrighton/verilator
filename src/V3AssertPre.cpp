@@ -207,6 +207,9 @@ private:
     V3UniqueNames m_disableCntNames{"__VdisableCnt"};  // Disable condition counter name generator
     V3UniqueNames m_blockNames{"__VassertBlock"};  // Names of blocks with temporaries
     V3UniqueNames m_activeNames{"__VassertsActive"};  // Active asserts map name generator
+    // Time of the last tick of each clock of an s_until in the module, by the process setting
+    // it; a module has few clocks, so it is searched linearly
+    std::vector<std::pair<const AstSenTree*, AstVar*>> m_lastTickps;
     V3UniqueNames m_drivenNames{"__VclockingDriven"};  // Clockvar drive flag name generator
     bool m_inAssign = false;  // True if in an AssignNode
     bool m_inAssignDlyLhs = false;  // True if in AssignDly's LHS
@@ -1973,6 +1976,36 @@ private:
                                                nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activep->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(activep);
+            // The clock of the assertion, whose inference from a procedure it reports on its own
+            // line
+            const auto newClockp = [&]() {
+                VL_RESTORER(m_alwaysWarned);
+                m_alwaysWarned = true;
+                return newSenTree(nodep);
+            };
+            // The time of the last tick, which a $finish on that tick ends the simulation
+            // before the attempts waiting for it check
+            AstSenTree* const clockp = newClockp();
+            AstVar* tickp = nullptr;
+            for (const auto& itr : m_lastTickps) {
+                if (itr.first->sameTree(clockp)) {
+                    tickp = itr.second;
+                    break;
+                }
+            }
+            if (tickp) {
+                VL_DO_DANGLING(clockp->deleteTree(), clockp);
+            } else {
+                tickp = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vtick",
+                                   nodep->findBasicDType(VBasicDTypeKwd::UINT64)};
+                tickp->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->addStmtsp(tickp);
+                m_modp->addStmtsp(
+                    new AstAlways{flp, VAlwaysKwd::ALWAYS, clockp,
+                                  new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                                new AstTime{flp, m_modp->timeunit()}}});
+                m_lastTickps.emplace_back(clockp, tickp);
+            }
 
             AstVar* const donep
                 = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertDone", nodep->findBitDType()};
@@ -1989,9 +2022,10 @@ private:
             loopp->addStmtsp(new AstLoopTest{
                 flp, loopp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}});
             {
-                AstNodeStmt* const passp = new AstPExprClause{flp};
-                passp->addNext(decrementVarp);
+                // Decided before its action runs, which may still wait at the end
+                AstNodeStmt* const passp = decrementVarp;
                 passp->addNext(setDone());
+                passp->addNext(new AstPExprClause{flp});
                 AstNodeExpr* passCondp = rhsp;
                 if (nodep->isOverlapping()) {
                     passCondp = new AstLogAnd{flp, lhsp->cloneTreePure(false), passCondp};
@@ -1999,9 +2033,9 @@ private:
                 loopp->addStmtsp(new AstIf{flp, passCondp, passp});
             }
             {
-                AstNodeStmt* const failp = new AstPExprClause{flp, false};
-                failp->addNext(decrementVarp->cloneTree(false));
+                AstNodeStmt* const failp = decrementVarp->cloneTree(false);
                 failp->addNext(setDone());
+                failp->addNext(new AstPExprClause{flp, false});
                 loopp->addStmtsp(new AstIf{
                     flp,
                     new AstLogAnd{flp,
@@ -2009,10 +2043,11 @@ private:
                                   new AstLogNot{flp, lhsp}},
                     failp});
             }
-            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1}, false};
-            delayp->timeunit(m_modp->timeunit());
-            loopp->addStmtsp(new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}, delayp});
+            // Until the next clock tick, whose sampled values are checked next
+            // (IEEE 1800-2023 16.12.12)
+            loopp->addStmtsp(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}},
+                          new AstEventControl{flp, newClockp(), nullptr}});
 
             // Main assertion block
             AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
@@ -2048,7 +2083,13 @@ private:
                 new AstLoopTest{flp, finalLoopp,
                                 new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                            new AstConst{flp, 0}}});
-            finalLoopp->addStmtsp(new AstIf{flp, finalCondp, new AstPExprClause{flp},
+            // An attempt pending at the end passes there only on a tick at the end, by its
+            // sampled values, as no later tick lets its right operand hold
+            // (IEEE 1800-2023 16.12.12, F.5.3)
+            AstNodeExpr* const onTickp = new AstEq{flp, new AstVarRef{flp, tickp, VAccess::READ},
+                                                   new AstTime{flp, m_modp->timeunit()}};
+            finalLoopp->addStmtsp(new AstIf{flp, new AstLogAnd{flp, onTickp, finalCondp},
+                                            new AstPExprClause{flp},
                                             new AstPExprClause{flp, false}});
             finalLoopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
@@ -2357,6 +2398,7 @@ private:
                 = m_defaultClockingp ? m_defaultClockingp->ensureEventp() : nullptr;
         }
         m_defaultDisablep = nodep->defaultDisablep();
+        VL_RESTORER_CLEAR(m_lastTickps);
         m_modp = nodep;
         iterateChildren(nodep);
     }
