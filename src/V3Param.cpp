@@ -344,6 +344,8 @@ class ParamProcessor final {
     // Hash of created module flavors by source class (nullptr for a module) and name. Only looked
     // up by key, never iterated, so the pointer does not affect output order.
     std::map<std::pair<const AstNodeModule*, std::string>, ModInfo> m_modNameMap;
+    // Module a copy made for the context of its instance is instantiated in (see relinkUpwardRefs)
+    std::unordered_map<const AstNodeModule*, AstNode*> m_upwardContexts;
 
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
@@ -2205,6 +2207,56 @@ private:
         }
     }
 
+    // The node nodep is under, which may be in the middle of a list
+    static const AstNode* parentOf(const AstNode* nodep) {
+        while (nodep->backp() && nodep->backp()->nextp() == nodep) nodep = nodep->backp();
+        return nodep->backp();
+    }
+    // In a copy of a module made for the context of its instance cellp, point each upward
+    // reference to a static variable of a function/task above at that variable, as a generate
+    // condition may read it before V3LinkDot resolves the references of the copy
+    void relinkUpwardRefs(AstNodeModule* modp, AstNode* cellp) {
+        m_upwardContexts[modp] = cellp;
+        modp->foreach([&](AstVarXRef* refp) {
+            if (refp->dotted().empty() || refp->dotted().find('.') != std::string::npos) return;
+            // Only one to a variable of a function/task of that name, outside the module
+            const AstNode* curFTaskp = refp->varp();
+            while (curFTaskp && !VN_IS(curFTaskp, NodeFTask)) curFTaskp = parentOf(curFTaskp);
+            if (!curFTaskp || curFTaskp->name() != refp->dotted()) return;
+            if (AstNodeFTask* const ftaskp = findUpwardFTask(cellp, refp->dotted())) {
+                ftaskp->foreach([&](AstVar* varp) {
+                    if (varp->name() == refp->name() && !varp->isIO()) refp->varp(varp);
+                });
+            }
+        });
+    }
+    // The function/task named name in the scopes above instance cellp, its generate blocks and
+    // module, then those above the instance of the module, as an upward name finds it
+    AstNodeFTask* findUpwardFTask(AstNode* cellp, const string& name) {
+        AstNode* scopep = const_cast<AstNode*>(parentOf(cellp));
+        while (scopep) {
+            AstNode* itemsp = nullptr;
+            if (AstGenBlock* const blockp = VN_CAST(scopep, GenBlock)) {
+                itemsp = blockp->itemsp();
+            } else if (AstNodeModule* const ctxModp = VN_CAST(scopep, NodeModule)) {
+                itemsp = ctxModp->stmtsp();
+            }
+            for (AstNode* itemp = itemsp; itemp; itemp = itemp->nextp()) {
+                AstNodeFTask* const ftaskp = VN_CAST(itemp, NodeFTask);
+                if (ftaskp && ftaskp->name() == name) return ftaskp;
+            }
+            if (VN_IS(scopep, NodeModule)) {
+                // On to the instance of the module, if a copy made for its context
+                const auto it = m_upwardContexts.find(VN_AS(scopep, NodeModule));
+                if (it == m_upwardContexts.end()) return nullptr;
+                scopep = const_cast<AstNode*>(parentOf(it->second));
+            } else {
+                scopep = const_cast<AstNode*>(parentOf(scopep));
+            }
+        }
+        return nullptr;
+    }
+
     AstNodeModule* nodeDeparamCommon(AstNode* nodep, AstNodeModule* srcModp, AstPin* paramsp,
                                      AstPin* pinsp, bool any_overrides) {
         // Returns new or reused module
@@ -2298,6 +2350,8 @@ private:
 
         const bool cloned = (newModp != srcModp);
         UINFO(9, "nodeDeparamCommon result: " << newModp->prettyNameQ() << " cloned=" << cloned);
+        if (cloned && VN_IS(nodep, Cell) && srcModp->hasUpwardRef())
+            relinkUpwardRefs(newModp, nodep);
 
         // ParamVisitor skips the body of a class still marked hasGParam(), relying on it
         // being visited through a reference instead.  A class reached only by a deferred

@@ -1,0 +1,10 @@
+%Warning-HIERAUTO: t/t_gen_upward_ftask_var_bad.v:9:15: Hierarchical reference to automatic variable 'x' from outside its scope (IEEE 1800-2023 13.3.1, 13.4.2)
+    9 |   if ($bits(f.x) == 7) begin : g
+      |               ^
+                   ... For warning description see https://verilator.org/warn/HIERAUTO?v=latest
+                   ... Use "/* verilator lint_off HIERAUTO */" and lint_on around source to disable this message.
+%Error: t/t_gen_upward_ftask_var_bad.v:12:35: Hierarchical reference to automatic variable 'x' from outside its scope (IEEE 1800-2023 13.3.1, 13.4.2)
+   12 |   initial $display("%0d", $bits(f.x));
+      |                                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

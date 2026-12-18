@@ -48,6 +48,9 @@ class BeginVisitor final : public VNVisitor {
 
     // STATE - nodes to fix up at the end, when all renames are done
     std::vector<AstNodeVarRef*> m_paramRefps;  // References to parameters
+    // Static variables moved out of their function/task, and hierarchical references by one name
+    std::unordered_set<const AstVar*> m_movedStaticps;
+    std::vector<AstVarXRef*> m_upwardRefps;
     std::vector<AstMemberRef*> m_paramMemberRefps;  // Member references to parameters
     std::vector<AstNodeFTaskRef*> m_ftaskRefps;  // References to tasks
     std::vector<AstIfaceRefDType*> m_ifaceRefDTypeps;  // Interface types of cells
@@ -254,6 +257,7 @@ class BeginVisitor final : public VNVisitor {
         if (nodep->user1SetOnce()) return;
         // If static variable, move it outside a function.
         if (nodep->lifetime().isStatic() && m_ftaskp) {
+            m_movedStaticps.insert(nodep);
             const std::string newName
                 = m_ftaskp->name() + "__Vstatic__" + dot(m_unnamedScope, nodep->name());
             if (nodep->isIO()) {
@@ -354,6 +358,7 @@ class BeginVisitor final : public VNVisitor {
     void visit(AstVarXRef* nodep) override {
         if (nodep->user1SetOnce()) return;
         if (nodep->varp()->isParam()) m_paramRefps.push_back(nodep);
+        if (nodep->dotted().find('.') == std::string::npos) m_upwardRefps.push_back(nodep);
         const std::string& scope = m_ftaskp ? m_ftaskNamedScope : m_namedScope;
         if (scope != "" && nodep->inlinedDots() == "") nodep->inlinedDots(scope);
     }
@@ -418,6 +423,15 @@ class BeginVisitor final : public VNVisitor {
     // CONSTRUCTORS
     explicit BeginVisitor(AstNetlist* nodep) {
         iterate(nodep);
+        for (AstVarXRef* const refp : m_upwardRefps) {
+            if (!m_movedStaticps.count(refp->varp())) continue;
+            // An upward name of a function/task with the variable, which V3Param binds in each
+            // instance only for a type query, as '$bits(f.x)'
+            refp->v3warn(E_UNSUPPORTED,
+                         "Unsupported: Value of a static variable of a"
+                         " function/task referred to by an upward name: "
+                             << AstNode::prettyNameQ(refp->dotted() + "." + refp->name()));
+        }
         // Fix up references, now that all renames are done
         for (AstNodeVarRef* const refp : m_paramRefps) moveToConstPool(refp, refp->varp());
         for (AstMemberRef* const refp : m_paramMemberRefps) moveToConstPool(refp, refp->varp());
