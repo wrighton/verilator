@@ -34,6 +34,7 @@
 #include "V3LinkJump.h"
 
 #include "V3Error.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 #include "V3VNUserAllocator.h"
 
@@ -79,6 +80,9 @@ class LinkJumpVisitor final : public VNVisitor {
     std::unordered_set<const AstBegin*> m_disableProcessBegins;  // Named blocks of the above
     V3UniqueNames m_jumpNames{"__VdisableJump"};  // Names for jumps out of these processes
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
+    // Blocks whose disables need no count, found at their first disable
+    std::unordered_set<const AstBegin*> m_uncountedBegins;
+    VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
 
     // METHODS
     // Get (and create if necessary) the JumpBlock for this statement
@@ -433,9 +437,15 @@ class LinkJumpVisitor final : public VNVisitor {
     // disable of either (IEEE 1800-2023 16.4.4).
     void countDisable(AstDisable* const nodep, AstBegin* const beginp, bool outermost) {
         if (!beginp->disableCountp()) {
+            // Searching the block for each of its disables would take time quadratic in its size
+            if (m_uncountedBegins.count(beginp)) return;
             const bool label = beginp->stmtLabel() && isDeferredAssertion(beginp->stmtsp());
             const auto makesReport = [](const AstNode* np) { return makesDeferredReport(np); };
-            if (!label && !(outermost && beginp->exists(makesReport))) return;
+            if (!label && outermost) ++m_statSearched;
+            if (!label && !(outermost && beginp->exists(makesReport))) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
             // Packages and classes have no process with such reports
             AstNodeModule* const ownerp = findOwnerModulep(beginp);
             if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) return;
@@ -789,7 +799,9 @@ public:
         std::stable_sort(m_disableProcesses.begin(), m_disableProcesses.end(), deeperFirst);
         for (const auto& itr : m_disableProcesses) makeDisableProcess(itr.first, itr.second);
     }
-    ~LinkJumpVisitor() override = default;
+    ~LinkJumpVisitor() override {
+        V3Stats::addStat("Link jump, blocks searched for deferred reports", m_statSearched);
+    }
 };
 
 //######################################################################
