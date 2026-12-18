@@ -4147,6 +4147,7 @@ void AstNodeFTask::dump(std::ostream& str) const {
     if (isExternProto()) str << " [EXTPROTO]";
     if (forkBranch()) str << " [FORKBRANCH]";
     if (isVirtual()) str << " [VIRT]";
+    if (overrideImpure()) str << " [OVERRIDEIMPURE]";
     if (keepAlive()) str << " [KALIVE]";
     if (prototype()) str << " [PROTOTYPE]";
     if (pureVirtual()) str << " [PUREVIRTUAL]";
@@ -4176,6 +4177,7 @@ void AstNodeFTask::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isExternProto);
     dumpJsonBoolFuncIf(str, forkBranch);
     dumpJsonBoolFuncIf(str, isVirtual);
+    dumpJsonBoolFuncIf(str, overrideImpure);
     dumpJsonBoolFuncIf(str, keepAlive);
     dumpJsonBoolFuncIf(str, needsVlProcess);
     dumpJsonBoolFuncIf(str, isProcessKill);
@@ -4261,6 +4263,8 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
     if (const AstMethodCall* const callp = VN_CAST(this, MethodCall)) {
         if (!callp->fromp()->isPure()) return false;
     }
+    // A virtual call runs the override the object selects
+    if (taskp->overrideImpure() && !superReference() && !s_purityIgnoresOverrides) return false;
     // First compute the purity of arguments
     for (AstArg* const argp : this->argspList()) {
         if (argp->exprp() && !argp->exprp()->isPure()) return false;

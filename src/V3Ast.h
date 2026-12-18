@@ -546,6 +546,9 @@ public:
     static void debugTreeChange(const AstNode* nodep, const char* prefix, int lineno, bool next);
 
 protected:
+    friend class VPurityIgnoreOverrides;
+    static int s_purityIgnoresOverrides;  // Count of VPurityIgnoreOverrides in scope
+
     // CONSTRUCTORS
     AstNode(VNType t, FileLine* fl);
     virtual ~AstNode() = default;  // Use 'deleteTree' instead
@@ -1058,6 +1061,8 @@ public:
     // Iff the tree gives the same value when evaluated again, with no side effects; unlike
     // isPure, false with an unseeded $random, which gives a new value each evaluation
     bool isRepeatable();
+    // As isPure, under VPurityIgnoreOverrides
+    bool isPureIgnoringOverrides();
     // An event control, delay, wait, etc.
     virtual bool isTimingControl() const { return false; }
     // isUnlikely handles $stop or similar statement which means an above IF
@@ -1392,6 +1397,23 @@ public:
         int count = 0;
         return this->exists([&count, limit](const AstNode*) { return ++count > limit; });
     }
+};
+
+// While in scope, isPure gives a virtual call only the side effects of the named method, for
+// checks that reject or warn, so effects found through overrides only stop optimizations
+class VPurityIgnoreOverrides final {
+public:
+    // Cached purity is of the other classification, so is cleared on entry and exit
+    VPurityIgnoreOverrides() {
+        VIsCached::clearCacheTree();
+        ++AstNode::s_purityIgnoresOverrides;
+    }
+    ~VPurityIgnoreOverrides() {
+        --AstNode::s_purityIgnoresOverrides;
+        VIsCached::clearCacheTree();
+    }
+    VL_UNCOPYABLE(VPurityIgnoreOverrides);
+    VL_UNMOVABLE(VPurityIgnoreOverrides);
 };
 
 // Forward declarations of specializations defined in V3Ast.cpp
