@@ -14037,7 +14037,9 @@ class AssertNfaVisitor final : public VNVisitor {
             }
             if ((hasUnboundedWait(operandp)
                  || (!m_mayControlActions && VN_IS(operandp, Implication)
-                     && !oneThreadPerAttempt(operandp, false)))
+                     && !oneThreadPerAttempt(operandp, false))
+                 || (!m_mayControlActions && VN_IS(operandp, PropAlways)
+                     && VN_AS(operandp, PropAlways)->isPlainAlways()))
                 && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;

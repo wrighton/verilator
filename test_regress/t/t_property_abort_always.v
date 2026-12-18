@@ -43,6 +43,18 @@ module t;
     ++dfails;
   end
   // verilator lint_on ASYNCABORT
+  // So is an abort over an always, its attempts accepted together
+  int lpasses = 0, lfails = 0;
+  assert property (@(posedge clk) sync_accept_on (b) (always e)) begin
+    ++lpasses;
+  end
+  else begin
+    ++lfails;
+  end
+  // An abort that never fires over an always fails each attempt in flight where it fails
+  int nfails = 0;
+  assert property (@(posedge clk) sync_accept_on (1'b0) (always a))
+  else ++nfails;
   int spasses = 0, sfails = 0;
   assert property (@(posedge clk) sync_accept_on (b) (a [* 2] |-> (always e))) begin
     ++spasses;
@@ -77,6 +89,8 @@ module t;
     `checkd(vfails, 0);
     `checkd(rpasses, 1);
     `checkd(rfails, 4);
+    `checkd(lpasses, 5);
+    `checkd(nfails, 5);
     `checkd(dpasses, 1);
     `checkd(dfails, 4);
     // A kill between clock ticks ends the attempts in flight, not the one starting on the
@@ -97,6 +111,7 @@ module t;
     `checkd(vpasses, 6);
     `checkd(spasses, 6);
     `checkd(rfails, 5);
+    `checkd(lpasses, 6);
     `checkd(dfails, 5);
     // So does a disable between clock ticks
     clk = 0;
@@ -112,6 +127,9 @@ module t;
     #4 clk = 1;
     #1;
     `checkd(rfails, 8);
+    `checkd(lpasses, 9);
+    `checkd(lfails, 0);
+    `checkd(nfails, 5);
     `checkd(dfails, 6);
     $write("*-* All Finished *-*\n");
     $finish;
