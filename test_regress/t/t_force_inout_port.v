@@ -350,9 +350,102 @@ module t;
     `checkh(fu.p === 7'bz, 1'b1);
   end
 
+  // Force and release of an interface port share the connected net, but leave an open port
+  // floating after release (IEEE 1800-2023 10.6.2 and 23.3.3).
+  bit if_take = 0;
+  bit if_drop = 0;
+  bit [6:0] if_value = 7'h15;
+  bit [6:0] if_drive = 7'h6a;
+  wire [6:0] if_net = if_drive;
+  force_inout_if fi (.take(if_take), .drop(if_drop), .value(if_value), .p(if_net), .unused());
+  initial begin
+    #1;
+    `checkh(if_net, 7'h6a);
+    `checkh(fi.unused === 7'bz, 1'b1);
+    if_take = 1;
+    #1;
+    `checkh(if_net, 7'h15);
+    `checkh(fi.p, 7'h15);
+    `checkh(fi.unused, 7'h15);
+    if_value = 7'h02;
+    if_drive = 7'h04;
+    #1;
+    `checkh(if_net, 7'h02);
+    `checkh(fi.p, 7'h02);
+    `checkh(fi.unused, 7'h02);
+    if_drop = 1;
+    #1;
+    `checkh(if_net, 7'h04);
+    `checkh(fi.p, 7'h04);
+    `checkh(fi.unused === 7'bz, 1'b1);
+  end
+
+  // A force of high impedance compares as z, inside the interface and through hierarchy
+  bit z_take = 0;
+  bit z_drop = 0;
+  bit [6:0] z_drive = 7'h3c;
+  wire [6:0] z_net = z_drive;
+  bit z_is_z;
+  bit z_is_zero;
+  bit z_case_zero;
+  force_inout_z_if iz (z_take, z_drop, z_net, z_is_z, z_is_zero, z_case_zero);
+  initial begin
+    #1;
+    `checkh(iz.p, 7'h3c);
+    z_drive = 7'h00;
+    z_take = 1;
+    #1;
+    `checkh(z_is_z, 1'b1);
+    `checkh(z_is_zero, 1'b0);
+    `checkh(z_case_zero, 1'b0);
+    `checkh(iz.p === 7'h00, 1'b0);
+    z_drop = 1;
+    #1;
+    `checkh(iz.p, 7'h00);
+  end
+
   initial begin
     #20;
     $write("*-* All Finished *-*\n");
     $finish;
   end
 endmodule
+
+interface force_inout_if (
+    input bit take,
+    input bit drop,
+    input bit [6:0] value,
+    inout wire [6:0] p,
+    inout wire [6:0] unused
+);
+  always @(posedge take) begin
+    force p = value;
+    force unused = value;
+  end
+  always @(posedge drop) begin
+    release p;
+    release unused;
+  end
+endinterface
+
+// Forces high impedance and compares the port with constants
+interface force_inout_z_if (
+    input bit take,
+    input bit drop,
+    inout wire [6:0] p,
+    output bit is_z,
+    output bit is_zero,
+    output bit case_zero
+);
+  always @(posedge take) begin
+    force p = 'z;
+    #0;
+    is_z = p === 7'bz;
+    is_zero = p === 7'h00;
+    case (p)
+      7'h00: case_zero = 1'b1;
+      default: case_zero = 1'b0;
+    endcase
+  end
+  always @(posedge drop) release p;
+endinterface

@@ -1,6 +1,68 @@
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:163:18: Unsupported: Force of port 'p' whose value passes through a select with a side effect.
+                                                        : ... note: In instance 't.sel_joined'
+  163 |   wire picked = q[pick()];
+      |                  ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:26:17: Unsupported tristate construct (not in propagation graph): VARREF 'p'
+                                                       : ... note: In instance 't.pin_driver'
+   26 |   initial force p = 7'h00;
+      |                 ^
 %Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:11:17: Unsupported tristate construct (not in propagation graph): VARREF 'p'
                                                        : ... note: In instance 't.driver'
    11 |   initial force p = 7'h00;
       |                 ^
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:84:14: Unsupported: Case equality of a forced interface inout port other than against a constant.
+                                                       : ... note: In instance 't.fn_iface'
+   84 |     return p === q;
+      |              ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:90:5: Unsupported: Case statement on a forced interface inout port other than against a constant.
+                                                      : ... note: In instance 't.fn_iface'
+   90 |     case (p)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:50:14: Unsupported: Case equality of a forced interface inout port other than against a constant.
+                                                       : ... note: In instance 't.cmp_iface'
+   50 |     same = p === q;
+      |              ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:149:28: Unsupported: Case equality of a forced interface inout port other than against a constant.
+                                                        : ... note: In instance 't.vif_concat_reader'
+  149 |   initial hit = {v.p, sel} === 2'b00;
+      |                            ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:119:5: Unsupported: Case statement on a forced interface inout port other than against a constant.
+                                                       : ... note: In instance 't.item_reader'
+  119 |     case (sel)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:124:5: Unsupported: Case statement on a forced interface inout port other than against a constant.
+                                                       : ... note: In instance 't.item_reader'
+  124 |     case ({i.p, sel})
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:128:22: Unsupported: Case equality of a forced interface inout port other than against a constant.
+                                                        : ... note: In instance 't.item_reader'
+  128 |     hit = {i.p, sel} === 2'b00;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:129:16: Unsupported: Case equality of a forced interface inout port other than against a constant.
+                                                        : ... note: In instance 't.item_reader'
+  129 |     hit = ~i.p === 1'b1;
+      |                ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:131:5: Unsupported: Case statement on a forced interface inout port other than against a constant.
+                                                       : ... note: In instance 't.item_reader'
+  131 |     case (1'b1)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:135:5: Unsupported: Case inside statement on a forced interface inout port.
+                                                       : ... note: In instance 't.item_reader'
+  135 |     case (i.p) inside
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:67:16: Unsupported: Case equality of a forced interface inout port read through a virtual interface.
+                                                       : ... note: In instance 't.vif_reader'
+   67 |     is_z = v.p === 1'bz;
+      |                ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:68:5: Unsupported: Case statement on a forced interface inout port read through a virtual interface.
+                                                      : ... note: In instance 't.vif_reader'
+   68 |     case (v.p)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:100:30: Unsupported: Comparison of a forced interface inout port in a class.
+  100 |     return t.item_reader.i.p === 1'bz;
+      |                              ^~~
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:108:16: Unsupported: Comparison of a forced interface inout port in a class.
+  108 |     return v.p === 1'bz;
+      |                ^~~
 %Error: Exiting due to

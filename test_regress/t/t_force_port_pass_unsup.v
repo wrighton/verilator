@@ -156,6 +156,13 @@ module pass_out_sink (
   initial #1 force n = 1'b0;
 endmodule
 
+// A forced inout port of an interface connected to a net only an output drives
+interface pass_out_sink_if (
+    inout wire n
+);
+  initial #1 force n = 1'b0;
+endinterface
+
 // A forced net driving a net that a driver of another strength also drives
 module pass_strength (
     input bit data
@@ -257,6 +264,14 @@ module t;
       out_dst
   );
   pass_out_sink out_b (out_dst);
+  // Driven from a value that is never z
+  bit out_bit = 1'b1;
+  wire out_if_dst;
+  pass_out_src out_if_a (
+      out_bit,
+      out_if_dst
+  );
+  pass_out_sink_if out_if_b (out_if_dst);
 
   pass_strength strength (s);
 

@@ -695,7 +695,8 @@ dependsOn(const std::unordered_map<const AstVar*, V3TristateForcePorts::VarSets>
 // Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
 // packed and of the same type, with no delay, drive strength, or public access, the net not
 // forceable or folded to a constant, else nullptr
-static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
+static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp,
+                         const AstNodeModule* cellModp) {
     const auto plainNet = [](const AstVar* varp) {
         return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE
                 || (varp->varType().isPort() && forceIsNet(varp)))
@@ -708,7 +709,11 @@ static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
     // whose inputs are driven from outside the design
     const bool inputChain = netp && netp->isInput() && netp->declDirection() == VDirection::INPUT
                             && !netp->isFuncLocalSticky() && modp->level() > DESIGN_TOP_LEVEL;
-    const bool plain = netp && plainNet(netp) && plainNet(portp) && (!netp->isIO() || inputChain)
+    // In an interface, an inout port of an interface joins no net
+    const bool ifaceInout = VN_IS(modp, Iface) && VN_IS(cellModp, Iface)
+                            && portp->declDirection() == VDirection::INOUT;
+    const bool plain = netp && plainNet(netp) && plainNet(portp) && !ifaceInout
+                       && (!netp->isIO() || inputChain)
                        && portp->dtypep()->skipRefp()->isIntegralOrPacked()
                        && netp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())
                        && !netp->isForceable() && !netp->isConst();
@@ -2571,6 +2576,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     std::vector<const AstPin*> m_connPins;
     std::vector<uint64_t> m_connCarried;
     std::unordered_map<const AstNodeModule*, size_t> m_cellCounts;  // Instances of each module
+    const AstNodeModule* m_cellModp = nullptr;  // Module of the cell the visit is in
     std::unordered_map<const AstVar*, const AstNodeModule*> m_portModps;  // Module of each port
     const AstPin* m_inoutPinp = nullptr;  // Connection of an inout port being visited
     ForceWork m_work{0};  // Steps of the search for ports fed from inout ports
@@ -2802,6 +2808,8 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     }
     void visit(AstCell* nodep) override {
         ++m_cellCounts[nodep->modp()];
+        VL_RESTORER(m_cellModp);
+        m_cellModp = nodep->modp();
         iterateChildrenConst(nodep);
     }
     void visit(AstAlias* nodep) override {
@@ -2940,7 +2948,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
             }
         }
         if (portp && portp->isNonOutput() && forceIsNet(portp) && !portp->isForceable()) {
-            const AstVar* const netp = forceNetp(nodep, m_modp);
+            const AstVar* const netp = forceNetp(nodep, m_modp, m_cellModp);
             if (netp) m_pinNetps.emplace_back(portp, netp);
             if (portp->isInput()) {
                 const auto pair = m_plainps.emplace(portp, true);
@@ -3733,18 +3741,24 @@ class TristatePrepareForceVisitor final : public VNVisitor {
     const TristateForcedInputVisitor::Eligible& m_eligible;  // INPUT eligibility, INOUT pulls
     const std::unordered_set<AstVar*>& m_markedps;  // Marked forced only by an earlier marking
     const AstNodeModule* m_modp = nullptr;  // Current module
+    const AstNodeModule* m_cellModp = nullptr;  // Module of the cell the visit is in
     std::unordered_map<AstVar*, std::vector<AstVar*>> m_actualps;  // Typed port-to-actual edges
     std::vector<AstVar*> m_pendingps;  // Force propagation worklist
     std::unordered_set<AstVar*> m_forcedps;  // Connections a force reaches
 
     // A class has no instance
     void visit(AstClass*) override {}
+    void visit(AstCell* nodep) override {
+        VL_RESTORER(m_cellModp);
+        m_cellModp = nodep->modp();
+        iterateChildren(nodep);
+    }
     void visit(AstPin* nodep) override {
         AstVar* const portp = nodep->modVarp();
         if (portp && !portp->isForceable()
             && ((portp->isInout() && !m_eligible.remote.inoutps.count(portp))
                 || m_eligible.inputps.count(portp))) {
-            if (AstVar* const actualp = forceNetp(nodep, m_modp)) {
+            if (AstVar* const actualp = forceNetp(nodep, m_modp, m_cellModp)) {
                 if (!portp->isInout() || !m_eligible.pulledps.count(actualp)) {
                     m_actualps[portp].push_back(actualp);
                     if (portp->isForced() && !m_markedps.count(portp)) {
@@ -4179,6 +4193,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool m_inAlias = false;  // Inside alias statement
     bool m_inForceLhs = false;  // On LHS of force or release
     bool m_forceNeverZ = false;  // On LHS of a force whose value is never z
+    bool m_forcedIfacePorts = false;  // Some interface inout port has a force domain
+    // Comparisons of forced interface ports reported unsupported, which stay in the tree
+    std::unordered_set<const AstNode*> m_unsupCompareps;
     // Forces of ports whose value passes through a construct not modeled, see
     // rejectUnmodeledForcePorts: node, what, forced port
     std::vector<std::tuple<const AstNode*, const char*, const AstVar*>> m_unmodeledForces;
@@ -5243,6 +5260,38 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         });
         const std::unordered_set<const AstVar*>& liveForcedps = m_liveForcedps;
+        // Variables a force through inout ports of interfaces joined to them reaches, each with
+        // the connection joining it and the forced port
+        std::unordered_map<const AstVar*, std::pair<const AstPin*, const AstVar*>> joinedps;
+        std::vector<std::pair<const AstVar*, const AstVar*>> joinPortps;
+        for (const AstVar* const varp : liveForcedps) {
+            const AuxAstVar* const auxp = m_varAux.tryGet(varp);
+            if (varp->declDirection() == VDirection::INOUT && auxp && auxp->inIface) {
+                joinPortps.emplace_back(varp, varp);
+            }
+        }
+        // Seeded in source order, so the connection and port recorded for a variable do not vary
+        std::stable_sort(
+            joinPortps.begin(), joinPortps.end(), [](const auto& lhs, const auto& rhs) {
+                return lhs.first->fileline()->operatorCompare(*rhs.first->fileline()) < 0;
+            });
+        while (!joinPortps.empty()) {
+            const AstVar* const portp = joinPortps.back().first;
+            const AstVar* const forcedp = joinPortps.back().second;
+            joinPortps.pop_back();
+            const auto it = connectionsp.find(portp);
+            if (it == connectionsp.end()) continue;
+            for (const AstPin* const pinp : it->second) {
+                const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+                if (!refp
+                    || !joinedps.emplace(refp->varp(), std::make_pair(pinp, forcedp)).second) {
+                    continue;
+                }
+                if (refp->varp()->declDirection() == VDirection::INOUT) {
+                    joinPortps.emplace_back(refp->varp(), forcedp);
+                }
+            }
+        }
         // A forced inout port collapses with the net it connects; an operator driving that net
         // gives a value whose enable a force of z is not paired with
         for (const auto& pair : connectionsp) {
@@ -5287,8 +5336,17 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodes.foreach([&](const AstSel* selp) {
             const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef);
             if (refp && refp->access().isReadOnly() && refp->varp()->isInout()
-                && liveForcedps.count(refp->varp()) && !selp->lsbp()->isPure()) {
-                reject(selp, "through a select with a side effect", refp->varp());
+                && !selp->lsbp()->isPure()) {
+                if (liveForcedps.count(refp->varp())) {
+                    reject(selp, "through a select with a side effect", refp->varp());
+                } else {
+                    // Of an inout port a force through an interface inout port joined to it
+                    // reaches
+                    const auto it = joinedps.find(refp->varp());
+                    if (it != joinedps.end()) {
+                        reject(selp, "through a select with a side effect", it->second.second);
+                    }
+                }
             }
         });
         // A port a select with a side effect keeps off force domains, through a connection of
@@ -5337,6 +5395,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                     && zCapable(refp->varp())) {
                     reject(pinp, "into a net an output drives", portp);
                 }
+            }
+        }
+        // So does a force through interface inout ports joined to such a net, whatever its value
+        for (const auto& pair : joinedps) {
+            if (outDrivenps.count(pair.first) && !writersp.count(pair.first)) {
+                reject(pair.second.first, "into a net an output drives", pair.second.second);
             }
         }
         // A forced net driving a net that a driver of another strength also drives: the force's
@@ -7517,10 +7581,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_varAux(varp).resolvedEnVarp = getCreateEnVarp(varp, false, m_modp);
             return;
         }
-        // Skip inout ports of interfaces, which other modules may drive through references
+        // A driver through an interface reference is not part of the parent net resolver
+        if (VN_IS(m_modp, Iface) && m_unresolvedWriterps.count(varp)) return;
         if (m_modp->level() <= DESIGN_TOP_LEVEL || !varp->isInout() || !varp->isForced()
             || varp->isForceable() || !varp->dtypep()->skipRefp()->isIntegralOrPacked()
-            || m_remoteInoutps.count(varp) || VN_IS(m_modp, Iface)) {
+            || m_remoteInoutps.count(varp)) {
             return;
         }
         AstVar* const newp
@@ -7528,6 +7593,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         newp->varType2In();
         m_modp->addStmtsp(newp);
         m_varAux(varp).resolvedEnVarp = newp;
+        if (VN_IS(m_modp, Iface)) m_forcedIfacePorts = true;
     }
     // Clone of a reference under selects, with the reference retargeted to enVarp, by default
     // the enable forced with it
@@ -9217,8 +9283,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             // so at present, other than for a tristate variable, we only compare if there is
             // a z in the equation. Otherwise we'd need to attach an enable to every signal,
             // then optimize them away later when we determine the signal has no tristate
+            const bool unsupported = unsupportedForcedIfaceCompare(nodep);
             iterateChildren(nodep);
             UINFO(9, dbgState() << nodep);
+            if (unsupported) return;
             // Constification always moves const to LHS
             AstConst* const constp = VN_CAST(nodep->lhsp(), Const);
             AstVar* const vifVarp = constp && !(nodep->user2() & U2_NONGRAPH)
@@ -9601,7 +9669,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             const bool resolveWritten = nodep->modVarp()->resolveWrittenInput();
             // A forced port and a plain wire it connects to are one net, see connectForcedInout
             const AuxAstVar& portAux = m_varAux(nodep->modVarp());
-            AstVar* forceNetVarp = portAux.resolvedEnVarp ? forceNetp(nodep, m_modp) : nullptr;
+            AstVar* forceNetVarp
+                = portAux.resolvedEnVarp ? forceNetp(nodep, m_modp, m_cellp->modp()) : nullptr;
             if (forceNetVarp && nodep->modVarp()->declDirection() == VDirection::INOUT
                 && m_inoutPulledps.count(forceNetVarp)) {
                 forceNetVarp = nullptr;
@@ -10369,7 +10438,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         for (AstNodeStmt* const forcep : forceps) queueForceEnable(forcep);
         for (AstNodeStmt* const relp : releaseps) queueForceEnable(relp);
-        recordVifCaseEqs(caseEqps, caseps);
+        recordVifCaseEqs(caseEqps, caseps, true);
     }
     void visit(AstNodeFTask* nodep) override {
         // Functions are not otherwise processed, but a force of a strength net there still
@@ -10395,6 +10464,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->foreach([&](AstNodeBiop* cmpp) {
             if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
             if (cmpp->user2() & U2_IFACE_CASE) return;
+            if (unsupportedForcedIfaceCompare(cmpp)) return;
             AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
             if (!constp || keepsValueCompare(cmpp->rhsp())) return;
             // The graph does not reach here; a z constant is lowered as it would mark it
@@ -10407,8 +10477,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         // So does a case statement
         std::vector<AstCase*> casesps;
         nodep->foreach([&](AstCase* casep) {
-            if (!casep->caseInside() && !(casep->user2() & U2_IFACE_CASE)
-                && !keepsValueCompare(casep->exprp())) {
+            if (!unsupportedForcedIfaceCompare(casep) && !casep->caseInside()
+                && !(casep->user2() & U2_IFACE_CASE) && !keepsValueCompare(casep->exprp())) {
                 casesps.push_back(casep);
             }
         });
@@ -10428,7 +10498,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Of the given case equalities and case statements
     void recordVifCaseEqs(const std::vector<AstNodeBiop*>& caseEqps,
-                          const std::vector<AstCase*>& caseps) {
+                          const std::vector<AstCase*>& caseps, bool inClass = false) {
         const auto record = [this](AstNode* cmpp, AstNodeExpr* exprp) {
             if (!VN_IS(selectBasep(exprp), MemberRef)) return;
             if (AstVar* const varp = ifaceCaseVarp(exprp)) {
@@ -10437,10 +10507,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         };
         for (AstNodeBiop* const cmpp : caseEqps) {
+            if (unsupportedForcedIfaceCompare(cmpp, inClass)) continue;
             if (VN_IS(cmpp->lhsp(), Const)) record(cmpp, cmpp->rhsp());
         }
         for (AstCase* const casep : caseps) {
-            if (!casep->caseInside()) record(casep, casep->exprp());
+            if (unsupportedForcedIfaceCompare(casep, inClass) || casep->caseInside()) continue;
+            record(casep, casep->exprp());
         }
     }
 
@@ -10449,8 +10521,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         iterateAndNextNull(nodep->stmtsp());
     }
     void visit(AstCase* nodep) override {
+        const bool compare
+            = !m_graphing && !unsupportedForcedIfaceCompare(nodep) && !nodep->caseInside();
         iterateAndNextNull(nodep->exprp());
-        if (!m_graphing && !nodep->caseInside()) compareCaseEnables(nodep);
+        if (compare) compareCaseEnables(nodep);
         iterateAndNextNull(nodep->itemsp());
         iterateAndNextNull(nodep->notParallelp());
         iterateAndNextNull(nodep->coverDefaultp());
@@ -10544,12 +10618,118 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (!varp || !varp->isNet() || varp->isIO() || m_varAux(varp).pulled) return nullptr;
         return VN_IS(varModulep(varp), Iface) ? varp : nullptr;
     }
+    // Whether a variable is an interface inout port with a force domain
+    bool isForcedIfacePort(AstVar* varp) {
+        return varp->declDirection() == VDirection::INOUT && m_varAux(varp).resolvedEnVarp
+               && VN_IS(varModulep(varp), Iface);
+    }
+    // Whether an expression reads, through selects, an interface inout port with a force
+    // domain
+    bool readsForcedIfacePort(AstNodeExpr* exprp) {
+        const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
+        return refp && isForcedIfacePort(refp->varp());
+    }
+    // Whether an expression reads, through selects and a virtual interface, an interface inout
+    // port with a force domain, whose enable a comparison does not read
+    bool readsForcedVifPort(AstNodeExpr* exprp) {
+        const AstMemberRef* const refp = VN_CAST(selectBasep(exprp), MemberRef);
+        return refp && refp->varp()->declDirection() == VDirection::INOUT
+               && m_varAux(refp->varp()).resolvedEnVarp;
+    }
+    // Whether a forced interface inout port is read under a node, directly or through a
+    // virtual interface; unless 'withinCaseEq', not within a case equality under it, which is
+    // checked on its own
+    bool mentionsForcedIfacePort(AstNode* nodep, bool withinCaseEq) {
+        std::unordered_set<const AstNode*> nestedps;
+        if (!withinCaseEq) {
+            nodep->foreach([&](const AstNodeBiop* cmpp) {
+                if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+                cmpp->foreach([&](const AstNode* np) { nestedps.emplace(np); });
+            });
+        }
+        return nodep->exists([&](AstNodeExpr* exprp) {
+            if (nestedps.count(exprp)) return false;
+            if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+                return isForcedIfacePort(refp->varp());
+            }
+            return VN_IS(exprp, MemberRef) && readsForcedVifPort(exprp);
+        });
+    }
+    // Whether an operand reads a forced interface inout port other than as the whole operand
+    // through selects
+    bool composesForcedIfacePort(AstNodeExpr* exprp) {
+        return !readsForcedIfacePort(exprp) && !readsForcedVifPort(exprp)
+               && mentionsForcedIfacePort(exprp, false);
+    }
+    // Report a comparison of a forced interface inout port whose enable it does not compare: a
+    // case equality or case statement reading the port through a virtual interface, in a class,
+    // or other than as a whole operand against a constant. Decided before its operands are
+    // lowered.
+    bool unsupportedForcedIfaceCompare(AstNode* nodep, bool inClass = false) {
+        if (!m_forcedIfacePorts) return false;
+        if (m_unsupCompareps.count(nodep)) return true;
+        AstCase* const casep = VN_CAST(nodep, Case);
+        // The expression and items of a case statement, or both sides of a case equality
+        bool mentioned = !casep && mentionsForcedIfacePort(nodep, true);
+        if (casep) {
+            mentioned = mentionsForcedIfacePort(casep->exprp(), true);
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                for (AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
+                    mentioned |= mentionsForcedIfacePort(condp, true);
+                }
+            }
+        }
+        if (mentioned && (inClass || (casep && casep->caseInside()))) {
+            m_unsupCompareps.emplace(nodep);
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: " << (inClass ? "Comparison of a forced interface"
+                                                        " inout port in a class."
+                                                      : "Case inside statement on a forced"
+                                                        " interface inout port."));
+            return true;
+        }
+        bool vif = false;
+        bool nonConst = false;
+        if (AstNodeBiop* const cmpp = VN_CAST(nodep, NodeBiop)) {
+            vif = readsForcedVifPort(cmpp->lhsp()) || readsForcedVifPort(cmpp->rhsp());
+            nonConst = (readsForcedIfacePort(cmpp->lhsp()) && !VN_IS(cmpp->rhsp(), Const))
+                       || (readsForcedIfacePort(cmpp->rhsp()) && !VN_IS(cmpp->lhsp(), Const))
+                       || composesForcedIfacePort(cmpp->lhsp())
+                       || composesForcedIfacePort(cmpp->rhsp());
+        } else {
+            vif = readsForcedVifPort(casep->exprp());
+            const bool forcedExpr = readsForcedIfacePort(casep->exprp());
+            nonConst = composesForcedIfacePort(casep->exprp());
+            for (AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                for (AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
+                    // An item's condition is not lowered, so it may not read such a port at all
+                    if ((forcedExpr && !VN_IS(condp, Const))
+                        || mentionsForcedIfacePort(condp, true)) {
+                        nonConst = true;
+                    }
+                }
+            }
+        }
+        if (!vif && !nonConst) return false;
+        m_unsupCompareps.emplace(nodep);
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: " << (VN_IS(nodep, Case) ? "Case statement on"
+                                                                            : "Case equality of")
+                                                     << " a forced interface inout port "
+                                                     << (vif ? "read through a virtual interface."
+                                                             : "other than against a constant."));
+        return true;
+    }
     // Whether an expression reads, through selects and extensions, a variable whose enable
     // can be compared: a tristate variable, or if otherModule, a variable of another module,
     // whose enable is resolved there as for '==='. Not a port, an interface variable or a
     // pulled variable, whose enable can leave out drivers in other modules or the pull.
     bool readsTristateVar(AstNodeExpr* exprp, bool otherModule) {
-        if (!exprp->isPure() || exprp->user1p() || VN_IS(m_modp, Iface)) return false;
+        if (!exprp->isPure() || exprp->user1p()) return false;
+        // An interface inout port with a force domain compares the enable that domain gives
+        if (readsForcedIfacePort(exprp)) return true;
+        if (VN_IS(m_modp, Iface)) return false;
         const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
         if (!refp) return false;
         AstVar* const varp = refp->varp();
