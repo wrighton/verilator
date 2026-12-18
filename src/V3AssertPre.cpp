@@ -1493,10 +1493,14 @@ private:
                                   new AstLogNot{flp, lhsp}},
                     failp});
             }
-            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1}, false};
-            delayp->timeunit(m_modp->timeunit());
-            loopp->addStmtsp(new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}, delayp});
+            // Wait for the next tick, so an attempt that does not end keeps no event scheduled.
+            // Without a clock, which the assertion reports, wait for no event.
+            AstSenTree* const sentreep = m_senip || m_defaultClockingp || m_seniAlwaysp
+                                             ? newSenTree(nodep)
+                                             : new AstSenTree{flp, nullptr};
+            loopp->addStmtsp(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}},
+                          new AstEventControl{flp, sentreep, nullptr}});
 
             // Main assertion block
             AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
