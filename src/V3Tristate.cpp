@@ -4228,6 +4228,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_map<const AstNode*, AstVar*> m_ifaceCaseVarps;
     std::unordered_map<const AstNodeFTask*, bool> m_forceFuncNoZ;  // Cached return-state proofs
 
+    // Whether instances of a module find the same item by an upward name, see sharesUpwardTarget
+    std::map<std::pair<const AstNodeModule*, string>, bool> m_upwardShares;
+
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
@@ -5976,6 +5979,17 @@ class TristateVisitor final : public TristateBaseVisitor {
                     }
                     for (auto& kv : partitions) {
                         const string& dotted = kv.second.first;
+                        // The contributions of every instance of the module are written to one
+                        // slot, so instances finding the same interface instance upward would
+                        // overwrite each other's
+                        if (VString::startsWith(kv.first, "$root.")
+                            && sharesUpwardTarget(nodep, dotted.substr(0, dotted.find('.')))) {
+                            kv.second.second.front().m_varrefp->v3error(
+                                "Unsupported: Tristate driver of an interface net through an"
+                                " upward path from instances that find the same interface"
+                                " instance: "
+                                << AstNode::prettyNameQ(dotted));
+                        }
                         insertTristatesSignal(nodep, invarp, &kv.second.second, true, dotted,
                                               findModportForDotted(nodep, dotted));
                     }
@@ -6533,6 +6547,59 @@ class TristateVisitor final : public TristateBaseVisitor {
                              return a.m_strength > b.m_strength;
                          });
         return terms;
+    }
+
+    // Whether two instances of drvModp find the same item by ident, the first component of an
+    // upward path, as they are below one instance of a module named ident, or of a module
+    // declaring an item named ident, with no other such module between
+    bool sharesUpwardTarget(const AstNodeModule* drvModp, const string& ident) {
+        const auto key = std::make_pair(drvModp, ident);
+        const auto found = m_upwardShares.find(key);
+        if (found != m_upwardShares.end()) return found->second;
+        // Whether modp is where the upward search stops
+        std::unordered_map<const AstNodeModule*, bool> anchors;
+        const auto isAnchor = [&](const AstNodeModule* modp) {
+            const auto pair = anchors.emplace(modp, false);
+            if (pair.second) {
+                bool anchor = modp->origName() == ident;
+                modp->foreach([&](const AstNode* itemp) {
+                    if ((VN_IS(itemp, Cell) || VN_IS(itemp, Var)) && itemp->name() == ident) {
+                        anchor = true;
+                    }
+                });
+                pair.first->second = anchor;
+            }
+            return pair.first->second;
+        };
+        // Instances of drvModp below modp, not below another module where the search stops
+        std::unordered_map<const AstNodeModule*, size_t> counts;
+        std::function<size_t(const AstNodeModule*)> count = [&](const AstNodeModule* modp) {
+            const auto it = counts.find(modp);
+            if (it != counts.end()) return it->second;
+            counts.emplace(modp, 0);  // Recursion guard
+            size_t n = 0;
+            modp->foreach([&](const AstCell* cellp) {
+                const AstNodeModule* const subModp = cellp->modp();
+                if (!subModp) return;
+                if (subModp == drvModp) {
+                    ++n;
+                } else if (!isAnchor(subModp)) {
+                    n += count(subModp);
+                }
+            });
+            counts[modp] = n;
+            return n;
+        };
+        bool shares = false;
+        for (const AstNode* modp = v3Global.rootp()->modulesp(); modp && !shares;
+             modp = modp->nextp()) {
+            const AstNodeModule* const nodeModp = VN_CAST(modp, NodeModule);
+            if (nodeModp && nodeModp != drvModp && isAnchor(nodeModp) && count(nodeModp) > 1) {
+                shares = true;
+            }
+        }
+        m_upwardShares.emplace(key, shares);
+        return shares;
     }
 
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
