@@ -191,7 +191,7 @@ class SliceVisitor final : public VNVisitor {
             }
         } else if (VN_IS(nodep, NodeVarRef) || VN_IS(nodep, NodeSel) || VN_IS(nodep, CMethodHard)
                    || VN_IS(nodep, MemberRef) || VN_IS(nodep, StructSel)
-                   || VN_IS(nodep, CvtQueueToUnpack)) {
+                   || VN_IS(nodep, CvtQueueToUnpack) || VN_IS(nodep, LambdaArgRef)) {
             UINFO(9, "  cloneSel(" << elements << "," << elemIdx << ") " << nodep);
             const int leOffset = !arrayp->rangep()->ascending()
                                      ? arrayp->rangep()->elementsConst() - 1 - elemIdx

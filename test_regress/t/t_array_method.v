@@ -521,6 +521,57 @@ module t;
       `checkh(rfv.size(), 2);
       `checkh(rfv.find with (item != item).size(), 1);
     end
+    // Test: unpacked array equality of iterator elements (IEEE 1800-2023 7.4.6, 7.12)
+    for (int cyc = 1; cyc < 6; ++cyc) begin
+      typedef bit [14:0] pair_t[3:1];
+      pair_t fa[4];
+      pair_t da[];
+      pair_t qa[$];
+      pair_t aa[int];
+      pair_t k;
+      pair_t qv[$];
+      int qi[$];
+      k = '{15'(cyc), 15'(cyc * 3), 15'(7)};
+      foreach (fa[i]) fa[i] = (i % 2 == 0) ? k : '{15'(cyc + i), 15'(i), 15'(7)};
+      da = new[3];
+      foreach (da[i]) da[i] = fa[i];
+      qa = '{fa[1], fa[2]};
+      aa.delete();
+      aa[cyc] = fa[1];
+      aa[-cyc] = fa[2];
+      qv = fa.find with (item == k);
+      `checkh(qv.size(), 2);
+      `checkh(qv[0] == k, 1'b1);
+      qi = fa.find_index with (item != k);
+      qi.sort;
+      `checkp(qi, "'{'h1, 'h3}");
+      qi = fa.find_index with (k === item);
+      qi.sort;
+      `checkp(qi, "'{'h0, 'h2}");
+      qi = fa.find_last_index(x) with (x !== k);
+      `checkp(qi, "'{'h3}");
+      `checkh(fa.sum with (int'(item == k)), 2);
+      qi = da.find_index with (item == k);
+      qi.sort;
+      `checkp(qi, "'{'h0, 'h2}");
+      qv = qa.find_first with (item == k);
+      `checkh(qv.size(), 1);
+      `checkh(qv[0] == fa[2], 1'b1);
+      qi = aa.find_index with (item == k);
+      `checkh(qi.size(), 1);
+      `checkh(qi[0], -cyc);
+    end
+    begin
+      int g[2][1:0][2];
+      int gk[1:0][2];
+      int qi[$];
+      g[0] = '{'{1, 2}, '{3, 4}};
+      g[1] = '{'{1, 2}, '{3, 5}};
+      gk = '{'{1, 2}, '{3, 5}};
+      qi = g.find_index with (item == gk);
+      `checkp(qi, "'{'h1}");
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
