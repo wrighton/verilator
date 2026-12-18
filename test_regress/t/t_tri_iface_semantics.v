@@ -98,6 +98,68 @@ module drv_mix_mp (
   assign io_ifc.d = io_ifc.we_ext ? 8'h3C : 8'hzz;
 endmodule
 
+// Interface variables driven through a modport by outputs of instances, and of another
+// instance of the interface by an output that may drive z, directly or through another instance
+interface ifc_pin_var;
+  logic vw, vs;
+  modport mp(output vw, vs);
+endinterface
+interface ifc_pin_var2;
+  logic vn;
+  modport mp(output vn);
+endinterface
+module pin_w (
+    output wire d,
+    input logic a
+);
+  assign (weak0, weak1) d = a;
+endmodule
+module pin_s (
+    output wire d,
+    input logic a
+);
+  assign d = a;
+endmodule
+module pin_t (
+    output wire d,
+    input logic a,
+    input logic en
+);
+  assign d = en ? a : 1'bz;
+endmodule
+module pin_t_wrap (
+    output wire d,
+    input logic a
+);
+  pin_t u_t (
+      d,
+      a,
+      1'b1
+  );
+endmodule
+module pin_mp (
+    ifc_pin_var.mp i,
+    input logic a
+);
+  pin_w u_w (
+      i.vw,
+      a
+  );
+  pin_s u_s (
+      i.vs,
+      a
+  );
+endmodule
+module pin_mp2 (
+    ifc_pin_var2.mp i,
+    input logic a
+);
+  pin_s u_s (
+      i.vn,
+      a
+  );
+endmodule
+
 module t;
   // ---- Compare semantics: basic ----
   ifc_cmp i_cmp ();
@@ -141,6 +203,49 @@ module t;
 
   ifc_mix_mp i_mix_mp ();
   drv_mix_mp u_mix_mp (.io_ifc(i_mix_mp));
+
+  // Test: outputs driving interface variables through a modport, from the start, while another
+  // instance of the interface has a driver that may drive z
+  logic pin_a = 1'b1;
+  ifc_pin_var i_pin ();
+  pin_mp u_pin_mp (
+      i_pin,
+      pin_a
+  );
+  ifc_pin_var i_pin_z[2] ();
+  pin_t u_pin_zw (
+      i_pin_z[1].vw,
+      pin_a,
+      1'b1
+  );
+  pin_t u_pin_zs (
+      i_pin_z[1].vs,
+      pin_a,
+      1'b1
+  );
+  ifc_pin_var2 i_pin2 ();
+  pin_mp2 u_pin_mp2 (
+      i_pin2,
+      pin_a
+  );
+  ifc_pin_var2 i_pin2_z ();
+  pin_t_wrap u_pin2_z (
+      i_pin2_z.vn,
+      pin_a
+  );
+  initial begin
+    #1;
+    `checkh(i_pin.vw, 1'b1);
+    `checkh(i_pin.vs, 1'b1);
+    `checkh(i_pin_z[1].vw, 1'b1);
+    `checkh(i_pin2.vn, 1'b1);
+    `checkh(i_pin2_z.vn, 1'b1);
+    pin_a = 1'b0;
+    #1;
+    `checkh(i_pin.vw, 1'b0);
+    `checkh(i_pin.vs, 1'b0);
+    `checkh(i_pin2.vn, 1'b0);
+  end
 
   initial begin
     // ---- Compare semantics ----
