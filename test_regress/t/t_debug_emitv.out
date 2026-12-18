@@ -491,7 +491,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1de, SUB_B, 2'h1);
+                               32'sh1df, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1936,7 +1936,7 @@ module t;
     end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
-    QData __VstreamWarned_288__0;
+    QData __VstreamWarned_289__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
     time __Vpropvar_hb95cf39f__0;
@@ -2124,6 +2124,7 @@ class VDer extends VBase;
     virtual function int vfunc();
         begin : label10
             vfunc = /*CRESET*/;
+            $display("vfunc");
             vfunc = 32'sh1;
             disable label10;
         end

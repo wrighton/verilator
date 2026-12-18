@@ -99,6 +99,7 @@ endclass
 
 class VDer extends VBase;
   function int vfunc();
+    $display("vfunc");
     return 1;
   endfunction
   constraint pure_c {pv > 0;}
