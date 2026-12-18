@@ -2909,12 +2909,10 @@ class WidthVisitor final : public VNVisitor {
         const AstUnpackArrayDType* const fromDtp
             = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
         AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
-        const AstUnpackArrayDType* const elemArrayp
-            = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-        if (elemArrayp && elemArrayp->isReverseOf(fromDtp->subDTypep())) {
+        if (elemDtp->isReverseOf(fromDtp->subDTypep())) {
             // Match inner dimensions before converting the outer dimension to a queue.
             AstUnpackArrayDType*& orderedDtp
-                = m_unpackedConversionDTypes[{elemArrayp, fromDtp->declRange()}];
+                = m_unpackedConversionDTypes[{elemDtp->skipRefp(), fromDtp->declRange()}];
             if (!orderedDtp) {
                 orderedDtp = new AstUnpackArrayDType{
                     nodep->fileline(), elemDtp,
@@ -11064,8 +11062,7 @@ class WidthVisitor final : public VNVisitor {
     // Convert an unpacked array value to an equivalent type with some dimension reversed,
     // keeping elements in left-to-right order (IEEE 1800-2023 7.6)
     AstNodeExpr* convertUnpackedOrder(AstNodeExpr* exprp, AstNodeDType* dtypep) {
-        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
-        if (!arrayp || !arrayp->isReverseOf(exprp->dtypep())) return exprp;
+        if (!dtypep->isReverseOf(exprp->dtypep())) return exprp;
         VNRelinker relinker;
         exprp->unlinkFrBack(&relinker);
         AstNodeExpr* const newp = new AstCvtUnpackToUnpack{exprp->fileline(), exprp, dtypep};
