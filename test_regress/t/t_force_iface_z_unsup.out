@@ -1,5 +1,6 @@
-%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:19:15: Unsupported: Force of port 'p' whose value passes through a connection between interfaces.
+%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:19:15: Unsupported: Force of port 'p' whose value passes through a connection that is not one plain net.
                                                    : ... note: In instance 't.i'
+                                                   : ... Suggest connect every instance of interface 'slice_if' to one plain net and drive that net, or force an instance of a copy of it under another name (copy the interfaces inside it, too)
    19 |   leaf_if c (.p(p[3:0]));
       |               ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest

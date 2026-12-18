@@ -1,0 +1,18 @@
+%Error-UNSUPPORTED: t/t_force_iface_strength_unsup.v:42:5: Unsupported: Force/release of inout port 'p' joined to inout port 'p' with a driver strength, of an interface that connects another inside.
+                                                         : ... note: In instance 't'
+   42 |     force outer.p = 1'b1;
+      |     ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_iface_strength_unsup.v:43:5: Unsupported: Force/release of inout port 'p' joined to inout port 'p' with a driver strength, of an interface that connects another inside.
+                                                         : ... note: In instance 't'
+   43 |     force outer.c.c.p = 1'b1;
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_iface_strength_unsup.v:44:5: Unsupported: Force/release of inout port 'p' joined to inout port 'p' with a driver strength, of an interface that connects another inside.
+                                                         : ... note: In instance 't'
+   44 |     release outer.c.p;
+      |     ^~~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_strength_unsup.v:33:11: Unsupported: Force/release of inout port 'p' joined to inout port 'p' with a driver strength, of an interface that connects another inside.
+                                                          : ... note: In instance 't.sub'
+   33 |   initial force c.p = 1'b0;
+      |           ^~~~~
+%Error: Exiting due to

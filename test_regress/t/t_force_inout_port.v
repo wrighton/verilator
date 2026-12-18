@@ -380,18 +380,57 @@ module t;
     `checkh(fi.unused === 7'bz, 1'b1);
   end
 
+  // A force and release from an interface below another interface share the outer net.
+  // The other instance has an independent force state.
+  bit relay_take_a = 0;
+  bit relay_take_b = 0;
+  bit relay_drop = 0;
+  bit [6:0] relay_rhs = 7'h15;
+  bit [6:0] relay_drive = 7'h72;
+  wire [6:0] relay_a = relay_drive;
+  wire [6:0] relay_b = relay_drive;
+  force_inout_relay_if ia (relay_take_a, relay_drop, relay_rhs, relay_a);
+  force_inout_relay_if ib (relay_take_b, 1'b0, 7'h03, relay_b);
+  initial begin
+    #1;
+    `checkh(relay_a, 7'h72);
+    `checkh(relay_b, 7'h72);
+    relay_take_a = 1;
+    #1;
+    `checkh(relay_a, 7'h15);
+    `checkh(ia.child.p, 7'h15);
+    `checkh(relay_b, 7'h72);
+    relay_rhs = 7'h2a;
+    relay_drive = 7'h49;
+    relay_take_b = 1;
+    #1;
+    `checkh(relay_a, 7'h2a);
+    `checkh(relay_b, 7'h03);
+    relay_drop = 1;
+    #1;
+    `checkh(relay_a, 7'h49);
+    `checkh(relay_b, 7'h03);
+    release relay_b;
+    #1;
+    `checkh(relay_b, 7'h49);
+    `checkh(ib.child.p, 7'h49);
+  end
+
   // A force of high impedance compares as z, inside the interface and through hierarchy
   bit z_take = 0;
   bit z_drop = 0;
   bit [6:0] z_drive = 7'h3c;
   wire [6:0] z_net = z_drive;
+  wire [6:0] z_relay_net = z_drive;
   bit z_is_z;
   bit z_is_zero;
   bit z_case_zero;
   force_inout_z_if iz (z_take, z_drop, z_net, z_is_z, z_is_zero, z_case_zero);
+  force_inout_z_relay_if izr (z_take, z_drop, z_relay_net);
   initial begin
     #1;
     `checkh(iz.p, 7'h3c);
+    `checkh(izr.p, 7'h3c);
     z_drive = 7'h00;
     z_take = 1;
     #1;
@@ -399,9 +438,72 @@ module t;
     `checkh(z_is_zero, 1'b0);
     `checkh(z_case_zero, 1'b0);
     `checkh(iz.p === 7'h00, 1'b0);
+    `checkh(izr.p === 7'h00, 1'b0);
+    `checkh(izr.p === 7'bz, 1'b1);
+    `checkh(izr.child.p !== 7'h00, 1'b1);
     z_drop = 1;
     #1;
     `checkh(iz.p, 7'h00);
+    `checkh(izr.p, 7'h00);
+  end
+
+  // A force three interfaces down, read through a virtual interface
+  bit deep_take = 0;
+  bit [6:0] deep_drive = 7'h33;
+  wire [6:0] deep_net = deep_drive;
+  force_inout_deep_if deep (
+      deep_take,
+      deep_net
+  );
+  virtual force_inout_z_leaf_if deep_vif;
+  initial begin
+    bit [6:0] deep_read;
+    deep_vif = deep.mid.child;
+    #1;
+    deep_read = deep_vif.p;
+    `checkh(deep_read, 7'h33);
+    deep_take = 1;
+    #1;
+    `checkh(deep.mid.child.p === 7'bz, 1'b1);
+    release deep.mid.child.p;
+    #1;
+    deep_read = deep_vif.p;
+    `checkh(deep_read, 7'h33);
+    `checkh(deep_net, 7'h33);
+  end
+
+  // A force below a relay that drives the net itself, and its release to the drivers
+  bit pad_take = 0;
+  bit pad_drop = 0;
+  bit pad_own = 0;
+  bit pad_drive = 1;
+  bit [2:0] pad_value = 3'b111;
+  wire [2:0] pad_net;
+  assign pad_net = pad_drive ? pad_value : 'z;
+  force_inout_pad_if pad (
+      pad_take,
+      pad_drop,
+      pad_own,
+      pad_net
+  );
+  initial begin
+    #1;
+    `checkh(pad_net, 3'b111);
+    pad_take = 1;
+    #1;
+    `checkh(pad_net === 3'bz0z, 1'b1);
+    `checkh(pad.leaf.q === 3'bz0z, 1'b1);
+    pad_drive = 0;
+    pad_own = 1;
+    #1;
+    `checkh(pad_net === 3'bz0z, 1'b1);
+    pad_drop = 1;
+    #1;
+    `checkh(pad_net, 3'b001);
+    `checkh(pad.leaf.q, 3'b001);
+    pad_own = 0;
+    #1;
+    `checkh(pad_net === 3'bzzz, 1'b1);
   end
 
   initial begin
@@ -448,4 +550,78 @@ interface force_inout_z_if (
     endcase
   end
   always @(posedge drop) release p;
+endinterface
+
+interface force_inout_z_leaf_if (
+    input bit take,
+    input bit drop,
+    inout wire [6:0] p
+);
+  always @(posedge take) force p = 'z;
+  always @(posedge drop) release p;
+endinterface
+
+interface force_inout_z_relay_if (
+    input bit take,
+    input bit drop,
+    inout wire [6:0] p
+);
+  force_inout_z_leaf_if child (.take(take), .drop(drop), .p(p));
+endinterface
+
+// Instantiated only below force_inout_relay_if
+interface force_inout_leaf_if (
+    input bit take,
+    input bit drop,
+    input bit [6:0] value,
+    inout wire [6:0] p
+);
+  always @(posedge take) force p = value;
+  always @(posedge drop) release p;
+endinterface
+
+interface force_inout_relay_if (
+    input bit take,
+    input bit drop,
+    input bit [6:0] value,
+    inout wire [6:0] p
+);
+  force_inout_leaf_if child (.take(take), .drop(drop), .value(value), .p(p));
+endinterface
+
+interface force_inout_deep_mid_if (
+    input bit take,
+    inout wire [6:0] p
+);
+  force_inout_z_leaf_if child (.take(take), .drop(1'b0), .p(p));
+endinterface
+
+interface force_inout_deep_if (
+    input bit take,
+    inout wire [6:0] p
+);
+  force_inout_deep_mid_if mid (.take(take), .p(p));
+endinterface
+
+interface force_inout_pad_leaf_if (
+    input bit take,
+    input bit drop,
+    inout wire [2:0] q
+);
+  always @(posedge take) force q = 3'bz0z;
+  always @(posedge drop) release q;
+endinterface
+
+interface force_inout_pad_if (
+    input bit take,
+    input bit drop,
+    input bit own,
+    inout wire [2:0] q
+);
+  force_inout_pad_leaf_if leaf (
+      take,
+      drop,
+      q
+  );
+  assign q = own ? 3'b001 : 'z;
 endinterface

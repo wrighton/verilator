@@ -1,4 +1,4 @@
-%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:161:26: Unsupported: Force of port 'p' whose value passes through a connection that is not one plain net.
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:161:26: Unsupported: Force of port 'p' whose value passes into a net a hierarchical reference also drives.
                                                         : ... note: In instance 't.sel_joined'
                                                         : ... Suggest connect every instance of interface 'force_iface' to one plain net and drive that net, or force an instance of a copy of it under another name (copy the interfaces inside it, too)
   161 |   force_iface sel_iface (q);

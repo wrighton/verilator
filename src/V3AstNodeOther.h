@@ -2747,6 +2747,7 @@ class AstVar final : public AstNode {
     bool m_isInternal : 1;  // Internal state, don't add to method pinter
     bool m_isGlobalClockingEvent : 1;  // Event of a global clocking
     bool m_isDrivenEnable : 1;  // Enable of a net that is never z, so never changes
+    bool m_isForceRelay : 1;  // Port a force of an inout port of an interface reaches
     bool m_isEventNet : 1;  // Made of what an event control waits for, see V3Tristate
     bool m_isIfaceTristate : 1;  // Net of an interface with the support for forced ports, or an
                                  // enable of it: reads through a virtual interface depend on it
@@ -2847,6 +2848,7 @@ class AstVar final : public AstNode {
         m_isInternal = false;
         m_isGlobalClockingEvent = false;
         m_isDrivenEnable = false;
+        m_isForceRelay = false;
         m_isEventNet = false;
         m_isIfaceTristate = false;
         m_isIfaceParam = false;
@@ -3054,6 +3056,7 @@ public:
     void isInternal(bool flag) { m_isInternal = flag; }
     void isGlobalClockingEvent(bool flag) { m_isGlobalClockingEvent = flag; }
     void isDrivenEnable(bool flag) { m_isDrivenEnable = flag; }
+    void isForceRelay(bool flag) { m_isForceRelay = flag; }
     void isEventNet(bool flag) { m_isEventNet = flag; }
     void isIfaceTristate(bool flag) { m_isIfaceTristate = flag; }
     void isIfaceParam(bool flag) { m_isIfaceParam = flag; }
@@ -3211,6 +3214,7 @@ public:
     bool isInternal() const { return m_isInternal; }
     bool isGlobalClockingEvent() const { return m_isGlobalClockingEvent; }
     bool isDrivenEnable() const { return m_isDrivenEnable; }
+    bool isForceRelay() const { return m_isForceRelay; }
     bool isEventNet() const { return m_isEventNet; }
     bool isIfaceTristate() const { return m_isIfaceTristate; }
     bool isIfaceParam() const { return m_isIfaceParam; }

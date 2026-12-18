@@ -715,10 +715,21 @@ dependsOn(const std::unordered_map<const AstVar*, V3TristateForcePorts::VarSets>
 // forceable or folded to a constant, else nullptr
 static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp,
                          const AstNodeModule* cellModp) {
-    const auto plainNet = [](const AstVar* varp) {
+    // In an interface, an inout port of an interface joins only an inout port of the outer one,
+    // whatever the strengths of the drivers of the innermost one, which the outer one resolves
+    // (see rejectMiddleStrengths). So does in a module a port a force of an interface reaches, see
+    // joinForcedPorts.
+    const AstVarRef* const outerRefp = VN_CAST(pinp->exprp(), VarRef);
+    const bool relayed = outerRefp && outerRefp->varp()->isForceRelay();
+    const bool ifaceInout
+        = pinp->modVarp()->declDirection() == VDirection::INOUT
+          && (VN_IS(cellModp, Iface) ? (VN_IS(modp, Iface) || relayed)
+                                     : (pinp->modVarp()->isForceRelay() && relayed));
+    const auto plainNet = [&](const AstVar* varp) {
         return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE
                 || (varp->varType().isPort() && forceIsNet(varp)))
-               && !varp->delayp() && !varp->hasStrengthAssignment() && !varp->isSigPublic();
+               && !varp->delayp() && (ifaceInout || !varp->hasStrengthAssignment())
+               && !varp->isSigPublic();
     };
     const AstVar* const portp = pinp->modVarp();
     const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
@@ -727,11 +738,9 @@ static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp,
     // whose inputs are driven from outside the design
     const bool inputChain = netp && netp->isInput() && netp->declDirection() == VDirection::INPUT
                             && !netp->isFuncLocalSticky() && modp->level() > DESIGN_TOP_LEVEL;
-    // In an interface, an inout port of an interface joins no net
-    const bool ifaceInout = VN_IS(modp, Iface) && VN_IS(cellModp, Iface)
-                            && portp->declDirection() == VDirection::INOUT;
-    const bool plain = netp && plainNet(netp) && plainNet(portp) && !ifaceInout
-                       && (!netp->isIO() || inputChain)
+    const bool plain = netp && plainNet(netp) && plainNet(portp)
+                       && (ifaceInout ? netp->declDirection() == VDirection::INOUT
+                                      : !netp->isIO() || inputChain)
                        && portp->dtypep()->skipRefp()->isIntegralOrPacked()
                        && netp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())
                        && !netp->isForceable() && !netp->isConst();
@@ -2565,6 +2574,8 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     std::unordered_set<const AstVar*> m_pulledps;  // Nets with a pull
     // Written through a hierarchical reference, which a tristate net cannot resolve
     std::unordered_set<const AstVar*> m_xrefWrittenps;
+    // Of the inout ports of interfaces connected in interfaces, those and all they join to
+    std::unordered_set<const AstVar*> m_relayWrittenps;
     // Input or inout ports reading each variable through a connection of theirs
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_readerps;
     // Four-state input actuals whose read state a downstream port may need.
@@ -3253,6 +3264,44 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
             pending.add(range.first, range.second, unused, m_work);
         }
     }
+    // Whether a connection is a whole inout port of an interface, which shares its net and
+    // enable with the connection's own force domain
+    bool isIfaceInoutRelay(uint32_t conn) const {
+        if (!m_ifaceForces) return false;
+        const AstPin* const pinp = m_connPins[conn];
+        if (m_ifaceScopep && !m_ifaceScopep->count(pinp->modVarp())) return false;
+        const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+        if (!refp || refp->varp()->declDirection() != VDirection::INOUT) return false;
+        const auto it = m_portModps.find(refp->varp());
+        const auto cellIt = m_portModps.find(pinp->modVarp());
+        return it != m_portModps.end() && cellIt != m_portModps.end()
+               && !m_relayWrittenps.count(pinp->modVarp())
+               && forceNetp(pinp, it->second, cellIt->second);
+    }
+    // Find m_relayWrittenps
+    void findRelayWritten() {
+        m_relayWrittenps.insert(m_xrefWrittenps.begin(), m_xrefWrittenps.end());
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const AstPin* const pinp : m_connPins) {
+                const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+                if (!refp || refp->varp()->declDirection() != VDirection::INOUT) continue;
+                const auto it = m_portModps.find(refp->varp());
+                const auto cellIt = m_portModps.find(pinp->modVarp());
+                if (it == m_portModps.end() || cellIt == m_portModps.end()
+                    || !VN_IS(it->second, Iface) || !VN_IS(cellIt->second, Iface)) {
+                    continue;
+                }
+                if (m_relayWrittenps.count(pinp->modVarp())
+                    == m_relayWrittenps.count(refp->varp())) {
+                    continue;
+                }
+                m_relayWrittenps.emplace(pinp->modVarp());
+                m_relayWrittenps.emplace(refp->varp());
+                changed = true;
+            }
+        }
+    }
     // Whether an inout connection carries an inout's value to every bit of its port of width
     // bits, with no other inout connection driving the bits of its actual it may drive
     bool connCarries(uint32_t conn, uint32_t width) {
@@ -3372,6 +3421,7 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         for (size_t index = 0; index < m_carryQueue.size(); ++index) {
             if (!m_work.charge() || !passOn(m_carryQueue[index])) return {};
         }
+        findRelayWritten();
         V3TristateForcePorts remote;
         for (const auto& pair : m_inputBits) {
             if (!m_work.charge()) return {};
@@ -3384,6 +3434,11 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
             if (width && pair.second.size() == instances(pair.first)
                 && std::all_of(pair.second.begin(), pair.second.end(),
                                [&](uint32_t conn) { return connCarries(conn, width); })) {
+                if (std::all_of(pair.second.begin(), pair.second.end(),
+                                [&](uint32_t conn) { return isIfaceInoutRelay(conn); })) {
+                    remote.relayInoutps.emplace(pair.first);
+                    continue;
+                }
                 remote.inoutps.emplace(pair.first);
             }
         }
@@ -3831,10 +3886,14 @@ class TristatePrepareForceVisitor final : public VNVisitor {
                     if (portp->isForced() && !m_markedps.count(portp)) {
                         m_pendingps.push_back(portp);
                     }
-                    // An inout port of an interface shares the force state of its net, once a
-                    // force of such a port reaches it
                     if (VN_IS(cellModp, Iface) && portp->isInout()) {
+                        // An inout port of an interface shares the force state of its net, once
+                        // a force of such a port reaches it
                         m_actualps[actualp].push_back(portp);
+                        if (VN_IS(m_modp, Iface) && actualp->isForced()
+                            && !m_markedps.count(actualp)) {
+                            m_pendingps.push_back(actualp);
+                        }
                     }
                 }
             }
@@ -4412,7 +4471,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* joinedp() const { return forceNetp(m_pinp, m_modp, m_cellModp); }
     };
     std::vector<IfaceInoutPin> m_ifaceInoutPins;
-    // Inout ports of interfaces a force or release names
+    // Inout ports of interfaces a force or release names, and those relays join to them
     std::unordered_set<const AstVar*> m_ifaceNamedps;
     bool m_ifaceNamedInline = false;  // One is named other than in a task or function
     // A force of an inout port of an interface that this pass supports only as far as it forms
@@ -6903,7 +6962,6 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         std::unordered_map<const AstVar*, const AstVar*> linkedZps;
-        std::unordered_map<const AstVar*, const AstVar*> relayedForcedps;
         for (const IfaceInoutPin& pin : m_ifaceInoutPins) {
             // A force of an inout port with no force domain does not reach the outer port of a
             // relay, which matters if another driver gives that a value
@@ -6965,14 +7023,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                     m_forceStrengthSourceps.emplace(varp);
                 }
             }
-            // A connection between interfaces does not join its ports into one net
-            if (m_ifaceNamedInline) {
-                for (const AstVar* const forcedp : groupps) {
-                    if (!liveForcedps.count(forcedp) || !named) continue;
-                    for (const AstVar* const varp : groupps)
-                        relayedForcedps.emplace(varp, forcedp);
-                }
-            }
             if (m_ifaceNamedInline) {
                 for (const AstVar* const varp : groupps) {
                     if (m_ifaceNamedNetps.count(varp) && m_unresolvedWriterps.count(varp)) {
@@ -6984,22 +7034,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             for (const AstVar* const varp : groupps) linkedZps.emplace(varp, zForcedp);
         }
         for (const IfaceInoutPin& pin : m_ifaceInoutPins) {
-            const AstVar* const portp = pin.m_pinp->modVarp();
-            if (!VN_IS(pin.m_modp, Iface)
-                || (m_ifaceDomainlessps.count(portp)
-                    && !(m_ifaceNamedInline && m_unresolvedWriterps.count(portp)))) {
-                continue;
-            }
+            const auto it = linkedZps.find(pin.m_pinp->modVarp());
+            if (it == linkedZps.end() || !VN_IS(pin.m_modp, Iface)) continue;
             const AstVar* const netp = pin.joinedp();
-            const auto forcedIt = relayedForcedps.find(portp);
-            if (!netp && forcedIt != relayedForcedps.end()) {
-                rejectNew(pin.m_pinp, "through a connection between interfaces", forcedIt->second);
-                continue;
-            }
-            const auto it = linkedZps.find(portp);
-            if (it == linkedZps.end()) continue;
             if (!netp) {
-                rejectNew(pin.m_pinp, "through a connection between interfaces", it->second);
+                rejectNew(pin.m_pinp, FORCE_NOT_PLAIN, it->second);
             } else if ((m_ifaceNamedInline || m_ifaceNamedConstZ)
                        && (m_unresolvedWriterps.count(it->first)
                            || m_unresolvedWriterps.count(netp))) {
@@ -7022,8 +7061,25 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_forceStrengthSourceps.emplace(varp);
             }
         });
-        // A forced inout port collapses with the net it connects; an operator driving that net
-        // gives a value whose enable a force of z is not paired with
+        // A forced inout port collapses with the net it connects, and through interface inout
+        // ports joined to it with the nets those connect; an operator driving such a net gives a
+        // value whose enable a force of z is not paired with
+        const auto rejectBitwise = [&](const AstVar* netp, const AstVar* forcedp, bool joined) {
+            const auto wit = writersp.find(netp);
+            if (wit == writersp.end()) return;
+            for (const AstNodeAssign* const assignp : wit->second) {
+                const AstNode* const rhsp = assignp->rhsp();
+                if ((VN_IS(rhsp, And) || VN_IS(rhsp, Or) || VN_IS(rhsp, Xor))
+                    && rhsp->exists(
+                        [&](const AstNodeVarRef* refp) { return zCapable(refp->varp()); })) {
+                    if (joined) {
+                        rejectNew(rhsp, "through a bitwise operator", forcedp);
+                    } else {
+                        reject(rhsp, "through a bitwise operator", forcedp);
+                    }
+                }
+            }
+        };
         for (const auto& pair : connectionsp) {
             const AstVar* const portp = pair.first;
             if (!liveForcedps.count(portp) || !m_zForcedps.count(portp)
@@ -7031,20 +7087,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 continue;
             }
             for (const AstPin* const pinp : pair.second) {
-                const AstVarRef* const connRefp = VN_CAST(pinp->exprp(), VarRef);
-                if (!connRefp) continue;
-                const auto wit = writersp.find(connRefp->varp());
-                if (wit == writersp.end()) continue;
-                for (const AstNodeAssign* const assignp : wit->second) {
-                    const AstNode* const rhsp = assignp->rhsp();
-                    if ((VN_IS(rhsp, And) || VN_IS(rhsp, Or) || VN_IS(rhsp, Xor))
-                        && rhsp->exists(
-                            [&](const AstNodeVarRef* refp) { return zCapable(refp->varp()); })) {
-                        reject(rhsp, "through a bitwise operator", portp);
-                    }
+                if (const AstVarRef* const connRefp = VN_CAST(pinp->exprp(), VarRef)) {
+                    rejectBitwise(connRefp->varp(), portp, false);
                 }
             }
         }
+        for (const auto& pair : joinedZps) rejectBitwise(pair.first, pair.second, true);
         // An interface net feeding a forced input port, fed from an inout port, through the inout
         // port it connects resolves its drivers where the enable of a force of z is not paired
         std::unordered_set<const AstVar*> ifaceNetps;
@@ -9798,6 +9846,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (VN_IS(stmtp, AssignForce) || VN_IS(stmtp, Release)) ftaskStmtps.emplace(stmtp);
             });
         });
+        std::vector<const AstVar*> pendingps;
         std::unordered_set<const AstVar*> netForcedps;  // Forced to the value of nets or ports
         const auto name = [&](AstNodeStmt* stmtp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
             const AstNodeVarRef* const refp = forceTargetRefp(lhsp);
@@ -9807,7 +9856,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return constp->num().hasZ();
             });
             if (varp->declDirection() == VDirection::INOUT) {
-                m_ifaceNamedps.emplace(varp);
+                if (m_ifaceNamedps.emplace(varp).second) pendingps.push_back(varp);
                 if (!ftaskStmtps.count(stmtp)) {
                     m_ifaceNamedInline = m_ifaceGuard = true;
                     m_ifaceScopeSeedps.push_back(varp);
@@ -9917,8 +9966,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         // or connected to an outer port that has one; also where a relay makes a connection to
         // other than one plain net, for a force to be reported there
         std::vector<const AstVar*> domainps;
+        // A hierarchical reference that drives a port of a relay keeps all of its ports off
+        std::unordered_set<const AstVar*> writtenps{m_unresolvedWriterps.begin(),
+                                                    m_unresolvedWriterps.end()};
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const IfaceInoutPin& pin : m_ifaceInoutPins) {
+                const AstVar* const portp = pin.m_pinp->modVarp();
+                const AstVar* const outerp = VN_IS(pin.m_modp, Iface) ? pin.joinedp() : nullptr;
+                if (!outerp || writtenps.count(portp) == writtenps.count(outerp)) continue;
+                writtenps.emplace(portp);
+                writtenps.emplace(outerp);
+                changed = true;
+            }
+        }
         const auto addDomain = [&](const AstVar* portp) {
-            if (m_unresolvedWriterps.count(portp)) return;
+            if (writtenps.count(portp)) return;
             if (m_ifaceDomainlessps.erase(portp)) domainps.push_back(portp);
         };
         for (const AstVar* const portp : openps) {
@@ -9938,6 +10001,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         for (size_t i = 0; i < domainps.size(); ++i) {
             for (const AstVar* const portp : innerps[domainps[i]]) addDomain(portp);
+        }
+        // A force through a relay names the ports it joins too
+        std::unordered_map<const AstVar*, std::vector<const AstVar*>> relaysp;
+        for (const IfaceInoutPin& pin : m_ifaceInoutPins) {
+            const AstVar* const netp = VN_IS(pin.m_modp, Iface) ? pin.joinedp() : nullptr;
+            if (!netp) continue;
+            relaysp[pin.m_pinp->modVarp()].push_back(netp);
+            relaysp[netp].push_back(pin.m_pinp->modVarp());
+        }
+        while (!pendingps.empty()) {
+            const AstVar* const varp = pendingps.back();
+            pendingps.pop_back();
+            for (const AstVar* const relayp : relaysp[varp]) {
+                if (m_ifaceNamedps.emplace(relayp).second) pendingps.push_back(relayp);
+            }
         }
     }
     // The nets and ports that connections of the inout ports of interfaces, plain or not, link
@@ -10441,11 +10519,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                 lose(varp, varp);
             }
         });
-        // Nor has a port connected in an interface a force domain
-        for (const IfaceInoutPin& pin : m_ifaceInoutPins) {
-            const AstVar* const portp = pin.m_pinp->modVarp();
-            if (VN_IS(pin.m_modp, Iface)) lose(portp, portp);
-        }
         // The enable of a port of a module is formed if every instance connects a whole variable
         nodes.foreach([&](const AstCell* cellp) {
             if (VN_IS(cellp->modp(), Iface)) return;
@@ -13762,7 +13835,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* forceNetVarp
                 = portAux.resolvedEnVarp ? forceNetp(nodep, m_modp, m_cellp->modp()) : nullptr;
             if (forceNetVarp && nodep->modVarp()->declDirection() == VDirection::INOUT
-                && m_inoutPulledps.count(forceNetVarp)) {
+                && (m_inoutPulledps.count(forceNetVarp)
+                    || (forceNetVarp->declDirection() == VDirection::INOUT
+                        && !m_varAux(forceNetVarp).resolvedEnVarp))) {
                 forceNetVarp = nullptr;
             }
             // Prevent constant folding before the force-domain aliases resolve. As a net, a
@@ -14133,17 +14208,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* const readVarp = aux.resolvedEnVarp;
         if (forceNetVarp) {
             const AstVarRef* const actualp = VN_AS(pinp->exprp(), VarRef);
-            AstVar* const actualEnp = getCreateEnVarp(
-                forceNetVarp, false, actualp->classOrPackagep() ? nullptr : m_modp);
+            AstVar* const parentReadEnp = m_varAux(forceNetVarp).resolvedEnVarp;
+            AstVar* const actualEnp
+                = parentReadEnp ? parentReadEnp
+                                : getCreateEnVarp(forceNetVarp, false,
+                                                  actualp->classOrPackagep() ? nullptr : m_modp);
             // A force of an interface's port forces this enable, so it must not be folded into
             // its readers
-            if (isForcedIfacePort(pinp->modVarp())) actualEnp->setForcedByCode();
+            const bool forces
+                = isForcedIfacePort(pinp->modVarp()) || pinp->modVarp()->isForceRelay();
+            if (forces) actualEnp->setForcedByCode();
             AstVarRef* const enRefp = new AstVarRef{pinp->fileline(), actualEnp, VAccess::READ};
             addInoutReadEnPin(pinp, readVarp, enRefp)->setForceNet();
             pinp->setForceNet();
             // A release of the net restores its drivers' value, z if it has none, rather than
             // keeping the forced one
-            if (isForcedIfacePort(pinp->modVarp())) forceNetVarp->isContinuously(true);
+            if (forces) forceNetVarp->isContinuously(true);
             ++m_statForceDomainPins;
             return;
         }
@@ -16325,52 +16405,176 @@ public:
 //######################################################################
 // Connect forced inout ports of interfaces left open to a net
 
-// A force of an inout port of an interface forces the net it connects. A port left open is such a
-// net itself (IEEE 1800-2023 23.3.3.2), so connect it to one, as an instance connected to a net
-// is. Only if a force or release names the port.
-static void connectOpenForcedPorts(AstNetlist* netlistp,
-                                   const std::unordered_set<const AstVar*>& inlineNamedps) {
-    std::vector<std::pair<AstCell*, AstNodeModule*>> cellps;  // Interfaces, with their parent
+// Report forces of inout ports of interfaces joined to one that has a driver with a strength, and
+// that is between an outer port and an interface inside, as only the drivers of the innermost one
+// are resolved by strength with those further out. 'joinsp' has the ports each port is joined to,
+// 'relayps' those of interfaces that connect one inside, and 'connectedps' those connected to a
+// port.
+static void rejectMiddleStrengths(AstNetlist* netlistp,
+                                  const std::unordered_set<const AstVar*>& inlineNamedps,
+                                  const std::unordered_map<AstVar*, std::vector<AstVar*>>& joinsp,
+                                  const std::unordered_set<const AstVar*>& relayps,
+                                  const std::vector<const AstVar*>& connectedps) {
+    std::vector<const AstVar*> middleps;
+    for (const AstVar* const varp : connectedps) {
+        if (varp->hasStrengthAssignment() && relayps.count(varp)) middleps.push_back(varp);
+    }
+    if (middleps.empty()) return;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> joinedps;  // Both ways
+    for (const auto& pair : joinsp) {
+        for (const AstVar* const joinp : pair.second) {
+            joinedps[pair.first].push_back(joinp);
+            joinedps[joinp].push_back(pair.first);
+        }
+    }
+    std::unordered_map<const AstVar*, const AstVar*> middleOf;  // The first one joined to each
+    for (const AstVar* const middlep : middleps) {
+        if (!middleOf.emplace(middlep, middlep).second) continue;
+        std::vector<const AstVar*> pendingps{middlep};
+        while (!pendingps.empty()) {
+            const AstVar* const varp = pendingps.back();
+            pendingps.pop_back();
+            for (const AstVar* const joinp : joinedps[varp]) {
+                if (middleOf.emplace(joinp, middlep).second) pendingps.push_back(joinp);
+            }
+        }
+    }
+    netlistp->foreach([&](AstNodeStmt* stmtp) {
+        AstNodeExpr* lhsp = nullptr;
+        if (AstAssignForce* const forcep = VN_CAST(stmtp, AssignForce)) {
+            lhsp = forcep->lhsp();
+        } else if (AstRelease* const releasep = VN_CAST(stmtp, Release)) {
+            lhsp = releasep->lhsp();
+        }
+        while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+        const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef);
+        if (!refp || !inlineNamedps.count(refp->varp())) return;
+        const auto it = middleOf.find(refp->varp());
+        if (it == middleOf.end()) return;
+        stmtp->v3warn(
+            E_UNSUPPORTED,
+            "Unsupported: Force/release of inout port "
+                << refp->varp()->prettyNameQ() << " joined to inout port "
+                << it->second->prettyNameQ()
+                << " with a driver strength, of an interface that connects another inside.");
+    });
+}
+
+// A force of an inout port of an interface forces the net it connects, also from a port of an
+// interface inside it that it relays to, and through the ports of the modules around it. A port
+// left open is such a net itself (IEEE 1800-2023 23.3.3.2), so connect it to one, as an instance
+// connected to a net is. An input port connected to a value is a net assigned that value (IEEE
+// 1800-2023 23.3.3.2), so connect it to one that is. Only if a force or release names the port or
+// one it relays to.
+static void joinForcedPorts(AstNetlist* netlistp,
+                            const std::unordered_set<const AstVar*>& inlineNamedps) {
+    // Whether a port may be one net with what it connects
+    const auto isPortNet = [](const AstVar* varp) {
+        return varp->isIO() && !varp->isFuncLocalSticky() && forceIsNet(varp)
+               && (varp->varType().isPort() || varp->varType().isWireNet()
+                   || varp->varType() == VVarType::TRIWIRE)
+               && varp->dtypep()->skipRefp()->isIntegralOrPacked() && !varp->isSigPublic()
+               && !varp->isForceable() && !varp->delayp();
+    };
+    struct Conn final {
+        AstCell* cellp;  // The instance
+        AstNodeModule* modp;  // Its parent
+    };
+    std::vector<Conn> conns;
     std::unordered_set<const AstVar*> ifacePortps;  // Inout nets of interfaces
+    // Each port, with the ports it is joined to: outer ones it connects, and inout ports of
+    // interfaces connected to it
+    std::unordered_map<AstVar*, std::vector<AstVar*>> joinsp;
+    std::unordered_set<const AstVar*> relayps;  // Those connecting an interface inside
+    std::vector<const AstVar*> connectedps;  // Inout ports of interfaces connected to a port
     for (AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
         AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+        const bool isIface = VN_IS(modp, Iface);
         modp->foreach([&](AstCell* cellp) {
-            if (!VN_IS(cellp->modp(), Iface)) return;
-            cellps.emplace_back(cellp, modp);
-            for (const AstNode* stmtp = cellp->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-                const AstVar* const portp = VN_CAST(stmtp, Var);
-                if (portp && portp->declDirection() == VDirection::INOUT && forceIsNet(portp)
-                    && portp->dtypep()->skipRefp()->isIntegralOrPacked()
-                    && !portp->isSigPublic()) {
+            const bool ofIface = VN_IS(cellp->modp(), Iface);
+            conns.push_back({cellp, modp});
+            for (AstNode* stmtp = cellp->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                AstVar* const portp = VN_CAST(stmtp, Var);
+                if (ofIface && portp && portp->declDirection() == VDirection::INOUT
+                    && isPortNet(portp)) {
                     ifacePortps.emplace(portp);
+                }
+            }
+            if (!isIface && modp->level() <= DESIGN_TOP_LEVEL) return;
+            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                AstVar* const portp = pinp->modVarp();
+                const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+                AstVar* const outerp = refp ? refp->varp() : nullptr;
+                if (!portp || !outerp || !isPortNet(portp) || !isPortNet(outerp)
+                    || !outerp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())) {
+                    continue;
+                }
+                joinsp[portp].push_back(outerp);
+                if (ofIface && portp->declDirection() == VDirection::INOUT) {
+                    connectedps.push_back(portp);
+                    joinsp[outerp].push_back(portp);
+                    if (isIface) relayps.emplace(outerp);
                 }
             }
         });
     }
     if (ifacePortps.empty()) return;
-    std::unordered_set<const AstVar*> namedps;
-    for (const AstVar* const varp : inlineNamedps) {
-        if (ifacePortps.count(varp)) namedps.emplace(varp);
+    rejectMiddleStrengths(netlistp, inlineNamedps, joinsp, relayps, connectedps);
+    std::vector<AstVar*> pendingps;
+    std::unordered_set<const AstVar*> reachedps;
+    const auto reach = [&](AstVar* varp) {
+        if (reachedps.emplace(varp).second) pendingps.push_back(varp);
+    };
+    for (const Conn& conn : conns) {
+        for (AstNode* stmtp = conn.cellp->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && ifacePortps.count(varp) && inlineNamedps.count(varp)) reach(varp);
+        }
     }
-    for (const auto& pair : cellps) {
-        // A net of an interface is not joined to a port of an interface inside it
-        if (VN_IS(pair.second, Iface)) continue;
-        AstCell* const cellp = pair.first;
+    std::unordered_set<const AstVar*> inputps;  // Those that were input ports
+    while (!pendingps.empty()) {
+        AstVar* const varp = pendingps.back();
+        pendingps.pop_back();
+        if (varp->declDirection() == VDirection::INPUT) inputps.emplace(varp);
+        varp->declDirection(VDirection::INOUT);
+        varp->direction(VDirection::INOUT);
+        varp->isForceRelay(true);
+        for (AstVar* const joinp : joinsp[varp]) reach(joinp);
+    }
+    for (const Conn& conn : conns) {
+        AstCell* const cellp = conn.cellp;
+        const bool ofIface = VN_IS(cellp->modp(), Iface);
         std::unordered_map<const AstVar*, AstPin*> pinps;
         for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
             if (pinp->modVarp()) pinps.emplace(pinp->modVarp(), pinp);
         }
         for (AstNode* stmtp = cellp->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             AstVar* const portp = VN_CAST(stmtp, Var);
-            if (!portp || !namedps.count(portp)) continue;
+            if (!portp || !reachedps.count(portp)) continue;
             const auto it = pinps.find(portp);
             AstPin* pinp = it == pinps.end() ? nullptr : it->second;
-            if (pinp && pinp->exprp()) continue;
+            AstNodeExpr* const exprp = pinp ? VN_CAST(pinp->exprp(), NodeExpr) : nullptr;
+            if (exprp) {
+                AstVarRef* const refp = VN_CAST(exprp, VarRef);
+                if (refp && refp->varp()->isNetOrNetPort()) {
+                    refp->access(VAccess::WRITE);
+                    refp->varp()->icoMaybeWritten(true);
+                    continue;
+                }
+                if (!inputps.count(portp)) continue;
+            }
+            // A net of an interface is not joined to a port of an interface inside it, which
+            // is supported left open without that, but reported if it relays
+            if (!exprp && ofIface && VN_IS(conn.modp, Iface) && !relayps.count(portp)) continue;
             FileLine* const flp = pinp ? pinp->fileline() : cellp->fileline();
             AstVar* const netp
                 = new AstVar{flp, VVarType::WIRE,
                              "__Vopen__" + cellp->name() + "__" + portp->name(), portp->dtypep()};
-            pair.second->addStmtsp(netp);
+            conn.modp->addStmtsp(netp);
+            if (exprp) {
+                conn.modp->addStmtsp(new AstAlways{new AstAssignW{
+                    flp, new AstVarRef{flp, netp, VAccess::WRITE}, exprp->unlinkFrBack()}});
+            }
             AstVarRef* const refp = new AstVarRef{flp, netp, VAccess::WRITE};
             if (pinp) {
                 pinp->exprp(refp);
@@ -16398,7 +16602,7 @@ void V3Tristate::prepareForcePorts(AstNetlist* nodep, V3TristateForcePorts& forc
     const std::unordered_set<const AstVar*> ifaceNamedps
         = TristatePrepareForceVisitor::inlineIfaceInouts(nodep);
     const bool ifaceForces = !ifaceNamedps.empty();
-    if (ifaceForces) connectOpenForcedPorts(nodep, ifaceNamedps);
+    if (ifaceForces) joinForcedPorts(nodep, ifaceNamedps);
     TristatePrepareForceVisitor::apply(nodep, forcePorts, ifaceForces);
 }
 

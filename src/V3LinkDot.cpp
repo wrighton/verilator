@@ -752,6 +752,11 @@ private:
     // Keyed by the original formal in a concrete scope, not the canonical alias.
     std::unordered_map<const AstVarScope*, ForceConnectionError> m_forceConnectionErrors;
     VarAliases m_varAliases;  // Variable aliases and their enclosing scopes
+    std::vector<const AstVarScope*> m_forceConnectionOrder;  // Joined errors as found
+    // Each error by the root of its scoped formal's alias set: ports joined into one net share
+    // the connection, so a force through any of them reaches it
+    std::unordered_map<const AstVarScope*, const ForceConnectionError*> m_forceRootErrors;
+    bool m_forceRootErrorsBuilt = false;  // m_forceRootErrors holds every joined error
     const VLinkDotStep m_step;  // Operational step
     // Per class, whether a base class may declare each name baseMayDeclare has looked up
     std::unordered_map<const AstClass*, std::unordered_map<std::string, bool>> m_baseMayDeclare;
@@ -767,11 +772,27 @@ public:
                   .emplace(vscp, ForceConnectionError{pinp->fileline(), pinp->forcePin()})
                   .second;
         UASSERT_OBJ(inserted, pinp, "Duplicate force connection for scoped formal");
+        UASSERT_OBJ(!m_forceRootErrorsBuilt, pinp, "Force connection after first check");
+        if (pinp->forcePinJoined()) m_forceConnectionOrder.push_back(vscp);
     }
-    void checkForceConnection(const AstVarScope* vscp, const AstNodeVarRef* refp) const {
-        const auto it = m_forceConnectionErrors.find(vscp);
-        if (it == m_forceConnectionErrors.end()) return;
-        const ForceConnectionError& error = it->second;
+    static const AstVarScope* aliasRootp(const AstVarScope* vscp) {
+        while (vscp->user2p() && vscp->user2p() != vscp) vscp = VN_AS(vscp->user2p(), VarScope);
+        return vscp;
+    }
+    void checkForceConnection(const AstVarScope* vscp, const AstNodeVarRef* refp) {
+        if (!m_forceRootErrorsBuilt) {
+            m_forceRootErrorsBuilt = true;
+            // The first error found reports a set holding several, independent of map order
+            for (const AstVarScope* const errVscp : m_forceConnectionOrder) {
+                m_forceRootErrors.emplace(aliasRootp(errVscp),
+                                          &m_forceConnectionErrors.at(errVscp));
+            }
+        }
+        const auto ownIt = m_forceConnectionErrors.find(vscp);
+        const auto it = m_forceRootErrors.find(aliasRootp(vscp));
+        if (ownIt == m_forceConnectionErrors.end() && it == m_forceRootErrors.end()) return;
+        const ForceConnectionError& error
+            = it != m_forceRootErrors.end() ? *it->second : ownIt->second;
         refp->v3warn(E_UNSUPPORTED, "Unsupported: Force/release of inout port "
                                         << AstNode::prettyNameQ(vscp->scopep()->name() + "."
                                                                 + vscp->varp()->name())

@@ -6326,6 +6326,7 @@ void AstVar::dump(std::ostream& str) const {
     dumpTreeBoolIf(str, "SOLVERTEXT", solverText());
     dumpTreeBoolIf(str, "GCLKEVENT", isGlobalClockingEvent());
     dumpTreeBoolIf(str, "DRIVENEN", isDrivenEnable());
+    dumpTreeBoolIf(str, "FORCERELAY", isForceRelay());
     dumpTreeBoolIf(str, "EVENTNET", isEventNet());
     dumpTreeBoolIf(str, "IFACETRI", isIfaceTristate());
     dumpTreeBoolIf(str, "LATCHED", isLatched());
@@ -6380,6 +6381,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, constPoolEntry);
     dumpJsonBoolFuncIf(str, isGlobalClockingEvent);
     dumpJsonBoolFuncIf(str, isDrivenEnable);
+    dumpJsonBoolFuncIf(str, isForceRelay);
     dumpJsonBoolFuncIf(str, isEventNet);
     dumpJsonBoolFuncIf(str, isIfaceTristate);
     dumpJsonBoolFuncIf(str, covergroupRefMember);

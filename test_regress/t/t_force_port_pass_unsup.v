@@ -156,6 +156,20 @@ module pass_out_sink (
   initial #1 force n = 1'b0;
 endmodule
 
+// A forced inout port of an interface, forced to z through another interface, connected to a
+// net a bitwise operator drives
+interface pass_zleaf_if (
+    inout wire [1:0] p
+);
+  initial #1 force p = 'z;
+endinterface
+
+interface pass_zrelay_if (
+    inout wire [1:0] p
+);
+  pass_zleaf_if child (p);
+endinterface
+
 // A forced net driving a net that a driver of another strength also drives
 module pass_strength (
     input bit data
@@ -257,6 +271,9 @@ module t;
       out_dst
   );
   pass_out_sink out_b (out_dst);
+  wire [1:0] zrelay_n;
+  assign zrelay_n = n2 & 2'b01;
+  pass_zrelay_if zrelay (zrelay_n);
 
   pass_strength strength (s);
 
