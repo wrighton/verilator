@@ -14619,6 +14619,9 @@ public:
 
 void V3AssertNfa::assertNfaAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":" << endl);
+    // Assertion expressions shall have no side effects (IEEE 1800-2023 16.6), so a virtual call
+    // in one is classified by the named method, keeping its checks
+    const VPurityNamedMethod namedMethod;
     { AssertNfaFirstMatchVisitor{nodep}; }
     { AssertNfaVisitor{nodep}; }
     V3Global::dumpCheckGlobalTree("assertnfa", 0, dumpTreeEitherLevel() >= 3);

@@ -1318,6 +1318,9 @@ class TaskVisitor final : public VNVisitor {
     // Purity of each function not in or calling into a cycle, before the first edit, only looked
     // up
     std::unordered_map<const AstNodeFTask*, bool> m_ftaskPurity;
+    // Of those, the impure ones that are pure under VPurityNamedMethod, whose bodies are kept for
+    // the checks that use it
+    std::unordered_set<const AstNodeFTask*> m_overrideImpureps;
     VDouble0 m_statPurities;  // Purities computed for freeing function bodies
     DpiCFuncs m_dpiNames;  // Map of all created DPI functions
     std::map<std::string, const AstStructDType*> m_dpiStructs;  // C names of DPI structures
@@ -3359,7 +3362,7 @@ class TaskVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (m_inSensesp && !nodep->isPure()) {
+        if (m_inSensesp && !nodep->isPureNamedMethod()) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Impure function calls in sensitivity lists");
             nodep->taskp(nullptr);  // So V3Broken doesn't complain
@@ -3542,7 +3545,7 @@ class TaskVisitor final : public VNVisitor {
             // Calls to a non-inlined function only need its ports and purity, so free the rest of
             // its body now rather than at the end of the visitor (replaceGetterCall still needs a
             // getter's body). The visitor follows no other pointer into it except as kept below.
-            if (noInline && !getterVarRefp(nodep)) {
+            if (noInline && !getterVarRefp(nodep) && !keepsBody(nodep)) {
                 // Purity as found before the visitor's first edit (see m_ftaskPurity), as any edit
                 // clears every cached purity, so computing it now would walk the bodies of the
                 // functions it calls, not freed yet, again for each function. That of a function
@@ -3567,6 +3570,13 @@ class TaskVisitor final : public VNVisitor {
             nodep->unlinkFrBack();
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
+    }
+    // Whether the body of a non-inlined function is kept, as it is impure, but pure under
+    // VPurityNamedMethod, for the checks that use it
+    bool keepsBody(AstNodeFTask* nodep) {
+        if (m_ftaskPurity.count(nodep)) return m_overrideImpureps.count(nodep);
+        // In or calling into a cycle of calls, so found now
+        return !freshPurity(nodep) && nodep->isPureNamedMethod();
     }
     // Whether nodep draws a random value, itself or in a function it calls: a draw is pure, but
     // has another value at each evaluation
@@ -3595,7 +3605,7 @@ class TaskVisitor final : public VNVisitor {
         // an operand changes, so only a call with neither side effects nor random draws may
         // have one
         for (AstNodeFTaskRef* const refp : refs) {
-            if (refp->isPure() && !drawsRandom(refp)) continue;
+            if (refp->isPureNamedMethod() && !drawsRandom(refp)) continue;
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
                                          "with function calls.");
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
@@ -3905,6 +3915,12 @@ public:
         VIsCached::clearCacheTree();
         const uint64_t purityCnt = VIsCached::setCntGbl();
         for (AstNodeFTask* const ftaskp : ftaskps) m_ftaskPurity.emplace(ftaskp, ftaskp->isPure());
+        {
+            const VPurityNamedMethod namedMethod;
+            for (AstNodeFTask* const ftaskp : ftaskps) {
+                if (!m_ftaskPurity[ftaskp] && ftaskp->isPure()) m_overrideImpureps.emplace(ftaskp);
+            }
+        }
         m_statPurities += VIsCached::setCntGbl() - purityCnt;
         iterate(nodep);
     }

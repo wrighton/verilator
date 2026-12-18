@@ -546,6 +546,9 @@ public:
     static void debugTreeChange(const AstNode* nodep, const char* prefix, int lineno, bool next);
 
 protected:
+    friend class VPurityNamedMethod;
+    static int s_purityNamedMethod;  // Count of VPurityNamedMethod in scope
+
     // CONSTRUCTORS
     AstNode(VNType t, FileLine* fl);
     virtual ~AstNode() = default;  // Use 'deleteTree' instead
@@ -1058,6 +1061,8 @@ public:
     // Iff the tree gives the same value when evaluated again, with no side effects; unlike
     // isPure, false with an unseeded $random, which gives a new value each evaluation
     bool isRepeatable();
+    // As isPure, under VPurityNamedMethod
+    bool isPureNamedMethod();
     // An event control, delay, wait, etc.
     virtual bool isTimingControl() const { return false; }
     // isUnlikely handles $stop or similar statement which means an above IF
@@ -1392,6 +1397,23 @@ public:
         int count = 0;
         return this->exists([&count, limit](const AstNode*) { return ++count > limit; });
     }
+};
+
+// While in scope, isPure gives a method call only the side effects of the named method, its object
+// and its arguments, for checks and lowerings that support no others
+class VPurityNamedMethod final {
+public:
+    // Cached purity is of the other classification, so is cleared on entry and exit
+    VPurityNamedMethod() {
+        VIsCached::clearCacheTree();
+        ++AstNode::s_purityNamedMethod;
+    }
+    ~VPurityNamedMethod() {
+        --AstNode::s_purityNamedMethod;
+        VIsCached::clearCacheTree();
+    }
+    VL_UNCOPYABLE(VPurityNamedMethod);
+    VL_UNMOVABLE(VPurityNamedMethod);
 };
 
 // Forward declarations of specializations defined in V3Ast.cpp

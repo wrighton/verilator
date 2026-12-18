@@ -281,6 +281,9 @@ static void process() {
         // Add randomize() class methods if they are used by the design
         if (v3Global.useRandomizeMethods()) V3Randomize::randomizeNetlist(v3Global.rootp());
 
+        // Find calls that may run an impure override, once every method body is made
+        V3Class::markOverrideImpure(v3Global.rootp());
+
         // Push constants, but only true constants preserving liveness
         // so V3Undriven sees variables to be eliminated, ie "if (0 && foo) ..."
         if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAllLive(v3Global.rootp());
