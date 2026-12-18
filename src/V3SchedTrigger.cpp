@@ -539,27 +539,32 @@ TriggerKit::TriggerKit(const std::string& name, bool slow, uint32_t nSenseWords,
     }
 }
 
+AstAssign* TriggerKit::createSenTrigWordAssignment(AstVarScope* const targetp,
+                                                   std::vector<AstNodeExpr*>& trigps, size_t first,
+                                                   size_t wordIndex) {
+    FileLine* const flp = targetp->fileline();
+    // Concatenate all bits in this trigger word using a balanced tree
+    for (uint32_t level = 0; level < WORD_SIZE_LOG2; ++level) {
+        const uint32_t stride = 1 << level;
+        for (uint32_t j = 0; j < WORD_SIZE; j += 2 * stride) {
+            trigps[first + j] = new AstConcat{trigps[first + j]->fileline(),
+                                              trigps[first + j + stride], trigps[first + j]};
+            trigps[first + j + stride] = nullptr;
+        }
+    }
+    // Set the whole word in the trigger vector
+    AstArraySel* const aselp = new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE},
+                                               static_cast<int>(wordIndex)};
+    return new AstAssign{flp, aselp, trigps[first]};
+}
+
 AstAssign* TriggerKit::createSenTrigVecAssignment(AstVarScope* const targetp,
                                                   std::vector<AstNodeExpr*>& trigps) {
-    FileLine* const flp = targetp->fileline();
     AstAssign* trigStmtsp = nullptr;
     // Assign sense triggers vector one word at a time
     for (size_t i = 0; i < trigps.size(); i += WORD_SIZE) {
-        // Concatenate all bits in this trigger word using a balanced
-        for (uint32_t level = 0; level < WORD_SIZE_LOG2; ++level) {
-            const uint32_t stride = 1 << level;
-            for (uint32_t j = 0; j < WORD_SIZE; j += 2 * stride) {
-                trigps[i + j] = new AstConcat{trigps[i + j]->fileline(), trigps[i + j + stride],
-                                              trigps[i + j]};
-                trigps[i + j + stride] = nullptr;
-            }
-        }
-
-        // Set the whole word in the trigger vector
-        const int wordIndex = static_cast<int>(i / WORD_SIZE);
-        AstArraySel* const aselp
-            = new AstArraySel{flp, new AstVarRef{flp, targetp, VAccess::WRITE}, wordIndex};
-        trigStmtsp = AstNode::addNext(trigStmtsp, new AstAssign{flp, aselp, trigps[i]});
+        trigStmtsp = AstNode::addNext(
+            trigStmtsp, createSenTrigWordAssignment(targetp, trigps, i, i / WORD_SIZE));
     }
     return trigStmtsp;
 }
@@ -817,6 +822,8 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
 
     // Every awaited SenTree
     std::vector<BeforeTrig> m_beforeTrigs;
+    // Schedulers of the before-trigger functions sensitive to each trigger index, in their order
+    std::unordered_map<size_t, std::vector<AstNodeExpr*>> m_trigIdxToScheds;
     // Map containing vectors of SenItems that share the same prevValue variable
     std::unordered_map<VNRef<AstNode>, std::vector<const AstSenItem*>> m_senExprToSenItem;
 
@@ -859,19 +866,13 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
     std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>>
     getUsedTriggersToTrees(const std::set<size_t>& usedTriggers) {
         std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>> usedTrigsToUsingTrees;
-        for (const BeforeTrig& beforeTrig : m_beforeTrigs) {
-            const AstSenTree* const senTreep = beforeTrig.m_senTreep;
-            AstNodeExpr* const schedp = beforeTrig.m_schedp;
-
-            // Find all common SenItem indexes for `senTreep` and `usedTriggers`
-            for (AstSenItem* const senItemp : senTreep->sensespList()) {
-                const size_t idx = m_trigKit.senItem2TrigIdx(senItemp);
-                if (usedTriggers.find(idx) != usedTriggers.end()) {
-                    usedTrigsToUsingTrees[idx / TriggerKit::WORD_SIZE]
-                                         [size_t{1} << (idx % TriggerKit::WORD_SIZE)]
-                                             .push_back(schedp);
-                }
-            }
+        for (const size_t idx : usedTriggers) {
+            const auto it = m_trigIdxToScheds.find(idx);
+            if (it == m_trigIdxToScheds.end()) continue;
+            std::vector<AstNodeExpr*>& schedps
+                = usedTrigsToUsingTrees[idx / TriggerKit::WORD_SIZE]
+                                       [size_t{1} << (idx % TriggerKit::WORD_SIZE)];
+            schedps.insert(schedps.end(), it->second.begin(), it->second.end());
         }
         if (VL_UNLIKELY(v3Global.opt.debugCheck())) {
             for (const auto& triggersToTrees : usedTrigsToUsingTrees) {
@@ -951,8 +952,16 @@ public:
         iterate(netlistp);
 
         fillSenExprToSenItem();
+        for (const BeforeTrig& beforeTrig : m_beforeTrigs) {
+            for (const AstSenItem* const senItemp : beforeTrig.m_senTreep->sensespList()) {
+                m_trigIdxToScheds[m_trigKit.senItem2TrigIdx(senItemp)].push_back(
+                    beforeTrig.m_schedp);
+            }
+        }
 
-        std::vector<AstNodeExpr*> trigps;
+        // The words of the trigger vector a before-trigger function sets: only those of the
+        // triggers it awaits
+        std::map<size_t, std::vector<AstNodeExpr*>> wordTrigps;
         std::set<size_t> usedTriggers;
         // In each of before-trigger functions check if anything was triggered and mark as ready
         // triggered schedulers
@@ -964,20 +973,18 @@ public:
             // Generate trigger evaluation
             {
                 AstSenTree* const senTreep = beforeTrig.m_senTreep;
-                // Puts `exprp` at `pos` and makes sure that trigps.size() is multiple of
-                // TriggerKit::WORD_SIZE
-                const auto emplaceAt
-                    = [flp, &trigps, &usedTriggers](AstNodeExpr* const exprp, const size_t pos) {
-                          const size_t targetSize
-                              = vlstd::roundUpToMultipleOf<TriggerKit::WORD_SIZE>(pos + 1);
-                          if (trigps.capacity() < targetSize) trigps.reserve(targetSize * 2);
-                          while (trigps.size() < targetSize) {
-                              trigps.push_back(new AstConst{flp, AstConst::BitFalse{}});
-                          }
-                          trigps[pos]->deleteTree();
-                          trigps[pos] = exprp;
-                          usedTriggers.insert(pos);
-                      };
+                // Puts `exprp` at `pos`, in the word of it, whose other bits are false
+                const auto emplaceAt = [flp, &wordTrigps, &usedTriggers](AstNodeExpr* const exprp,
+                                                                         const size_t pos) {
+                    std::vector<AstNodeExpr*>& trigps = wordTrigps[pos / TriggerKit::WORD_SIZE];
+                    while (trigps.size() < TriggerKit::WORD_SIZE) {
+                        trigps.push_back(new AstConst{flp, AstConst::BitFalse{}});
+                    }
+                    const size_t bit = pos % TriggerKit::WORD_SIZE;
+                    trigps[bit]->deleteTree();
+                    trigps[bit] = exprp;
+                    usedTriggers.insert(pos);
+                };
 
                 // Find all trigger indexes of SenItems inside `senTreep`
                 // and add them to `trigps` and `usedTriggers`
@@ -998,8 +1005,11 @@ public:
                     = m_senExprBuilder.getResultsAndClearUpdates();
                 for (AstNodeStmt* const stmtsp : results.m_inits) funcp->addStmtsp(stmtsp);
                 for (AstNodeStmt* const stmtsp : results.m_preUpdates) funcp->addStmtsp(stmtsp);
-                funcp->addStmtsp(TriggerKit::createSenTrigVecAssignment(vscp, trigps));
-                trigps.clear();
+                for (std::pair<const size_t, std::vector<AstNodeExpr*>>& word : wordTrigps) {
+                    funcp->addStmtsp(
+                        TriggerKit::createSenTrigWordAssignment(vscp, word.second, 0, word.first));
+                }
+                wordTrigps.clear();
                 for (AstNodeStmt* const stmtsp : results.m_postUpdates) funcp->addStmtsp(stmtsp);
             }
 
