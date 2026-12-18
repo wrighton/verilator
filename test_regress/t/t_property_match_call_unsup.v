@@ -36,5 +36,10 @@ module t (
   // Sequence
   assert property (@(posedge clk) (a [* 1: 2], $display("a run")) ##1 b);
   cover property (@(posedge clk) (a ##1 b, $display("a then b")));
+  // Ranged repetition
+  cover property (@(posedge clk) (a, $display("a"))[*1:2] ##1 b);
+  assert property (@(posedge clk) a |-> (b, note(b))[+]);
+  // Property if/case
+  assert property (@(posedge clk) if (c) (a, note(a))[*2] else b);
 
 endmodule

@@ -49,4 +49,16 @@
                                                          : ... note: In instance 't'
    38 |   cover property (@(posedge clk) (a ##1 b, $display("a then b")));
       |                                            ^~~~~~~~
+%Error-UNSUPPORTED: t/t_property_match_call_unsup.v:40:52: Unsupported: subroutine call match item in a ranged consecutive repetition (IEEE 1800-2023 16.11)
+                                                         : ... note: In instance 't'
+   40 |   cover property (@(posedge clk) (a, $display("a"))[*1:2] ##1 b);
+      |                                                    ^~
+%Error-UNSUPPORTED: t/t_property_match_call_unsup.v:41:53: Unsupported: subroutine call match item in a ranged consecutive repetition (IEEE 1800-2023 16.11)
+                                                         : ... note: In instance 't'
+   41 |   assert property (@(posedge clk) a |-> (b, note(b))[+]);
+      |                                                     ^~~
+%Error-UNSUPPORTED: t/t_property_match_call_unsup.v:43:54: Unsupported: subroutine call match item in a consecutive repetition in a property if/case (IEEE 1800-2023 16.11)
+                                                         : ... note: In instance 't'
+   43 |   assert property (@(posedge clk) if (c) (a, note(a))[*2] else b);
+      |                                                      ^~
 %Error: Exiting due to

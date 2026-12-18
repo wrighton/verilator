@@ -519,6 +519,8 @@ class SvaNfaBuilder final {
     // Outer abort conditions, AND-ed as !cond into inner abort edges
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
+    // Lowering trees holding the origins of match items (see buildFromLoweringTree); OWNED
+    std::vector<AstNodeExpr*> m_originTreeps;
     // [i]: with its abort condition m_outerAbortStack[i], $sampled() that no abort of
     // m_outerAbortStack[0..i] fires, see sampledOuterQuiet
     std::vector<std::pair<const AstNodeExpr*, AstVar*>> m_abortQuietVarps;
@@ -1400,10 +1402,35 @@ private:
         return repp && getConstUInt(repp->countp()) == 0 ? repp : nullptr;
     }
 
+public:
+    // True if a match item of nodep calls a subroutine with side effects (IEEE 1800-2023 16.11)
+    static bool hasImpureMatchItemCall(AstNode* nodep) {
+        return nodep->exists([](AstExprStmt* stmtp) {
+            if (!stmtp->matchItems()) return false;
+            for (AstNode* itemp = stmtp->stmtsp(); itemp; itemp = itemp->nextp()) {
+                if (VN_IS(itemp, Assign)) continue;
+                const AstStmtExpr* const callp = VN_CAST(itemp, StmtExpr);
+                if (!callp || !callp->exprp()->isPure()) return true;
+            }
+            return false;
+        });
+    }
+
+private:
+    // A copy of the operand of a repetition, whose match items are its own, as each repetition
+    // is a separate match of the operand (IEEE 1800-2023 16.9.2, 16.11), see
+    // AssertNfaVisitor::tagMatchItems
+    static AstNodeExpr* newRepetitionCopy(AstNodeExpr* exprp) {
+        AstNodeExpr* const clonep = exprp->cloneTree(false);
+        clonep->foreach([](AstExprStmt* stmtp) {
+            if (stmtp->matchItems()) stmtp->user2p(stmtp);
+        });
+        return clonep;
+    }
     // Join count copies of exprp by ##1 as a balanced tree, so building it nests O(log count)
     // deep, and scans of the sequence before each step visit O(count log count) nodes
     static AstNodeExpr* newConcatTree(AstNodeExpr* exprp, unsigned count, FileLine* flp) {
-        if (count == 1) return exprp->cloneTree(false);
+        if (count == 1) return newRepetitionCopy(exprp);
         AstNodeExpr* const lhsp = newConcatTree(exprp, count / 2, flp);
         AstNodeExpr* const rhsp = newConcatTree(exprp, count - count / 2, flp);
         AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true};
@@ -1418,7 +1445,12 @@ private:
         // With nonEmpty the first repetition is on the entry tick.
         FileLine* const flp = repp->fileline();
         AstNodeExpr* const exprp = repp->exprp();
-        if (exprp->isMultiCycleSva() && !repp->maxCountp() && !repp->unbounded()) {
+        // A subroutine call match item runs on each match of its operand by each thread (IEEE
+        // 1800-2023 16.11), which the copies of an exact repetition do, each a step of its own,
+        // but not a temporary or ring the threads share. Others are reported unsupported by
+        // AssertNfaVisitor::unsupportedRepetitionCall.
+        if ((exprp->isMultiCycleSva() || hasImpureMatchItemCall(exprp)) && !repp->maxCountp()
+            && !repp->unbounded()) {
             // `s[*n]` is `s ##1 s ##1 ... ##1 s` (IEEE 1800-2023 16.9.2)
             const unsigned count = getConstUInt(repp->countp());
             UASSERT_OBJ(count >= 1, repp, "[*0] is removed by V3Width");
@@ -3140,7 +3172,13 @@ private:
             && (result.finalCondp == treep || result.finalCondp->backp())) {
             result.finalCondp = result.finalCondp->cloneTreePure(false);
         }
-        VL_DO_DANGLING(treep->deleteTree(), treep);
+        // Match items of the tree may be the origins of their copies in the graph (see
+        // newRepetitionCopy), which the lowering tells apart by them, so it stays until then
+        if (treep->exists([](const AstExprStmt* stmtp) { return stmtp->matchItems(); })) {
+            m_originTreeps.push_back(treep);
+        } else {
+            VL_DO_DANGLING(treep->deleteTree(), treep);
+        }
         return result;
     }
 
@@ -4400,6 +4438,7 @@ public:
         AstNode::user3ClearTree();  // Of the property this builds, see repetitionFlags
     }
     ~SvaNfaBuilder() {
+        for (AstNodeExpr* const treep : m_originTreeps) VL_DO_DANGLING(treep->deleteTree(), treep);
         V3Stats::addStatSum("Assertions, NFA abort condition nodes", m_statAbortCondNodes);
         V3Stats::addStatSum("Assertions, NFA prefix repetition nodes walked",
                             m_statRepetitionWalks);
@@ -11228,6 +11267,23 @@ class AssertNfaVisitor final : public VNVisitor {
         VL_DO_DANGLING(clonep->deleteTree(), clonep);
         return unsupported;
     }
+    // First consecutive repetition of propp with a subroutine call match item with side effects
+    // that would not run once for each match of each thread (IEEE 1800-2023 16.11), or
+    // nullptr: a ranged one, whose lengths share the vertices of its operand, or any in a
+    // property if/case, whose branches run their match items again. rangedp tells which.
+    static AstSConsRep* unsupportedRepetitionCall(AstNode* propp, bool& rangedp) {
+        const bool control = hasPropertyControlConjunction(VN_AS(propp, NodeExpr));
+        AstSConsRep* resultp = nullptr;
+        propp->exists([&](AstSConsRep* repp) {
+            const bool ranged = repp->maxCountp() || repp->unbounded();
+            if (!ranged && !control) return false;
+            if (!SvaNfaBuilder::hasImpureMatchItemCall(repp->exprp())) return false;
+            rangedp = ranged;
+            resultp = repp;
+            return true;
+        });
+        return resultp;
+    }
     static const AstNode* matchItemCall(const AstNode* nodep) {
         // Calls are not executed at the end points of such a sequence (IEEE 1800-2023 16.11);
         // V3AssertNfa lowers those of a boolean. Any other match item is an assignment by
@@ -12059,6 +12115,19 @@ class AssertNfaVisitor final : public VNVisitor {
         if (const AstNode* const callp = matchItemCall(propp)) {
             callp->v3warn(E_UNSUPPORTED, "Unsupported: subroutine call match item in a multi-cycle"
                                          " property (IEEE 1800-2023 16.11)");
+            VL_DO_DANGLING(pushDeletep(assertp->unlinkFrBack()), assertp);
+            return nullptr;
+        }
+        bool ranged = false;
+        if (const AstSConsRep* const repp = unsupportedRepetitionCall(propp->propp(), ranged)) {
+            if (ranged) {
+                repp->v3warn(E_UNSUPPORTED, "Unsupported: subroutine call match item in a ranged"
+                                            " consecutive repetition (IEEE 1800-2023 16.11)");
+            } else {
+                repp->v3warn(E_UNSUPPORTED, "Unsupported: subroutine call match item in a"
+                                            " consecutive repetition in a property if/case"
+                                            " (IEEE 1800-2023 16.11)");
+            }
             VL_DO_DANGLING(pushDeletep(assertp->unlinkFrBack()), assertp);
             return nullptr;
         }
