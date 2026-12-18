@@ -1015,6 +1015,14 @@ static bool impureByEvaluatedOnce(AstNode* nodep) {
     return pure;
 }
 
+int AstNode::s_purityNamedMethod = 0;
+
+bool AstNode::isPureNamedMethod() {
+    if (isPure()) return true;
+    const VPurityNamedMethod namedMethod;
+    return isPure();
+}
+
 void AstNode::purityCheck() {
     if (VL_UNLIKELY(!isPure()) && !impureByEvaluatedOnce(this)) {
         this->v3warn(SIDEEFFECT,
