@@ -11214,6 +11214,44 @@ public:
                 }
             });
         });
+        // So does an instance's output whose port may drive z, connected to the net through a
+        // reference: a port its module drives with a value z reaches, or connected to such a
+        // port of an instance in turn
+        std::unordered_map<const AstVar*, std::vector<const AstPin*>> portPinps;
+        nodes.foreach([&](const AstPin* pinp) {
+            if (pinp->exprp() && pinp->modVarp() && pinp->modVarp()->isWritable()) {
+                portPinps[pinp->modVarp()].push_back(pinp);
+            }
+        });
+        std::unordered_set<const AstVar*> zPortps;
+        std::vector<const AstVar*> zPortWorkps;
+        const auto addZPort = [&](const AstVar* varp) {
+            if (varp->isWritable() && zPortps.emplace(varp).second) zPortWorkps.push_back(varp);
+        };
+        nodes.foreach([&](const AstNodeAssign* assp) {
+            if (VN_IS(assp, AssignForce) || !zReachesValue(assp->rhsp())) return;
+            assp->lhsp()->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) addZPort(refp->varp());
+            });
+        });
+        while (!zPortWorkps.empty()) {
+            const AstVar* const portp = zPortWorkps.back();
+            zPortWorkps.pop_back();
+            const auto it = portPinps.find(portp);
+            if (it == portPinps.end()) continue;
+            for (const AstPin* const pinp : it->second) {
+                pinp->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+                        AstVar* const varp = xrefp->varp();
+                        if (VN_IS(findParentModule(varp), Iface)) {
+                            m_varAux(varp).ifaceTristate = true;
+                        }
+                    } else {
+                        addZPort(refp->varp());
+                    }
+                });
+            }
+        }
         // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
         for (AstNode* const nodep : netlistp->modulespList()) {
