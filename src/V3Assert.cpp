@@ -193,6 +193,22 @@ bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {
     });
 }
 
+bool V3AssertCommon::reportRepetitionCall(AstSConsRep* repp) {
+    const bool impureCall = repp->exprp()->exists([](AstExprStmt* exprStmtp) {
+        for (AstNode* stmtp = exprStmtp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (VN_IS(stmtp, Assign)) continue;
+            const AstStmtExpr* const callp = VN_CAST(stmtp, StmtExpr);
+            if (!callp || !callp->exprp()->isPure()) return true;
+        }
+        return false;
+    });
+    if (impureCall) {
+        repp->v3warn(E_UNSUPPORTED, "Unsupported: subroutine call match item in consecutive"
+                                    " repetition (IEEE 1800-2023 16.11)");
+    }
+    return impureCall;
+}
+
 // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
 // AstVar::sameNode compares only names, and before V3Begin distinct variables in
 // different scopes (e.g. generate blocks) can have the same name.

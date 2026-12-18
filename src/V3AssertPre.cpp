@@ -834,6 +834,12 @@ private:
         // IEEE 1800-2023 16.9.2 -- Lower standalone exact [*N] (N >= 2) via saturating counter.
         // Range/unbounded forms and SExpr-contained forms are lowered by V3AssertNfa.
         iterateChildren(nodep);
+        // The counter is shared by the attempts
+        if (V3AssertCommon::reportRepetitionCall(nodep)) {
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         // Ranged forms V3AssertNfa does not lower are unsupported here
         if (nodep->unbounded() || nodep->maxCountp()) {
             nodep->v3warn(E_UNSUPPORTED,

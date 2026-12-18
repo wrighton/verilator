@@ -754,6 +754,8 @@ class SvaNfaBuilder final {
                                         " consecutive repetition (IEEE 1800-2023 16.9.2)");
             return BuildResult::failWithError();
         }
+        // The checks of a repetition are shared by its threads
+        if (V3AssertCommon::reportRepetitionCall(repp)) return BuildResult::failWithError();
         const unsigned minN = getConstUInt(repp->countp());
 
         // Sum sites across prefix + unbounded/range tail so one hoist covers

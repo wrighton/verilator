@@ -1,0 +1,22 @@
+%Error-UNSUPPORTED: t/t_property_rep_match_call_unsup.v:20:44: Unsupported: subroutine call match item in consecutive repetition (IEEE 1800-2023 16.11)
+                                                             : ... note: In instance 't'
+   20 |   cover property (@(posedge clk) (a, inc())[*2]);
+      |                                            ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_rep_match_call_unsup.v:21:44: Unsupported: subroutine call match item in consecutive repetition (IEEE 1800-2023 16.11)
+                                                             : ... note: In instance 't'
+   21 |   cover property (@(posedge clk) (a, inc())[*1:2] ##1 b);
+      |                                            ^~
+%Error-UNSUPPORTED: t/t_property_rep_match_call_unsup.v:22:44: Unsupported: subroutine call match item in consecutive repetition (IEEE 1800-2023 16.11)
+                                                             : ... note: In instance 't'
+   22 |   cover property (@(posedge clk) (a, inc())[+] ##1 b);
+      |                                            ^~~
+%Error-UNSUPPORTED: t/t_property_rep_match_call_unsup.v:23:51: Unsupported: subroutine call match item in consecutive repetition (IEEE 1800-2023 16.11)
+                                                             : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) a |-> (b, inc())[*2]);
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_rep_match_call_unsup.v:24:51: Unsupported: subroutine call match item in consecutive repetition (IEEE 1800-2023 16.11)
+                                                             : ... note: In instance 't'
+   24 |   always @(posedge clk) cover property ((a, inc())[*2]);
+      |                                                   ^~
+%Error: Exiting due to

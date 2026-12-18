@@ -43,6 +43,10 @@ public:
     static void checkSvaCycleDelay(AstDelay* nodep, AstNode* errp) VL_MT_DISABLED;
     // True if the expression references a formal argument of a sequence or property
     static bool refsSvaFormal(const AstNode* nodep) VL_MT_DISABLED;
+    // Report a consecutive repetition whose operand has a sequence match item calling a
+    // subroutine with side effects, which would not run once for each match of each attempt
+    // (IEEE 1800-2023 16.11); true if reported
+    static bool reportRepetitionCall(AstSConsRep* repp) VL_MT_DISABLED;
 };
 
 class V3Assert final {
