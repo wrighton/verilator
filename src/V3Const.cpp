@@ -531,6 +531,8 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
     }
     void visit(AstVarRef* nodep) override {
         CONST_BITOP_RETURN_IF(!m_leafp, nodep);
+        // A virtual interface handle has no bits, even where its reference is typed as an integer
+        CONST_BITOP_RETURN_IF(!nodep->varp()->dtypep()->skipRefp()->isIntegralOrPacked(), nodep);
         m_leafp->setLeaf(nodep);
     }
     void visit(AstConst* nodep) override {
