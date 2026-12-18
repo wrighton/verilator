@@ -694,6 +694,15 @@ class AssertVisitor final : public VNVisitor {
             AstFork* const forkp = new AstFork{nodep->fileline(), VJoinType::JOIN_NONE};
             forkp->addForksp(new AstForkItem{nodep->fileline(), pexprp->bodyp()->unlinkFrBack()});
             if (AstNodeStmt* const finalp = pexprp->finalp()) {
+                // The final block executes in zero time (IEEE 1800-2023 9.2.3), so an action
+                // run there stops at its first timing control
+                finalp->exists([](const AstNode* const np) {
+                    if (!np->isTimingControl()) return false;
+                    np->v3warn(ASSERTEOSDLY, "Timing control in action block of a strong "
+                                             "property, which also runs at end of simulation, "
+                                             "where it stops there");
+                    return true;
+                });
                 if (!m_finalp) {
                     m_finalp = new AstFinal{m_modp->fileline(), finalp->unlinkFrBack()};
                     m_modp->addStmtsp(m_finalp);
