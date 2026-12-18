@@ -11445,6 +11445,10 @@ void V3Tristate::prepareForcePorts(AstNetlist* nodep, V3TristateForcePorts& forc
 
 void V3Tristate::tristateAll(AstNetlist* nodep, const V3TristateForcePorts& forcePorts) {
     UINFO(2, __FUNCTION__ << ":");
-    { TristateVisitor{nodep, forcePorts}; }  // Destruct before checking
+    {
+        // Its checks of side effects in selects support only those of the named method
+        const VPurityNamedMethod namedMethod;
+        TristateVisitor{nodep, forcePorts};
+    }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }
