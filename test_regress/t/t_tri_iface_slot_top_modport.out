@@ -1,0 +1,6 @@
+%Error: t/t_tri_iface_slot_top_modport.v:13:7: Can't find definition of 'm'
+                                             : ... note: In instance 't.m.h'
+   13 |   tri d;
+      |       ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
