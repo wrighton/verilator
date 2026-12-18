@@ -63,6 +63,9 @@ class BeginVisitor final : public VNVisitor {
     std::vector<AstNodeFTaskRef*> m_ftaskRefps;  // References to tasks
     std::vector<AstIfaceRefDType*> m_ifaceRefDTypeps;  // Interface types of cells
     std::vector<AstVarXRef*> m_staticVarRefps;  // Non-parameter hierarchical references
+    // Hierarchical references in the module, and the scope of each variable of its blocks
+    std::vector<AstVarXRef*> m_moduleXRefps;
+    std::unordered_map<const AstVar*, std::string> m_blockVarScopes;
     // Static variables moved out of a function/task -> named block scope inside it
     std::unordered_map<const AstVar*, std::string> m_staticVarScopes;
 
@@ -213,7 +216,10 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
         VL_RESTORER_CLEAR(m_inlineNames);
+        VL_RESTORER_CLEAR(m_moduleXRefps);
+        VL_RESTORER_CLEAR(m_blockVarScopes);
         iterateChildren(nodep);
+        relinkMovedBlockRefs();
         // Must be parsed before any AstCells, so put them first
         nodep->prependStmtsp(m_inlinesp);
     }
@@ -401,6 +407,7 @@ class BeginVisitor final : public VNVisitor {
             m_ftaskp->addHereThisAsNext(nodep);
             nodep->funcLocal(false);
         } else if (m_unnamedScope != "") {
+            m_blockVarScopes.emplace(nodep, m_unnamedScope);
             // Rename it
             nodep->name(dot(m_unnamedScope, nodep->name()));
             // Move it under enclosing tree
@@ -498,6 +505,7 @@ class BeginVisitor final : public VNVisitor {
         }
         if (!nodep->varp()->isParam()) {
             m_staticVarRefps.push_back(nodep);
+            m_moduleXRefps.push_back(nodep);
         } else if (!nodep->upward()) {
             // V3LinkDot replaces an upwards reference to a parameter once resolved per scope
             m_paramRefps.push_back(nodep);
@@ -559,6 +567,34 @@ class BeginVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override {
         if (nodep->user1SetOnce()) return;
         iterateChildren(nodep);
+    }
+
+    // Point each reference of the module to a variable of a block of it, by a path naming the
+    // blocks the variable was declared in, at the block's scope, if the block was moved out of
+    // them, as the assertion passes move the action blocks of procedural concurrent assertions
+    // to processes of their own
+    void relinkMovedBlockRefs() {
+        for (AstVarXRef* const refp : m_moduleXRefps) {
+            const auto it = m_blockVarScopes.find(refp->varp());
+            if (it == m_blockVarScopes.end()) continue;
+            // Not one through an upward path, which may name another instance's
+            if (VString::startsWith(refp->resolvedDotted(), "$root.")) continue;
+            const std::string& scope = it->second;
+            const std::string path = VString::replaceSubstr(refp->dotted(), ".", "__DOT__");
+            // Found as written
+            if (m_inlineNames.count(path) || m_inlineNames.count(dot(refp->inlinedDots(), path))
+                || scope == path) {
+                continue;
+            }
+            // Naming the variable's own block last
+            const size_t pos = scope.rfind("__DOT__");
+            const std::string block
+                = pos == std::string::npos ? scope : scope.substr(pos + std::strlen("__DOT__"));
+            if (!VString::endsWith("__DOT__" + path, "__DOT__" + block)) continue;
+            UINFO(9, "    relink moved block " << refp << " to " << scope);
+            refp->dotted(VString::replaceSubstr(scope, "__DOT__", "."));
+            refp->inlinedDots("");
+        }
     }
 
     // CONSTRUCTORS
