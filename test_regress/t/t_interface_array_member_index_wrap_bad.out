@@ -1,0 +1,7 @@
+%Error: t/t_interface_array_member_index_wrap_bad.v:19:23: Can't find definition of 'i[-2]' in dotted task/function: 'i__BRA____02D2__KET__.get'
+                                                         : ... note: In instance 't'
+   19 |   assign g = i[2'(2)].get();
+      |                       ^~~
+        ... Known scopes under 'get': i[0], i[1]
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
