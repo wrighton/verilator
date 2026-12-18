@@ -1,0 +1,9 @@
+%Warning-CASEOVERLAP: t/t_tri_case_overlap.v:21:7: Case conditions overlap
+   21 |       2'b1z: sel = 2;
+      |       ^~~~~
+                      t/t_tri_case_overlap.v:20:7: ... Location of overlapping condition
+   20 |       2'b1z: sel = 1;
+      |       ^~~~~
+                      ... For warning description see https://verilator.org/warn/CASEOVERLAP?v=latest
+                      ... Use "/* verilator lint_off CASEOVERLAP */" and lint_on around source to disable this message.
+%Error: Exiting due to

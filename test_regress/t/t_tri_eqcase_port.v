@@ -108,6 +108,10 @@ module t (
   pad u_pad (.io(w));
   pad u_pad_v (.io(v));
   lin u_lin (.i(v));
+  // Driven on one bit only, so floating on the others
+  wire [2:0] fl;
+  assign fl[2] = 1'b1;
+  lin u_lin_fl (.i(fl));
   chain u_chain (.io(w));
   // Pulled after the instance, so never z
   wire [2:0] pw;
@@ -179,6 +183,7 @@ module t (
     check_pad_bit();
     `checkh(pad_bit_z, !en);
     `checkh(pad_case(), en ? 2 : 1);
+    `checkh(u_lin_fl.i === 3'b1zz, 1'b1);
     `checkh({u_b1.leaf.p === 1'bz, u_b0.leaf.p === 1'bz}, {!en, !en});
     `checkh({u_ba[1].leaf.p === 1'bz, u_ba[0].leaf.p === 1'bz}, {!en, !en});
     if (en) `checkh({u_b1.leaf.p, u_b0.leaf.p, u_ba[1].leaf.p, u_ba[0].leaf.p}, {v[1:0], v[1:0]});
