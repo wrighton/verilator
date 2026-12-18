@@ -79,6 +79,8 @@ class LinkJumpVisitor final : public VNVisitor {
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
     // Blocks whose disables need no count, found at their first disable
     std::unordered_set<const AstBegin*> m_uncountedBegins;
+    // Whether each disabled block is the outermost scope of a process, found at its first disable
+    std::unordered_map<const AstBegin*, bool> m_outermosts;
     VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
 
     // METHODS
@@ -646,11 +648,16 @@ class LinkJumpVisitor final : public VNVisitor {
             // A block directly under a procedure or fork item may be a process's outermost
             // scope. Wrap its body before the disable is lowered below, so later passes can tell
             // whether the block ran to its end.
-            const AstNode* const abovep = beginp->aboveLoopp();
-            // A disable wrapper runs part of the enclosing process
-            const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
-            const bool outermost
-                = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            // Found once, as finding the parent passes the statements before the block
+            const auto pair = m_outermosts.emplace(beginp, false);
+            if (pair.second) {
+                const AstNode* const abovep = beginp->aboveLoopp();
+                // A disable wrapper runs part of the enclosing process
+                const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
+                pair.first->second
+                    = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            }
+            const bool outermost = pair.first->second;
             if (beginp->stmtsp()) countDisable(nodep, beginp, outermost);
             if (outermost && beginp->stmtsp() && !beginp->user4SetOnce()) {
                 beginp->addStmtsp(new AstDisableTargetBody{
