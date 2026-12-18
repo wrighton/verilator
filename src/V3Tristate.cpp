@@ -5952,20 +5952,32 @@ class TristateVisitor final : public TristateBaseVisitor {
                     // target the same AstVar d in the ifc interface, but each instance needs
                     // its own contribution slot. Drivers of one instance share a slot, so
                     // writes from named scopes of one process resolve as one driver.
-                    std::map<string, RefStrengthVec> partitions;
+                    // By resolved path: the path the contributions are written through, and the
+                    // drivers
+                    std::map<string, std::pair<string, RefStrengthVec>> partitions;
                     for (const RefStrength& rs : *refsp) {
                         // Before V3Inline, a driver in another module is a hierarchical reference
                         const AstVarXRef* const xrefp = VN_CAST(rs.m_varrefp, VarXRef);
                         UASSERT_OBJ(
                             xrefp, rs.m_varrefp,
                             "Cross-module interface driver must be a hierarchical reference");
-                        UASSERT_OBJ(!xrefp->resolvedDotted().empty(), xrefp,
+                        const string& resolved = xrefp->resolvedDotted();
+                        UASSERT_OBJ(!resolved.empty(), xrefp,
                                     "Interface driver without a resolved scope path");
-                        partitions[xrefp->resolvedDotted()].push_back(rs);
+                        std::pair<string, RefStrengthVec>& partition = partitions[resolved];
+                        if (partition.second.empty()) {
+                            // An upward path, rooted, is written as spelled, which finds it
+                            // upward from each instance, not down to a look-alike instance
+                            partition.first = VString::startsWith(resolved, "$root.")
+                                                  ? xrefp->dotted()
+                                                  : resolved;
+                        }
+                        partition.second.push_back(rs);
                     }
                     for (auto& kv : partitions) {
-                        insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first,
-                                              findModportForDotted(nodep, kv.first));
+                        const string& dotted = kv.second.first;
+                        insertTristatesSignal(nodep, invarp, &kv.second.second, true, dotted,
+                                              findModportForDotted(nodep, dotted));
                     }
                 } else if (VN_IS(nodep, Iface) && !invarp->isIO()) {
                     // Local driver in an interface module - use contribution mechanism
