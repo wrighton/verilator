@@ -79,6 +79,10 @@ class BeginVisitor final : public VNVisitor {
     string m_displayScope;  // Name of %m in $display/AstScopeName
     string m_namedScope;  // Name of begin blocks above us
     string m_unnamedScope;  // Name of begin blocks, including unnamed blocks
+    // In a concurrent assertion's label block, m_unnamedScope without the label, as references
+    // record their scope (see BeginXRefScopeVisitor)
+    string m_unlabeledScope;
+    bool m_inAssertLabel = false;  // Under the label block of a concurrent assertion
     std::map<const AstNodeFTask*, string> m_forkBranchScopes;  // m_displayScope at the call
     int m_ifDepth = 0;  // Current if depth
     VDouble0 m_statScopeChars;  // Characters appended to the scopes of blocks
@@ -93,17 +97,20 @@ class BeginVisitor final : public VNVisitor {
         const size_t m_display;  // Length of m_displayScope to restore
         const size_t m_named;  // Length of m_namedScope to restore
         const size_t m_unnamed;  // Length of m_unnamedScope to restore
+        const size_t m_unlabeled;  // Length of m_unlabeledScope to restore
 
     public:
         explicit ScopeLengths(BeginVisitor& visitor)
             : m_visitor{visitor}
             , m_display{visitor.m_displayScope.size()}
             , m_named{visitor.m_namedScope.size()}
-            , m_unnamed{visitor.m_unnamedScope.size()} {}
+            , m_unnamed{visitor.m_unnamedScope.size()}
+            , m_unlabeled{visitor.m_unlabeledScope.size()} {}
         ~ScopeLengths() {
             m_visitor.m_displayScope.resize(m_display);
             m_visitor.m_namedScope.resize(m_named);
             m_visitor.m_unnamedScope.resize(m_unnamed);
+            m_visitor.m_unlabeledScope.resize(m_unlabeled);
         }
     };
 
@@ -121,7 +128,8 @@ class BeginVisitor final : public VNVisitor {
         m_statScopeChars += b.size();
     }
 
-    void dotNames(const std::string& name, FileLine* const flp, const char* const blockName) {
+    void dotNames(const std::string& name, FileLine* const flp, const char* const blockName,
+                  bool assertLabel = false) {
         UINFO(8, "nname " << m_namedScope);
         // If unneeded unnamed block, whatever that means :)
         if (name == "") return;
@@ -136,11 +144,24 @@ class BeginVisitor final : public VNVisitor {
                 dotAppend(m_displayScope, ident);
                 dotAppend(m_namedScope, ident);
             }
+            if (assertLabel) {
+                m_unlabeledScope = m_unnamedScope;
+                m_inAssertLabel = true;
+            } else if (m_inAssertLabel) {
+                dotAppend(m_unlabeledScope, ident);
+            }
             dotAppend(m_unnamedScope, ident);
             // Create CellInline for dotted var resolution
             // Cloned assertion actions repeat their blocks, so the same name can recur.
             if (!m_ftaskp && m_inlineNames.emplace(m_unnamedScope).second) {
                 AstCellInline* const inlinep = new AstCellInline{flp, m_unnamedScope, blockName};
+                m_inlinesp = AstNode::addNextNull(m_inlinesp, inlinep);
+            }
+            // A block in a concurrent assertion's label block, which references record without
+            // it, also by the name they record
+            if (!m_ftaskp && m_inAssertLabel && !m_unlabeledScope.empty()
+                && m_inlineNames.emplace(m_unlabeledScope).second) {
+                AstCellInline* const inlinep = new AstCellInline{flp, m_unlabeledScope, blockName};
                 m_inlinesp = AstNode::addNextNull(m_inlinesp, inlinep);
             }
         }
@@ -210,6 +231,9 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_displayScope);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER_CLEAR(m_unlabeledScope);
+        VL_RESTORER(m_inAssertLabel);
+        m_inAssertLabel = false;
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
         VL_RESTORER_CLEAR(m_inlineNames);
@@ -257,6 +281,9 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER(m_inPersistentRhs);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER_CLEAR(m_unlabeledScope);
+        VL_RESTORER(m_inAssertLabel);
+        m_inAssertLabel = false;
 
         m_ftaskp = nodep;
         m_inStaticInit = false;
@@ -333,7 +360,10 @@ class BeginVisitor final : public VNVisitor {
         // Begin blocks were only useful in variable creation, change names and delete
         UINFO(8, "  " << nodep);
         const ScopeLengths lengths{*this};
-        dotNames(nodep->name(), nodep->fileline(), "__BEGIN__");
+        VL_RESTORER(m_inAssertLabel);
+        // The label block of a concurrent assertion (see verilog.y concurrent_assertion_item)
+        const bool assertLabel = nodep->implied() && !nodep->stmtLabel() && !nodep->unnamed();
+        dotNames(nodep->name(), nodep->fileline(), "__BEGIN__", assertLabel);
         iterateChildren(nodep);
 
         // Cleanup
