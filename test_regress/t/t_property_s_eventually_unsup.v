@@ -31,7 +31,7 @@ module t;
   else begin
     #1 $display("fail");
   end
-  assert property (@(posedge clk) a s_until b) n = #1 n + 1;
+  assert property (@(posedge clk) a s_until b) else n = #1 n + 1;
   assert property (@(posedge clk) s_eventually b) begin
     ++n;
     wait (n == 0);
