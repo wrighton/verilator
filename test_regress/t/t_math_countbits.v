@@ -18,6 +18,10 @@ module t (
   reg [69:0] in70;
   // Wide multiple of word size
   reg [127:0] in128;
+  // Top word of 31 bits
+  reg [30:0] in31;
+  reg [62:0] in63;
+  reg [94:0] in95;
 
   reg [31:0] ctrl0;
   reg [31:0] ctrl1;
@@ -38,6 +42,9 @@ module t (
   int result_70_3;
   int result_128_1;
   int result_128_3;
+  int result_31_1;
+  int result_63_1;
+  int result_95_1;
 
   initial begin
     if ($countbits(32'b111100000000, '1) != 4) $stop;
@@ -71,6 +78,10 @@ module t (
 
     result_128_1 = $countbits(in128, ctrl0);
     result_128_3 = $countbits(in128, ctrl0, ctrl1, ctrl2);
+
+    result_31_1 = $countbits(in31, ctrl0);
+    result_63_1 = $countbits(in63, ctrl0);
+    result_95_1 = $countbits(in95, ctrl0);
   end
 
   logic [31:0] val = 32'h70008421;
@@ -120,6 +131,9 @@ module t (
       in59 <= 59'h7050137210;
       in70 <= 70'hF00030008000;
       in128 <= 128'h1_00000000_00000000_000000F0;
+      in31 <= 31'h4000_0001;
+      in63 <= 63'h4000_0000_8000_0001;
+      in95 <= 95'h4000_0000_0000_0000_8000_0001;
       ctrl0 <= '0;
       ctrl1 <= '1;
       ctrl2 <= '1;
@@ -140,6 +154,9 @@ module t (
       if (result_70_3 != 70) $stop;
       if (result_128_1 != 123) $stop;
       if (result_128_3 != 128) $stop;
+      if (result_31_1 != 29) $stop;
+      if (result_63_1 != 60) $stop;
+      if (result_95_1 != 92) $stop;
 
       in16 <= 16'h82B;
       in32 <= 32'h305372;
@@ -149,6 +166,9 @@ module t (
       in59 <= 59'h12345678;
       in70 <= 70'hF11111111;
       in128 <= 128'hF0000000_00000000_00000000_0000000F;
+      in31 <= 31'h7FFF_FFFE;
+      in63 <= 63'h7FFF_FFFF_7FFF_FFFE;
+      in95 <= 95'h7FFF_FFFF_FFFF_FFFF_7FFF_FFFE;
       // Confirm upper bits of the control arguments are ignored
       ctrl0 <= 5;
       ctrl1 <= 3;
@@ -170,6 +190,9 @@ module t (
       if (result_70_3 != 70) $stop;
       if (result_128_1 != 8) $stop;
       if (result_128_3 != 128) $stop;
+      if (result_31_1 != 30) $stop;
+      if (result_63_1 != 61) $stop;
+      if (result_95_1 != 93) $stop;
     end
     else if (cyc == 4) begin
       $write("*-* All Finished *-*\n");
