@@ -685,6 +685,15 @@ class VlRandomizerState VL_NOT_FINAL {
     // Of each random scalar a hard constraint holds below a bound, by its storage, the fewest
     // bits the bounds leave it, see upper_bound()
     std::unordered_map<const void*, int> m_upperBits;
+    // Of a random scalar wider than 64 bits, the interval of its whole width its hard bounds
+    // leave it, in its order as unsigned (see fast_wide_range)
+    struct WideBounds final {
+        std::vector<EData> lo;
+        std::vector<EData> hi;
+        bool isSigned;
+    };
+    // Of each such scalar of the objects merged into this solve, by its storage
+    std::unordered_map<const void*, WideBounds> m_wideBounds;
     // A read, through a non-rand class handle, of a constraint of an object that may be
     // merged into another's randomizer, see candidate()
     struct Candidate final {
@@ -1589,8 +1598,21 @@ class VlRandomizerState VL_NOT_FINAL {
     void emitDefines(std::ostream& os) const;
     // Of upper_bound(), of the variable at datap
     void upperBound(const void* datap, int bits);
-    // Declares the variables, each, unless whole, as wide as an upper bound leaves it (see
-    // upper_bound)
+    // Narrow the interval of the variable at datap in boundsr to bounds
+    static void wideBound(std::unordered_map<const void*, WideBounds>& boundsr, const void* datap,
+                          const WideBounds& bounds);
+    // The high bits of a random scalar its hard bounds fix: how many, and the variable's value
+    // with those bits, or no value if they are all zero
+    struct Narrowing final {
+        int bits;
+        std::vector<EData> value;
+    };
+    // Of each random scalar narrowed, by its storage, the high bits fixed: zero above an upper
+    // bound (see upper_bound), or those both ends of its wide interval share (see
+    // fast_wide_range), whichever are more
+    std::unordered_map<const void*, Narrowing> narrowings() const;
+    // Declares the variables, each, unless whole, as wide as its narrowing leaves it (see
+    // narrowings)
     void emitDeclares(std::ostream& os, bool pinCurrent, bool whole = false) const;
     void emitKeySets(std::ostream& os) const;  // Associative array reads, see key_set()
     void emitChainDefines(std::ostream& os) const;
@@ -1676,6 +1698,11 @@ class VlRandomizerState VL_NOT_FINAL {
         int hiThresh = 0;  // First cell size counted as too big
         uint64_t rngReseeds = 0;  // rngr.reseeds() as of the last call
         int lastSuccessI = -1;  // Hash-bit count that worked last time, -1 if none
+        // Of a problem too wide but for the bits its narrowings fix (see narrowings): sampled
+        // only where its space is enumerated whole, and declined once found larger, until the
+        // constraints change
+        bool wholeOnly = false;
+        bool declined = false;
     };
     Unigen2State m_ug2;
     // Of the randomizer of the object this one, of a 'randomize() with', is a copy of, whose

@@ -4155,6 +4155,70 @@ void VlRandomizerState::upperBound(const void* datap, int bits) {
     if (!pair.second && bits < pair.first->second) pair.first->second = bits;
 }
 
+void VlRandomizerState::wideBound(std::unordered_map<const void*, WideBounds>& boundsr,
+                                  const void* datap, const WideBounds& bounds) {
+    const auto pair = boundsr.emplace(datap, bounds);
+    if (pair.second) return;
+    WideBounds& kept = pair.first->second;
+    if (fastWideLess(kept.lo, bounds.lo)) kept.lo = bounds.lo;
+    if (fastWideLess(bounds.hi, kept.hi)) kept.hi = bounds.hi;
+}
+
+std::unordered_map<const void*, VlRandomizerState::Narrowing>
+VlRandomizerState::narrowings() const {
+    std::unordered_map<const void*, Narrowing> narrowed;
+    // Those of objects merged in, and of this object's constraints (see fast_wide_range)
+    std::unordered_map<const void*, WideBounds> wideBounds = m_wideBounds;
+    for (const FastConstraint& constraint : m_fastConstraints) {
+        if (constraint.wide) {
+            wideBound(wideBounds, constraint.datap,
+                      {constraint.wideLo, constraint.wideHi, constraint.isSigned});
+        }
+    }
+    if (m_upperBits.empty() && wideBounds.empty()) return narrowed;
+    // A bound holds only the variable its constraint reads, so storage two variables alias
+    // stays whole
+    std::unordered_map<const void*, const VlRandomVar*> scalars;
+    std::unordered_set<const void*> aliased;
+    for (const auto& var : m_vars) {
+        if (var.second->dimension()) continue;
+        const void* const datap = var.second->datap(0);
+        if (!m_upperBits.count(datap) && !wideBounds.count(datap)) continue;
+        if (!scalars.emplace(datap, var.second.get()).second) aliased.insert(datap);
+    }
+    for (const auto& scalar : scalars) {
+        if (aliased.count(scalar.first)) continue;
+        const int width = scalar.second->width();
+        const auto boundIt = m_upperBits.find(scalar.first);
+        const int zeroBits
+            = boundIt != m_upperBits.end() ? width - std::max(1, boundIt->second) : 0;
+        const auto wideIt = wideBounds.find(scalar.first);
+        int sharedBits = 0;
+        if (wideIt != wideBounds.end()) {
+            const std::vector<EData>& lo = wideIt->second.lo;
+            const std::vector<EData>& hi = wideIt->second.hi;
+            std::vector<EData> differ(lo.size());
+            for (size_t word = 0; word < lo.size(); ++word) differ[word] = lo[word] ^ hi[word];
+            // At least one bit is left to declare, as of a single value
+            sharedBits = std::min<int>(width - 1,
+                                       width
+                                           - VL_MOSTSETBITP1_W(static_cast<int>(lo.size()),
+                                                               WDataInP::external(differ.data())));
+        }
+        if (sharedBits > zeroBits) {
+            std::vector<EData> value = wideIt->second.lo;
+            // A signed variable's interval is in its order as unsigned, its sign bit flipped
+            if (wideIt->second.isSigned) {
+                value[VL_BITWORD_E(width - 1)] ^= EData{1} << VL_BITBIT_E(width - 1);
+            }
+            narrowed.emplace(scalar.first, Narrowing{sharedBits, std::move(value)});
+        } else if (zeroBits > 0) {
+            narrowed.emplace(scalar.first, Narrowing{zeroBits, {}});
+        }
+    }
+    return narrowed;
+}
+
 void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent, bool whole) const {
     for (const std::string& name : m_freshVars) {
         os << "(declare-fun " << name << " () (_ BitVec 32))\n";
@@ -4165,16 +4229,8 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent, bool who
     }
     // One copy of the elements registered, which all the arrays read
     std::shared_ptr<const ArrayInfoMap> arrVarsp;
-    // Of the storage of each scalar narrowed, its variables: a bound holds only the one its
-    // constraint reads, so storage two variables alias stays whole
-    std::unordered_map<const void*, int> aliases;
-    if (!whole && !m_upperBits.empty()) {
-        for (const auto& var : m_vars) {
-            if (!var.second->dimension() && m_upperBits.count(var.second->datap(0))) {
-                ++aliases[var.second->datap(0)];
-            }
-        }
-    }
+    const std::unordered_map<const void*, Narrowing> narrowed
+        = whole ? std::unordered_map<const void*, Narrowing>{} : narrowings();
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
             if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -4190,20 +4246,25 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent, bool who
                 m_scalarElems[name] = std::make_pair(var.second.get(), it->second);
             }
         } else {
-            auto boundIt = whole || var.second->dimension()
-                               ? m_upperBits.end()
-                               : m_upperBits.find(var.second->datap(0));
-            if (boundIt != m_upperBits.end() && aliases.at(boundIt->first) > 1) {
-                boundIt = m_upperBits.end();
-            }
-            const int width = var.second->width();
-            if (boundIt != m_upperBits.end() && boundIt->second < width) {
+            const auto narrowIt
+                = var.second->dimension() ? narrowed.end() : narrowed.find(var.second->datap(0));
+            if (narrowIt != narrowed.end()) {
                 // All the values the constraints leave it, of fewer bits for the solver to work on
-                const int bits = std::max(1, boundIt->second);
+                const int width = var.second->width();
+                const int bits = width - narrowIt->second.bits;
                 const std::string bitsName = vl_boundedName(var.first);
                 os << "(declare-fun " << bitsName << " () (_ BitVec " << bits << "))\n";
-                os << "(define-fun " << var.first << " () (_ BitVec " << width
-                   << ") ((_ zero_extend " << width - bits << ") " << bitsName << "))\n";
+                os << "(define-fun " << var.first << " () (_ BitVec " << width << ") ";
+                const std::vector<EData>& value = narrowIt->second.value;
+                if (value.empty()) {
+                    os << "((_ zero_extend " << width - bits << ") " << bitsName << "))\n";
+                } else {
+                    os << "(concat #b";
+                    for (int bit = width - 1; bit >= bits; --bit) {
+                        os << (VL_BITISSET_E(value[VL_BITWORD_E(bit)], bit) ? '1' : '0');
+                    }
+                    os << ' ' << bitsName << "))\n";
+                }
             } else {
                 os << "(declare-fun " << var.first << " () ";
                 var.second->emitType(os);
@@ -4740,8 +4801,14 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     if (!m_softConstraints.empty() || !m_distPicks.empty() || m_keepSizes) return false;
     // Its XORs span every bit, which gets slow to solve (about a minute per call at 16k
     // bits) while the large-space cells it can afford are poorly spread, so wide problems
-    // use the flat path
-    if (solverBits() > ug2MaxBits) return false;
+    // use the flat path, but one wide only by the bits its narrowings fix (see narrowings)
+    // where its space is enumerated whole
+    uint64_t bits = solverBits();
+    const bool wholeOnly = bits > ug2MaxBits;
+    if (wholeOnly) {
+        for (const auto& narrowing : narrowings()) bits -= narrowing.second.bits;
+        if (bits > ug2MaxBits) return false;
+    }
 
     const size_t currentHash = hashConstraints(uniqueExprs);
     // Of the constraints of the randomizer this one is a copy of, as of the same seed, its
@@ -4767,10 +4834,13 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
         m_ug2.isLargeSpace = false;
         m_ug2.abv = false;
         m_ug2.paramHash = currentHash;
+        m_ug2.declined = false;
         // First sighting of this constraint set.
         // Decline now and let the next call with the same set run UG2.
         return false;
     }
+    if (m_ug2.declined) return false;
+    m_ug2.wholeOnly = wholeOnly;
     // With no element to enumerate there is nothing to sample, and bsat() would send an empty
     // (get-value ()); the plain solve still checks the constraints. Asks this call's array table,
     // as the variables' own array info and counts may still describe an earlier call.
@@ -5275,6 +5345,10 @@ bool VlRandomizerState::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
         m_ug2.loThresh = tinyCellSize;  // batch = the whole enumerated set
         m_ug2.hiThresh = tinyCellSize + 1;
         return true;
+    }
+    if (m_ug2.wholeOnly) {
+        m_ug2.declined = true;
+        return false;
     }
 
     int totalBits = 0;
@@ -10262,6 +10336,12 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     }
     // The bounds its constraints put on its variables, of the same storage here
     for (const auto& pair : from.m_upperBits) upperBound(pair.first, pair.second);
+    for (const FastConstraint& constraint : from.m_fastConstraints) {
+        if (constraint.wide) {
+            wideBound(m_wideBounds, constraint.datap,
+                      {constraint.wideLo, constraint.wideHi, constraint.isSigned});
+        }
+    }
     // Its soft constraints after those here, and the picks of its dists after the picks here
     std::unordered_map<uint32_t, uint32_t> mergedIds;  // Numbers of its soft constraints here
     const auto mergeSofts =
@@ -10723,6 +10803,7 @@ void VlRandomizerState::clearConstraints() {
     m_constraints.clear();
     m_freshVars.clear();
     m_upperBits.clear();
+    m_wideBounds.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
