@@ -13,6 +13,9 @@
 class Reporter;
   virtual task report(ref int count);
   endtask
+  virtual function process current();
+    return process::self();
+  endfunction
 endclass
 
 class SlowReporter extends Reporter;
@@ -101,6 +104,19 @@ module t;
     n_process++;
   end
 
+  // Likewise where the action finds its process through a virtual method.
+  int n_virtual_process, n_virtual_shared;
+  process virtual_last;
+  time virtual_time;
+  assert property (@(posedge clk) b [* 3])
+  else begin
+    automatic process current = reporter.current();
+    if (virtual_time == $time && virtual_last == current) n_virtual_shared++;
+    virtual_last = current;
+    virtual_time = $time;
+    n_virtual_process++;
+  end
+
   initial begin
     // Two attempts fail at time 10, and one at time 14.
     @(negedge clk);
@@ -128,6 +144,8 @@ module t;
     `checkd(n_pass_fail, 3);
     `checkd(n_process, 4);
     `checkd(n_shared, 0);
+    `checkd(n_virtual_process, 4);
+    `checkd(n_virtual_shared, 0);
     $write("*-* All Finished *-*\n");
     $finish;
   end
