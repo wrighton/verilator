@@ -4937,6 +4937,7 @@ void AstPin::dump(std::ostream& str) const {
     dumpTreeBoolIf(str, "RETURNWRITTENINPUT", returnWrittenInput());
     dumpTreeBoolIf(str, "EVENTEXPR", eventExpr());
     if (const char* const statusp = forcePinName(forcePin())) str << " forcePin=" << statusp;
+    dumpTreeBoolIf(str, "FORCEPINJOINED", forcePinJoined());
 }
 void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, param);
@@ -4951,6 +4952,7 @@ void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, eventExpr);
     if (const char* const statusp = forcePinName(forcePin()))
         dumpJsonStr(str, "forcePin", statusp);
+    dumpJsonBoolFuncIf(str, forcePinJoined);
     if (!paramPath().empty()) dumpJsonStr(str, "paramPath", paramPath());
     dumpJsonGen(str);
 }
@@ -6323,6 +6325,9 @@ void AstVar::dump(std::ostream& str) const {
     dumpTreeBoolIf(str, "INTERNAL", isInternal());
     dumpTreeBoolIf(str, "SOLVERTEXT", solverText());
     dumpTreeBoolIf(str, "GCLKEVENT", isGlobalClockingEvent());
+    dumpTreeBoolIf(str, "DRIVENEN", isDrivenEnable());
+    dumpTreeBoolIf(str, "EVENTNET", isEventNet());
+    dumpTreeBoolIf(str, "IFACETRI", isIfaceTristate());
     dumpTreeBoolIf(str, "LATCHED", isLatched());
     dumpTreeBoolIf(str, "LOOPIDX", isUsedLoopIdx());
     if (rand().isRandomizable()) str << " [" << rand().ascii() << "]";
@@ -6374,6 +6379,9 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, verilogName);
     dumpJsonBoolFuncIf(str, constPoolEntry);
     dumpJsonBoolFuncIf(str, isGlobalClockingEvent);
+    dumpJsonBoolFuncIf(str, isDrivenEnable);
+    dumpJsonBoolFuncIf(str, isEventNet);
+    dumpJsonBoolFuncIf(str, isIfaceTristate);
     dumpJsonBoolFuncIf(str, covergroupRefMember);
     dumpJsonBoolFuncIf(str, isIndirect);
     dumpJsonBoolFuncIf(str, embeddedCovergroup);

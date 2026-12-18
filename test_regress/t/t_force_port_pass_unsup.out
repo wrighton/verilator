@@ -29,6 +29,7 @@
       |             ^
 %Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:165:12: Unsupported: Force of net 'p' whose value passes into a net with drivers of other strengths.
                                                       : ... note: In instance 't.strength'
+                                                      : ... Suggest drive the net at one strength, with the weaker driver's value where the forced net is 'z
   165 |   assign q = p;
       |            ^
 %Error-UNSUPPORTED: t/t_force_port_pass_unsup.v:175:8: Unsupported: Force of port 'p' whose value passes through a wired net.

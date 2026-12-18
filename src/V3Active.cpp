@@ -539,6 +539,8 @@ class ActiveVisitor final : public VNVisitor {
     std::vector<AstAlways*> m_assertps;  // Processes of assertions in the current scope
     // The blocks writing each variable, until mayChange adds their writes to m_written
     std::unordered_map<AstVarScope*, std::vector<AstNode*>> m_writerps;
+    // The values of nets made for event controls
+    std::unordered_map<const AstVarScope*, const AstNodeExpr*> m_eventNetps;
     // Grains of each variable the analysed blocks might write
     std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_written;
 
@@ -546,8 +548,9 @@ class ActiveVisitor final : public VNVisitor {
     // Whether the given grains of the variable might change during simulation
     bool mayChange(AstVarScope* vscp, const VIntervalSet<uint64_t>& grains) {
         const AstVar* const varp = vscp->varp();
-        // Constants, and X randomization temporaries set once at initialization
-        if (varp->valuep() || varp->isXTemp()) return false;
+        // Constants, X randomization temporaries set once at initialization, and the enables of
+        // nets never z
+        if (varp->valuep() || varp->isXTemp() || varp->isDrivenEnable()) return false;
         // Written from outside the design, or through a virtual interface
         if ((varp->isPrimaryIO() && varp->isNonOutput()) || varp->isSigUserRWPublic()
             || varp->isForceable() || VN_IS(vscp->scopep()->modp(), Iface)) {
@@ -580,7 +583,15 @@ class ActiveVisitor final : public VNVisitor {
             // Only a process sensitive to value changes alone can be combinational
             if (senItemp->edgeType() != VEdgeType::ET_CHANGED) return false;
             senItemp->sensp()->foreach([&](const AstVarRef* refp) {
-                if (!refp->varScopep()->user1SetOnce()) ++nSenVscps;
+                // What a net made for the event control is made of is what it waits for
+                const auto it = m_eventNetps.find(refp->varScopep());
+                if (it == m_eventNetps.end()) {
+                    if (!refp->varScopep()->user1SetOnce()) ++nSenVscps;
+                    return;
+                }
+                it->second->foreach([&](const AstVarRef* madeOfp) {
+                    if (!madeOfp->varScopep()->user1SetOnce()) ++nSenVscps;
+                });
             });
         }
         const ActiveCanBeCombVisitor contents{nodep};
@@ -738,6 +749,11 @@ public:
             for (AstNode* const blockp : scopep->blockspList()) {
                 blockp->foreach([&](AstVarRef* refp) {
                     if (refp->access().isReadOnly()) return;
+                    if (refp->varp()->isEventNet()) {
+                        if (const AstNodeAssign* const assp = VN_CAST(refp->backp(), NodeAssign)) {
+                            m_eventNetps.emplace(refp->varScopep(), assp->rhsp());
+                        }
+                    }
                     std::vector<AstNode*>& writerps = m_writerps[refp->varScopep()];
                     if (writerps.empty() || writerps.back() != blockp) writerps.push_back(blockp);
                 });

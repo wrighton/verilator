@@ -50,6 +50,11 @@ public:
     std::map<std::pair<const AstVar*, const AstVar*>, size_t> plainPins;
     std::map<std::tuple<const AstVar*, const AstVar*, std::string>, size_t> forceValues;
     std::unordered_set<const AstVar*> forcedNets;
+    // A force or release other than in a task or function names an inout port of an interface,
+    // which without support for that is reported; else such ports are lowered as without it
+    bool ifaceForces = false;
+    // With ifaceForces, inout ports of interfaces left out of inoutps as relays share their nets
+    std::unordered_set<const AstVar*> relayInoutps;
     // Connections marked forced only for the forces of ports eligible before constant folding
     std::unordered_set<AstVar*> markedps;
     // The variables each check of the force values of an input port relied on not depending

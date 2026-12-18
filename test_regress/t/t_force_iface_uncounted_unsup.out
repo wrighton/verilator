@@ -1,0 +1,25 @@
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:26:12: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                           : ... note: In instance 't'
+   26 |     case (n[next_index()+:3])
+      |            ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:41:12: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                           : ... note: In instance 't'
+   41 |     case (n[next_index()+:3])
+      |            ^
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:32:9: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+   32 |     if ($countbits(n, '0) != 1) $stop;
+      |         ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:38:28: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+   38 |     if (n[next_index()+:3] !== 3'bzzz) $stop;
+      |                            ^~~
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:39:10: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+   39 |     if (!$isunknown(n[next_index()+:3])) $stop;
+      |          ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:45:9: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+   45 |     if ($countbits(n, 'z) != 4) $stop;
+      |         ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_uncounted_unsup.v:46:9: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+   46 |     if ($countbits(n, '0, '1) != 2) $stop;
+      |         ^~~~~~~~~~
+%Error: Exiting due to

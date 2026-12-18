@@ -1,0 +1,20 @@
+%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:19:15: Unsupported: Force of port 'p' whose value passes through a connection between interfaces.
+                                                   : ... note: In instance 't.i'
+   19 |   leaf_if c (.p(p[3:0]));
+      |               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:31:12: Unsupported: Force of net 'n' whose value passes into a net with drivers of other strengths.
+                                                   : ... note: In instance 't.u'
+                                                   : ... Suggest drive the net at one strength, with the weaker driver's value where the forced net is 'z
+   31 |   assign m = en ? n : 1'bz;
+      |            ^
+%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:33:10: Unsupported: Force of port 'p' whose value passes into a net with drivers of other strengths.
+                                                   : ... note: In instance 't.u'
+                                                   : ... Suggest drive the net at one strength, with the weaker driver's value where the forced net is 'z
+   33 |   bufif1 (w, s.p, en);
+      |          ^
+%Error-UNSUPPORTED: t/t_force_iface_z_unsup.v:33:10: Unsupported: Use of a high impedance of port 'p', with a force of an inout port of an interface.
+                                                   : ... note: In instance 't.u'
+   33 |   bufif1 (w, s.p, en);
+      |          ^
+%Error: Exiting due to

@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_force_iface_named_input_unsup.v:33:18: Unsupported: Use of a high impedance of port 'a', with a force of an inout port of an interface.
+   33 |     if (u_open.a !== 4'h6) $stop;
+      |                  ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

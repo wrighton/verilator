@@ -203,7 +203,7 @@ private:
             const AstIfaceRefDType* const dtypep
                 = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             // A member that cannot have a trigger, such as a nested VIF, is not tracked
-            if (dtypep && dtypep->isVirtual()
+            if (dtypep && (dtypep->isVirtual() || nodep->varp()->isIfaceTristate())
                 && TriggerKit::supportsValueChange(nodep->varp()->dtypep()->skipRefp())) {
                 addVifCombReadMember(dtypep->ifaceViaCellp(), nodep->varp()->name());
                 addCombReadSelect(dtypep->ifaceViaCellp(), nodep->fromp());
@@ -261,7 +261,7 @@ private:
         // Collect candidate VarScopes. sensIfacep() is set on interface members
         // accessed via any MemberRef (virtual or non-virtual).
         AstVar* const varp = nodep->varp();
-        if (varp->isTemp()) return;
+        if (isTempVar(varp)) return;
         m_vscpsByVar[varp].push_back(nodep);
         if (const AstIface* const ifacep = varp->sensIfacep()) addCandidateVscp(ifacep, nodep);
     }
@@ -279,6 +279,15 @@ private:
                 m_triggers.m_memberIfaces[m_ifacep].insert(dtypep->ifaceViaCellp());
             }
         }
+        // Or through an interface in this one, to a net it has
+        if (m_ifacep && nodep->isIfaceRef() && !nodep->isVirtIface()) {
+            const AstIfaceRefDType* const refp
+                = VN_CAST(nodep->dtypep()->skipRefp(), IfaceRefDType);
+            AstIface* const ifacep = refp ? refp->ifaceViaCellp() : nullptr;
+            if (ifacep && hasIfaceTristate(ifacep)) {
+                m_triggers.m_memberIfaces[m_ifacep].insert(ifacep);
+            }
+        }
         iterateChildren(nodep);
     }
     void visit(AstNodeProcedure* nodep) override {
@@ -292,6 +301,21 @@ private:
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
+    // A temporary, which reads through a virtual interface do not depend on
+    static bool isTempVar(const AstVar* varp) {
+        return varp->isTemp() && !varp->isIfaceTristate();
+    }
+    // Whether the interface, or one in it, has a net whose drive state is kept
+    static bool hasIfaceTristate(const AstIface* ifacep) {
+        return ifacep->exists([](const AstVar* varp) {
+            if (varp->isIfaceTristate()) return true;
+            if (!varp->isIfaceRef() || varp->isVirtIface()) return false;
+            const AstIfaceRefDType* const refp
+                = VN_CAST(varp->dtypep()->skipRefp(), IfaceRefDType);
+            const AstIface* const innerp = refp ? refp->ifaceViaCellp() : nullptr;
+            return innerp && hasIfaceTristate(innerp);
+        });
+    }
     void addVifWrittenMember(const AstIface* const ifacep, const std::string& name) {
         const auto pair = m_vifWrittenMembers.emplace(ifacep, name);
         UASSERT_OBJ(pair.first->first == ifacep, ifacep,
@@ -339,7 +363,7 @@ private:
             if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
                 AstVar* const varp = refp->varp();
                 // A member that cannot have a trigger, such as a nested VIF, is not tracked
-                if (!refp->access().isReadOrRW() || varp->isFuncLocal() || varp->isTemp()
+                if (!refp->access().isReadOrRW() || varp->isFuncLocal() || isTempVar(varp)
                     || !VN_IS(refp->varScopep()->scopep()->modp(), Iface)
                     || !TriggerKit::supportsValueChange(varp->dtypep()->skipRefp())) {
                     return;
@@ -467,7 +491,7 @@ private:
                 }
             } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
                 const AstVar* const varp = refp->varp();
-                if (refp->access().isReadOrRW() && !varp->isFuncLocal() && !varp->isTemp()
+                if (refp->access().isReadOrRW() && !varp->isFuncLocal() && !isTempVar(varp)
                     && VN_IS(refp->varScopep()->scopep()->modp(), Iface)
                     && seenps.emplace(varp).second) {
                     access.m_ifaceVarps.push_back(varp);

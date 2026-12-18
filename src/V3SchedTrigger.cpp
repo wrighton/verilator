@@ -612,7 +612,15 @@ AstNodeStmt* TriggerKit::newValueChangeTriggerAssignment(AstNetlist* netlistp, A
     // Events in a container are compared as handles, so must be assignable (shared) events
     if (containerElementDType(dtypep)->isEvent()) v3Global.setAssignsEvents();
 
-    const auto rdInst = [flp](AstVarScope* vp) { return new AstVarRef{flp, vp, VAccess::READ}; };
+    // The first evaluation of what reads an enable of a net may come before the enable's, so
+    // evaluate it again after that: its previous value has a bit more, to start as no value of it
+    const AstVar* const varp = instVscp->varp();
+    const bool fires = varp->isIfaceTristate() && varp->isTemp();
+    const auto rdInst = [flp, fires](AstVarScope* vp) -> AstNodeExpr* {
+        AstVarRef* const refp = new AstVarRef{flp, vp, VAccess::READ};
+        if (!fires) return refp;
+        return new AstConcat{flp, new AstConst{flp, AstConst::BitFalse{}}, refp};
+    };
     const auto wrPrev = [flp](AstVarScope* vp) { return new AstVarRef{flp, vp, VAccess::WRITE}; };
     const auto rdPrev = [flp](AstVarScope* vp) { return new AstVarRef{flp, vp, VAccess::READ}; };
 
@@ -620,7 +628,8 @@ AstNodeStmt* TriggerKit::newValueChangeTriggerAssignment(AstNetlist* netlistp, A
     const std::string prevName = "__Vtrigprevvif_" + m_name + "_"
                                  + instVscp->scopep()->nameDotless() + "__"
                                  + instVscp->varp()->name();
-    AstVarScope* const prevVscp = topScopep->createTemp(prevName, instVscp->dtypep());
+    AstVarScope* const prevVscp = fires ? topScopep->createTemp(prevName, dtypep->width() + 1)
+                                        : topScopep->createTemp(prevName, instVscp->dtypep());
 
     // Initialize prev = inst
     if (VN_IS(dtypep, UnpackArrayDType)) {
@@ -629,7 +638,9 @@ AstNodeStmt* TriggerKit::newValueChangeTriggerAssignment(AstNetlist* netlistp, A
         cmhp->dtypeSetVoid();
         initFuncp->addStmtsp(cmhp->makeStmt());
     } else {
-        initFuncp->addStmtsp(new AstAssign{flp, wrPrev(prevVscp), rdInst(instVscp)});
+        AstNodeExpr* initp = rdInst(instVscp);
+        if (fires) initp = new AstNot{flp, initp};
+        initFuncp->addStmtsp(new AstAssign{flp, wrPrev(prevVscp), initp});
     }
 
     // Build comparison: inst != prev

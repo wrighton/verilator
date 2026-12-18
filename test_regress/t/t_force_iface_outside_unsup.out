@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_force_iface_outside_unsup.v:42:5: Unsupported: Force of net 'own' of an interface with a driver that may be high impedance, which no forced inout port reaches.
+                                                        : ... note: In instance 't'
+   42 |     force j.own = 4'h9;
+      |     ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_iface_outside_unsup.v:43:5: Unsupported: Force of net 'outside' of an interface with a driver that may be high impedance, which no forced inout port reaches.
+                                                        : ... note: In instance 't'
+   43 |     force j.outside = 4'h9;
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_iface_outside_unsup.v:46:5: Unsupported: Release of net 'undriven' of an interface only a force drives, which no forced inout port reaches.
+                                                        : ... note: In instance 't'
+   46 |     release j.undriven;
+      |     ^~~~~~~
+%Error: Exiting due to

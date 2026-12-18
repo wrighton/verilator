@@ -1,0 +1,207 @@
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:18:5: Unsupported: Force of port 'p' whose value passes into a net released through a port a hierarchical reference also drives.
+                                                       : ... note: In instance 't.i_released'
+                                                       : ... Suggest release it by the name that was forced
+   18 |     release released;
+      |     ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:132:19: Unsupported: Force of net 'net' whose value passes into a net with drivers of other strengths.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive the net at one strength, with the weaker driver's value where the forced net is 'z
+  132 |   assign from_net = i_net.net;
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:141:20: Unsupported: Pull of net 'down' against the pull of its type, with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  141 |     pullup (weak1) (down[i]);
+      |                    ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:137:15: Unsupported: Use of a high impedance of port 'by_out', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive and read the net the port connects
+  137 |   out u_out (.o(i_out.by_out));
+      |               ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:246:25: Unsupported: Use of a high impedance of port 'driven', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive and read the net the port connects
+  246 |     if (i_driven.driven !== 4'bzzzz) $stop;
+      |                         ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:251:19: Unsupported: Use of a high impedance of port 'driven', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive and read the net the port connects
+  251 |     if (from_port !== 4'hf) $stop;
+      |                   ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:252:18: Unsupported: Use of a high impedance of port 'p', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  252 |     if (i_sink.m !== 4'h5) $stop;
+      |                  ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:255:16: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  255 |     if (passed !== 4'bzzzz) $stop;
+      |                ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:256:22: Unsupported: Use of a high impedance of port 'o', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  256 |     if (gated_passed !== 4'bzzzz) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:257:11: Unsupported: Use of a high impedance of net 'from_other', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  257 |     if (n === from_other) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:258:11: Unsupported: Use of a high impedance of net 'n_undriven', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  258 |     if (n !== n_undriven) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:259:11: Unsupported: Use of a high impedance of port 'other', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive and read the net the port connects
+  259 |     if (n !== i_undriven.other) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:269:22: Unsupported: Use of a high impedance of port 'o', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  269 |     if (passed_twice !== 4'h5) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:270:22: Unsupported: Use of a high impedance of port 'o', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  270 |     if (passed_inner !== 4'h5) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:272:20: Unsupported: Use of a high impedance of port 'o', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  272 |     if (vif_passed !== expected) $stop;
+      |                    ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:274:22: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  274 |     if (u_bus_pass.o !== expected) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:275:30: Unsupported: Use of a high impedance of net 'parts', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  275 |     if ({parts[0], parts[1]} !== n) $stop;
+      |                              ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:276:37: Unsupported: Use of a high impedance of net 'members', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  276 |     if ({members.high, members.low} !== n) $stop;
+      |                                     ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:278:19: Unsupported: Use of a high impedance of net 'pulled_up', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  278 |     if (pulled_up !== n) $stop;
+      |                   ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:281:11: Unsupported: Use of a high impedance of variable 'expected', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  281 |     if (n !== expected) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:283:11: Unsupported: Use of a high impedance of variable 'value', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  283 |     if (n !== scoreboard.value) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:284:10: Unsupported: Use of a high impedance of port 'p', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  284 |     if (!$isunknown(vif.p)) $stop;
+      |          ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:285:22: Unsupported: Use of a high impedance of net 'first', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  285 |     if (i_fed.second !== 4'bzzzz) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:286:21: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  286 |     if (elements[1] !== 4'bzzzz) $stop;
+      |                     ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:287:20: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  287 |     if (u_upward.y !== 4'bzzzz) $stop;
+      |                    ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:247:5: Unsupported: Use of a high impedance of port 'driven', with a force of an inout port of an interface.
+                                                        : ... note: In instance 't'
+                                                        : ... Suggest drive and read the net the port connects
+  247 |     case (i_driven.driven)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:260:5: Unsupported: Use of a high impedance of net 'n_undriven', with a force of an inout port of an interface.
+                                                        : ... note: In instance 't'
+                                                        : ... Suggest compare each side with the value expected of it, a constant if with z bits
+  260 |     case (n)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:264:5: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+                                                        : ... note: In instance 't'
+  264 |     case (n_undriven)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:288:5: Unsupported: Use of a high impedance of net 'partly', with a force of an inout port of an interface.
+                                                        : ... note: In instance 't'
+  288 |     case (partly)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:126:20: Unsupported: Use of a high impedance of port 'driven', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+                                                         : ... Suggest drive and read the net the port connects
+  126 |   assign from_port = i_driven.driven;
+      |                    ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:132:19: Unsupported: Use of a high impedance of net 'net', with a force of an inout port of an interface.
+                                                         : ... note: In instance 't'
+  132 |   assign from_net = i_net.net;
+      |                   ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:47:12: Unsupported: Use of a high impedance of port 'p', with a force of an inout port of an interface.
+                                                        : ... note: In instance 't.i_sink'
+   47 |   assign m = s;
+      |            ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:239:22: Unsupported tristate construct (not in propagation graph): VARXREF 'driven'
+                                                         : ... note: In instance 't'
+  239 |     release i_driven.driven;
+      |                      ^~~~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:240:19: Unsupported tristate construct (not in propagation graph): VARXREF 'by_out'
+                                                         : ... note: In instance 't'
+  240 |     release i_out.by_out;
+      |                   ^~~~~~
+%Warning-CASEWITHX: t/t_force_iface_lost_z_unsup.v:248:7: Use of x/? constant in case statement, (perhaps intended casex/casez)
+                                                        : ... note: In instance 't'
+  248 |       4'bzzzz: ;
+      |       ^~~~~~~
+                    ... For warning description see https://verilator.org/warn/CASEWITHX?v=latest
+                    ... Use "/* verilator lint_off CASEWITHX */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:243:37: Unsupported: Force of tristate net with a value that may be high impedance: 'p'
+                                                         : ... note: In instance 't'
+  243 |     force i_forced_direct.p = vif_z.p;
+      |                                     ^
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:251:19: Unsupported: Use of a high impedance of net 'from_port', with a force of an inout port of an interface.
+  251 |     if (from_port !== 4'hf) $stop;
+      |                   ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:254:14: Unsupported: Use of a high impedance of net 'down', with a force of an inout port of an interface.
+  254 |     if (down !== 4'h0) $stop;
+      |              ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:255:16: Unsupported: Use of a high impedance of net 'passed', with a force of an inout port of an interface.
+  255 |     if (passed !== 4'bzzzz) $stop;
+      |                ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:257:11: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  257 |     if (n === from_other) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:258:11: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  258 |     if (n !== n_undriven) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:259:11: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  259 |     if (n !== i_undriven.other) $stop;
+      |           ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:260:5: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  260 |     case (n)
+      |     ^~~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:269:22: Unsupported: Use of a high impedance of net 'passed_twice', with a force of an inout port of an interface.
+  269 |     if (passed_twice !== 4'h5) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:270:22: Unsupported: Use of a high impedance of net 'passed_inner', with a force of an inout port of an interface.
+  270 |     if (passed_inner !== 4'h5) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:271:18: Unsupported: Use of a high impedance of net 'n_forced', with a force of an inout port of an interface.
+  271 |     if (n_forced !== 4'bzzzz) $stop;
+      |                  ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:273:25: Unsupported: Use of a high impedance of net 'n_forced_direct', with a force of an inout port of an interface.
+  273 |     if (n_forced_direct !== 4'bzzzz) $stop;
+      |                         ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:274:22: Unsupported: Use of a high impedance of port 'o', with a force of an inout port of an interface.
+  274 |     if (u_bus_pass.o !== expected) $stop;
+      |                      ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:277:18: Unsupported: Use of a high impedance of net 'from_vif', with a force of an inout port of an interface.
+  277 |     if (from_vif !== n) $stop;
+      |                  ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:277:18: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  277 |     if (from_vif !== n) $stop;
+      |                  ^~~
+%Error-UNSUPPORTED: t/t_force_iface_lost_z_unsup.v:278:19: Unsupported: Use of a high impedance of net 'n', with a force of an inout port of an interface.
+  278 |     if (pulled_up !== n) $stop;
+      |                   ^~~
+%Error: Exiting due to

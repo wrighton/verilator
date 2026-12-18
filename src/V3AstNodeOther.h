@@ -1991,6 +1991,7 @@ class AstPin final : public AstNode {
     bool m_returnWrittenInput = false;  // Width-proved original net destination for Tristate
     bool m_eventExpr = false;  // Connected to an event expression, which is not kept
     VForcePin m_forcePin = VForcePin::NONE;  // [Tristate..LinkDotScope] Force-domain status
+    bool m_forcePinJoined = false;  // Force-domain status is also of the ports joined to the port
 public:
     AstPin(FileLine* fl, int pinNum, const string& name, AstNode* exprp)
         : ASTGEN_SUPER_Pin(fl)
@@ -2043,7 +2044,11 @@ public:
     void setForceNet() { m_forcePin = VForcePin::ALIAS; }
     bool forceNet() const { return m_forcePin == VForcePin::ALIAS; }
     VForcePin forcePin() const { return m_forcePin; }
-    void forcePin(VForcePin value) { m_forcePin = value; }
+    void forcePin(VForcePin value, bool joined = false) {
+        m_forcePin = value;
+        m_forcePinJoined = joined;
+    }
+    bool forcePinJoined() const { return m_forcePinJoined; }
     bool unsupportedForceConnection() const {
         return m_forcePin == VForcePin::UNSUPPORTED_CONNECTION
                || m_forcePin == VForcePin::UNSUPPORTED_OPEN_DRIVER;
@@ -2741,6 +2746,10 @@ class AstVar final : public AstNode {
                                    // V3Param, until V3Width removes it
     bool m_isInternal : 1;  // Internal state, don't add to method pinter
     bool m_isGlobalClockingEvent : 1;  // Event of a global clocking
+    bool m_isDrivenEnable : 1;  // Enable of a net that is never z, so never changes
+    bool m_isEventNet : 1;  // Made of what an event control waits for, see V3Tristate
+    bool m_isIfaceTristate : 1;  // Net of an interface with the support for forced ports, or an
+                                 // enable of it: reads through a virtual interface depend on it
     bool m_isIfaceParam : 1;  // Parameter belongs to an interface/modport
     bool m_isDpiOpenArray : 1;  // DPI import open array
     bool m_isHideLocal : 1;  // Verilog local
@@ -2837,6 +2846,9 @@ class AstVar final : public AstNode {
         m_isIfaceArraySplit = false;
         m_isInternal = false;
         m_isGlobalClockingEvent = false;
+        m_isDrivenEnable = false;
+        m_isEventNet = false;
+        m_isIfaceTristate = false;
         m_isIfaceParam = false;
         m_isDpiOpenArray = false;
         m_isHideLocal = false;
@@ -3041,6 +3053,9 @@ public:
     void isIfaceArraySplit(bool flag) { m_isIfaceArraySplit = flag; }
     void isInternal(bool flag) { m_isInternal = flag; }
     void isGlobalClockingEvent(bool flag) { m_isGlobalClockingEvent = flag; }
+    void isDrivenEnable(bool flag) { m_isDrivenEnable = flag; }
+    void isEventNet(bool flag) { m_isEventNet = flag; }
+    void isIfaceTristate(bool flag) { m_isIfaceTristate = flag; }
     void isIfaceParam(bool flag) { m_isIfaceParam = flag; }
     void funcLocal(bool flag) {
         m_funcLocal = flag;
@@ -3195,6 +3210,9 @@ public:
     void assertCtlMask(uint32_t mask) { m_assertCtlMask = mask; }
     bool isInternal() const { return m_isInternal; }
     bool isGlobalClockingEvent() const { return m_isGlobalClockingEvent; }
+    bool isDrivenEnable() const { return m_isDrivenEnable; }
+    bool isEventNet() const { return m_isEventNet; }
+    bool isIfaceTristate() const { return m_isIfaceTristate; }
     bool isIfaceParam() const { return m_isIfaceParam; }
     bool isSignal() const VL_MT_SAFE { return varType().isSignal(); }
     bool isNet() const { return varType().isNet(); }
