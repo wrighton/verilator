@@ -176,6 +176,27 @@ List Of Warnings
    simulate correctly.
 
 
+.. option:: ASSERTEOSDLY
+
+   Warns that an action block of a strong property, such as one of
+   :code:`s_until` or :code:`s_eventually`, has a timing control. Such an
+   action also runs at the end of simulation for an attempt still pending
+   there, where no time passes, so the action stops at its first timing
+   control and the rest of it does not run. For example:
+
+   .. code-block:: sv
+
+      assert property (@(posedge clk) a s_until b)
+      else begin
+         #1 $display("failed");  // Not displayed at the end of simulation
+      end
+
+   Ignoring this warning only suppresses the lint check; the action still
+   runs whole for an attempt decided during simulation.
+
+   Disabled by default as a lint warning.
+
+
 .. option:: ASSIGNDLY
 
    .. TODO better example
