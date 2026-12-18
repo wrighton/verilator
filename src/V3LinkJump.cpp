@@ -82,6 +82,10 @@ class LinkJumpVisitor final : public VNVisitor {
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
     // Blocks whose disables need no count, found at their first disable
     std::unordered_set<const AstBegin*> m_uncountedBegins;
+    // Whether each disable target may suspend, found at its first disable
+    std::unordered_map<const AstNode*, bool> m_maySuspends;
+    // Whether each disabled block is the outermost scope of a process, found at its first disable
+    std::unordered_map<const AstBegin*, bool> m_outermosts;
     VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
 
     // METHODS
@@ -178,6 +182,12 @@ class LinkJumpVisitor final : public VNVisitor {
             if (!refp || (refp->taskp() && refp->taskp()->verilogFunction())) return false;
             return !(refp->classOrPackagep() && refp->classOrPackagep() == processClassp);
         });
+    }
+    // As maySuspend, once for each target: lowering its disables adds nothing that suspends
+    bool targetMaySuspend(const AstNode* nodep) {
+        const auto pair = m_maySuspends.emplace(nodep, false);
+        if (pair.second) pair.first->second = maySuspend(nodep);
+        return pair.first->second;
     }
     // Whether inside a user function
     bool inFunction() const { return m_ftaskp && m_ftaskp->verilogFunction(); }
@@ -448,7 +458,10 @@ class LinkJumpVisitor final : public VNVisitor {
             }
             // Packages and classes have no process with such reports
             AstNodeModule* const ownerp = findOwnerModulep(beginp);
-            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) return;
+            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
             FileLine* const fl = beginp->fileline();
             AstVar* const countp
                 = new AstVar{fl, VVarType::MODULETEMP, m_disableCountNames.get(beginp->name()),
@@ -704,7 +717,7 @@ class LinkJumpVisitor final : public VNVisitor {
         if (AstTask* const taskp = VN_CAST(targetp, Task)) {
             // Drop it, unless the target can be executing it: the disable is in the target
             // itself, or in a function it calls (calling a task makes the target suspendable)
-            if (m_ftaskp != taskp && !inFunction() && !maySuspend(taskp)) {
+            if (m_ftaskp != taskp && !inFunction() && !targetMaySuspend(taskp)) {
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
@@ -722,11 +735,16 @@ class LinkJumpVisitor final : public VNVisitor {
             // A block directly under a procedure or fork item may be a process's outermost
             // scope. Wrap its body before the disable is lowered below, so later passes can tell
             // whether the block ran to its end.
-            const AstNode* const abovep = beginp->aboveLoopp();
-            // A disable wrapper runs part of the enclosing process
-            const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
-            const bool outermost
-                = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            // Found once, as finding the parent passes the statements before the block
+            const auto pair = m_outermosts.emplace(beginp, false);
+            if (pair.second) {
+                const AstNode* const abovep = beginp->aboveLoopp();
+                // A disable wrapper runs part of the enclosing process
+                const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
+                pair.first->second
+                    = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            }
+            const bool outermost = pair.first->second;
             if (beginp->stmtsp()) countDisable(nodep, beginp, outermost);
             if (outermost && beginp->stmtsp() && !beginp->user4SetOnce()) {
                 // Relinked, as the body may be under iteration
@@ -754,7 +772,7 @@ class LinkJumpVisitor final : public VNVisitor {
                     // after disable from executing.
                     addJumpAfterKill(killStmtp, branchEndp ? branchEndp : beginp);
                 }
-            } else if (inFunction() || maySuspend(beginp)) {  // As for a task target
+            } else if (inFunction() || targetMaySuspend(beginp)) {  // As for a task target
                 if (stdProcessMissing(nodep)) return;
                 needBeginDisableProcess(beginp, nodep->fileline());
                 AstVar* const processQueuep
