@@ -17,6 +17,11 @@ module t;
     return 8'd3;
   endfunction
 
+  function automatic logic fb();
+    ++cnt;
+    return 1'b1;
+  endfunction
+
   typedef struct {logic b;} s_t;
   function automatic s_t fs();
     s_t s;
@@ -41,6 +46,8 @@ module t;
     logic [7:0] u;
     logic signed [7:0] s;
     logic [69:0] w;
+    logic [3:0] n;
+    logic [7:0] x;
     u = 8'd0 * f();
     `checkd(u, 8'd0);
     `checkd(cnt, 1);
@@ -95,6 +102,36 @@ module t;
     u = 8'h0f & ((f() << 4) | (f() << 5));
     `checkd(u, 8'd0);
     `checkd(cnt, 21);
+    // Powers, selects of a concatenation and reductions whose value does not depend on an
+    // operand with side effects; the operand is still evaluated (IEEE 1800-2023 11.3.5)
+    u = f() ** 8'd0;
+    `checkd(u, 8'd1);
+    `checkd(cnt, 22);
+    s = $signed(f()) ** 8'sd0;
+    `checkd(s, 8'sd1);
+    `checkd(cnt, 23);
+    s = $signed(f()) ** 8'd0;
+    `checkd(s, 8'sd1);
+    `checkd(cnt, 24);
+    u = f() ** 8'sd0;
+    `checkd(u, 8'd1);
+    `checkd(cnt, 25);
+    x = 8'h35;
+    u = 8'({f(), x});
+    `checkd(u, 8'h35);
+    `checkd(cnt, 26);
+    n = 4'({f(), 4'd5});
+    `checkd(n, 4'd5);
+    `checkd(cnt, 27);
+    w = 70'({f(), 70'd7});
+    `checkd(w, 70'd7);
+    `checkd(cnt, 28);
+    r = &(9'(f()));
+    `checkd(r, 1'b0);
+    `checkd(cnt, 29);
+    r = $onehot0(fb());
+    `checkd(r, 1'b1);
+    `checkd(cnt, 30);
     $write("*-* All Finished *-*\n");
     $finish;
   end
