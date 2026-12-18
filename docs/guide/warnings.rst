@@ -1720,6 +1720,14 @@ List Of Warnings
    ``$rose(a, @(clk))``, so samples on any change of ``clk``, not only its
    ``posedge``.
 
+   Also warns when a member of an element of an array of instances or of
+   generate blocks is selected by a signed constant index naming no element
+   of the array, such as ``i[2'(k+1)].x`` of ``ifc i[4]`` for ``k`` of 1,
+   whose value is -2, where the index taken as unsigned names one, which is
+   then selected, here ``i[2]``. As the warning is on by default, and
+   warnings stop the build unless waived, such a design stops unless the
+   warning is disabled.
+
    Also warns when a DPI function returns a 4-state vector or a 2-state
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.

@@ -35,6 +35,12 @@ public:
     static void linkDotPrimary(AstNetlist* nodep) VL_MT_DISABLED;
     static void linkDotParamed(AstNetlist* nodep) VL_MT_DISABLED;
     static void linkDotScope(AstNetlist* nodep) VL_MT_DISABLED;
+    // Marks in a hierarchical reference's path an index of a signed type taken also as unsigned,
+    // as "<signed>__Vwrap<unsigned>" within "__BRA__..__KET__": the element of the signed value
+    // is selected, else, out of range, that of the unsigned value, with a NONSTD warning
+    static const char* wrapMarker() { return "__Vwrap"; }
+    // Path dotted with its marked indexes as their signed values, to report not found
+    static string signedDotted(const string& dotted) VL_MT_DISABLED;
 };
 
 #endif  // Guard

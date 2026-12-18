@@ -58,6 +58,7 @@
 #include "V3Const.h"
 #include "V3EmitV.h"
 #include "V3HierBlock.h"
+#include "V3LinkDot.h"
 #include "V3LinkDotIfaceCapture.h"
 #include "V3MemberMap.h"
 #include "V3Os.h"
@@ -3914,7 +3915,8 @@ class ParamVisitor final : public VNVisitor {
     void visit(AstCellArrayRef* nodep) override {
         // Multi-dim iface arrays chain multiple selps via nextp(); constify each in place.
         for (AstNode* const sp : nodep->selpList()) { V3Const::constifyParamsEdit(sp); }
-        std::vector<int> indices;
+        // The name of the element of each index, see V3LinkDot::wrapMarker
+        std::vector<string> indices;
         for (AstNode* const sp : nodep->selpList()) {
             const AstConst* const constp = VN_CAST(sp, Const);
             if (!constp) {
@@ -3922,7 +3924,21 @@ class ParamVisitor final : public VNVisitor {
                                << sp->prettyNameQ());
                 return;
             }
-            indices.push_back(constp->toSInt());
+            if (constp->width() > 32 || !constp->isSigned() || !constp->num().isNegative()) {
+                indices.push_back(AstNode::encodeNumber(constp->toSInt()));
+                continue;
+            }
+            // Signed as its type (IEEE 1800-2023 6.24.1), which a folded cast may give to an
+            // unsigned number. Where that names no element of the array, but the index taken as
+            // unsigned does, V3LinkDot selects that element, with a NONSTD warning.
+            V3Number num{constp->num()};
+            num.isSigned(true);
+            const int value = num.toSInt();
+            const int unsignedValue = constp->toSInt();
+            indices.push_back(value == unsignedValue
+                                  ? AstNode::encodeNumber(value)
+                                  : AstNode::encodeNumber(value) + V3LinkDot::wrapMarker()
+                                        + AstNode::encodeNumber(unsignedValue));
         }
         // Nested iface-array ports may carry a __Viftop suffix that's not in m_unlinkedTxt.
         const string viftopSuffix = "__Viftop";
@@ -3939,8 +3955,8 @@ class ParamVisitor final : public VNVisitor {
             return;
         }
         pos += baseName.length();
-        for (int idx : indices) {
-            const string replacement = "__BRA__" + AstNode::encodeNumber(idx) + "__KET__";
+        for (const string& idx : indices) {
+            const string replacement = "__BRA__" + idx + "__KET__";
             if (m_unlinkedTxt.compare(pos, placeholder.length(), placeholder) != 0) {
                 nodep->v3fatalSrc(  // LCOV_EXCL_LINE
                     "Expected placeholder at position in multi-dim iface dotted reference");
