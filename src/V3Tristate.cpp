@@ -4219,6 +4219,24 @@ class TristateVisitor final : public TristateBaseVisitor {
     // and strength, see exportIfaceStrength
     std::map<std::pair<int, int>, size_t>* m_ifaceSlotSharep = nullptr;
     int m_ifaceShareGroup = -1;  // The group of the current path, see ifaceShareGroup
+    // The slot of the drivers of a wired interface net in a module through a path, numbered
+    // so that drivers reaching one instance have different ones, see findWiredContribs
+    std::map<std::tuple<const AstVar*, const AstNodeModule*, string>, int> m_wiredSlots;
+    // The contribution made for each slot number and strength of a wired interface net
+    std::map<std::tuple<const AstVar*, int, int>, size_t> m_wiredSlotContribs;
+    // The wired interface nets findWiredContribs made resolve as contributions
+    std::unordered_set<const AstVar*> m_wiredContribNetps;
+    // The wired interface nets keeping their drivers, which contributions of their drivers of z
+    // resolve with or, see findWiredContribs
+    std::unordered_set<const AstVar*> m_wiredKeptNetps;
+    // The instances of each module, with the module instantiating each, see findWiredContribs
+    std::unordered_map<const AstNodeModule*,
+                       std::vector<std::pair<const AstNodeModule*, const AstCell*>>>
+        m_wiredInstsOf;
+    // Of each port of a module, whether wiredPortCells knows all of them, and they
+    std::map<std::pair<const AstNodeModule*, const AstVar*>,
+             std::pair<bool, std::vector<const AstCell*>>>
+        m_wiredPortCells;
     // Retain first-discovery order instead of iterating the unordered lookup map.
     // No absolute address-independent traversal order is claimed here.
     std::vector<AstVar*> m_ifaceContribVarps;
@@ -4310,6 +4328,194 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         return pair.first->second;
+    }
+    // The interface instances that port portp of module modp connects to, in every instance of
+    // the module, through the ports of the modules instantiating it; false if not all known
+    bool wiredPortCells(const AstNodeModule* modp, const AstVar* portp,
+                        std::vector<const AstCell*>& cellps) {
+        const auto pair = m_wiredPortCells.emplace(
+            std::make_pair(modp, portp), std::make_pair(true, std::vector<const AstCell*>{}));
+        if (pair.second) {
+            bool known = true;
+            std::vector<const AstCell*> foundps;
+            for (const auto& inst : m_wiredInstsOf[modp]) {
+                for (const AstPin* pinp = inst.second->pinsp(); pinp;
+                     pinp = VN_AS(pinp->nextp(), Pin)) {
+                    if (pinp->modVarp() != portp) continue;
+                    const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+                    const AstIfaceRefDType* const dtypep
+                        = refp ? VN_CAST(refp->varp()->dtypep()->skipRefp(), IfaceRefDType)
+                               : nullptr;
+                    if (dtypep && dtypep->cellp()) {
+                        foundps.push_back(dtypep->cellp());
+                    } else if (dtypep) {
+                        // A port of the instantiating module
+                        known = wiredPortCells(inst.first, refp->varp(), foundps) && known;
+                    } else {
+                        known = false;
+                    }
+                }
+            }
+            pair.first->second = std::make_pair(known, std::move(foundps));
+        }
+        cellps.insert(cellps.end(), pair.first->second.second.begin(),
+                      pair.first->second.second.end());
+        return pair.first->second.first;
+    }
+    // Decide which wired nets of interfaces resolve their drivers by the net's function as
+    // contributions, and number their slots (m_wiredSlots). Such a net has a driver across
+    // hierarchy and some instance of its interface more than one driver; one driver alone
+    // gives the net its value and enable, see visitXrefWriterEn. The drivers through paths
+    // reaching no instance in common share a slot, so each instance of the interface has a slot
+    // only for each driver it may have at once. A forced net, an unpacked array of nets, a net
+    // an output drives through a reference, or one with a driver whose value is that of an
+    // input port connected to a net or a z, which may carry a z its module does not see, or
+    // with a driver in its interface reading a net, keep their drivers.
+    void findWiredContribs(AstNetlist* netlistp) {
+        for (AstNode* modp = netlistp->modulesp(); modp; modp = modp->nextp()) {
+            const AstNodeModule* const parentp = VN_AS(modp, NodeModule);
+            parentp->foreach([&](const AstCell* cellp) {
+                if (cellp->modp()) m_wiredInstsOf[cellp->modp()].emplace_back(parentp, cellp);
+            });
+        }
+        // Input ports that may carry a z
+        std::unordered_set<const AstVar*> zPortps;
+        netlistp->foreach([&](const AstPin* pinp) {
+            const AstVar* const portp = pinp->modVarp();
+            if (!portp || !portp->isNonOutput() || !pinp->exprp()) return;
+            if (pinp->exprp()->exists([](const AstNode* nodep) {
+                    const AstConst* const constp = VN_CAST(nodep, Const);
+                    const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+                    return (constp && constp->num().hasZ()) || (refp && refp->varp()->isNet());
+                })) {
+                zPortps.emplace(portp);
+            }
+        });
+        std::unordered_set<const AstVar*>& keptps = m_wiredKeptNetps;
+        std::unordered_map<const AstVar*, int> ownCounts;  // Drivers in each net's interface
+        // Each net's drivers through each module and path, and their number
+        std::map<std::tuple<const AstVar*, const AstNodeModule*, string>, int> siteCounts;
+        const auto isWiredIfaceNet = [&](AstVar* varp) {
+            return varp->isWiredNet() && !varp->isIO() && VN_IS(findParentModule(varp), Iface);
+        };
+        for (AstNode* modp = netlistp->modulesp(); modp; modp = modp->nextp()) {
+            const AstNodeModule* const drvModp = VN_AS(modp, NodeModule);
+            drvModp->foreach([&](const AstNode* nodep) {
+                const AstNodeAssign* const assp = VN_CAST(nodep, NodeAssign);
+                const AstRelease* const relp = VN_CAST(nodep, Release);
+                const AstPin* const pinp = VN_CAST(nodep, Pin);
+                const AstNode* const lhsp = assp   ? assp->lhsp()
+                                            : relp ? relp->lhsp()
+                                            : pinp ? pinp->exprp()
+                                                   : nullptr;
+                if (!lhsp) return;
+                lhsp->foreach([&](const AstNodeVarRef* refp) {
+                    AstVar* const varp = refp->varp();
+                    if (!refp->access().isWriteOrRW() || !isWiredIfaceNet(varp)) return;
+                    if (!assp || VN_IS(assp, AssignForce)
+                        || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                        keptps.emplace(varp);
+                        return;
+                    }
+                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+                    if (!xrefp) {
+                        ++ownCounts[varp];
+                        // As recordPlainDriver takes an own driver, reading no net; one with a
+                        // strength is resolved with the others by strength
+                        const AstAssignW* const ownp = VN_CAST(assp, AssignW);
+                        if (!ownp || ownp->timingControlp()
+                            || (ownp->lhsp() != refp && !VN_IS(ownp->lhsp(), Sel))
+                            || ownp->rhsp()->exists(
+                                [](const AstNodeVarRef* rp) { return rp->varp()->isNet(); })) {
+                            keptps.emplace(varp);
+                        }
+                        return;
+                    }
+                    ++siteCounts[std::make_tuple(varp, drvModp, xrefp->resolvedDotted())];
+                    // A value an input port that may carry a z, or a net of the module, gives
+                    if (assp->rhsp()->exists([&](const AstNodeVarRef* rhsRefp) {
+                            const AstVar* const rhsVarp = rhsRefp->varp();
+                            return zPortps.count(rhsVarp)
+                                   || (rhsVarp->isNet() && !rhsVarp->isIO());
+                        })) {
+                        keptps.emplace(varp);
+                    }
+                });
+            });
+        }
+        // The interface instances each site reaches, and whether all are known
+        struct Site final {
+            const AstNodeModule* modp;
+            string path;
+            int count;
+            bool known;
+            std::vector<const AstCell*> cellps;
+        };
+        std::map<const AstVar*, std::vector<Site>> sitesOf;
+        for (const auto& item : siteCounts) {
+            const AstVar* const varp = std::get<0>(item.first);
+            if (keptps.count(varp)) continue;
+            const AstNodeModule* const modp = std::get<1>(item.first);
+            const string& path = std::get<2>(item.first);
+            Site site{modp, path, item.second, false, {}};
+            // A port of the module, or an interface instance in it, by name
+            for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (stmtp->name() != path) continue;
+                if (const AstVar* const portp = VN_CAST(stmtp, Var)) {
+                    const AstIfaceRefDType* const dtypep
+                        = VN_CAST(portp->dtypep()->skipRefp(), IfaceRefDType);
+                    if (dtypep && dtypep->cellp()) {
+                        site.known = true;
+                        site.cellps.push_back(dtypep->cellp());
+                    } else if (dtypep) {
+                        site.known = wiredPortCells(modp, portp, site.cellps);
+                    }
+                } else if (const AstCell* const cellp = VN_CAST(stmtp, Cell)) {
+                    site.known = true;
+                    site.cellps.push_back(cellp);
+                }
+                break;
+            }
+            sitesOf[varp].push_back(std::move(site));
+        }
+        for (auto& item : sitesOf) {
+            const AstVar* const varp = item.first;
+            const int own = ownCounts[varp];
+            // The most drivers of one instance, or of all if some instance is not known
+            std::unordered_map<const AstCell*, int> cellCounts;
+            int most = 0;
+            int total = own;
+            bool known = true;
+            for (const Site& site : item.second) {
+                total += site.count;
+                known = known && site.known;
+                for (const AstCell* const cellp : site.cellps) {
+                    most = std::max(most, cellCounts[cellp] += site.count);
+                }
+            }
+            if ((known ? own + most : total) < 2) continue;
+            m_varAux(const_cast<AstVar*>(varp)).ifaceTristate = true;
+            m_wiredContribNetps.emplace(varp);
+            if (!known) continue;
+            // Number the sites, each the least number none reaching one of its instances has
+            std::unordered_map<const AstCell*, std::vector<bool>> usedSlots;
+            for (const Site& site : item.second) {
+                int slot = 0;
+                while (
+                    std::any_of(site.cellps.begin(), site.cellps.end(), [&](const AstCell* cellp) {
+                        const std::vector<bool>& used = usedSlots[cellp];
+                        return slot < static_cast<int>(used.size()) && used[slot];
+                    })) {
+                    ++slot;
+                }
+                for (const AstCell* const cellp : site.cellps) {
+                    std::vector<bool>& used = usedSlots[cellp];
+                    if (static_cast<int>(used.size()) <= slot) used.resize(slot + 1);
+                    used[slot] = true;
+                }
+                m_wiredSlots.emplace(std::make_tuple(varp, site.modp, site.path), slot);
+            }
+        }
     }
     // The group of partitions of drivers in module 'modp' of interface nets through the
     // resolved path 'path' whose targets are other interface instances from each other in every
@@ -5521,6 +5727,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     // a hierarchical reference, or a net of this module assigned one (newDrivenNetEnp), also
     // under operators passing it on; nullptr if always driven
     AstNodeExpr* newDriverValueEnp(AstNodeAssign* nodep) {
+        // A driver through a reference of a wired net of an interface whose drivers resolve by
+        // its function drives all of it, see findWiredContribs
+        const AstVarXRef* const xrefp = VN_CAST(nodep->lhsp(), VarXRef);
+        if (xrefp && VN_IS(nodep, AssignW) && m_wiredContribNetps.count(xrefp->varp())) {
+            return newAllZerosOrOnes(nodep->lhsp(), true);
+        }
         const AstVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), VarRef);
         AstNodeExpr* const rhsp = nodep->rhsp();
         // Else under operators passing a z on, from the enables of their operands
@@ -6400,20 +6612,31 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstNodeModule* const ifaceModp = varModulep(invarp);
         UASSERT_OBJ(ifaceModp, invarp, "Interface contribution without owning module");
         FileLine* const fl = invarp->fileline();
-        // A slot of this strength already made for the group of the path, if any
-        if (m_ifaceSlotSharep && m_ifaceShareGroup >= 0) {
+        // A slot of this strength already made for the group of the path, or of a wired net
+        // for drivers reaching other instances, if any
+        const auto slotIt = m_wiredSlots.find(std::make_tuple(invarp, nodep, dotted));
+        size_t madeIndex = 0;  // Its index, if made
+        bool made = false;
+        if (slotIt != m_wiredSlots.end()) {
+            const auto pair = m_wiredSlotContribs.emplace(
+                std::make_tuple(invarp, slotIt->second, static_cast<int>(strength)),
+                contribs.size());
+            made = !pair.second;
+            madeIndex = pair.first->second;
+        } else if (m_ifaceSlotSharep && m_ifaceShareGroup >= 0) {
             const auto pair = m_ifaceSlotSharep->emplace(
                 std::make_pair(m_ifaceShareGroup, static_cast<int>(strength)), contribs.size());
-            if (!pair.second) {
-                const IfaceContribution& contrib = contribs.at(pair.first->second);
-                if (modportp) {
-                    addModportVarRefIfMissing(modportp, contrib.outVarp, VDirection::OUTPUT);
-                    addModportVarRefIfMissing(modportp, contrib.enVarp, VDirection::OUTPUT);
-                }
-                writeIfaceSlot(nodep, fl, contrib.outVarp, contrib.enVarp, dotted, outVarp,
-                               enVarp);
-                return;
+            made = !pair.second;
+            madeIndex = pair.first->second;
+        }
+        if (made) {
+            const IfaceContribution& contrib = contribs.at(madeIndex);
+            if (modportp) {
+                addModportVarRefIfMissing(modportp, contrib.outVarp, VDirection::OUTPUT);
+                addModportVarRefIfMissing(modportp, contrib.enVarp, VDirection::OUTPUT);
             }
+            writeIfaceSlot(nodep, fl, contrib.outVarp, contrib.enVarp, dotted, outVarp, enVarp);
+            return;
         }
         ++m_statIfacePairs;
         const string name = invarp->name() + "__VtriContrib" + cvtToStr(contribs.size());
@@ -6451,13 +6674,26 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->addStmtsp(new AstAlways{enp});
     }
 
-    static void addIfaceRank(IfaceExportContext& ctx, const VStrength strength,
-                             AstVar* const datap, AstVar* const enp) {
+    // Whether net varp ands its drivers: a wand or triand (IEEE 1800-2023 6.6.3)
+    bool isWiredAnd(const AstVar* varp) const {
+        return varp->isWiredNet() && !varp->isWor() && !m_wiredKeptNetps.count(varp);
+    }
+    void addIfaceRank(IfaceExportContext& ctx, const VStrength strength, AstVar* const datap,
+                      AstVar* const enp) {
         IfaceRankBucket& bucket = ctx.ranks[strength];
         FileLine* const fl = ctx.targetp->fileline();
+        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
+        if (isWiredAnd(ctx.targetp)) {
+            // A driver's bits it does not drive take no part, so as 1s
+            AstNodeExpr* const dataTermp
+                = new AstOr{fl, new AstVarRef{fl, datap, VAccess::READ},
+                            new AstNot{fl, new AstVarRef{fl, enp, VAccess::READ}}};
+            bucket.datap = bucket.datap ? new AstAnd{fl, bucket.datap, dataTermp} : dataTermp;
+            bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
+            return;
+        }
         AstNodeExpr* const dataTermp = new AstAnd{fl, new AstVarRef{fl, datap, VAccess::READ},
                                                   new AstVarRef{fl, enp, VAccess::READ}};
-        AstNodeExpr* const enTermp = new AstVarRef{fl, enp, VAccess::READ};
         bucket.datap = bucket.datap ? new AstOr{fl, bucket.datap, dataTermp} : dataTermp;
         bucket.enp = bucket.enp ? new AstOr{fl, bucket.enp, enTermp} : enTermp;
     }
@@ -10817,7 +11053,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const auto it = m_ifaceOwn.find(invarp);
         if (it == m_ifaceOwn.end()) return false;
         const IfaceOwn& own = it->second;
-        if (own.driverps.empty() || own.otherDriver || invarp->isWiredNet()) return false;
+        if (own.driverps.empty() || own.otherDriver) return false;
         if (own.fixedContrib && hasWholeOwnDriver(own)) return false;
         bool reads = false;
         for (const AstNodeAssign* const assignp : own.driverps) {
@@ -10875,8 +11111,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         FileLine* const fl = invarp->fileline();
         size_t n = contribs.size();  // Names after those of the external contributions
         const IfaceOwn& own = m_ifaceOwn.at(invarp);
-        // Own drivers have the default strong strength
-        if (hasWholeOwnDriver(own)) {
+        // Own drivers have the default strong strength; a wired net's resolve with the others
+        if (hasWholeOwnDriver(own) && !invarp->isWiredNet()) {
             contribs.erase(std::remove_if(contribs.begin(), contribs.end(),
                                           [](const IfaceContribution& contrib) {
                                               return contrib.strength <= VStrength::STRONG;
@@ -11129,12 +11365,23 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AstNodeExpr* rankDatap = nullptr;
                 AstNodeExpr* rankEnp = nullptr;
                 for (const IfaceContribution* const contribp : ranks[rank]) {
-                    AstNodeExpr* const datap
-                        = new AstAnd{fl, new AstVarRef{fl, contribp->outVarp, VAccess::READ},
-                                     new AstVarRef{fl, contribp->enVarp, VAccess::READ}};
-                    rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    AstNodeExpr* const outp = new AstVarRef{fl, contribp->outVarp, VAccess::READ};
+                    AstNodeExpr* const enVarRefp
+                        = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
+                    if (isWiredAnd(invarp)) {
+                        // A wand or triand ands its drivers, their undriven bits taking no part
+                        AstNodeExpr* const datap = new AstOr{fl, outp, new AstNot{fl, enVarRefp}};
+                        rankDatap = rankDatap ? new AstAnd{fl, rankDatap, datap} : datap;
+                    } else {
+                        AstNodeExpr* const datap = new AstAnd{fl, outp, enVarRefp};
+                        rankDatap = rankDatap ? new AstOr{fl, rankDatap, datap} : datap;
+                    }
                     AstNodeExpr* const enp = new AstVarRef{fl, contribp->enVarp, VAccess::READ};
                     rankEnp = rankEnp ? new AstOr{fl, rankEnp, enp} : enp;
+                }
+                // Bits no driver of the rank drives are 0, as for an or
+                if (isWiredAnd(invarp)) {
+                    rankDatap = new AstAnd{fl, rankDatap, rankEnp->cloneTreePure(false)};
                 }
                 if (seenVarp) {
                     rankDatap = new AstAnd{
@@ -11359,6 +11606,9 @@ public:
                 }
             });
         });
+        // So does a wired net of an interface that some instance of it has more than one driver
+        // of, one across hierarchy, see findWiredContribs
+        findWiredContribs(netlistp);
         // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
         for (AstNode* const nodep : netlistp->modulespList()) {
