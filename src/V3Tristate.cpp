@@ -546,6 +546,13 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
+    // The module m_modportsByName is of, see findModportForDotted
+    const AstNodeModule* m_modportsModp = nullptr;
+    std::unordered_map<string, AstModport*> m_modportsByName;  // Modport of each variable name
+    VDouble0 m_statModportScans;  // Statements scanned finding modports of interface paths
+    // Child instances and named blocks of each module and block, see childScopes
+    std::unordered_map<const AstNode*, std::unordered_map<string, AstNode*>> m_childScopes;
+    VDouble0 m_statIfaceSlots;  // Interface contribution slots made
 
     // METHODS
     string dbgState() const {
@@ -581,18 +588,77 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Check if a module accesses an interface through a modport, by looking up
     // the first component of the dotted path among the module's interface port vars.
     // No symbol table is available at V3Tristate time, so linear scan is required.
+    // The child instances and named blocks of module or block 'nodep' by name, found once
+    const std::unordered_map<string, AstNode*>& childScopes(const AstNode* nodep) {
+        const auto pair = m_childScopes.emplace(nodep, std::unordered_map<string, AstNode*>{});
+        if (pair.second) {
+            const AstNode* const stmtsp = VN_IS(nodep, NodeModule)
+                                              ? VN_AS(nodep, NodeModule)->stmtsp()
+                                              : VN_AS(nodep, NodeBlock)->stmtsp();
+            for (AstNode* stmtp = const_cast<AstNode*>(stmtsp); stmtp; stmtp = stmtp->nextp()) {
+                ++m_statModportScans;
+                if (VN_IS(stmtp, Cell) || (VN_IS(stmtp, NodeBlock) && !stmtp->name().empty())) {
+                    pair.first->second.emplace(stmtp->name(), stmtp);
+                }
+            }
+        }
+        return pair.first->second;
+    }
+    // The group of partitions of drivers in module 'modp' of interface nets through the
+    // resolved path 'path' whose targets are other interface instances from each other in every
+    // instance of the module, so may share a contribution slot: 0 for a path through instances
+    // and named blocks only, down from the module, 1 for one down from the top, otherwise -1. An
+    // interface port, or a modport, may name the instance another path names.
+    int ifaceShareGroup(AstNodeModule* modp, const string& path) {
+        std::vector<string> names;
+        for (size_t pos = 0; pos <= path.size();) {
+            const size_t dot = std::min(path.find('.', pos), path.size());
+            names.push_back(path.substr(pos, dot - pos));
+            pos = dot + 1;
+        }
+        const AstNode* scopep = modp;
+        int group = 0;
+        if (!childScopes(modp).count(names.front())) {
+            // Down from the top, as found upward
+            AstNodeModule* const topp = v3Global.rootp()->topModulep();
+            if (!topp || !childScopes(topp).count(names.front())) return -1;
+            scopep = topp;
+            group = 1;
+        }
+        for (size_t i = 0; i < names.size(); ++i) {
+            const std::unordered_map<string, AstNode*>& children = childScopes(scopep);
+            const auto it = children.find(names[i]);
+            if (it == children.end()) return -1;
+            if (const AstCell* const cellp = VN_CAST(it->second, Cell)) {
+                if (!cellp->modp()) return -1;
+                if (i + 1 == names.size()) return VN_IS(cellp->modp(), Iface) ? group : -1;
+                scopep = cellp->modp();
+            } else {
+                if (i + 1 == names.size()) return -1;
+                scopep = it->second;
+            }
+        }
+        return -1;
+    }
     AstModport* findModportForDotted(AstNodeModule* modp, const string& dottedPath) {
         if (dottedPath.empty()) return nullptr;
-        const string firstComp = dottedPath.substr(0, dottedPath.find('.'));
-        for (AstNode* const stmtp : modp->stmtspList()) {
-            AstVar* const ivarp = VN_CAST(stmtp, Var);
-            if (!ivarp || ivarp->name() != firstComp) continue;
-            const AstIfaceRefDType* const ifaceDtp
-                = VN_CAST(ivarp->dtypep()->skipRefp(), IfaceRefDType);
-            if (ifaceDtp && ifaceDtp->modportp()) return ifaceDtp->modportp();
-            break;
+        // The modport of the first variable of each name of the module, found once for the
+        // module, as scanning its statements for each of many paths would take time quadratic
+        // in their number
+        if (m_modportsModp != modp) {
+            m_modportsModp = modp;
+            m_modportsByName.clear();
+            for (AstNode* const stmtp : modp->stmtspList()) {
+                ++m_statModportScans;
+                AstVar* const ivarp = VN_CAST(stmtp, Var);
+                if (!ivarp) continue;
+                const AstIfaceRefDType* const ifaceDtp
+                    = VN_CAST(ivarp->dtypep()->skipRefp(), IfaceRefDType);
+                m_modportsByName.emplace(ivarp->name(), ifaceDtp ? ifaceDtp->modportp() : nullptr);
+            }
         }
-        return nullptr;
+        const auto it = m_modportsByName.find(dottedPath.substr(0, dottedPath.find('.')));
+        return it == m_modportsByName.end() ? nullptr : it->second;
     }
     AstNodeExpr* getEnp(AstNode* nodep) {
         if (nodep->user1p()) {
@@ -974,9 +1040,19 @@ class TristateVisitor final : public TristateBaseVisitor {
                                     "Interface driver without a resolved scope path");
                         partitions[xrefp->resolvedDotted()].push_back(rs);
                     }
+                    // The slot of each group of partitions that may share one, see
+                    // ifaceShareGroup
+                    std::map<int, int> groupSlots;
                     for (auto& kv : partitions) {
+                        const int group = ifaceShareGroup(nodep, kv.first);
+                        int slotIdx = -1;
+                        if (group >= 0) {
+                            const auto pair = groupSlots.emplace(
+                                group, static_cast<int>(m_ifaceContribs[invarp].size()));
+                            if (!pair.second) slotIdx = pair.first->second;
+                        }
                         insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first,
-                                              findModportForDotted(nodep, kv.first));
+                                              findModportForDotted(nodep, kv.first), slotIdx);
                     }
                 } else if (VN_IS(nodep, Iface) && !invarp->isIO()) {
                     // Local driver in an interface module - use contribution mechanism
@@ -1163,9 +1239,11 @@ class TristateVisitor final : public TristateBaseVisitor {
     // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
     // empty for local drivers within the interface itself. ifaceDottedPath is the interface
     // instance path relative to nodep, recorded by V3LinkDot.
+    // 'slotIdx', for an interface tristate var, is the contribution slot to write, if one of
+    // the slots already made, otherwise -1 for a new one
     void insertTristatesSignal(AstNodeModule* nodep, AstVar* const invarp, RefStrengthVec* refsp,
                                bool isIfaceTri, const string& ifaceDottedPath,
-                               AstModport* ifaceModportp) {
+                               AstModport* ifaceModportp, int slotIdx = -1) {
         UINFO(8, "  TRISTATE EXPANDING:" << invarp);
         ++m_statTriSigs;
         m_tgraph.didProcess(invarp);
@@ -1284,21 +1362,30 @@ class TristateVisitor final : public TristateBaseVisitor {
             invarp->setDfgAllowMultidriveTri();
             AstNodeModule* const ifaceModp = findParentModule(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
-            const int contribIdx = static_cast<int>(m_ifaceContribs[invarp].size());
+            std::vector<std::pair<AstVar*, AstVar*>>& contribs = m_ifaceContribs[invarp];
+            const int contribIdx = slotIdx >= 0 ? slotIdx : static_cast<int>(contribs.size());
             FileLine* const fl = invarp->fileline();
 
-            // Create contribution vars in the interface module
-            AstVar* const contribOutp = new AstVar{
-                fl, VVarType::MODULETEMP, invarp->name() + "__out" + cvtToStr(contribIdx), invarp};
-            contribOutp->setDfgTriLowered();
-            UINFO(9, "       iface contribOut " << contribOutp);
-            ifaceModp->addStmtsp(contribOutp);
+            // Create contribution vars in the interface module, unless reusing a slot
+            AstVar* contribOutp = nullptr;
+            AstVar* contribEnp = nullptr;
+            if (slotIdx >= 0) {
+                contribEnp = contribs.at(slotIdx).first;
+                contribOutp = contribs.at(slotIdx).second;
+            } else {
+                ++m_statIfaceSlots;
+                contribOutp = new AstVar{fl, VVarType::MODULETEMP,
+                                         invarp->name() + "__out" + cvtToStr(contribIdx), invarp};
+                contribOutp->setDfgTriLowered();
+                UINFO(9, "       iface contribOut " << contribOutp);
+                ifaceModp->addStmtsp(contribOutp);
 
-            AstVar* const contribEnp = new AstVar{
-                fl, VVarType::MODULETEMP, invarp->name() + "__en" + cvtToStr(contribIdx), invarp};
-            contribEnp->setDfgTriLowered();
-            UINFO(9, "       iface contribEn " << contribEnp);
-            ifaceModp->addStmtsp(contribEnp);
+                contribEnp = new AstVar{fl, VVarType::MODULETEMP,
+                                        invarp->name() + "__en" + cvtToStr(contribIdx), invarp};
+                contribEnp->setDfgTriLowered();
+                UINFO(9, "       iface contribEn " << contribEnp);
+                ifaceModp->addStmtsp(contribEnp);
+            }
 
             // If the driving module accesses the interface through a modport,
             // add the new contribution vars to the modport so VarXRefs
@@ -1334,7 +1421,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addStmtsp(new AstAlways{assp});
             }
 
-            m_ifaceContribs[invarp].push_back({contribEnp, contribOutp});
+            if (slotIdx < 0) contribs.push_back({contribEnp, contribOutp});
             return;
         }
 
@@ -2696,6 +2783,8 @@ public:
     }
     ~TristateVisitor() override {
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
+        V3Stats::addStat("Tristate, Interface path statements scanned", m_statModportScans);
+        V3Stats::addStat("Tristate, Interface contribution slots", m_statIfaceSlots);
     }
 };
 
