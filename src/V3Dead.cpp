@@ -304,6 +304,11 @@ class DeadVisitor final : public VNVisitor {
 
     // cppcheck-suppress constParameterPointer
     void checkAll(AstNode* nodep) {
+        // A block keeps the count of its disables, also where nothing else references it, as
+        // in a specialization of its module whose block another module disables elsewhere
+        if (const AstBegin* const beginp = VN_CAST(nodep, Begin)) {
+            if (AstVar* const countp = beginp->disableCountp()) countp->user1Inc();
+        }
         // Before assertion lowering, this semantic pointer is the site's state
         // reference. Target lists alone do not keep unselected siblings alive.
         if (AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt)) {
