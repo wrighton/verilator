@@ -3980,7 +3980,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool wiredConnection = false;  // A port an instance connects to a wired net
         AstAssignW* resolvedAssignp = nullptr;  // Assignment of its resolved value or enable
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
+        VStrength cellStrength0 = VStrength::STRONG;  // Their strength for 0s, if unequal
+        VStrength cellStrength1 = VStrength::STRONG;  // Their strength for 1s, if unequal
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
+        int cellWriters = 0;  // Number of cells' port connections writing it
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         bool hasLocalInoutDriver = false;  // INOUT has a driver before adding a floating default
         std::vector<bool> selBits;  // Bits written by constant selects
@@ -8219,6 +8222,37 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // A net of this module that outputs of instances drive with a strength, with other drivers
+    // of other strengths, resolves its drivers by strength as a tristate net does (IEEE
+    // 1800-2023 28.12)
+    void markStrengthResolvedNets(AstNodeModule* nodep) {
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !varp->isNet() || varp->isWiredNet()) continue;
+            const AuxAstVar& aux = m_varAux(varp);
+            if (!aux.cellOutput) continue;
+            bool mixed = aux.cellStrengthMixed;
+            // The cells' ports' strengths for 0s and 1s
+            const bool unequal = aux.cellStrength0 != aux.cellStrength1;
+            const uint8_t strength0 = unequal ? aux.cellStrength0 : aux.cellStrength;
+            const uint8_t strength1 = unequal ? aux.cellStrength1 : aux.cellStrength;
+            const auto it = m_assigns.find(varp);
+            // Drivers of unequal strengths for 0s and 1s resolve by value with any other
+            const size_t assigns = it == m_assigns.end() ? 0 : it->second.size();
+            if (unequal && aux.cellWriters + assigns >= 2) mixed = true;
+            if (!mixed && it != m_assigns.end()) {
+                for (const AstAssignW* const assignp : it->second) {
+                    if (getStrength(assignp, 0) != strength0
+                        || getStrength(assignp, 1) != strength1) {
+                        mixed = true;
+                        break;
+                    }
+                }
+            }
+            if (mixed) m_tgraph.setTristate(varp);
+        }
+    }
+
     void notePortStrengths(AstNodeModule* nodep) {
         // The strength an output port's drivers all drive both values with, which its
         // connections drive the outside net with (IEEE 1800-2023 28.11); strong if they differ
@@ -8836,6 +8870,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_alhs);
         VL_RESTORER(m_assignp);
         VL_RESTORER(m_currentStrength);
+        VL_RESTORER(m_currentStrength0);
+        VL_RESTORER(m_currentStrength1);
         VL_RESTORER(m_currentDelayp);
         m_assignp = nodep;
         if (VN_IS(nodep->rhsp(), CReset)) return;
@@ -8979,6 +9015,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                         }
                     } else {
                         m_currentStrength = specp->strength0();
+                    }
+                } else if (const AstVarRef* const rhsRefp = VN_CAST(assignWp->rhsp(), VarRef)) {
+                    // The connection of an output port, through a temporary, drives with the
+                    // port's strength
+                    const AuxAstVar& rhsAux = m_varAux(rhsRefp->varp());
+                    if (rhsRefp->varp()->varType() == VVarType::MODULETEMP && rhsAux.cellOutput
+                        && !rhsAux.cellStrengthMixed && rhsAux.cellStrength != VStrength::HIGHZ) {
+                        m_currentStrength = rhsAux.cellStrength;
+                        m_currentStrength0 = rhsAux.cellStrength0;
+                        m_currentStrength1 = rhsAux.cellStrength1;
                     }
                 }
             }
@@ -10134,14 +10180,24 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AuxAstVar& aux = m_varAux(nodep->varp());
                 if (m_cellp) {
                     aux.cellOutput = true;
+                    ++aux.cellWriters;
                     // The strength the port drives the variable with; strong for a part of it
                     const AstPin* const pinp = VN_CAST(m_logicp, Pin);
-                    const VStrength strength = pinp && nodep->backp() == pinp
-                                                   ? m_varAux(pinp->modVarp()).outStrength
-                                                   : VStrength{VStrength::STRONG};
+                    const bool wholep = pinp && nodep->backp() == pinp;
+                    const AuxAstVar* const portAuxp
+                        = wholep ? &m_varAux(pinp->modVarp()) : nullptr;
+                    const VStrength strength
+                        = portAuxp ? portAuxp->outStrength : VStrength{VStrength::STRONG};
+                    const VStrength strength0
+                        = portAuxp ? portAuxp->outStrength0 : VStrength{VStrength::STRONG};
+                    const VStrength strength1
+                        = portAuxp ? portAuxp->outStrength1 : VStrength{VStrength::STRONG};
                     if (aux.cellStrength == VStrength::HIGHZ) {
                         aux.cellStrength = strength;
-                    } else if (aux.cellStrength != strength) {
+                        aux.cellStrength0 = strength0;
+                        aux.cellStrength1 = strength1;
+                    } else if (aux.cellStrength != strength || aux.cellStrength0 != strength0
+                               || aux.cellStrength1 != strength1) {
                         aux.cellStrengthMixed = true;
                     }
                 } else if (const AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
@@ -10407,6 +10463,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         mergeWiredNetsAssignments();
         // Remove all assignments not stronger than the strongest uniform constant
         removeAssignmentsNotStrongerThanUniformConstant();
+        markStrengthResolvedNets(nodep);
         // Use graph to find tristate signals, including forwards of a prepared INOUT read.
         propagateResolvedInoutReads(nodep);
         m_tgraph.graphWalk(nodep);
@@ -11358,6 +11415,42 @@ public:
                     m_varAux(varp).portContrib = true;
                 }
             });
+        });
+        // So do drivers across hierarchy of an interface net with differing strengths, which
+        // resolve by strength as contributions: an assignment's, or an instance's output's,
+        // that of the assignments of its port if they agree (IEEE 1800-2023 28.11)
+        std::unordered_map<const AstVar*, std::pair<uint8_t, uint8_t>> portStrengths;
+        nodes.foreach([&](const AstAssignW* assp) {
+            const AstVarRef* const refp = VN_CAST(assp->lhsp(), VarRef);
+            if (!refp || !refp->varp()->isWritable()) return;
+            const std::pair<uint8_t, uint8_t> strength{getStrength(assp, 0), getStrength(assp, 1)};
+            const auto pair = portStrengths.emplace(refp->varp(), strength);
+            if (!pair.second && pair.first->second != strength) {
+                pair.first->second = {VStrength::STRONG, VStrength::STRONG};
+            }
+        });
+        std::unordered_map<AstVar*, std::pair<uint8_t, uint8_t>> xrefStrengths;
+        const auto addXrefStrength = [&](AstVar* varp, std::pair<uint8_t, uint8_t> strength) {
+            if (!varp->isNet() || varp->isIO() || !VN_IS(findParentModule(varp), Iface)) return;
+            const auto pair = xrefStrengths.emplace(varp, strength);
+            if (!pair.second
+                && (pair.first->second != strength || strength.first != strength.second)) {
+                m_varAux(varp).ifaceTristate = true;
+            }
+        };
+        nodes.foreach([&](const AstAssignW* assp) {
+            if (AstVarXRef* const xrefp = VN_CAST(assp->lhsp(), VarXRef)) {
+                addXrefStrength(xrefp->varp(), {getStrength(assp, 0), getStrength(assp, 1)});
+            }
+        });
+        nodes.foreach([&](const AstPin* pinp) {
+            AstVarXRef* const xrefp = VN_CAST(pinp->exprp(), VarXRef);
+            if (!xrefp || !pinp->modVarp() || !pinp->modVarp()->isWritable()) return;
+            const auto it = portStrengths.find(pinp->modVarp());
+            addXrefStrength(xrefp->varp(),
+                            it == portStrengths.end()
+                                ? std::pair<uint8_t, uint8_t>{VStrength::STRONG, VStrength::STRONG}
+                                : it->second);
         });
         // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
