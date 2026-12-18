@@ -3911,12 +3911,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     string resolvedScopePath(const VSymEnt* symp) const {
         // Use the resolved symbol's ancestry, independent of the reference's spelling.
-        // Descendants are module-relative; upward references retain their rooted path.
+        // Descendants are module-relative; upward references retain their rooted path, marked
+        // by a leading "$root." so it is not taken for a path of the module's own instances.
         std::vector<string> scopes;
         for (; symp != m_modSymp && symp->parentp(); symp = symp->parentp()) {
             scopes.emplace_back(AstNode::dedotName(symp->nodep()->name()));
         }
-        string path;
+        string path = symp == m_modSymp ? "" : "$root";
         for (auto it = scopes.crbegin(); it != scopes.crend(); ++it) {
             if (!path.empty()) path += '.';
             path += *it;
