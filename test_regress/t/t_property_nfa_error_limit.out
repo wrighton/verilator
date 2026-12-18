@@ -5,3 +5,6 @@
 [55] %Error: t_property_nfa_error_limit.v:35: Assertion failed in t: 'assert' failed.
 [65] %Error: t_property_nfa_error_limit.v:37: Assertion failed in t: 'assert' failed.
 *-* All Finished *-*
+[80] %Error: t_property_nfa_error_limit.v:35: Assertion failed in t: 'assert' failed.
+[80] %Error: t_property_nfa_error_limit.v:35: Assertion failed in t: 'assert' failed.
+[80] %Error: t_property_nfa_error_limit.v:59: Assertion failed in t: 'assert' failed.

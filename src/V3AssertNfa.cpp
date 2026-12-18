@@ -188,6 +188,9 @@ public:
     SvaStateVertex* m_matchVertexp = nullptr;  // Sequence-match terminal vertex
     VNDeleter m_deleter;  // Deletes the temporal guard expressions
     bool m_lowered = false;  // Lowering folded the guards into the edge conditions
+    // Attempts of a negated sequence pending at the end of simulation fail, one each, as each
+    // has one thread, in one state or one slot of a fixed delay
+    bool m_negatedSeqPending = false;
 
     SvaGraph() = default;
     VL_UNCOPYABLE(SvaGraph);
@@ -1638,6 +1641,7 @@ public:
         , m_noEosFailure{noEosFailure}
         , m_isCoverSeq{isCoverSeq}
         , m_isSeqEvent{isSeqEvent} {}
+    void markStrongPending(bool flag) { m_markStrongPending = flag; }
 
     // Reset scope between antecedent and consequent: liveness must not leak.
     // m_outerAbortStack survives: an abort wrapping the implication covers the
@@ -1982,6 +1986,107 @@ class SvaNfaLowering final {
         // active = live_count != 0;
         return new AstNeq{flp, new AstVarRef{flp, liveCountVarp, VAccess::READ},
                           newTypedConstp(flp, liveCountVarp->dtypep(), 0)};
+    }
+
+    // Run the fail action of assertp at the end of simulation once for each attempt of its
+    // negated sequence pending there, each with one thread, in a state or a fixed delay slot
+    // (IEEE 1800-2023 16.12.3, F.5.3.2). An $assertoff or a fail action control later leaves
+    // the attempts started (IEEE 1800-2023 20.11); as the states do not tell attempts apart, none
+    // fails here once one started with the fail action off.
+    void addNegatedSeqPendingFails(LowerCtx& c, AstNodeCoverOrAssert* assertp,
+                                   const std::vector<SvaStateVertex*>& vtx) {
+        FileLine* const flp = c.flp;
+        AstNodeExpr* countp = nullptr;
+        for (const SvaStateVertex* const vtxp : vtx) {
+            if (!vtxp->m_strongPending) continue;
+            AstNodeExpr* termp = nullptr;
+            if (vtxp->datap()->stateVarp) {
+                termp = new AstExtend{flp,
+                                      new AstVarRef{flp, vtxp->datap()->stateVarp, VAccess::READ},
+                                      m_u32DTypep->width()};
+            } else if (vtxp->m_delayRingSize && vtxp->datap()->delayRingLiveCountVarp) {
+                termp = new AstVarRef{flp, vtxp->datap()->delayRingLiveCountVarp, VAccess::READ};
+            } else {
+                continue;
+            }
+            termp->dtypep(m_u32DTypep);
+            countp = countp ? new AstAdd{flp, countp, termp} : termp;
+            countp->dtypep(m_u32DTypep);
+        }
+        if (!countp) return;
+        // Set at a tick starting an attempt with the fail action off
+        AstVar* const offp = new AstVar{flp, VVarType::MODULETEMP, m_names.get("failOffStart"),
+                                        m_modp->findBitDType()};
+        offp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(offp);
+        AstNodeExpr* const startOffp = new AstLogAnd{
+            flp, assertOnCond(flp, c.assertType, c.directiveType),
+            new AstLogNot{
+                flp, new AstCExpr{flp, AstCExpr::Pure{},
+                                  V3AssertCommon::assertCtlGetCall("ASSERT_CTL_FAIL_ON",
+                                                                   c.assertType, c.directiveType),
+                                  1}}};
+        m_modp->addStmtsp(
+            new AstAlways{flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false),
+                          new AstIf{flp, startOffp,
+                                    new AstAssign{flp, new AstVarRef{flp, offp, VAccess::WRITE},
+                                                  new AstConst{flp, AstConst::BitTrue{}}}}});
+        // The action block belongs to the directive (IEEE 1800-2023 16.14.6)
+        AstNodeStmt* firep;
+        const AstAssert* const assertNodep = VN_CAST(assertp, Assert);
+        if (AstNodeStmt* const failsp = assertNodep ? assertNodep->failsp() : nullptr) {
+            firep = failsp->cloneTree(true);
+        } else {
+            AstDisplay* const dispp = new AstDisplay{flp, VDisplayType::DT_ERROR,
+                                                     "'assert' failed.", nullptr, nullptr};
+            dispp->fmtp()->timeunit(m_modp->timeunit());
+            firep = dispp;
+            if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
+        }
+        // Named as its actions in simulation: under the assertion's label, in the same scope
+        // The statement of the module the assertion is in, next to which the final block goes
+        AstNode* modStmtp = assertp;
+        while (!VN_IS(modStmtp->aboveLoopp(), NodeModule)) modStmtp = modStmtp->aboveLoopp();
+        const AstAlways* const alwaysp = VN_CAST(modStmtp, Always);
+        const AstBegin* const labelp = alwaysp ? VN_CAST(alwaysp->stmtsp(), Begin) : nullptr;
+        if (labelp && !labelp->name().empty()) {
+            if (const AstDisplay* const dispp = VN_CAST(firep, Display)) {
+                if (!dispp->fmtp()->scopeNamep()) {
+                    dispp->fmtp()->scopeNamep(new AstScopeName{flp, true});
+                }
+            }
+            firep->foreachAndNext([&](AstScopeName* scopep) {
+                if (scopep->forFormat()) {
+                    scopep->scopeAttr("__DOT__"s + labelp->name() + scopep->scopeAttr());
+                }
+            });
+        }
+        V3Stats::addStatSum("Assertions, negated sequences failing at end of simulation", 1);
+        // for (remaining = count; remaining != 0; --remaining) fire;
+        AstVar* const remainingp
+            = new AstVar{flp, VVarType::MODULETEMP, m_names.get("eos"), m_u32DTypep};
+        remainingp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(remainingp);
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp,
+                            new AstNeq{flp, new AstVarRef{flp, remainingp, VAccess::READ},
+                                       new AstConst{flp, AstConst::WidthedValue{}, 32, 0}}});
+        loopp->addStmtsp(firep);
+        loopp->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE},
+                          new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
+                                     new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+        stmtsp->addNext(loopp);
+        AstCExpr* const assertOnp
+            = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+        // Nor once an $assertkill since the last tick aborted them (IEEE 1800-2023 20.11)
+        AstNodeExpr* const condp
+            = new AstLogAnd{flp, new AstLogAnd{flp, assertOnp, notKillActive(c)},
+                            new AstLogNot{flp, new AstVarRef{flp, offp, VAccess::READ}}};
+        modStmtp->addNextHere(new AstFinal{flp, new AstIf{flp, condp, stmtsp}});
     }
 
     // Phase 3 output signals
@@ -2897,6 +3002,11 @@ public:
         // from a final block; V3Assert turns the DT_ERROR display into the standard
         // "Assertion failed in %m" message.
         // pending = |{strong state registers, strong delay live counts != 0};
+        if (graph.m_negatedSeqPending) {
+            addNegatedSeqPendingFails(c, assertp, vtx);
+            for (int i = 0; i < N; ++i) vtx[i]->userp(nullptr);
+            return sigs;
+        }
         AstNodeExpr* pendingp = nullptr;
         for (int i = 0; i < N; ++i) {
             if (!vtx[i]->m_strongPending) continue;
@@ -2944,6 +3054,44 @@ public:
 
 //######################################################################
 // Top-level visitor
+
+// Whether each attempt of 'seqBodyp' has one thread, in one state or one slot of a fixed delay,
+// so the attempts pending at the end of simulation can be counted: a sequence of booleans and
+// fixed delays, with at most one bounded ranged delay, to its last boolean
+static bool oneThreadPerAttempt(const AstNode* seqBodyp) {
+    return !seqBodyp->exists([](const AstNode* np) {
+        if (const AstDelay* const delayp = VN_CAST(np, Delay)) {
+            if (!delayp->isRangeDelay()) return false;
+            if (delayp->isUnbounded()) return true;
+            // To a boolean, so the last ranged delay
+            const AstSExpr* const sexprp = VN_CAST(delayp->backp(), SExpr);
+            return !sexprp || sexprp->exprp()->exists([](const AstNodeExpr* subp) {
+                return subp->isMultiCycleSva();
+            });
+        }
+        return VN_IS(np, SAnd) || VN_IS(np, SOr) || VN_IS(np, SIntersect) || VN_IS(np, SWithin)
+               || VN_IS(np, SThroughout) || VN_IS(np, SConsRep) || VN_IS(np, SGotoRep)
+               || VN_IS(np, SNonConsRep) || VN_IS(np, Implication) || VN_IS(np, AbortOn)
+               || VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, PropAlways)
+               || VN_IS(np, SClocked) || VN_IS(np, PExpr);
+    });
+}
+// Whether the fail action of 'assertp' can run once per attempt from a final block: none
+// waits, forks, calls a task or assigns nonblocking, nor has a named block, whose copies would
+// duplicate it, as would those of a block with a declaration, which is named. Without one, the
+// default $error runs (IEEE 1800-2023 16.14.1).
+static bool eosFailActionRuns(const AstAssert* assertp) {
+    if (!assertp) return false;
+    if (!assertp->failsp()) return true;
+    return !assertp->failsp()->existsAndNext([](const AstNode* np) {
+        if (const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef)) {
+            return !refp->taskp() || !refp->taskp()->verilogFunction();
+        }
+        if (const AstFireEvent* const firep = VN_CAST(np, FireEvent)) return firep->isDelayed();
+        if (const AstBegin* const beginp = VN_CAST(np, Begin)) return !beginp->name().empty();
+        return np->isTimingControl() || VN_IS(np, AssignDly) || VN_IS(np, Fork);
+    });
+}
 
 class AssertNfaVisitor final : public VNVisitor {
     // STATE
@@ -3440,6 +3588,13 @@ class AssertNfaVisitor final : public VNVisitor {
         SvaGraph graph;
         SvaNfaBuilder builder{graph,      m_modp,     m_propTempNames,
                               isCoverSeq, isSeqEvent, coverp != nullptr};
+        // An attempt of a negated weak sequence pending at the end of simulation fails, as its
+        // operand holds there (IEEE 1800-2023 16.12.3, F.5.3.2)
+        const bool negatedSeqPending = negated && !parts.hasImplication
+                                       && eosFailActionRuns(VN_CAST(assertp, Assert))
+                                       && oneThreadPerAttempt(seqBodyp);
+        builder.markStrongPending(negatedSeqPending);
+        graph.m_negatedSeqPending = negatedSeqPending;
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
         if (result.valid()) wireMatchAndMidSources(graph, result, flp);
