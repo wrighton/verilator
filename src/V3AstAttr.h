@@ -1255,8 +1255,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES,  "nonvacuousPasses",       PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PENDING,            "pendingObligationAttempts", PURE, CLEAN, false,     "") \
-    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrr") \
-    macro(ASSERT_ATTEMPTS_STEP_ABORT,         "stepAbort",              false,  CLEAN,  false,      "rrr") \
+    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrrrrr") \
+    macro(ASSERT_ATTEMPTS_STEP_ABORT,         "stepAbort",              false,  CLEAN,  false,      "rrrrrrr") \
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r") \
