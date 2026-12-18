@@ -266,11 +266,11 @@ class SliceVisitor final : public VNVisitor {
     }
 
     // Read the source of procedural assignment 'nodep', which is about to be split, once into a
-    // temporary, which the split then reads, when it is not repeatable, converts a queue into a
-    // slice, which each element would otherwise convert whole, or a blocking assignment waits
-    // for an intra-assignment timing control, which the temporary's assignment then waits for
-    // once, so the elements or members are all written together (IEEE 1800-2023 9.4.5). A
-    // continuous or forced source is not read once.
+    // temporary, which the split then reads, when it is not repeatable, converts a queue or the
+    // packed value of an unpacked array into a slice, which each element would otherwise convert
+    // whole, or a blocking assignment waits for an intra-assignment timing control, which the
+    // temporary's assignment then waits for once, so the elements or members are all written
+    // together (IEEE 1800-2023 9.4.5). A continuous or forced source is not read once.
     void readRhsOnce(AstNodeAssign* nodep) {
         if (!VN_IS(nodep, Assign) && !VN_IS(nodep, AssignDly)) return;
         const bool delayed = VN_IS(nodep, Assign) && nodep->timingControlp();
@@ -278,7 +278,9 @@ class SliceVisitor final : public VNVisitor {
         const bool already = delayed || !nodep->rhsp()->isRepeatable();
         if (!already
             && !(VN_IS(nodep->lhsp(), SliceSel)
-                 && nodep->rhsp()->exists([](const AstCvtQueueToUnpack*) { return true; }))) {
+                 && nodep->rhsp()->exists([](const AstNodeExpr* exprp) {
+                        return VN_IS(exprp, CvtQueueToUnpack) || VN_IS(exprp, CvtArrayToPacked);
+                    }))) {
             return;
         }
         UASSERT_OBJ(m_scopep, nodep, "Not under scope");
