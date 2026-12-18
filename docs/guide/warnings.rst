@@ -1129,6 +1129,24 @@ List Of Warnings
    generate block statements must have a label."
 
 
+.. option:: HIERAUTO
+
+   Warns that a hierarchical reference names an automatic variable of a
+   function or task, as ``$bits(f.x)`` in a generate condition, with ``f`` an
+   automatic task of a module instantiating the module, by an upward name.
+   IEEE 1800-2023 13.3.1 and 13.4.2 state that automatic task and function
+   items cannot be accessed by hierarchical references. Verilator still reads
+   the type of the variable for a generate condition, as earlier versions did,
+   and reports a hierarchical reference to an automatic variable anywhere else
+   as an error.
+
+   Make the variable static, or move the generate condition's query to a
+   parameter of the instantiating module.
+
+   Ignoring this warning will only suppress the lint check; it will simulate
+   correctly.
+
+
 .. option:: HIERBLOCK
 
    Warns that the top module is marked as a hierarchy block by the

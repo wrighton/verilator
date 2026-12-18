@@ -1,0 +1,6 @@
+%Error: t/t_gen_upward_ftask_var_auto_bad.v:9:35: Hierarchical reference to automatic variable 'y' from outside its scope (IEEE 1800-2023 13.3.1, 13.4.2)
+                                                : ... note: In instance 't.a.u'
+    9 |   initial $display("%0d", $bits(f.y));
+      |                                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

@@ -1,0 +1,6 @@
+%Error: t/t_gen_upward_ftask_var_scope_bad.v:9:35: Unsupported: Upward reference to a variable of a function/task not found so in this instance: 'f.x'
+                                                 : ... note: In instance 't.g.u'
+    9 |   initial $display("%0d", $bits(f.x));
+      |                                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

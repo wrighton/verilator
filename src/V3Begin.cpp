@@ -579,7 +579,15 @@ class BeginVisitor final : public VNVisitor {
                     dotted.resize(dotted.size() - blocks.size());
                 }
                 const size_t pos = dotted.rfind('.');
-                UASSERT_OBJ(pos != std::string::npos, refp, "Path lacks the function/task");
+                if (pos == std::string::npos) {
+                    // An upward name of a function/task with the variable, which V3Param binds
+                    // in each instance only for a type query, as '$bits(f.x)'
+                    refp->v3warn(E_UNSUPPORTED,
+                                 "Unsupported: Value of a static variable of a"
+                                 " function/task referred to by an upward name: "
+                                     << AstNode::prettyNameQ(refp->dotted() + "." + refp->name()));
+                    continue;
+                }
                 refp->name(staticVarName(dotted.substr(pos + 1), scope, refp->name()));
                 refp->dotted(dotted.substr(0, pos));
                 UINFO(9, "    relinkVarXRef " << refp);

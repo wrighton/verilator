@@ -1,0 +1,5 @@
+%Error: t/t_gen_upward_ftask_var_unsup.v:9:37: Unsupported: Upward reference into a block of a function/task: 'f.b.x'
+    9 |   initial $display("%0d", $bits(f.b.x));
+      |                                     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

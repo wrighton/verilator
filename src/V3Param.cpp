@@ -80,6 +80,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -387,6 +388,15 @@ class ParamProcessor final {
     VStringSet m_virtIfaceNames;  // Interfaces with a virtual interface reference
     // Context of upward references each module specialized for one was copied for, by name
     std::unordered_map<string, string> m_upwardContexts;
+    // Module a copy made for the context of its instance is instantiated in (see relinkUpwardRefs)
+    std::unordered_map<const AstNodeModule*, AstNode*> m_upwardParents;
+    // The function/task or module declaring each variable an upward reference names
+    std::unordered_map<const AstVar*, const AstNode*> m_varOwners;
+    // The module of each instance visited, and the generate blocks above it, from the outermost
+    std::unordered_map<const AstNode*, std::pair<AstNodeModule*, std::vector<AstNode*>>>
+        m_cellScopes;
+    // Items of each scope by name, see scopeNames
+    std::unordered_map<const AstNode*, std::unordered_map<string, AstNode*>> m_scopeNames;
     // Module each specialization was cloned from. Clones are deleted only after the pass.
     std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_cloneSources;
     // Type or typedef of a template -> the same in its default clone. Templates are not deleted
@@ -3578,6 +3588,174 @@ private:
         }
         return moduleCalcName(srcModp, longname);
     }
+    // The node nodep is under, which may be in the middle of a list
+    // The node nodep is under, past the nodes before it in its list, which are counted
+    const AstNode* parentOf(const AstNode* nodep) {
+        size_t steps = 0;
+        while (nodep->backp() && nodep->backp()->nextp() == nodep) {
+            nodep = nodep->backp();
+            ++steps;
+        }
+        if (steps) V3Stats::addStatSum("Param, Upward reference nodes walked", steps);
+        return nodep->backp();
+    }
+    // In a copy of a module made for the context of its instance cellp, point each upward
+    // reference to a variable of a function/task above at that variable, as a generate
+    // condition may read it before V3LinkDot resolves the references of the copy. One that
+    // does not name a variable of a function/task found so in this instance is reported.
+    void relinkUpwardRefs(AstNodeModule* modp, AstNode* cellp) {
+        m_upwardParents[modp] = cellp;
+        modp->foreach([&](AstVarXRef* refp) {
+            if (refp->dotted().empty() || refp->dotted().find('.') != std::string::npos) return;
+            // Only one to a variable of a function/task of that name, or of an instance of that
+            // name, outside the module
+            const AstNode* ownerp = varOwner(refp->varp());
+            const bool ftaskOwned = VN_IS(ownerp, NodeFTask) && ownerp->name() == refp->dotted();
+            if (!ftaskOwned && (!VN_IS(ownerp, NodeModule) || ownerp == modp)) return;
+            if (scopeNames(modp).count(refp->dotted())) return;  // Found in the module itself
+            AstNode* const foundp = findUpward(cellp, refp->dotted());
+            AstVar* varp = nullptr;
+            if (AstNodeFTask* const ftaskp = VN_CAST(foundp, NodeFTask)) {
+                varp = ftaskVar(ftaskp, refp->name());
+            } else if (const AstCell* const instp = VN_CAST(foundp, Cell)) {
+                if (instp->modp()) varp = moduleVar(instp->modp(), refp->name());
+            }
+            if (!varp) {
+                if (ftaskOwned) {
+                    refp->v3error("Unsupported: Upward reference to a variable of a"
+                                  " function/task not found so in this instance: "
+                                  << AstNode::prettyNameQ(refp->dotted() + "." + refp->name()));
+                }
+                return;
+            }
+            refp->varp(varp);
+            // Only static variables can be referenced hierarchically
+            if (VN_IS(foundp, NodeFTask) && V3LinkDot::isAutomaticFTaskVar(varp)) {
+                V3LinkDot::reportUpwardAutomatic(refp, varp);
+            }
+        });
+    }
+    // The function/task or module declaring varp, found once for each variable
+    const AstNode* varOwner(const AstVar* varp) {
+        const auto pair = m_varOwners.emplace(varp, nullptr);
+        if (pair.second) {
+            const AstNode* ownerp = varp;
+            while (ownerp && !VN_IS(ownerp, NodeFTask) && !VN_IS(ownerp, NodeModule)) {
+                ownerp = parentOf(ownerp);
+            }
+            pair.first->second = ownerp;
+        }
+        return pair.first->second;
+    }
+    // The variable named name declared in module modp itself
+    static AstVar* moduleVar(AstNodeModule* modp, const string& name) {
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->name() == name) return varp;
+        }
+        return nullptr;
+    }
+    // The variable named name declared in the function/task itself, not in a block in it
+    static AstVar* ftaskVar(AstNodeFTask* ftaskp, const string& name) {
+        for (AstNode* const listp :
+             std::initializer_list<AstNode*>{ftaskp->declsp(), ftaskp->stmtsp()}) {
+            for (AstNode* stmtp = listp; stmtp; stmtp = stmtp->nextp()) {
+                AstVar* const varp = VN_CAST(stmtp, Var);
+                if (varp && varp->name() == name) return varp;
+            }
+        }
+        return nullptr;
+    }
+    // The items of a scope that an upward name may name, by name: functions/tasks, instances,
+    // variables and named blocks, also those of its generate constructs, the first of each name
+    const std::unordered_map<string, AstNode*>& scopeNames(AstNode* scopep) {
+        const auto pair = m_scopeNames.emplace(scopep, std::unordered_map<string, AstNode*>{});
+        std::unordered_map<string, AstNode*>& names = pair.first->second;
+        if (!pair.second) return names;
+        AstNode* itemsp = nullptr;
+        if (AstGenBlock* const blockp = VN_CAST(scopep, GenBlock)) {
+            itemsp = blockp->itemsp();
+        } else if (AstNodeModule* const modp = VN_CAST(scopep, NodeModule)) {
+            itemsp = modp->stmtsp();
+        }
+        const std::function<void(AstNode*)> addItems = [&](AstNode* listp) {
+            for (AstNode* itemp = listp; itemp; itemp = itemp->nextp()) {
+                V3Stats::addStatSum("Param, Upward reference scope items named", 1);
+                if (VN_IS(itemp, NodeFTask) || VN_IS(itemp, Cell) || VN_IS(itemp, Var)) {
+                    names.emplace(itemp->name(), itemp);
+                } else if (AstGenBlock* const blockp = VN_CAST(itemp, GenBlock)) {
+                    if (!blockp->name().empty()) names.emplace(blockp->name(), blockp);
+                } else if (AstGenIf* const ifp = VN_CAST(itemp, GenIf)) {
+                    addItems(ifp->thensp());
+                    addItems(ifp->elsesp());
+                } else if (AstGenCase* const casep = VN_CAST(itemp, GenCase)) {
+                    for (AstNode* casItemp = casep->itemsp(); casItemp;
+                         casItemp = casItemp->nextp()) {
+                        if (AstGenCaseItem* const cip = VN_CAST(casItemp, GenCaseItem)) {
+                            addItems(cip->itemsp());
+                        }
+                    }
+                } else if (AstGenFor* const forp = VN_CAST(itemp, GenFor)) {
+                    addItems(forp->itemsp());
+                }
+            }
+        };
+        addItems(itemsp);
+        return names;
+    }
+    // The item named name in the scopes above instance cellp, its generate blocks and module,
+    // then those above the instance of the module, as an upward name finds it, or nullptr
+    AstNode* findUpward(AstNode* cellp, const string& name) {
+        // By the scopes recorded above each instance as visited
+        while (cellp) {
+            const auto it = m_cellScopes.find(cellp);
+            if (it == m_cellScopes.end()) return findUpwardByWalk(cellp, name);
+            const std::vector<AstNode*>& blockps = it->second.second;
+            for (auto bit = blockps.rbegin(); bit != blockps.rend(); ++bit) {
+                const std::unordered_map<string, AstNode*>& names = scopeNames(*bit);
+                const auto nit = names.find(name);
+                if (nit != names.end()) return nit->second;
+            }
+            AstNodeModule* const modp = it->second.first;
+            const std::unordered_map<string, AstNode*>& names = scopeNames(modp);
+            const auto nit = names.find(name);
+            if (nit != names.end()) return nit->second;
+            // On to the instance of the module, if a copy made for its context
+            const auto cit = m_upwardParents.find(modp);
+            if (cit == m_upwardParents.end()) return nullptr;
+            cellp = cit->second;
+        }
+        return nullptr;
+    }
+    // As findUpward, for an instance not visited, by the nodes above it
+    AstNode* findUpwardByWalk(AstNode* cellp, const string& name) {
+        AstNode* scopep = const_cast<AstNode*>(parentOf(cellp));
+        while (scopep) {
+            if (VN_IS(scopep, GenBlock) || VN_IS(scopep, NodeModule)) {
+                const std::unordered_map<string, AstNode*>& names = scopeNames(scopep);
+                const auto it = names.find(name);
+                if (it != names.end()) return it->second;
+            }
+            if (VN_IS(scopep, NodeModule)) {
+                // On to the instance of the module, if a copy made for its context
+                const auto it = m_upwardParents.find(VN_AS(scopep, NodeModule));
+                if (it == m_upwardParents.end()) return nullptr;
+                scopep = const_cast<AstNode*>(parentOf(it->second));
+            } else {
+                scopep = const_cast<AstNode*>(parentOf(scopep));
+            }
+        }
+        return nullptr;
+    }
+
+public:
+    // Record the module of instance cellp and the generate blocks above it, from the outermost
+    void cellScopes(const AstNode* cellp, AstNodeModule* modp,
+                    const std::vector<AstNode*>& blockps) {
+        m_cellScopes[cellp] = std::make_pair(modp, blockps);
+    }
+
+private:
     AstNodeModule* nodeDeparamCommon(AstNode* nodep, AstNodeModule* srcModp, AstPin* paramsp,
                                      AstPin* pinsp, bool any_overrides,
                                      bool givesNoValue = false) {
@@ -3732,6 +3910,7 @@ private:
 
         const bool cloned = (newModp != srcModp);
         UINFO(9, "nodeDeparamCommon result: " << newModp->prettyNameQ() << " cloned=" << cloned);
+        if (cloned && !upwardContext.empty()) relinkUpwardRefs(newModp, nodep);
 
         // ParamVisitor skips the body of a class still marked hasGParam(), relying on it
         // being visited through a reference instead.  A class reached only by a deferred
@@ -5933,6 +6112,7 @@ private:
     VarsByName m_modIfaceRefs;  // Interface-ref Vars in current module, keyed by name
     bool m_modIfaceRefsDone = false;  // m_modIfaceRefs has been gathered for m_modp
     string m_generateHierName;  // Generate portion of hierarchy name
+    std::vector<AstNode*> m_genScopeps;  // Generate blocks above, from the outermost
     const AstGenBlock* m_genBlockp = nullptr;  // Generate block being visited
     bool m_inGenerateCond = false;  // Traversing a generate condition; see iterateGenerateCond
     bool m_inCellParams = false;  // Specializing for the parameter values of an instance
@@ -7376,6 +7556,7 @@ private:
     void visitCellOrClassRef(AstNode* nodep, bool isIface) {
         // Must do ifaces first, so push to list and do in proper order
         m_genHierNames.emplace(nodep, m_generateHierName);
+        m_processor.cellScopes(nodep, m_modp, m_genScopeps);
 
         // A type query of a member of another instance in a parameter value of this one reads
         // the declaration of that instance's specialization, made now, as for a parameter of
@@ -8145,6 +8326,8 @@ private:
         } else {
             VL_RESTORER_COPY(m_generateHierName);
             VL_RESTORER(m_genBlockp);
+            VL_RESTORER_COPY(m_genScopeps);
+            m_genScopeps.push_back(nodep);
             // An unnamed block that is not a generate scope has no name
             if (!nodep->name().empty()) {
                 m_genBlockParents.emplace(nodep, m_genBlockp);
