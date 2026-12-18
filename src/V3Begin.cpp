@@ -51,6 +51,8 @@ class BeginVisitor final : public VNVisitor {
     std::vector<AstMemberRef*> m_paramMemberRefps;  // Member references to parameters
     std::vector<AstNodeFTaskRef*> m_ftaskRefps;  // References to tasks
     std::vector<AstIfaceRefDType*> m_ifaceRefDTypeps;  // Interface types of cells
+    // %m of the fork of each task made from a fork branch, found at its call
+    std::unordered_map<const AstNodeFTask*, std::string> m_forkDisplayScopes;
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -63,6 +65,9 @@ class BeginVisitor final : public VNVisitor {
     string m_ftaskNamedScope;  // m_namedScope outside of current function/task
     string m_unnamedScope;  // Name of begin blocks, including unnamed blocks
     int m_ifDepth = 0;  // Current if depth
+    // Tasks made from fork branches of this module or generate block visited before their call,
+    // in a task made from an enclosing branch
+    std::vector<AstNodeFTask*> m_forkTasksp;
 
     // METHODS
 
@@ -143,7 +148,9 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_unnamedScope);
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
+        VL_RESTORER_CLEAR(m_forkTasksp);
         iterateChildren(nodep);
+        iterateForkTasks();
         // Must be parsed before any AstCells, so put them first
         nodep->prependStmtsp(m_inlinesp);
     }
@@ -153,9 +160,23 @@ class BeginVisitor final : public VNVisitor {
         m_procedurep = nodep;
         iterateChildren(nodep);
     }
+    void iterateForkTasks() {
+        // Each now after the task holding its call, which V3Fork adds after it
+        const size_t nTasks = m_forkTasksp.size();
+        for (size_t i = nTasks; i-- > 0;) iterate(m_forkTasksp[i]);
+        UASSERT_OBJ(m_forkTasksp.size() == nTasks, m_modp, "Task of a fork branch without call");
+        m_forkTasksp.clear();
+    }
     void visit(AstNodeFTask* nodep) override {
-        if (nodep->user1SetOnce()) return;
+        if (nodep->user1()) return;
+        const auto it = m_forkDisplayScopes.find(nodep);
+        if (nodep->forkTask() && it == m_forkDisplayScopes.end()) {
+            m_forkTasksp.push_back(nodep);
+            return;
+        }
+        nodep->user1(true);
         UINFO(8, "  " << nodep);
+        const std::string origName = nodep->name();
         // Rename it
         if (m_unnamedScope != "") {
             nodep->name(dot(m_unnamedScope, nodep->name()));
@@ -173,7 +194,9 @@ class BeginVisitor final : public VNVisitor {
         m_ftaskNamedScope = m_namedScope;
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
-        m_displayScope = dot(m_displayScope, nodep->name());
+        // %m in it is of its scope, which holds the blocks it is renamed by, and its name, or of
+        // a fork branch it was made from, that of the fork (IEEE 1800-2023 21.2.1.5)
+        m_displayScope = nodep->forkTask() ? it->second : dot(m_displayScope, origName);
 
         m_ftaskp = nodep;
         m_liftedp = nullptr;
@@ -193,7 +216,9 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_namedScope);
         VL_RESTORER_COPY(m_unnamedScope);
         dotNames(nodep->name(), nodep->fileline(), "__BEGIN__");
+        VL_RESTORER_CLEAR(m_forkTasksp);
         iterateAndNextNull(nodep->itemsp());
+        iterateForkTasks();
         // Repalce node with body then delete
         if (AstNode* const itemsp = nodep->itemsp()) {
             nodep->addNextHere(itemsp->unlinkFrBackWithNext());
@@ -365,6 +390,9 @@ class BeginVisitor final : public VNVisitor {
     void visit(AstNodeFTaskRef* nodep) override {
         if (nodep->user1SetOnce()) return;
         m_ftaskRefps.push_back(nodep);
+        if (nodep->taskp() && nodep->taskp()->forkTask()) {
+            m_forkDisplayScopes.emplace(nodep->taskp(), m_displayScope);
+        }
         const std::string& scope = m_ftaskp ? m_ftaskNamedScope : m_namedScope;
         if (scope != "" && nodep->inlinedDots() == "") nodep->inlinedDots(scope);
         iterateChildren(nodep);
