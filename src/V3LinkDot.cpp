@@ -168,6 +168,57 @@ public:
 };
 
 //######################################################################
+// Upward references to variables of functions/tasks
+
+// Whether nodep is in the condition of a generate if, case or loop
+static bool inGenerateCondition(const AstNode* nodep) {
+    while (true) {
+        // The first node of its list, whose back is the node the list is under
+        while (nodep->backp() && nodep->backp()->nextp() == nodep) nodep = nodep->backp();
+        const AstNode* const abovep = nodep->backp();
+        if (!abovep || VN_IS(abovep, NodeModule)) return false;
+        if (const AstGenIf* const ifp = VN_CAST(abovep, GenIf)) {
+            if (ifp->condp() == nodep) return true;
+        } else if (const AstGenCase* const casep = VN_CAST(abovep, GenCase)) {
+            if (casep->exprp() == nodep) return true;
+        } else if (const AstGenCaseItem* const itemp = VN_CAST(abovep, GenCaseItem)) {
+            if (itemp->condsp() == nodep) return true;
+        } else if (const AstGenFor* const forp = VN_CAST(abovep, GenFor)) {
+            if (forp->initsp() == nodep || forp->condp() == nodep || forp->incsp() == nodep) {
+                return true;
+            }
+        }
+        nodep = abovep;
+    }
+}
+
+bool V3LinkDot::isAutomaticFTaskVar(const AstVar* varp) {
+    if (varp->isIO() || varp->isFuncReturn()) {
+        const AstNode* ftaskp = varp;
+        while (ftaskp && !VN_IS(ftaskp, NodeFTask)) {
+            while (ftaskp->backp() && ftaskp->backp()->nextp() == ftaskp) {
+                ftaskp = ftaskp->backp();
+            }
+            ftaskp = ftaskp->backp();
+        }
+        if (ftaskp) return VN_AS(ftaskp, NodeFTask)->lifetime().isAutomatic();
+    }
+    return varp->lifetime().isAutomatic();
+}
+
+void V3LinkDot::reportUpwardAutomatic(const AstNode* nodep, const AstVar* varp) {
+    if (inGenerateCondition(nodep)) {
+        nodep->v3warn(HIERAUTO, "Hierarchical reference to automatic variable "
+                                    << varp->prettyNameQ()
+                                    << " from outside its scope (IEEE 1800-2023 13.3.1, 13.4.2)");
+    } else {
+        nodep->v3error("Hierarchical reference to automatic variable "
+                       << varp->prettyNameQ()
+                       << " from outside its scope (IEEE 1800-2023 13.3.1, 13.4.2)");
+    }
+}
+
+//######################################################################
 // LinkDot state, as a visitor of each AstNode
 
 class LinkDotState final {
@@ -215,6 +266,8 @@ private:
     std::vector<VSymEnt*> m_shadowingSyms;  // Generate blocks that replaced a same-named one
     // Each instance of a module, as modp->user1p() keeps only the last
     std::unordered_map<const AstNodeModule*, std::vector<VSymEnt*>> m_modInstSyms;
+    // Number of different items each upward name finds from the instances of each module
+    std::map<std::pair<const AstNodeModule*, string>, size_t> m_upwardTargets;
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
     const VLinkDotStep m_step;  // Operational step
 
@@ -431,6 +484,49 @@ public:
         }
         if (targetps.size() < 2) return;
         for (AstNodeModule* const escModp : escapedModps) escModp->hasUpwardRef(true);
+    }
+    // The number of different items an upward name ident finds from the instances of modp
+    size_t upwardTargets(AstNodeModule* modp, const string& ident) {
+        const auto pair = m_upwardTargets.emplace(std::make_pair(modp, ident), 0);
+        if (!pair.second) return pair.first->second;
+        std::set<const AstNode*> targetps;
+        for (VSymEnt* const instSymp : m_modInstSyms[modp]) {
+            for (VSymEnt* symp = instSymp->parentp(); symp; symp = symp->parentp()) {
+                if (VSymEnt* const foundp = symp->findIdFlat(ident)) {
+                    targetps.insert(foundp->nodep());
+                    break;
+                }
+            }
+        }
+        pair.first->second = targetps.size();
+        return targetps.size();
+    }
+    // Whether module modp has parameters, so may be specialized differently per instance
+    static bool hasParams(const AstNodeModule* modp) {
+        for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->isGParam()) return true;
+        }
+        return false;
+    }
+    // Whether the function/task of ownerp an upward name ident from modp finds may be another
+    // one from each instance of modp: of different modules, or of a module with parameters
+    bool upwardDiffers(AstNodeModule* modp, const AstNodeModule* ownerp, const string& ident) {
+        return upwardTargets(modp, ident) > 1 || hasParams(ownerp);
+    }
+    // Mark modp, and each module between it and an instance of ownerp, the module of a
+    // function/task an upward reference from modp names, so V3Param specializes them per
+    // context, as the function/task may be of a module specialized per instance
+    void markUpwardFTaskEscapes(AstNodeModule* modp, const AstNodeModule* ownerp) {
+        modp->hasUpwardRef(true);
+        for (VSymEnt* const instSymp : m_modInstSyms[modp]) {
+            for (VSymEnt* symp = instSymp->parentp(); symp; symp = symp->parentp()) {
+                const AstCell* const cellp = VN_CAST(symp->nodep(), Cell);
+                if (!cellp) continue;
+                if (cellp->modp() == ownerp) break;
+                cellp->modp()->hasUpwardRef(true);
+            }
+        }
     }
     VSymEnt* insertTopCell(AstNodeModule* nodep, const string& scopename) {
         // Only called on the module at the very top of the hierarchy
@@ -3591,6 +3687,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         AstNode* m_unlinkedScopep;  // Unresolved scope, needs corresponding VarXRef
         AstDisable* m_disablep;  // Disable statement under which the reference is
         bool m_dotErr;  // Error found in dotted resolution, ignore upwards
+        bool m_upwardFTask;  // Through a function/task of another module, found upward
         string m_dotText;  // String of dotted names found in below parseref
         DotStates() { init(nullptr); }
         ~DotStates() = default;
@@ -3601,6 +3698,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_dotp = nullptr;
             m_super = false;
             m_dotErr = false;
+            m_upwardFTask = false;
             m_dotText = "";
             m_unresolvedCell = false;
             m_unresolvedClass = unresolvedClass;
@@ -5183,10 +5281,36 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else if (allowScope && !allowFTask && VN_IS(foundp->nodep(), NodeFTask)) {
                 // Function/task used as scope for static variable access (IEEE std 1800-2017 6.21)
                 // Don't set m_dotText so the static variable resolves as a VarRef rather than
-                // VarXRef. This is so that V3Begin won't move it out of the function/task's scope.
+                // VarXRef, so V3Begin won't move it out of the function/task's scope, unless the
+                // function/task is of another module, found upward, as below.
                 ok = true;
                 m_ds.m_dotSymp = foundp;
                 m_ds.m_dotPos = DP_SCOPE;
+                // A function/task of another module, found upward, may be another one from each
+                // instance, so it is referred to by name, for V3Param to specialize per context
+                // Its module, by the scopes above it
+                const AstNode* ownerp = nullptr;
+                for (VSymEnt* symp = foundp->parentp(); symp; symp = symp->parentp()) {
+                    if (const AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) {
+                        ownerp = cellp->modp();
+                        break;
+                    }
+                    if (VN_IS(symp->nodep(), NodeModule)) {
+                        ownerp = symp->nodep();
+                        break;
+                    }
+                }
+                if (m_ds.m_dotText.empty() && VN_IS(ownerp, Module) && ownerp != m_modp
+                    && VN_IS(m_modp, Module)) {
+                    m_ds.m_dotText = nodep->name();
+                    m_ds.m_upwardFTask = true;
+                    // Specialized per context only if found differently from its instances
+                    if (!m_statep->forScopeCreation()
+                        && m_statep->upwardDiffers(m_modp, VN_AS(ownerp, NodeModule),
+                                                   nodep->name())) {
+                        m_statep->markUpwardFTaskEscapes(m_modp, VN_AS(ownerp, NodeModule));
+                    }
+                }
             } else if (allowFTask
                        && (VN_IS(foundp->nodep(), NodeFTask)
                            || VN_IS(foundp->nodep(), NodeSchema))) {
@@ -5240,11 +5364,24 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 } else if (allowVar) {
                     AstNode* newp;
+                    if (m_ds.m_upwardFTask && m_ds.m_dotText.find('.') != std::string::npos) {
+                        // Into a block of the function/task, which V3Param binds only in it
+                        nodep->v3error(
+                            "Unsupported: Upward reference into a block of a"
+                            " function/task: "
+                            << AstNode::prettyNameQ(m_ds.m_dotText + "." + nodep->name()));
+                        m_ds.m_upwardFTask = false;
+                    }
                     if (m_ds.m_dotText != "") {
                         AstVarXRef* const refp
                             = new AstVarXRef{nodep->fileline(), nodep->name(), m_ds.m_dotText,
                                              VAccess::READ};  // lvalue'ness computed later
                         refp->varp(varp);
+                        // Only static variables can be referenced hierarchically. The type of one
+                        // read by a generate condition is still used, as earlier versions did.
+                        if (m_ds.m_upwardFTask && V3LinkDot::isAutomaticFTaskVar(varp)) {
+                            V3LinkDot::reportUpwardAutomatic(nodep, varp);
+                        }
                         // Not linked again after V3LinkLValue, so that reports writing it
                         if (const AstModportVarRef* const mvarp
                             = VN_CAST(foundp->nodep(), ModportVarRef)) {
