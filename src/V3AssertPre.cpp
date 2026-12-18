@@ -1447,10 +1447,6 @@ private:
             AstNodeExpr* const rawRhsp = nodep->rhsp()->unlinkFrBack();
             AstSampled* const lhsp = new AstSampled{flp, rawLhsp, rawLhsp->dtypep(), true};
             AstSampled* const rhsp = new AstSampled{flp, rawRhsp, rawRhsp->dtypep(), true};
-            AstNodeExpr* finalCondp = rhsp->cloneTreePure(false);
-            if (nodep->isOverlapping()) {
-                finalCondp = new AstLogAnd{flp, lhsp->cloneTreePure(false), finalCondp};
-            }
 
             // Track active assertion attempts. Only the count is needed to emit final failures.
             AstVar* const activep = new AstVar{flp, VVarType::MODULETEMP, m_activeNames.get(""),
@@ -1524,8 +1520,9 @@ private:
                 new AstLoopTest{flp, finalLoopp,
                                 new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                            new AstConst{flp, 0}}});
-            finalLoopp->addStmtsp(new AstIf{flp, finalCondp, new AstPExprClause{flp},
-                                            new AstPExprClause{flp, false}});
+            // An attempt pending at the end, which no tick decided, fails there, its right
+            // operand never having held (IEEE 1800-2023 16.12.12, F.5.3)
+            finalLoopp->addStmtsp(new AstPExprClause{flp, false});
             finalLoopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
                               new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
