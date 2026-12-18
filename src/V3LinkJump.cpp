@@ -468,7 +468,17 @@ class LinkJumpVisitor final : public VNVisitor {
                              beginp->findUInt32DType()};
             countp->lifetime(VLifetime::STATIC_EXPLICIT);
             countp->setIgnoreSchedWrite();
-            ownerp->addStmtsp(countp);
+            // In the generate loop around it, if any, so each of its iterations has its own
+            AstGenFor* genp = nullptr;
+            for (AstNode* curp = beginp; curp && curp != ownerp && !genp;
+                 curp = curp->aboveLoopp()) {
+                genp = VN_CAST(curp, GenFor);
+            }
+            if (genp) {
+                genp->addItemsp(countp);
+            } else {
+                ownerp->addStmtsp(countp);
+            }
             beginp->disableCountp(countp);
         }
         FileLine* const fl = nodep->fileline();
