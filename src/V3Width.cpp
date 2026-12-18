@@ -1319,6 +1319,14 @@ class WidthVisitor final : public VNVisitor {
                          EXTEND_EXP);
             iterateCheck(nodep, "Conditional False", nodep->elsep(), CONTEXT_DET, FINAL, subDTypep,
                          EXTEND_EXP);
+            // Fixed-size arrays assigned to a dynamic array or queue are of their own type, both
+            // in the same order, so a conversion of the value is by that type
+            if ((VN_IS(expDTypep->skipRefp(), DynArrayDType)
+                 || VN_IS(expDTypep->skipRefp(), QueueDType))
+                && VN_IS(nodep->thenp()->dtypep()->skipRefp(), UnpackArrayDType)
+                && VN_IS(nodep->elsep()->dtypep()->skipRefp(), UnpackArrayDType)) {
+                nodep->dtypeFrom(nodep->thenp());
+            }
         }
     }
     void visit(AstConcat* nodep) override {
@@ -3795,12 +3803,10 @@ class WidthVisitor final : public VNVisitor {
         const AstUnpackArrayDType* const fromDtp
             = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
         AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
-        const AstUnpackArrayDType* const elemArrayp
-            = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-        if (elemArrayp && elemArrayp->isReverseOf(fromDtp->subDTypep())) {
+        if (elemDtp->isReverseOf(fromDtp->subDTypep())) {
             // Match inner dimensions before converting the outer dimension to a queue.
             AstUnpackArrayDType*& orderedDtp
-                = m_unpackedConversionDTypes[{elemArrayp, fromDtp->declRange()}];
+                = m_unpackedConversionDTypes[{elemDtp->skipRefp(), fromDtp->declRange()}];
             if (!orderedDtp) {
                 orderedDtp = new AstUnpackArrayDType{
                     nodep->fileline(), elemDtp,
@@ -10310,6 +10316,15 @@ class WidthVisitor final : public VNVisitor {
         while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
         return dtypep;
     }
+    // Return a new type of array 'fromDtp' with the ranges of the fixed-size dimensions of array
+    // 'dtypep', which has the same shape
+    static AstNodeDType* newArrayOfRanges(AstNodeDType* fromDtp, const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (!dtypep->isNonPackedArray()) return fromDtp;
+        AstNodeDType* const subDTypep
+            = newArrayOfRanges(fromDtp->skipRefp()->subDTypep(), dtypep->subDTypep());
+        return (VN_IS(dtypep, UnpackArrayDType) ? dtypep : fromDtp)->newArrayOf(subDTypep);
+    }
     // Whether braces may take the type 'siblingDtp' of an operand of a conditional item beside
     // them, as an item of array type 'arrayDtp': an element for a fixed-size target, whose items
     // are elements; else an array of the elements of the same kind as the target, or
@@ -10536,6 +10551,12 @@ class WidthVisitor final : public VNVisitor {
             const AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
             const VCastable castable = AstNode::computeCastable(elemDtp, valueDtp, valuep);
             if (castable.isSameish() || castable.isCompatible()) continue;
+            // Converted below if reversed
+            if (isReversedElement(elemDtp, valueDtp)
+                || (isEquivalentElemDType(valueDtp, elemDtp)
+                    && enumAssignable(valueDtp, elemDtp))) {
+                continue;
+            }
             if (isArrayElement(elemDtp, valueDtp)) {
                 if (VN_IS(elemDtp, UnpackArrayDType) || VN_IS(valueDtp, UnpackArrayDType)
                     || elemDtp->subDTypep()->skipRefp()->isNonPackedArray()) {
@@ -10622,6 +10643,10 @@ class WidthVisitor final : public VNVisitor {
                            << entn << " elements, but its target has " << elements
                            << " (IEEE 1800-2023 10.10)");
             error = true;
+        }
+        for (AstConsArrayItem* itemp = newp->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
+            convertUnpackedOrder(itemp->valuep(), arrayDtp->subDTypep());
         }
         if (!error && !arrayBraces.empty()) reportArrayBraces();
         if (error) {
@@ -10931,10 +10956,24 @@ class WidthVisitor final : public VNVisitor {
         return queuep && queuep->boundp();
     }
     // Whether a value of type 'valueDtp' is an element of an array of 'elemDtp' elements, as
+    // assignable to it once its fixed-size dimensions are reversed
+    bool isReversedElement(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
+        return elemDtp->isReverseOf(valueDtp) && enumAssignable(valueDtp, elemDtp)
+               && (isArrayElement(elemDtp, valueDtp) || isEquivalentElemDType(valueDtp, elemDtp));
+    }
+    // Whether a value of type 'valueDtp' is a fixed-size array assignable to an element of type
+    // 'elemDtp', a dynamic array or queue
+    bool isFixedOfDynElement(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
+        return VN_IS(valueDtp->skipRefp(), UnpackArrayDType)
+               && !VN_IS(elemDtp->skipRefp(), UnpackArrayDType)
+               && isArrayElement(elemDtp, valueDtp);
+    }
+    // Whether a value of type 'valueDtp' is an element of an array of 'elemDtp' elements, as
     // assignable to it
-    static bool isElementOf(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
+    bool isElementOf(const AstNodeDType* elemDtp, const AstNodeDType* valueDtp) {
         return !isNeverAssignable(elemDtp, valueDtp)
-               && AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+               && (isFixedOfDynElement(elemDtp, valueDtp) || isReversedElement(elemDtp, valueDtp)
+                   || AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable());
     }
     // Whether a value of type 'fromDtp' is never assignable to type 'toDtp'
     static bool isNeverAssignable(const AstNodeDType* toDtp, const AstNodeDType* fromDtp) {
@@ -11580,7 +11619,9 @@ class WidthVisitor final : public VNVisitor {
         T_Item* const itemp = new T_Item{valuep->fileline(), valuep};
         consp->addItemsp(itemp);
         // Width the value now, as constructors are widthed when created
-        if (isElement) {
+        if (isElement && isFixedOfDynElement(elemDtp, valueDtp)) {
+            userIterateAndNext(convertUnpackedOrder(valuep, elemDtp), WidthVP{elemDtp, FINAL}.p());
+        } else if (isElement) {
             iterateConcatElement(itemp, valuep, elemDtp);
         } else {
             userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
@@ -11589,20 +11630,22 @@ class WidthVisitor final : public VNVisitor {
     }
     // Return array 'valuep' with its elements converted to 'elemDtp'
     AstNodeExpr* newElementsConverted(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
-        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10); elements of an
-        // array type not named by a typedef are converted only where a dimension is reversed, as
-        // they are assigned by position (IEEE 1800-2023 7.6), and not those of a fixed-size array,
-        // whose conversion to the target reverses them
-        AstNodeDType* const subDtp = valuep->dtypep()->skipRefp()->subDTypep();
+        // Each element is assigned to the constructed array (IEEE 1800-2023 10.10)
+        AstNodeDType* const valueDtp = valuep->dtypep()->skipRefp();
+        AstNodeDType* const subDtp = valueDtp->subDTypep();
         if (!subDtp || subDtp->similarDType(elemDtp)) return valuep;
-        if (elemDtp->isNonPackedArray()) {
-            const AstUnpackArrayDType* const rowp = VN_CAST(elemDtp->skipRefp(), UnpackArrayDType);
-            if (!rowp || !rowp->isReverseOf(subDtp)
-                || VN_IS(valuep->dtypep()->skipRefp(), UnpackArrayDType)) {
-                return valuep;
-            }
-        }
         FileLine* const fl = valuep->fileline();
+        if (elemDtp->isReverseOf(subDtp)
+            && isEquivalentElemDType(innermostDType(subDtp), innermostDType(elemDtp))) {
+            // The conversion of a fixed-size array to the target reverses its elements too
+            if (VN_IS(valueDtp, UnpackArrayDType)) return valuep;
+            AstNodeExpr* const newp
+                = new AstCvtUnpackToUnpack{fl, valuep, valueDtp->newArrayOf(elemDtp)};
+            newp->didWidth(true);
+            return newp;
+        }
+        // Elements of an array type not named by a typedef are not converted
+        if (elemDtp->isNonPackedArray()) return valuep;
         // The elements are mapped in index order, so those of a fixed-size array whose range
         // descends are first reversed, to keep their left-to-right order (IEEE 1800-2023 7.6)
         if (const AstUnpackArrayDType* const fromArrayp
@@ -14740,6 +14783,10 @@ class WidthVisitor final : public VNVisitor {
                     // Output args: at return caller = callee, reverse direction.
                     pinp = checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
                                             portp->direction() == VDirection::OUTPUT);
+                    // Copies of writable arguments are converted by V3Task
+                    if (portp->direction() == VDirection::INPUT) {
+                        pinp = convertUnpackedOrder(pinp, portDTypep);
+                    }
                     userIterate(pinp, WidthVP{portDTypep, FINAL, STREAM_USE_ASSIGN}.p());
                 } else {
                     iterateCheckAssign(nodep, "Function Argument", pinp, FINAL, portDTypep,
@@ -17165,8 +17212,19 @@ class WidthVisitor final : public VNVisitor {
             v3Global.rootp()->typeTablep()->addTypesp(ascendingp);
             dtypep = ascendingp;
         }
-        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
-        if (!arrayp || !arrayp->isReverseOf(exprp->dtypep())) return exprp;
+        if (!dtypep->isReverseOf(exprp->dtypep())) return exprp;
+        const AstNodeDType* const innermostp = innermostDType(exprp->dtypep());
+        const bool sameEnum = enumAssignable(exprp->dtypep(), dtypep);
+        if (hasDynamicArrayPart(dtypep)
+            && (!sameEnum || !innermostp->similarDType(innermostDType(dtypep)))) {
+            // The items of a constructor are checked one by one
+            if (VN_IS(exprp, NodeCons)
+                && (!sameEnum || !isEquivalentElemDType(innermostp, innermostDType(dtypep)))) {
+                return exprp;
+            }
+            // Keep the type of the elements, which is checked as if not reversed
+            dtypep = newArrayOfRanges(exprp->dtypep(), dtypep);
+        }
         VNRelinker relinker;
         exprp->unlinkFrBack(&relinker);
         AstNodeExpr* const newp = new AstCvtUnpackToUnpack{exprp->fileline(), exprp, dtypep};

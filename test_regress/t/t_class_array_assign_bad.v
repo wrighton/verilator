@@ -109,4 +109,12 @@ module t;
     getBase(dq);
     update(dq);
   end
+
+  // Rows with a range in the other direction, by queue methods
+  initial begin
+    Derived da[$][1:0];
+    Base bqa[$][$][0:1];
+    bqa.push_back(da);
+    bqa.insert(0, da);
+  end
 endmodule

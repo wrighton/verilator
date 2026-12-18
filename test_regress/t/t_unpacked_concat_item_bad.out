@@ -190,4 +190,14 @@
                                              : ... note: In instance 't'
   134 |     d2 = {s ? q : {x, x}, x};
       |             ^
+%Error: t/t_unpacked_concat_item_bad.v:142:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'bit[2:0]$[1:0]$[int]'
+                                             : ... Item data type: 'bit[2:0]$[0:1]$[int]'
+  142 |     target = {erows, erows};
+      |               ^~~~~
+%Error: t/t_unpacked_concat_item_bad.v:142:22: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                             : ... Element data type: 'bit[2:0]$[1:0]$[int]'
+                                             : ... Item data type: 'bit[2:0]$[0:1]$[int]'
+  142 |     target = {erows, erows};
+      |                      ^~~~~
 %Error: Exiting due to

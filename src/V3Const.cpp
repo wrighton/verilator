@@ -1446,6 +1446,11 @@ class ConstVisitor final : public VNVisitor {
     uint64_t m_pureBitwiseEditCnt = 0;  // AstNode::editCountGbl() when m_pureBitwisep was made
     AstNodeModule* m_modp = nullptr;  // Current module
     const AstArraySel* m_selp = nullptr;  // Current select
+    // Types made for converting a value, by its type and the type of the element
+    using ConvertedDTypes
+        = std::map<std::pair<const AstNodeDType*, const AstNodeDType*>, AstNodeDType*>;
+    ConvertedDTypes m_convertedDTypes;  // The value as an element
+    ConvertedDTypes m_splicedDTypes;  // The value as an array of elements
     const AstScope* m_scopep = nullptr;  // Current scope
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_remadep = nullptr;  // Last node made by replaceExtend/replaceXorOnes
@@ -4173,6 +4178,38 @@ class ConstVisitor final : public VNVisitor {
         AstConsAssoc* const consp = VN_CAST(varp->valuep(), ConsAssoc);
         return consp && consp->isConstantTree() ? consp : nullptr;
     }
+    // If 'nodep' reads an element, a slice, the size or an index of converted array 'fromp', read
+    // the array itself, and convert only what is read, as converting copies the whole array
+    void readUnconverted(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        AstCvtUnpackToUnpack* const cvtp = VN_CAST(fromp, CvtUnpackToUnpack);
+        if (!cvtp) return;
+        const AstUnpackArrayDType* const toArrayp
+            = VN_CAST(cvtp->dtypep()->skipRefp(), UnpackArrayDType);
+        AstNodeExpr* const arrayp = cvtp->fromp()->unlinkFrBack();
+        const AstNodeDType* const arrayDtp = arrayp->dtypep()->skipRefp();
+        cvtp->replaceWith(arrayp);
+        VL_DO_DANGLING(pushDeletep(cvtp), cvtp);
+        AstNodeDType* const dtypep = nodep->dtypep();
+        if (!dtypep->skipRefp()->isNonPackedArray() && !VN_IS(nodep, ArraySel)) return;
+        AstNodeSel* const selp = VN_CAST(nodep, NodeSel);
+        if (toArrayp
+            && toArrayp->declRange().ascending()
+                   != VN_AS(arrayDtp, UnpackArrayDType)->declRange().ascending()) {
+            AstNodeExpr* const bitp = selp->bitp()->unlinkFrBack();
+            const uint32_t last = toArrayp->elementsConst() - 1;
+            selp->bitp(new AstSub{
+                bitp->fileline(),
+                new AstConst{bitp->fileline(), AstConst::WidthedValue{}, bitp->width(), last},
+                bitp});
+        }
+        // A slice has the type of the array
+        AstNodeDType* const readDtp = selp ? arrayDtp->subDTypep() : arrayp->dtypep();
+        if (!dtypep->isReverseOf(readDtp)) return;
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        nodep->dtypep(readDtp);
+        relinker.relink(new AstCvtUnpackToUnpack{nodep->fileline(), nodep, dtypep});
+    }
     void visit(AstAssocSel* nodep) override {
         iterateAndNextNull(nodep->bitp());
         AstConsAssoc* consp = assocParamValuep(nodep->fromp());
@@ -4180,7 +4217,10 @@ class ConstVisitor final : public VNVisitor {
             iterateAndNextNull(nodep->fromp());
             // An associative array value is here only as the value of a parameter
             consp = VN_CAST(nodep->fromp(), ConsAssoc);
-            if (!consp || !consp->isConstantTree()) return;
+            if (!consp || !consp->isConstantTree()) {
+                readUnconverted(nodep, nodep->fromp());
+                return;
+            }
         }
         if (!nodep->bitp()->isConstantTree()) return;
         // A dynamically sized value has more than one form, e.g. a keyed and a positional
@@ -4971,6 +5011,29 @@ class ConstVisitor final : public VNVisitor {
         }
         if (m_doNConst && foldNullEventMethod(nodep)) return;
         visit(static_cast<AstNode*>(nodep));
+        switch (nodep->method()) {
+        case VCMethod::ARRAY_FIRST:
+        case VCMethod::ARRAY_LAST:
+        case VCMethod::ARRAY_NEXT:
+        case VCMethod::ARRAY_PREV:
+        case VCMethod::ASSOC_EXISTS:
+        case VCMethod::ASSOC_FIRST:
+        case VCMethod::ASSOC_FIRST_CURSOR:
+        case VCMethod::ASSOC_NEXT:
+        case VCMethod::ASSOC_NEXT_CURSOR:
+        case VCMethod::ASSOC_SIZE:
+        case VCMethod::DYN_SIZE:
+        case VCMethod::DYN_SLICE:
+        case VCMethod::DYN_SLICE_BACK_BACK:
+        case VCMethod::DYN_SLICE_FRONT_BACK:
+        case VCMethod::DYN_SLICE_PAD:
+        case VCMethod::DYN_SLICE_PAD_BACK_BACK:
+        case VCMethod::DYN_SLICE_PAD_FRONT_BACK:
+        case VCMethod::DYN_SLICE_PLUS:
+        case VCMethod::DYN_SLICE_PLUS_BACK:
+        case VCMethod::DYN_SLICE_PLUS_PAD: readUnconverted(nodep, nodep->fromp()); break;
+        default: break;
+        }
     }
     void visit(AstResizeLValue* nodep) override {
         // V3Task inverts the conversion of an argument of another width than its formal, an
@@ -5031,6 +5094,8 @@ class ConstVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             }
             if (defaultp) VL_DO_DANGLING(defaultp->deleteTree(), defaultp);
+        } else {
+            readUnconverted(nodep, nodep->fromp());
         }
         m_selp = nullptr;
     }
@@ -5047,9 +5112,18 @@ class ConstVisitor final : public VNVisitor {
     }
 
     // Not folded, so not constant
-    void visit(AstDynArraySel* nodep) override { visit(static_cast<AstNode*>(nodep)); }
-    void visit(AstQueueSel* nodep) override { visit(static_cast<AstNode*>(nodep)); }
-    void visit(AstWildcardSel* nodep) override { visit(static_cast<AstNode*>(nodep)); }
+    void visit(AstDynArraySel* nodep) override {
+        visit(static_cast<AstNode*>(nodep));
+        readUnconverted(nodep, nodep->fromp());
+    }
+    void visit(AstQueueSel* nodep) override {
+        visit(static_cast<AstNode*>(nodep));
+        readUnconverted(nodep, nodep->fromp());
+    }
+    void visit(AstWildcardSel* nodep) override {
+        visit(static_cast<AstNode*>(nodep));
+        readUnconverted(nodep, nodep->fromp());
+    }
 
     void visit(AstStructSel* nodep) override {
         iterateChildren(nodep);
@@ -5501,8 +5575,80 @@ class ConstVisitor final : public VNVisitor {
         // Otherwise not a constant, as by default
         if (m_required) visit(static_cast<AstNode*>(nodep));
     }
+    static int arrayDimensions(const AstNodeDType* dtypep) {
+        int count = 0;
+        for (dtypep = dtypep->skipRefp(); dtypep->isNonPackedArray();
+             dtypep = dtypep->subDTypep()->skipRefp()) {
+            ++count;
+        }
+        return count;
+    }
+    // The type a value of type 'fromDtp' converts to, for an element of type 'toDtp'. An array may
+    // be the value of an element that is an array of another kind, e.g. a fixed-size array of a
+    // queue, so keeps its kind.
+    AstNodeDType* convertedDType(const AstNodeDType* fromDtp, AstNodeDType* toDtp) {
+        fromDtp = fromDtp->skipRefp();
+        const AstNodeDType* const toSkipp = toDtp->skipRefp();
+        if (!fromDtp->isNonPackedArray() || !toSkipp->isNonPackedArray()) return toDtp;
+        AstNodeDType* const subDTypep = convertedDType(fromDtp->subDTypep(), toSkipp->subDTypep());
+        const bool sameKind = fromDtp->type() == toSkipp->type();
+        if (sameKind && subDTypep == toSkipp->subDTypep()) return toDtp;
+        AstNodeDType*& newpr = m_convertedDTypes[{fromDtp, toDtp}];
+        if (!newpr) newpr = (sameKind ? toSkipp : fromDtp)->newArrayOf(subDTypep);
+        return newpr;
+    }
+    // Convert 'valuep', the value of an element of type 'elemDtp', or an array of such elements
+    // spliced into the array holding them
+    void convertElement(AstNodeExpr* valuep, AstNodeDType* elemDtp) {
+        const AstNodeDType* const fromDtp = valuep->dtypep()->skipRefp();
+        AstNodeDType* toDtp;
+        if (arrayDimensions(fromDtp) > arrayDimensions(elemDtp)) {
+            AstNodeDType*& newpr = m_splicedDTypes[{fromDtp, elemDtp}];
+            if (!newpr) {
+                newpr = fromDtp->newArrayOf(convertedDType(fromDtp->subDTypep(), elemDtp));
+            }
+            toDtp = newpr;
+        } else {
+            toDtp = convertedDType(fromDtp, elemDtp);
+        }
+        if (!toDtp->isReverseOf(fromDtp)) return;
+        VNRelinker relinker;
+        valuep->unlinkFrBack(&relinker);
+        AstNodeExpr* const newp = new AstCvtUnpackToUnpack{valuep->fileline(), valuep, toDtp};
+        relinker.relink(newp);
+    }
+    // Fold conversion 'nodep' of 'consp', the value of an array other than a fixed-size one, into
+    // conversions of its elements
+    template <typename T_Cons>
+    void foldCvtElements(AstCvtUnpackToUnpack* nodep, T_Cons* consp) {
+        AstNodeDType* const elemDtp = nodep->dtypep()->skipRefp()->subDTypep();
+        if (consp->defaultp()) convertElement(consp->defaultp(), elemDtp);
+        for (AstNodeConsItem* const itemp : consp->itemspList()) {
+            convertElement(itemp->valuep(), elemDtp);
+        }
+        consp->dtypep(convertedDType(consp->dtypep(), nodep->dtypep()));
+        nodep->replaceWith(consp->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(consp);  // Fold the conversions of the elements
+    }
     void visit(AstCvtUnpackToUnpack* nodep) override {
         iterateChildren(nodep);
+        if (AstConsAssoc* const consp = VN_CAST(nodep->fromp(), ConsAssoc)) {
+            VL_DO_DANGLING(foldCvtElements(nodep, consp), nodep);
+            return;
+        }
+        if (AstConsDynArray* const consp = VN_CAST(nodep->fromp(), ConsDynArray)) {
+            VL_DO_DANGLING(foldCvtElements(nodep, consp), nodep);
+            return;
+        }
+        if (AstConsQueue* const consp = VN_CAST(nodep->fromp(), ConsQueue)) {
+            VL_DO_DANGLING(foldCvtElements(nodep, consp), nodep);
+            return;
+        }
+        if (AstConsWildcard* const consp = VN_CAST(nodep->fromp(), ConsWildcard)) {
+            VL_DO_DANGLING(foldCvtElements(nodep, consp), nodep);
+            return;
+        }
         AstConsArray* const fromp = VN_CAST(nodep->fromp(), ConsArray);
         if (!fromp) return;
         // Fold the outermost dimension, converting the elements for any dimension under it
@@ -5515,20 +5661,15 @@ class ConstVisitor final : public VNVisitor {
             = toArrayp->declRange().ascending() != fromArrayp->declRange().ascending();
         const uint64_t lastIndex = toArrayp->elementsConst() - 1;
         AstNodeDType* const subDTypep = toArrayp->subDTypep();
-        const AstUnpackArrayDType* const subArrayp
-            = VN_CAST(subDTypep->skipRefp(), UnpackArrayDType);
-        const auto convert = [&](AstNodeExpr* valuep) -> AstNodeExpr* {
-            valuep->unlinkFrBack();
-            if (!subArrayp || !subArrayp->isReverseOf(valuep->dtypep())) return valuep;
-            return new AstCvtUnpackToUnpack{valuep->fileline(), valuep, subDTypep};
-        };
+        if (fromp->defaultp()) convertElement(fromp->defaultp(), subDTypep);
         AstConsArray* const newp
-            = new AstConsArray{fromp->fileline(), nodep->dtypep(),
-                               fromp->defaultp() ? convert(fromp->defaultp()) : nullptr};
+            = new AstConsArray{fromp->fileline(), convertedDType(fromp->dtypep(), nodep->dtypep()),
+                               fromp->defaultp() ? fromp->defaultp()->unlinkFrBack() : nullptr};
         for (const AstConsArrayItem* itemp = fromp->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
+            convertElement(itemp->valuep(), subDTypep);
             newp->valuep(reverse ? lastIndex - itemp->index() : itemp->index(),
-                         convert(itemp->valuep()));
+                         itemp->valuep()->unlinkFrBack());
         }
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);

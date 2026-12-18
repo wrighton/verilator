@@ -165,6 +165,11 @@ public:
     virtual bool isAggregateType() const { return false; }
     // True for unpacked, dynamic, queue, and associative arrays (not packed arrays)
     bool isNonPackedArray() const;
+    // True iff 'otherp' has the same kinds of arrays and sizes of fixed-size dimensions at each
+    // level, with at least one fixed-size dimension reversed ascending/descending.
+    bool isReverseOf(const AstNodeDType* otherp) const;
+    // Return a new type of this kind of array with elements of 'subDTypep', in the type table
+    AstNodeDType* newArrayOf(AstNodeDType* subDTypep) const;
     // DPI representation of this type, or of its elements if an unpacked array
     bool isDpiBitVec() const;  // DPI uses svBitVecVal
     bool isDpiLogicVec() const;  // DPI uses svLogicVecVal
@@ -1662,6 +1667,11 @@ public:
         refDTypep(nullptr);
         dtypep(nullptr);  // V3Width will resolve
     }
+    AstWildcardArrayDType(FileLine* fl, AstNodeDType* dtp)
+        : ASTGEN_SUPER_WildcardArrayDType(fl) {
+        refDTypep(dtp);
+        dtypep(dtp);
+    }
     ASTGEN_MEMBERS_AstWildcardArrayDType;
     const char* broken() const override {
         BROKEN_RTN(!((m_refDTypep && !childDTypep()) || (!m_refDTypep && childDTypep())));
@@ -1735,9 +1745,6 @@ public:
     }
     bool similarDTypeNode(const AstNodeDType* samep) const override;
     bool isAggregateType() const override { return true; }
-    // True iff 'otherp' is an array of the same shape, with
-    // at least one dimension reversed ascending/descending.
-    bool isReverseOf(const AstNodeDType* otherp) const;
     // Outer dimension comes first. The first element is this node.
     std::vector<AstUnpackArrayDType*> unpackDimensions();
     void isCompound(bool flag) { m_isCompound = flag; }

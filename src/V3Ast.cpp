@@ -662,7 +662,9 @@ void AstNode::replaceWith(AstNode* newp) {
     repHandle.relink(newp);
 }
 void AstNode::replaceWithKeepDType(AstNode* newp) {
-    newp->dtypeFrom(this);
+    // A conversion of an array is by its own type, which may be a fixed-size array assigned to a
+    // dynamic array or queue
+    if (!VN_IS(newp, CvtUnpackToUnpack)) newp->dtypeFrom(this);
     replaceWith(newp);
 }
 

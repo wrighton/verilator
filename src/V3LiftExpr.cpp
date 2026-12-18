@@ -288,6 +288,14 @@ class LiftExprVisitor final : public VNVisitor {
             iterate(cvtp->lhsp());
             return;
         }
+        // Likewise one of a reversed fixed-size array to a dynamic array or queue formal
+        const AstCvtUnpackToQueue* const queuep = VN_CAST(nodep->exprp(), CvtUnpackToQueue);
+        const AstCvtUnpackToUnpack* const orderp
+            = queuep ? VN_CAST(queuep->fromp(), CvtUnpackToUnpack) : nullptr;
+        if (m_lift && orderp && orderp->fromp()->isLValue()) {
+            iterate(orderp->fromp());
+            return;
+        }
         // Lift argument expressions
         iterateChildren(nodep);
     }

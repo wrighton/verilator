@@ -1669,7 +1669,8 @@ class AstCvtUnpackToUnpack final : public AstNodeExpr {
     // from comparing the two types dimension by dimension. E.g. from 'int a[2:1][1:2]', to
     // 'int b[2:1][2:1]' reverses only the inner dimension, and to 'int c[1:2][1:2]' only the
     // outer one. A conversion of an inner dimension is not inserted lower down instead, which
-    // would need the arrays split into elements.
+    // would need the arrays split into elements. An associative, dynamic or queue array has each
+    // element converted.
     // @astgen op1 := fromp : AstNodeExpr
 public:
     AstCvtUnpackToUnpack(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp)
@@ -1678,6 +1679,10 @@ public:
         dtypeFrom(dtp);
     }
     ASTGEN_MEMBERS_AstCvtUnpackToUnpack;
+    const char* broken() const override {
+        BROKEN_RTN(!dtypep()->isReverseOf(fromp()->dtypep()));
+        return nullptr;
+    }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }

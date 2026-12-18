@@ -694,6 +694,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
     }
     void visit(AstCvtQueueToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
+    void visit(AstCvtUnpackToUnpack* nodep) override { emitConversion(nodep, nodep->fromp()); }
     void visit(AstConsQueue* nodep) override {
         // A pattern cast to the queue's type, as the other conversions are, which shows its
         // bound; keyed if it has a size, else of positional items that are each an element, as

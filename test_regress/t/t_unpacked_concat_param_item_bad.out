@@ -1,0 +1,12 @@
+%Error: t/t_unpacked_concat_param_item_bad.v:19:37: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[1:0]$[]'
+                                                  : ... Item data type: 'byte$[0:1]'
+   19 |   localparam byte BYTES[$][0:1] = '{'{1, 2}};
+      |                                     ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_param_item_bad.v:20:37: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                  : ... Element data type: 'int$[1:0]$[]'
+                                                  : ... Item data type: 'int$[0:1]'
+   20 |   localparam en_t ENUMS[$][0:1] = '{'{ONE, TWO}};
+      |                                     ^~
+%Error: Exiting due to

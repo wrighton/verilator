@@ -131,4 +131,16 @@
                                            : ... Right-hand data type: 'class Derived$[$]'
   110 |     update(dq);
       |            ^~
+%Error: t/t_class_array_assign_bad.v:117:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'class Base$[0:1]$[$]'
+                                           : ... Right-hand data type: 'class Derived$[0:1]$[$]'
+  117 |     bqa.push_back(da);
+      |                   ^~
+%Error: t/t_class_array_assign_bad.v:118:19: Illegal assignment: Array element types are not equivalent (IEEE 1800-2023 6.22.2)
+                                           : ... note: In instance 't'
+                                           : ... Left-hand data type: 'class Base$[0:1]$[$]'
+                                           : ... Right-hand data type: 'class Derived$[0:1]$[$]'
+  118 |     bqa.insert(0, da);
+      |                   ^~
 %Error: Exiting due to

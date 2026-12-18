@@ -133,4 +133,12 @@ module t;
     d2 = {s ? fa : {x, x}, x};
     d2 = {s ? q : {x, x}, x};
   end
+
+  initial begin
+    typedef enum bit [2:0] {EA = 3'd1} e_t;
+    e_t erows[int][0:1];
+    bit [2:0] target[2][int][1:0];
+    // Rows of enums, in the other direction, whose elements are not equivalent
+    target = {erows, erows};
+  end
 endmodule

@@ -3781,6 +3781,31 @@ bool AstNodeDType::isNonPackedArray() const {
     return VN_IS(this, UnpackArrayDType) || VN_IS(this, DynArrayDType) || VN_IS(this, QueueDType)
            || VN_IS(this, AssocArrayDType) || VN_IS(this, WildcardArrayDType);
 }
+bool AstNodeDType::isReverseOf(const AstNodeDType* otherp) const {
+    const auto isDynOrQueue = [](const AstNodeDType* dtypep) {
+        return VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType);
+    };
+    bool reversed = false;
+    const AstNodeDType* thisp = skipRefp();
+    otherp = otherp->skipRefp();
+    while (true) {
+        const AstUnpackArrayDType* const thisArrayp = VN_CAST(thisp, UnpackArrayDType);
+        const AstUnpackArrayDType* const thatArrayp = VN_CAST(otherp, UnpackArrayDType);
+        if (thisArrayp && thatArrayp) {
+            if (thisArrayp->elementsConst() != thatArrayp->elementsConst()) return false;
+            if (thisArrayp->declRange().ascending() != thatArrayp->declRange().ascending()) {
+                reversed = true;
+            }
+        } else if (!(VN_IS(thisp, AssocArrayDType) && VN_IS(otherp, AssocArrayDType))
+                   && !(VN_IS(thisp, WildcardArrayDType) && VN_IS(otherp, WildcardArrayDType))
+                   && !(isDynOrQueue(thisp) && isDynOrQueue(otherp))) {
+            // Same shape only with the same number of dimensions
+            return reversed && !thisp->isNonPackedArray() && !otherp->isNonPackedArray();
+        }
+        thisp = thisp->subDTypep()->skipRefp();
+        otherp = otherp->subDTypep()->skipRefp();
+    }
+}
 bool AstNodeDType::isStreamableFixedAggregate() const {
     const AstNodeDType* const dtypep = skipRefp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
@@ -3841,6 +3866,26 @@ bool AstNodeDType::matchingDType(const AstNodeDType* samep) const {
 bool AstNodeDType::mimicsFourstate() const VL_MT_STABLE {
     const AstBasicDType* const basicDTypep = basicp();
     return basicDTypep && basicDTypep->mimicsFourstate();
+}
+AstNodeDType* AstNodeDType::newArrayOf(AstNodeDType* subDTypep) const {
+    const AstNodeDType* const dtypep = skipRefp();
+    FileLine* const flp = dtypep->fileline();
+    AstNodeDType* newp;
+    if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+        newp = new AstUnpackArrayDType{flp, subDTypep, new AstRange{flp, arrayp->declRange()}};
+    } else if (const AstAssocArrayDType* const assocp = VN_CAST(dtypep, AssocArrayDType)) {
+        newp = new AstAssocArrayDType{flp, subDTypep, assocp->keyDTypep()};
+    } else if (VN_IS(dtypep, WildcardArrayDType)) {
+        newp = new AstWildcardArrayDType{flp, subDTypep};
+    } else if (VN_IS(dtypep, DynArrayDType)) {
+        newp = new AstDynArrayDType{flp, subDTypep};
+    } else {
+        AstNodeExpr* const boundp = VN_AS(dtypep, QueueDType)->boundp();
+        newp = new AstQueueDType{flp, subDTypep, boundp ? boundp->cloneTree(false) : nullptr};
+    }
+    newp->dtypep(newp);
+    v3Global.rootp()->typeTablep()->addTypesp(newp);
+    return newp;
 }
 bool AstNodeDType::similarDType(const AstNodeDType* samep) const {
     const AstNodeDType* nodep = this;
@@ -5761,19 +5806,6 @@ void AstUnpackArrayDType::dump(std::ostream& str) const {
 void AstUnpackArrayDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isCompound);
     dumpJsonGen(str);
-}
-bool AstUnpackArrayDType::isReverseOf(const AstNodeDType* otherp) const {
-    bool reversed = false;
-    const AstUnpackArrayDType* thisp = this;
-    const AstUnpackArrayDType* thatp = VN_CAST(otherp->skipRefp(), UnpackArrayDType);
-    while (thisp && thatp) {
-        if (thisp->elementsConst() != thatp->elementsConst()) return false;
-        if (thisp->declRange().ascending() != thatp->declRange().ascending()) reversed = true;
-        thisp = VN_CAST(thisp->subDTypep()->skipRefp(), UnpackArrayDType);
-        thatp = VN_CAST(thatp->subDTypep()->skipRefp(), UnpackArrayDType);
-    }
-    // Same shape only with the same number of dimensions
-    return reversed && !thisp && !thatp;
 }
 string AstUnpackArrayDType::prettyDTypeName(bool full) const {
     std::ostringstream os;

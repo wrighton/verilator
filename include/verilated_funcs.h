@@ -370,15 +370,47 @@ inline void _vl_cvt_unpack_to_unpack(VlUnpacked<T, N_Depth>& to,
         _vl_cvt_unpack_to_unpack<T_Inner...>(to[T_Reverse ? N_Depth - 1 - i : i], from[i]);
     }
 }
+// Other arrays take no template argument, and have each element converted
+template <int T_Reverse, int... T_Inner, typename T, std::size_t N_MaxSize>
+inline void _vl_cvt_unpack_to_unpack(VlQueue<T, N_MaxSize>& to,
+                                     const VlQueue<T, N_MaxSize>& from) VL_MT_SAFE {
+    to = from;
+    for (int32_t i = 0; i < from.size(); ++i) {
+        _vl_cvt_unpack_to_unpack<T_Reverse, T_Inner...>(to.atWrite(i), from.at(i));
+    }
+}
+template <int T_Reverse, int... T_Inner, typename T_Key, typename T_Value, typename T_KeyLess>
+inline void
+_vl_cvt_unpack_to_unpack(VlAssocArray<T_Key, T_Value, T_KeyLess>& to,
+                         const VlAssocArray<T_Key, T_Value, T_KeyLess>& from) VL_MT_SAFE {
+    to = from;
+    _vl_cvt_unpack_to_unpack<T_Reverse, T_Inner...>(to.atDefault(), from.atDefault());
+    for (const auto& it : from) {
+        _vl_cvt_unpack_to_unpack<T_Reverse, T_Inner...>(to.atWrite(it.first), it.second);
+    }
+}
 
-// Return copy of unpacked array with elements shuffled,
-// reversing each dimension whose template argument is non-zero, outermost dimension is first
-template <int... T_Reverse, typename T, std::size_t N_Depth>
-inline VlUnpacked<T, N_Depth>
-VL_CVT_UNPACK_TO_UNPACK(const VlUnpacked<T, N_Depth>& from) VL_MT_SAFE {
-    VlUnpacked<T, N_Depth> to;
+// Return copy of array with elements shuffled, reversing each fixed-size dimension whose
+// template argument is non-zero, outermost dimension is first
+template <int... T_Reverse, typename T>
+inline T VL_CVT_UNPACK_TO_UNPACK(const T& from) VL_MT_SAFE {
+    T to;
     _vl_cvt_unpack_to_unpack<T_Reverse...>(to, from);
     return to;
+}
+
+// Within a conversion of a dynamic array or queue to a fixed-size array, an array of another kind
+// has each element converted
+template <int T_Reverse, int... T_Inner, typename T, std::size_t N_ToMaxSize,
+          std::size_t N_MaxSize>
+inline void _vl_cvt_q_to_unpack(VlQueue<T, N_ToMaxSize>& to,
+                                const VlQueue<T, N_MaxSize>& from) VL_MT_SAFE {
+    to = VL_CVT_UNPACK_TO_UNPACK<T_Reverse, T_Inner...>(from);
+}
+template <int T_Reverse, int... T_Inner, typename T_Key, typename T_Value, typename T_KeyLess>
+inline void _vl_cvt_q_to_unpack(VlAssocArray<T_Key, T_Value, T_KeyLess>& to,
+                                const VlAssocArray<T_Key, T_Value, T_KeyLess>& from) VL_MT_SAFE {
+    _vl_cvt_unpack_to_unpack<T_Reverse, T_Inner...>(to, from);
 }
 
 // Swap the elements of two unpacked arrays, or two elements, one element at a time

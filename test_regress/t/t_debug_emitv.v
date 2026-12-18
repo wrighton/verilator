@@ -295,6 +295,9 @@ module t (/*AUTOARG*/
   initial qfixed = {q};  // AstCvtQueueToUnpack keeping its size check
   int qfixed2[2];
   initial qfixed2 = q;  // AstCvtQueueToUnpack
+  int rows[int][0:1];
+  int rows_down[int][1:0];
+  initial rows_down = rows;  // AstCvtUnpackToUnpack
 
   typedef struct packed {
     logic nn1;

@@ -206,6 +206,11 @@ module t;
     initial begin
         qfixed2 = int[0:1]'(q);
     end
+    int rows[int][0:1];
+    int rows_down[int][1:0];
+    initial begin
+        rows_down = int[int][1:0]'(rows);
+    end
     typedef struct packed {
         logic nn1;
     } nested_named_t;
@@ -491,7 +496,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1de, SUB_B, 2'h1);
+                               32'sh1e1, SUB_B, 2'h1);
                         $stop;
                     end
                 end
