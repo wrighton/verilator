@@ -265,7 +265,60 @@ module m_mixed;
   end
 endmodule
 
+// The weak driver wins only on bits the forwarded, forced net does not drive.
+interface force_forward_source_if (input bit en, input bit [4:0] data);
+  wire [4:0] value;
+  assign value = en ? data : 'z;
+endinterface
+
+interface force_forward_sink_if;
+  wire [4:0] value;
+  assign (weak0, weak1) value = 5'b01101;
+endinterface
+
+module m_forward;
+  bit source_on = 1;
+  bit forward_on = 1;
+  bit [4:0] ordinary = 5'b10010;
+  bit [4:0] replacement = 5'b00011;
+  force_forward_source_if src (source_on, ordinary);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? src.value : 'z;
+  // A plain read of the sink is the resolved value
+  wire [4:0] snoop = dst.value;
+  initial begin
+    #1;
+    `checkh(dst.value, 5'b10010);
+    force src.value = replacement;
+    #1;
+    `checkh(dst.value, 5'b00011);
+    replacement = 5'b11110;
+    #1;
+    `checkh(dst.value, 5'b11110);
+    force src.value = 5'bz1zz0;
+    #1;
+    `checkh(dst.value, 5'b01100);
+    `checkh(snoop, 5'b01100);
+    ordinary = 5'b10001;
+    release src.value;
+    #1;
+    `checkh(dst.value, 5'b10001);
+    source_on = 0;
+    #1;
+    `checkh(dst.value, 5'b01101);
+    source_on = 1;
+    forward_on = 0;
+    #1;
+    `checkh(dst.value, 5'b01101);
+  end
+endmodule
+
 module t;
+  m_forward forwarded ();
+  m_release_only release_only ();
+  m_forward_plain forward_plain ();
+  m_cascade cascade ();
+  m_forward_select forward_select ();
   m #(0, 0, 0, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_direct_always ();
   m #(0, 1, 0, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_direct_floating ();
   m #(0, 0, 1, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_task_always ();
@@ -355,5 +408,121 @@ module t;
     #10;
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+endmodule
+
+// A release with no force, and a force in a task never called, leave the net driven.
+interface release_only_source_if;
+  wire [4:0] value;
+  assign value = 5'b10010;
+  initial release value;
+  task automatic never();
+    force value = 5'b11111;
+  endtask
+endinterface
+
+module m_release_only;
+  release_only_source_if src ();
+  force_forward_sink_if dst ();
+  assign dst.value = src.value;
+  initial begin
+    #1;
+    `checkh(dst.value, 5'b10010);
+  end
+endmodule
+
+// A source net with no z driver of its own, forced to partial z, forwarded by a driver of z.
+interface forward_plain_source_if (
+    input bit [4:0] data
+);
+  wire [4:0] value = data;
+endinterface
+
+module m_forward_plain;
+  bit forward_on = 1;
+  bit [4:0] data = 5'b10010;
+  forward_plain_source_if src (data);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? src.value : 'z;
+  initial begin
+    #1;
+    `checkh(dst.value, 5'b10010);
+    force src.value = 5'bz1zz0;
+    #1;
+    `checkh(dst.value, 5'b01100);
+    data = 5'b10100;
+    release src.value;
+    #1;
+    `checkh(dst.value, 5'b10100);
+  end
+endmodule
+
+// A port forced to a net that is forced to one with a weak driver, while a net with a weak driver
+// of its own is fed from the first of them
+interface cascade_middle_if;
+  wire [4:0] value;
+endinterface
+
+interface cascade_if (
+    inout wire [4:0] value,
+    input bit take,
+    input bit show
+);
+  cascade_middle_if middle ();
+  force_forward_sink_if source ();
+  force_forward_sink_if sink ();
+  always @(posedge take) begin
+    force value = middle.value;
+    force middle.value = source.value;
+  end
+  assign sink.value = show ? middle.value : 'z;
+endinterface
+
+module m_cascade;
+  bit take = 0;
+  bit show = 1;
+  bit on = 0;
+  bit [4:0] data = 5'b10010;
+  wire [4:0] value;
+  cascade_if u (
+      value,
+      take,
+      show
+  );
+  assign u.source.value = on ? data : 'z;
+  initial begin
+    #1;
+    `checkh(u.sink.value, 5'b01101);
+    take = 1;
+    #1;
+    `checkh(value, 5'b01101);
+    on = 1;
+    #1;
+    `checkh(value, 5'b10010);
+    `checkh(u.sink.value, 5'b10010);
+    show = 0;
+    data = 5'b10110;
+    #1;
+    `checkh(value, 5'b10110);
+    `checkh(u.sink.value, 5'b01101);
+  end
+endmodule
+
+// A forwarder selecting bits of the forced source, with a z of its own.
+module m_forward_select;
+  bit forward_on = 1;
+  bit [4:0] data = 5'b10011;
+  forward_plain_source_if src (data);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? {src.value[3:0], 1'b0} : 'z;
+  initial begin
+    #1;
+    `checkh(dst.value, 5'b00110);
+    force src.value = 5'b00z0z;
+    #1;
+    `checkh(dst.value, 5'b01000);
+    release src.value;
+    #1;
+    `checkh(dst.value, 5'b00110);
   end
 endmodule
