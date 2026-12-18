@@ -1,0 +1,9 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+`verilator_config
+
+lint_off -rule WIDTHEXPAND -file "*t_interface_array_sel_index_waive.v" -match "Operator ADD expects 32 or 4 bits on the LHS*"
