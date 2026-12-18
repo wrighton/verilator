@@ -985,10 +985,7 @@ inline IData VL_COUNTONES_W(int words, WDataInP const lwp) VL_PURE {
 inline IData VL_COUNTBITS_I(int lbits, IData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
     const int ctrlSum = (ctrl0 & 0x1) + (ctrl1 & 0x1) + (ctrl2 & 0x1);
     if (ctrlSum == 3) return VL_COUNTONES_I(lhs);
-    if (ctrlSum == 0) {
-        const IData mask = (lbits == 32) ? -1 : ((1 << lbits) - 1);
-        return VL_COUNTONES_I(~lhs & mask);
-    }
+    if (ctrlSum == 0) return VL_COUNTONES_I(~lhs & VL_MASK_I(lbits));
     return (lbits == 32) ? 32 : lbits;
 }
 inline IData VL_COUNTBITS_Q(int lbits, QData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
