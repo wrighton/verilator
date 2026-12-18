@@ -3959,6 +3959,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
         AstVar* outVarp = nullptr;  // output __out var
+        AstVar* driverOfVarp = nullptr;  // The variable an __out variable of one driver drives
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -4233,6 +4234,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_map<const AstNodeFTask*, bool> m_forceFuncNoZ;  // Cached return-state proofs
 
     // STATS
+    std::unordered_set<const AstVar*> m_unconnectedPortps;  // Ports an instance leaves unconnected
     VDouble0 m_statTriSigs;  // stat tracking
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
@@ -4415,7 +4417,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     bool readsConnectionEn(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
-        return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
+        // An inout port of an interface each instance connects too; an interface's other ports
+        // may be driven in it, as by a clocking block, unconnected
+        const bool ifaceInout = VN_IS(m_modp, Iface) && varp->declDirection() == VDirection::INOUT
+                                && !m_unconnectedPortps.count(varp) && !aux.xrefWritten;
+        return (VN_IS(m_modp, Module) || ifaceInout) && m_modp->level() > 2 && !m_modp->hierBlock()
+               && varp->isIO()
                && ((!varp->declDirection().isWritable() && !aux.drivenInside)
                    || varp->declDirection() == VDirection::INOUT)
                && !aux.resolvedEnVarp;
@@ -6125,6 +6132,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                           // 2-state ok
                           : binp->m_enLhsp;
             if (newVars) {
+                m_varAux(newLhsp).driverOfVarp = varp;
                 newLhsp->setDfgTriLowered();
                 UINFO(9, "       newout " << newLhsp);
                 nodep->addStmtsp(newLhsp);
@@ -9105,10 +9113,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 const AstConst* const constp = forcep ? VN_CAST(forcep->rhsp(), Const) : nullptr;
                 if ((enConstp && !enConstp->num().isEqAllOnes())
                     || (constp && constp->num().hasZ())) {
+                    const AstVar* const driverOfVarp = m_varAux(varp).driverOfVarp;
                     stmtp->v3warn(E_UNSUPPORTED,
                                   "Unsupported: Force of high impedance bits of a net with no"
                                   " tristate driver or high impedance read: "
-                                      << refp->prettyNameQ());
+                                      << (driverOfVarp ? driverOfVarp : varp)->prettyNameQ());
                 }
                 if (enp) VL_DO_DANGLING(enp->deleteTree(), enp);
                 continue;
@@ -10540,6 +10549,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             varp = refp->varp();
         } else if (const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
             varp = memberRefp->varp();  // Through a virtual interface
+            // A port with the read enable of its connection, see compareIfaceCaseEnables
+            const AuxAstVar& aux = m_varAux(varp);
+            if (varp->declDirection() == VDirection::INOUT && aux.renVarp && !aux.resolvedEnVarp
+                && !varp->isForced()) {
+                return varp;
+            }
         }
         if (!varp || !varp->isNet() || varp->isIO() || m_varAux(varp).pulled) return nullptr;
         return VN_IS(varModulep(varp), Iface) ? varp : nullptr;
@@ -10549,9 +10564,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     // whose enable is resolved there as for '==='. Not a port, an interface variable or a
     // pulled variable, whose enable can leave out drivers in other modules or the pull.
     bool readsTristateVar(AstNodeExpr* exprp, bool otherModule) {
-        if (!exprp->isPure() || exprp->user1p() || VN_IS(m_modp, Iface)) return false;
+        if (!exprp->isPure() || exprp->user1p()) return false;
         const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
         if (!refp) return false;
+        // An interface's port reading the enable of its connection
+        if (otherModule && VN_IS(m_modp, Iface) && readsConnectionEn(refp)) return true;
+        if (VN_IS(m_modp, Iface)) return false;
         AstVar* const varp = refp->varp();
         // A port of another instance with the read enable of its connection, see
         // getEnExprBasedOnOriginalp
@@ -10592,6 +10610,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             return;
         }
         if (!caseItemsMatchWidth(nodep)) return;
+        // A port of an interface reading its connection's enable compares it only with constant
+        // items, whose enables are known
+        const AstNodeVarRef* const refp = VN_AS(selectBasep(exprp), NodeVarRef);
+        if (refp->varp()->isIO() && VN_IS(varModulep(refp->varp()), Iface)
+            && !caseItemsConst(nodep)) {
+            return;
+        }
         UINFO(9, "       case on tristate " << nodep);
         // Warn of the items as V3Case would, before they become conditions
         V3Case::caseLint(nodep);
@@ -10604,6 +10629,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         compareCaseEnablesWith(nodep, enp, graphed);
+    }
+    // Whether each item of a case statement is a constant
+    static bool caseItemsConst(const AstCase* nodep) {
+        for (const AstCaseItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            for (const AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
+                if (!VN_IS(condp, Const)) return false;
+            }
+        }
+        return true;
     }
     // Whether each item of a case statement has its expression's width
     static bool caseItemsMatchWidth(const AstCase* nodep) {
@@ -10883,6 +10918,29 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         for (AstNode* const nodep : nodeps) {
             AstVar* const varp = m_ifaceCaseVarps.at(nodep);
+            // An inout port compares the enable of its connection
+            const AuxAstVar& aux = m_varAux(varp);
+            if (varp->declDirection() == VDirection::INOUT && aux.renVarp && !aux.resolvedEnVarp
+                && !varp->isForced()) {
+                AstNodeModule* const ifaceModp = findParentModule(varp);
+                addEnModportVarRefs(ifaceModp, varp, aux.renVarp);
+                // Read through a virtual interface, so kept and updated like the port
+                if (VN_IS(selectBasep(VN_IS(nodep, Case) ? VN_AS(nodep, Case)->exprp()
+                                                         : VN_AS(nodep, NodeBiop)->rhsp()),
+                          MemberRef)) {
+                    aux.renVarp->sensIfacep(VN_AS(ifaceModp, Iface));
+                }
+                ++m_statIfaceCaseEnables;
+                if (AstCase* const casep = VN_CAST(nodep, Case)) {
+                    if (!caseItemsMatchWidth(casep) || !caseItemsConst(casep)) continue;
+                    V3Case::caseLint(casep);
+                    compareCaseEnablesWith(casep, newIfaceEnp(casep->exprp(), aux.renVarp), false);
+                    continue;
+                }
+                AstNodeBiop* const cmpp = VN_AS(nodep, NodeBiop);
+                replaceIfaceCaseEq(cmpp, newIfaceEnp(cmpp->rhsp(), aux.renVarp));
+                continue;
+            }
             const auto ownIt = m_ifaceOwn.find(varp);
             // A class may be recorded before the interface is graphed, so its pulls known
             if (!m_ifaceContribs.count(varp) || m_varAux(varp).pulled
@@ -11153,6 +11211,22 @@ public:
                 if (varp->isIO()) m_varAux(varp).xrefRead = true;
                 if (varp->isNet() && !varp->isIO()) m_varAux(varp).xrefNetCaseEn = true;
             }
+            // So does an interface port read through a virtual interface
+            if (const AstMemberRef* const refp = VN_CAST(basep, MemberRef)) {
+                if (refp->varp()->isIO()) m_varAux(refp->varp()).xrefRead = true;
+            }
+        });
+        netlistp->foreach([this](const AstCell* cellp) {
+            std::unordered_set<const AstVar*> connectedps;
+            for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                if (pinp->exprp() && pinp->modVarp()) connectedps.emplace(pinp->modVarp());
+            }
+            for (const AstNode* stmtp = cellp->modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (varp && varp->isIO() && !connectedps.count(varp)) {
+                    m_unconnectedPortps.emplace(varp);
+                }
+            }
         });
         // So does a case statement, see compareCaseEnables
         nodes.foreach([this](const AstCase* const casep) {
@@ -11174,6 +11248,9 @@ public:
                 if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierReadEn = true;
                 if (varp->isIO()) m_varAux(varp).xrefRead = true;
                 if (varp->isNet() && !varp->isIO()) m_varAux(varp).xrefNetCaseEn = true;
+            }
+            if (const AstMemberRef* const refp = VN_CAST(basep, MemberRef)) {
+                if (refp->varp()->isIO()) m_varAux(refp->varp()).xrefRead = true;
             }
         });
         // An inout port read through a hierarchical reference in a continuous assignment's value

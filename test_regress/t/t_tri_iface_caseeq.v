@@ -60,6 +60,59 @@ interface ifc_pull;
   tri1 [1:0] v;
 endinterface
 
+// An inout port, compared in its interface, and through a reference or a virtual interface
+// elsewhere: it compares the net its connection resolves to
+interface ifc_port (
+    inout wire [3:0] d
+);
+  wire is11zz = d === 4'b11zz;
+  wire is1110 = d === 4'b1110;
+  int sel;
+  always_comb
+    // verilator lint_off CASEWITHX
+    case (d)
+      4'b11zz: sel = 1;
+      4'b1110: sel = 2;
+      default: sel = 9;
+    endcase
+  // verilator lint_on CASEWITHX
+  int sel_any;
+  always @*
+    // verilator lint_off CASEWITHX
+    case (d)
+      4'b11zz: sel_any = 1;
+      default: sel_any = 9;
+    endcase
+  // verilator lint_on CASEWITHX
+  function automatic int selz();
+    casez (d)
+      4'b1111: return 1;
+      default: return 9;
+    endcase
+  endfunction
+endinterface
+// An inout port compared only through a virtual interface
+interface ifc_cport (
+    inout wire [3:0] d
+);
+endinterface
+interface ifc_xw (
+    inout wire [1:0] d
+);
+endinterface
+interface ifc_vport (
+    inout wire [3:0] d
+);
+endinterface
+module port_ref_rd (
+    ifc_port p,
+    output logic is11zz,
+    output logic is1110
+);
+  assign is11zz = p.d === 4'b11zz;
+  assign is1110 = p.d === 4'b1110;
+endmodule
+
 // Nets read only through virtual interfaces
 interface ifc_vif;
   wire [1:0] n;
@@ -136,6 +189,20 @@ class ExtChk;
   endfunction
 endclass
 
+// A case statement on a module's input port with an item other than a constant
+module fcase (
+    input wire [1:0] a,
+    output int sel
+);
+  logic [1:0] v = 2'b01;
+  always_comb
+    case (a)
+      v: sel = 1;
+      2'b00: sel = 2;
+      default: sel = 9;
+    endcase
+endmodule
+
 module t;
   logic en = 0;
   logic [1:0] d = 2'b00;
@@ -161,10 +228,65 @@ module t;
   virtual ifc_plain vi_plain = i_plain;
   virtual ifc_pull vi_pull = i_pull;
 
+  // Test: an inout port of an interface, its connection pulled up on the upper bits and driven
+  // on the lower ones
+  wire [3:0] n_port;
+  pullup (n_port[3]);
+  pullup (n_port[2]);
+  logic port_en = 1'b0;
+  assign n_port[1:0] = port_en ? 2'b10 : 2'bzz;
+  ifc_port i_port (n_port);
+  logic port_is11zz, port_is1110;
+  port_ref_rd u_port_ref_rd (
+      i_port,
+      port_is11zz,
+      port_is1110
+  );
+  virtual ifc_port vi_port = i_port;
+  wire [3:0] n_vport;
+  pullup (n_vport[3]);
+  pullup (n_vport[2]);
+  assign n_vport[1:0] = port_en ? 2'b10 : 2'bzz;
+  ifc_vport i_vport (n_vport);
+  virtual ifc_vport vi_vport = i_vport;
+  // Test: such a port read through a virtual interface only by a case statement
+  wire [3:0] n_cport;
+  pullup (n_cport[3]);
+  pullup (n_cport[2]);
+  ifc_cport i_cport (n_cport);
+  virtual ifc_cport vi_cport = i_cport;
+  // Test: such a port also written through a reference
+  wire [1:0] n_xw;
+  assign n_xw[1] = 1'b1;
+  ifc_xw i_xw (n_xw);
+  assign i_xw.d[0] = 1'b0;
+  virtual ifc_xw vi_xw = i_xw;
+  // Test: a case on such a port with an item of the same floating net matches
+  wire [3:0] n_float;
+  ifc_port i_float (n_float);
+  virtual ifc_port vi_float = i_float;
+
+  // Test: such a case statement on a forced input port of a module, z bits matching no item
+  wire [1:0] n_fcase;
+  assign n_fcase = 2'b01;
+  int fcase_sel;
+  fcase u_fcase (
+      n_fcase,
+      fcase_sel
+  );
+  initial begin
+    force u_fcase.a = 2'bzz;
+    #1;
+    `checkh(fcase_sel, 9);
+  end
+
   initial begin
     ExtChk chk;
     VifChk vchk0;
     VifChk vchk1;
+    int sel_float;
+    int sel_ref;
+    int sel_vif;
     chk = new(i_ext);
     vchk0 = new(i_vif[0]);
     vchk1 = new(i_vif[1]);
@@ -201,7 +323,39 @@ module t;
     `checkh(vchk0.pl00(), 1'b1);
     `checkh(vchk1.nZ(), 1'b1);
     `checkh(vchk1.n00(), 1'b0);
+    `checkh(i_port.is11zz, 1'b1);
+    // verilator lint_off CASEWITHX
+    case (i_port.d)
+      4'b11zz: sel_ref = 1;
+      default: sel_ref = 9;
+    endcase
+    case (vi_cport.d)
+      4'b11zz: sel_vif = 1;
+      default: sel_vif = 9;
+    endcase
+    // verilator lint_on CASEWITHX
+    `checkh(sel_ref, 1);
+    `checkh(sel_vif, 1);
+    `checkh(i_port.is1110, 1'b0);
+    `checkh(port_is11zz, 1'b1);
+    `checkh(i_port.d === 4'b11zz, 1'b1);
+    `checkh(vi_port.d === 4'b11zz, 1'b1);
+    `checkh(vi_vport.d === 4'b11zz, 1'b1);
+    `checkh(i_port.sel, 1);
+    `checkh(i_port.sel_any, 1);
+    `checkh(i_port.selz(), 1);
+    case (i_float.d)
+      n_float: sel_float = 1;
+      default: sel_float = 9;
+    endcase
+    `checkh(sel_float, 1);
+    case (vi_float.d)
+      n_float: sel_float = 2;
+      default: sel_float = 9;
+    endcase
+    `checkh(sel_float, 2);
     en = 1;
+    port_en = 1'b1;
     d = 2'b11;
     #1;
     `checkh(i_local.v === 2'b10, 1'b1);
@@ -236,6 +390,19 @@ module t;
     `checkh(vchk0.pl00(), 1'b0);
     `checkh(vchk1.nZ(), 1'b1);
     `checkh(vchk1.n00(), 1'b0);
+    `checkh(i_port.is11zz, 1'b0);
+    `checkh(i_port.is1110, 1'b1);
+    `checkh(port_is1110, 1'b1);
+    `checkh(i_port.d === 4'b1110, 1'b1);
+    `checkh(vi_port.d === 4'b1110, 1'b1);
+    `checkh(vi_port.d === 4'b11zz, 1'b0);
+    `checkh(vi_vport.d === 4'b1110, 1'b1);
+    `checkh(vi_vport.d === 4'b11zz, 1'b0);
+    `checkh(i_port.sel, 2);
+    `checkh(i_xw.d === 2'b1z, 1'b0);
+    `checkh(vi_xw.d[0] === 1'bz, 1'b0);
+    `checkh(i_port.sel_any, 9);
+    `checkh(i_port.selz(), 9);
     $write("*-* All Finished *-*\n");
     $finish;
   end

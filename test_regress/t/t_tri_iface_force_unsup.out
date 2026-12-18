@@ -1,20 +1,28 @@
+%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:209:19: Unsupported tristate construct (not in propagation graph): VARXREF 'd'
+                                                      : ... note: In instance 't.port_cmp'
+  209 |   initial force c.d = 2'bz1;
+      |                   ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:163:25: Unsupported tristate construct (not in propagation graph): CONCAT
                                                       : ... note: In instance 't.concat_z_literal'
   163 |     force tgt.value = {d, 1'bz};
       |                         ^
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:152:25: Unsupported tristate construct (not in propagation graph): AND
                                                       : ... note: In instance 't.and_z_literal'
   152 |     force tgt.value = m & 2'bz1;
       |                         ^
-%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:216:21: Unsupported: Force of interface strength net with a value that may be high impedance: 'value'
+%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:229:21: Unsupported: Force of interface strength net with a value that may be high impedance: 'value'
                                                       : ... note: In instance 't.ports'
-  216 |     force p.value = io;
+  229 |     force p.value = io;
       |                     ^~
-%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:208:21: Unsupported: Force of tristate net with a value that may be high impedance: 'n'
+%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:221:21: Unsupported: Force of tristate net with a value that may be high impedance: 'n'
                                                       : ... note: In instance 't.local_net'
-  208 |   initial force n = fz(d);
+  221 |   initial force n = fz(d);
       |                     ^~
+%Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:209:11: Unsupported: Force of high impedance bits of a net with no tristate driver or high impedance read: 'd'
+                                                      : ... note: In instance 't.port_cmp'
+  209 |   initial force c.d = 2'bz1;
+      |           ^~~~~
 %Error-UNSUPPORTED: t/t_tri_iface_force_unsup.v:196:11: Unsupported: Force of high impedance bits of a net with no tristate driver or high impedance read: 'n'
                                                       : ... note: In instance 't.plain_z'
   196 |   initial force n = 2'bz1;
