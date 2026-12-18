@@ -768,10 +768,115 @@ public:
 };
 
 //######################################################################
+// Mark each virtual method that an override with side effects can replace (overrideImpure),
+// so a call that may run that override is impure (IEEE 1800-2023 8.20). This needs every
+// override marked virtual, so runs after WidthCommitVisitor. A method is impure through an
+// override when one of its overrides, or an override of those, is impure. A function is
+// impure when it calls an impure function, or makes a virtual call to a method impure
+// through an override. Both follow from the functions impure on their own, along the
+// reversed call and override edges, so each edge is followed once.
+
+class WidthCommitOverrideVisitor final : public VNVisitorConst {
+    // NODE STATE
+    //  AstNodeFTask::user1()    -> bool.  Known impure
+    const VNUser1InUse m_inuser1;
+
+    // TYPES
+    using FTaskMap = std::unordered_map<const AstNodeFTask*, std::vector<AstNodeFTask*>>;
+
+    // STATE
+    AstClass* m_classp = nullptr;  // Current class
+    AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    VMemberMap m_memberMap;  // Member names cached for fast lookup
+    std::vector<AstNodeFTask*> m_ftasksp;  // All functions and tasks
+    FTaskMap m_basesp;  // Nearest methods of base classes each method overrides
+    FTaskMap m_callersp;  // Functions calling each function
+    FTaskMap m_virtCallersp;  // Functions making a virtual call of each method
+    std::vector<AstNodeFTask*> m_impurep;  // Functions newly known impure
+    std::vector<AstNodeFTask*> m_overrideImpurep;  // Methods newly impure through an override
+
+    // METHODS
+    void addBases(AstNodeFTask* nodep, const AstClass* classp) {
+        // Each extended or implemented class, or its nearest base, declaring the name
+        for (const AstClassExtends* const extendsp : classp->extendspList()) {
+            const AstClass* const eclassp = extendsp->classp();
+            if (AstNodeFTask* const basep
+                = VN_CAST(m_memberMap.findMember(eclassp, nodep->name()), NodeFTask)) {
+                m_basesp[nodep].push_back(basep);
+            } else {
+                addBases(nodep, eclassp);
+            }
+        }
+    }
+    void markImpure(AstNodeFTask* nodep) {
+        if (nodep->user1SetOnce()) return;
+        m_impurep.push_back(nodep);
+    }
+    void markOverrideImpure(AstNodeFTask* nodep) {
+        if (nodep->overrideImpure()) return;
+        nodep->overrideImpure(true);
+        m_overrideImpurep.push_back(nodep);
+    }
+    void propagate() {
+        for (AstNodeFTask* const ftaskp : m_ftasksp) {
+            if (!ftaskp->isPure()) markImpure(ftaskp);
+        }
+        while (!m_impurep.empty() || !m_overrideImpurep.empty()) {
+            if (!m_impurep.empty()) {
+                const AstNodeFTask* const ftaskp = m_impurep.back();
+                m_impurep.pop_back();
+                for (AstNodeFTask* const callerp : m_callersp[ftaskp]) markImpure(callerp);
+                for (AstNodeFTask* const basep : m_basesp[ftaskp]) markOverrideImpure(basep);
+            } else {
+                const AstNodeFTask* const ftaskp = m_overrideImpurep.back();
+                m_overrideImpurep.pop_back();
+                for (AstNodeFTask* const callerp : m_virtCallersp[ftaskp]) markImpure(callerp);
+                for (AstNodeFTask* const basep : m_basesp[ftaskp]) markOverrideImpure(basep);
+            }
+        }
+    }
+
+    // VISITORS
+    void visit(AstClass* nodep) override {
+        VL_RESTORER(m_classp);
+        m_classp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        m_ftasksp.push_back(nodep);
+        if (m_classp && nodep->isVirtual()) addBases(nodep, m_classp);
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        if (m_ftaskp && nodep->taskp()) {
+            m_callersp[nodep->taskp()].push_back(m_ftaskp);
+            if (nodep->taskp()->isVirtual() && !nodep->superReference()) {
+                m_virtCallersp[nodep->taskp()].push_back(m_ftaskp);
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit WidthCommitOverrideVisitor(AstNetlist* nodep) {
+        iterateConst(nodep);
+        VIsCached::clearCacheTree();  // Purity before overrideImpure was set
+        propagate();
+        VIsCached::clearCacheTree();  // Purity before overrideImpure was set
+    }
+    ~WidthCommitOverrideVisitor() override = default;
+};
+
+//######################################################################
 // V3WidthCommit class functions
 
 void V3WidthCommit::widthCommit(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { WidthCommitVisitor{nodep}; }  // Destruct before checking
+    { WidthCommitOverrideVisitor{nodep}; }
     V3Global::dumpCheckGlobalTree("widthcommit", 0, dumpTreeEitherLevel() >= 6);
 }

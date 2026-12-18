@@ -988,8 +988,16 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+int AstNode::s_purityIgnoresOverrides = 0;
+
+bool AstNode::isPureIgnoringOverrides() {
+    if (isPure()) return true;
+    const VPurityIgnoreOverrides ignoreOverrides;
+    return isPure();
+}
+
 void AstNode::purityCheck() {
-    if (VL_UNLIKELY(!isPure())) {
+    if (VL_UNLIKELY(!isPureIgnoringOverrides())) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"
                          << this->warnMore()
