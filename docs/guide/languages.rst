@@ -311,6 +311,14 @@ refer to any instance, so when the interface is instantiated more than
 once, the class may not refer to the interface's variables, or call its
 tasks that use them.
 
+Verilator frees a class object when no handle refers to it. Objects in a
+cycle of handles, such as an object holding a handle to itself, or a parent
+and a child holding handles to each other, are not freed once no handle
+outside the cycle refers to them, though IEEE 1800-2023 8.29 requires it,
+and neither are the objects that only such a cycle refers to. To free them,
+assign null to one handle of each cycle. A cycle through instance constants
+(IEEE 1800-2023 8.19) cannot be broken this way.
+
 
 Dotted cross-hierarchy references
 ---------------------------------

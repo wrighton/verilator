@@ -208,6 +208,13 @@ module t;
       `checkd(h.s.q.v, 4'd0);
       `checkd(h.s.v < 4'd3, 1'b1);
     end
+    // Break the cycles, so that their objects are freed and runtime leak checking stays clean
+    h.s.q.p = null;
+    foreach (ah.arr[i]) ah.arr[i].q.p = null;
+    a.s.b.c.a = null;
+    nh.n.prev.next = null;
+    dh.s.q = null;
+    p.q.p = null;
     $write("*-* All Finished *-*\n");
     $finish;
   end

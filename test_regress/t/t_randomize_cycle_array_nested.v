@@ -139,6 +139,15 @@ module t;
     end
     `checkd(moved > 5, 1'b1);
     `checkd(movedd > 5, 1'b1);
+    // Break the cycles, so that their objects are freed and runtime leak checking stays clean
+    foreach (o.hs[i]) begin
+      foreach (o.hs[i].arr[j]) o.hs[i].arr[j].q.p = null;
+      foreach (o.hs[i].dyn[j]) o.hs[i].dyn[j].q.p = null;
+    end
+    foreach (d.hs[i]) begin
+      foreach (d.hs[i].arr[j]) d.hs[i].arr[j].q.p = null;
+      foreach (d.hs[i].dyn[j]) d.hs[i].dyn[j].q.p = null;
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

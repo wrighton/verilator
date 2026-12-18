@@ -330,6 +330,14 @@ module t;
     foreach (d.arr[i]) check(d.arr[i], 0, 0);
     foreach (d.que[i]) check(d.que[i], 1, 1);
     `checkd(d.arr[0].q.w, w);
+    // Break the cycles, so that their objects are freed and runtime leak checking stays clean
+    foreach (h.arr[i]) h.arr[i].q.p = null;
+    foreach (ah.arr[i]) ah.arr[i].q.p = null;
+    foreach (am.arr[i]) am.arr[i].q.p = null;
+    foreach (rm.arr[i]) rm.arr[i].q.p = null;
+    foreach (d.arr[i]) d.arr[i].q.p = null;
+    foreach (d.que[i]) d.que[i].q.p = null;
+    foreach (pl.arr[i]) pl.arr[i].q.p = null;
     $write("*-* All Finished *-*\n");
     $finish;
   end

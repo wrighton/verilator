@@ -39,7 +39,9 @@ with open(test.top_filename, "w", encoding="utf8") as fh:
     fh.write("module t;\n  initial begin\n")
     for n in SIZES:
         fh.write(f"    begin\n      automatic H{n} h = new;\n")
-        fh.write(f"      repeat ({CALLS}) if (h.randomize() != 1) $stop;\n    end\n")
+        fh.write(f"      repeat ({CALLS}) if (h.randomize() != 1) $stop;\n")
+        # Break the cycles, so that their objects are freed and runtime leak checking stays clean
+        fh.write("      foreach (h.arr[i]) h.arr[i].q.p = null;\n    end\n")
     fh.write("    $write(\"*-* All Finished *-*\\n\");\n    $finish;\n  end\nendmodule\n")
 
 test.compile(verilator_flags2=["-fno-constraint-fast"])

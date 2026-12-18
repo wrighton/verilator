@@ -117,6 +117,11 @@ module t;
     p.q.posts = 0;
   endfunction
 
+  function automatic void unlink(P p);
+    p.q.p = null;
+    foreach (p.rc[i]) p.rc[i].s.r = null;
+  endfunction
+
   initial begin
     Top top;
     Outer o;
@@ -148,6 +153,9 @@ module t;
     end
     `checkd(moved > 5, 1'b1);
     `checkd(movedw > 5, 1'b1);
+    // Break the cycles, so that their objects are freed and runtime leak checking stays clean
+    foreach (top.arr[i]) unlink(top.arr[i]);
+    foreach (o.hs[i]) foreach (o.hs[i].arr[j]) unlink(o.hs[i].arr[j]);
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -550,6 +550,9 @@ module t;
     `checkd(randomize_result, 1);
     randomize_result = p.randomize();
     `checkd(randomize_result, 1);
+    // Break the cycles, so that their objects are freed and runtime leak checking stays clean
+    hc.peer = null;
+    hb.peer = null;
   endtask
 
   task automatic self_peer;
@@ -561,6 +564,8 @@ module t;
       randomize_result = lf.randomize();
       `checkd(randomize_result, 1);
       seen[int'(lf.x)] = 1;
+      // Break the cycle, so that its objects are freed and runtime leak checking stays clean
+      lf.peer = null;
     end
     `check_range(seen.num(), 17, 128);
   endtask
@@ -575,6 +580,8 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(hc.x, hc.y ^ hc.live);
       seen[int'(hc.y)] = 1;
+      // Break the cycle, so that its objects are freed and runtime leak checking stays clean
+      hc.peer = null;
     end
     `check_range(seen.num(), 33, 128);
   endtask
