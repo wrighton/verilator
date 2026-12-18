@@ -79,6 +79,7 @@ class BeginVisitor final : public VNVisitor {
     string m_displayScope;  // Name of %m in $display/AstScopeName
     string m_namedScope;  // Name of begin blocks above us
     string m_unnamedScope;  // Name of begin blocks, including unnamed blocks
+    bool m_inAssertLabel = false;  // Under the label block of a concurrent assertion
     std::map<const AstNodeFTask*, string> m_forkBranchScopes;  // m_displayScope at the call
     int m_ifDepth = 0;  // Current if depth
     VDouble0 m_statScopeChars;  // Characters appended to the scopes of blocks
@@ -210,6 +211,8 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_displayScope);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER(m_inAssertLabel);
+        m_inAssertLabel = false;
         VL_RESTORER(m_inlinesp);
         m_inlinesp = nullptr;
         VL_RESTORER_CLEAR(m_inlineNames);
@@ -257,6 +260,8 @@ class BeginVisitor final : public VNVisitor {
         VL_RESTORER(m_inPersistentRhs);
         VL_RESTORER_CLEAR(m_namedScope);
         VL_RESTORER_CLEAR(m_unnamedScope);
+        VL_RESTORER(m_inAssertLabel);
+        m_inAssertLabel = false;
 
         m_ftaskp = nodep;
         m_inStaticInit = false;
@@ -333,6 +338,9 @@ class BeginVisitor final : public VNVisitor {
         // Begin blocks were only useful in variable creation, change names and delete
         UINFO(8, "  " << nodep);
         const ScopeLengths lengths{*this};
+        VL_RESTORER(m_inAssertLabel);
+        // The label block of a concurrent assertion (see verilog.y concurrent_assertion_item)
+        if (nodep->implied() && !nodep->stmtLabel() && !nodep->unnamed()) m_inAssertLabel = true;
         dotNames(nodep->name(), nodep->fileline(), "__BEGIN__");
         iterateChildren(nodep);
 
@@ -487,6 +495,10 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstVarXRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        // A reference records its scope without the label block of a concurrent assertion, as
+        // the assertion passes remove it when they move statements out of it; one still in it
+        // is in all the blocks above
+        if (m_inAssertLabel) nodep->inlinedDots(m_unnamedScope);
         if (m_ftaskp && isFTaskLocalPath(nodep)) {
             // The variable itself, as it is in the same function/task
             AstVarRef* const newp
@@ -510,6 +522,7 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstNodeFTaskRef* nodep) override {
         if (nodep->user1SetOnce()) return;
+        if (m_inAssertLabel && !nodep->dotted().empty()) nodep->inlinedDots(m_unnamedScope);
         m_ftaskRefps.push_back(nodep);
         if (nodep->taskp()->forkBranch())
             m_forkBranchScopes.emplace(nodep->taskp(), m_displayScope);
