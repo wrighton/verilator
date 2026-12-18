@@ -1368,6 +1368,7 @@ public:
         m_ifaceVarSyms.clear();
     }
 
+    void readOnlyExprPort(const VSymEnt* symp) { m_readOnlyExprPortSyms.emplace(symp); }
     void exportBody(const AstNodeBlock* blockp, const ExportBody& body) {
         m_exportBodies.emplace(blockp, body);
     }
@@ -1375,7 +1376,6 @@ public:
         const auto it = m_exportBodies.find(blockp);
         return it == m_exportBodies.end() ? nullptr : &it->second;
     }
-    void readOnlyExprPort(const VSymEnt* symp) { m_readOnlyExprPortSyms.emplace(symp); }
     // Whether a symbol is a port of a modport that may not be written. The symbol of a modport
     // expression port is its variable, which has no direction of its own.
     bool readOnlyModportSym(const VSymEnt* symp) const {
@@ -1436,7 +1436,6 @@ private:
     }
 
     VSymEnt* findWithAltFlat(VSymEnt* symp, const string& name, const string& altname) {
-        // A scoped name, e.g. 'pkg::name', which does not import a wildcard candidate of pkg
         VSymEnt* findp = symp->findIdFlatOrShadowed(name);
         if (findp) return findp;
         if (altname != "") {
@@ -1790,8 +1789,14 @@ public:
         string prefix = lookupSymp->symPrefix();
         VSymEnt* foundp = nullptr;
         while (!foundp) {
-            foundp = dotted ? lookupSymp->findIdFlatOrShadowed(prefix + dotname)
-                            : lookupSymp->findIdFlat(prefix + dotname);  // Might be nullptr
+            if (dotted) {
+                foundp = lookupSymp->findIdFlatOrShadowed(prefix + dotname);  // Might be nullptr
+            } else if (fallback) {
+                foundp = lookupSymp->findIdFlat(prefix + dotname);
+            } else {
+                // A scoped name, which does not import a wildcard candidate
+                foundp = lookupSymp->findIdFlatNoRef(prefix + dotname);
+            }
             if (!foundp && fallback && lookupSymp->fallbackp()) {
                 foundp = lookupSymp->fallbackp()->findIdFallback(prefix + dotname);
             }
@@ -2113,8 +2118,9 @@ class LinkDotFindVisitor final : public VNVisitor {
         classp->addMembersp(nodep);
         nodep->isExternDef(true);  // So we check there's a matching extern
         nodep->classOrPackagep()->unlinkFrBack()->deleteTree();
-        // Any "Type::" reference in the function's IO are really "MovedToClass::" references
-        // A default argument value may be given only in the prototype (IEEE 1800-2023 8.24)
+        // Any "Type::" reference in the function's IO, its return variable included, are really
+        // "MovedToClass::" references. A default argument value may be given only in the
+        // prototype (IEEE 1800-2023 8.24)
         VSymEnt* const protoSymp
             = m_statep->getNodeSym(classp)->findIdFlat("extern " + nodep->name());
         for (AstNode* const declp : nodep->declspList()) {
@@ -2740,8 +2746,7 @@ class LinkDotFindVisitor final : public VNVisitor {
         // to the prototype task. Rewrite port.X references to just X in the body, but for an
         // expression port X of the port's modport, if it exports the task, which names its
         // expression through the modport (IEEE 1800-2023 25.5.4).
-        AstNode* firstNewDeclp = nullptr;  // First declaration added to the prototype
-        // The statements go in a block named for the task, as their unnamed blocks are numbered
+        // They go in a block named for the task, as their unnamed blocks are numbered
         // in this module, so would clash with the interface's own.
         AstBegin* const bodyp
             = new AstBegin{nodep->fileline(), "__Vexport_" + nodep->name(), nullptr, true};
@@ -2762,8 +2767,7 @@ class LinkDotFindVisitor final : public VNVisitor {
             // Clone this declaration and rewrite port references
             AstNode* const newDeclp = declp->cloneTree(false);
             rewriteIfacePortRefsSingle(newDeclp, portName, exprPortNames);
-            protoTaskp->addDeclsp(newDeclp);
-            if (!firstNewDeclp) firstNewDeclp = newDeclp;
+            bodyp->addDeclsp(newDeclp);
         }
         for (AstNodeStmt* const stmtp : nodep->stmtspList()) {
             // Clone this statement and rewrite port references
@@ -2782,7 +2786,6 @@ class LinkDotFindVisitor final : public VNVisitor {
             m_modSymp = m_statep->getNodeSym(ifaceModp);
             m_curSymp = m_statep->getNodeSym(protoTaskp);
             m_ftaskp = protoTaskp;
-            iterateAndNextNull(firstNewDeclp);  // The declarations added above, to the last
             iterate(bodyp);
         }
         // Delete the out-of-block task from the module
@@ -3655,9 +3658,9 @@ class LinkDotParamVisitor final : public VNVisitor {
         const VSymEnt* cellSymp;  // Symbol of the instance its path resolved to
         // That defparam, if kept for V3Param to give the pin's value, or to check its target
         AstDefParam* defParamp;
-        std::vector<AstPin*> altPinps;  // Copies on same-named generate alternatives
         const VSymEnt* defSymp;  // Symbol of the scope of that defparam
         AstDefParam* ownValuep;  // Else that defparam, kept in case a later one drops it
+        std::vector<AstPin*> altPinps;  // Copies of the pin for other generate alternatives
     };
     // Defparam pins made, by cell, parameter and recorded path
     std::map<std::tuple<const AstCell*, std::string, const AstVar*, std::string>, DefParamPin>
@@ -3894,6 +3897,25 @@ class LinkDotParamVisitor final : public VNVisitor {
         }
         return true;
     }
+    // Instances of the other generate alternatives named by the path to foundp, as V3Param keeps
+    // at most one. Set nonCellAltr if one of the alternatives declares the name otherwise.
+    static std::vector<AstCell*> defParamAltCells(const VSymEnt* foundp, const string& path,
+                                                  bool& nonCellAltr) {
+        std::vector<AstCell*> altCellps;
+        const bool cell = VN_IS(foundp->nodep(), Cell);
+        bool nonCell = !cell;
+        const size_t depth = std::count(path.begin(), path.end(), '.') + 1;
+        for (const VSymEnt* altp = foundp->shadowedp(); altp; altp = altp->shadowedp()) {
+            if (!namedBySamePath(foundp, altp, depth)) continue;
+            if (AstCell* const altCellp = VN_CAST(altp->nodep(), Cell)) {
+                altCellps.push_back(altCellp);
+            } else {
+                nonCell = true;
+            }
+        }
+        nonCellAltr = nonCell && (cell || !altCellps.empty());
+        return altCellps;
+    }
     // Return if a defparam path starts with a generate block, and also resolves without it
     bool defParamGenAlt(AstDefParam* nodep, const string& path) {
         // Only a block not containing the defparam; the path then necessarily resolves elsewhere.
@@ -3910,24 +3932,24 @@ class LinkDotParamVisitor final : public VNVisitor {
                                     okSymp, true)
                != nullptr;
     }
-    // Apply a defparam to parameter 'name' of the scope containing it
-    void ownScopeDefParam(AstDefParam* nodep, const string& name) {
+    // Apply a defparam to a parameter of the scope containing it
+    void ownScopeDefParam(AstDefParam* nodep) {
         // The parameter takes the value in every instance; instances' parameter value
         // assignments to it are dropped (IEEE 1800-2023 23.10)
         VSymEnt* const defSymp = m_statep->getNodeSym(nodep);
-        const VSymEnt* const varSymp = defSymp->findIdFallback(name);
+        const VSymEnt* const varSymp = defSymp->findIdFallback(nodep->name());
         AstVar* const varp = varSymp ? VN_CAST(varSymp->nodep(), Var) : nullptr;
-        const string nameQ = AstNode::prettyNameQ(name);
         if (!varp) {
-            nodep->v3error("In defparam, parameter " << nameQ << " never declared");
+            nodep->v3error("In defparam, parameter " << nodep->prettyNameQ() << " never declared");
         } else if (!varp->isGParam()) {
             nodep->v3error("In defparam, "
-                           << nameQ
+                           << nodep->prettyNameQ()
                            << (varp->isParam() ? " is a local parameter (IEEE 1800-2023 6.20.4)"
                                                : " is not a parameter"));
         } else if (varSymp->parentp() != defSymp) {
             nodep->v3error("In defparam under generate block "
-                           << defSymp->nodep()->prettyNameQ() << ", parameter " << nameQ
+                           << defSymp->nodep()->prettyNameQ() << ", parameter "
+                           << nodep->prettyNameQ()
                            << " is outside that generate block (IEEE 1800-2023 23.10.1)");
         } else {
             // IEEE 1800-2023 23.10.1: Last defparam in source text wins
@@ -4147,7 +4169,7 @@ class LinkDotParamVisitor final : public VNVisitor {
                                     << "... Suggest use instantiation with '#(."
                                     << AstNode::prettyName(name) << "(...etc...))'");
         if (!nodep->pathp()) {
-            ownScopeDefParam(nodep, name);
+            ownScopeDefParam(nodep);
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
             return;
         }
@@ -4180,9 +4202,10 @@ class LinkDotParamVisitor final : public VNVisitor {
             cellSymp = cellSymp->parentp();
         }
         AstCell* const cellp = cellSymp ? VN_CAST(cellSymp->nodep(), Cell) : nullptr;
-        const VSymEnt* const varSymp = cellSymp != foundp ? foundp->findIdFlat(name) : nullptr;
+        const VSymEnt* const varSymp
+            = cellSymp != foundp ? foundp->findIdFlat(nodep->name()) : nullptr;
         AstVar* const scopedVarp = varSymp ? VN_CAST(varSymp->nodep(), Var) : nullptr;
-        const string varPathQ = AstNode::prettyNameQ(path + "." + name);
+        const string varPathQ = AstNode::prettyNameQ(path + "." + nodep->name());
         // Before generate blocks are built, only one of blocks sharing a name is found, which
         // may not be the one built in the iteration selected
         bool sharedName = false;
@@ -4193,27 +4216,19 @@ class LinkDotParamVisitor final : public VNVisitor {
                 symp = symp->parentp();
             }
         }
-        // Same-named instances of other generate alternatives, as V3Param keeps at most one. A
-        // path selecting generate loop iterations is checked once they are built, see sharedName
-        std::vector<AstCell*> altCellps;
         bool nonCellAlt = false;
-        if (foundp && cellSymp == foundp && path == lookupPath) {
-            const size_t depth = std::count(path.begin(), path.end(), '.') + 1;
-            for (VSymEnt* altp = foundp->shadowedp(); altp; altp = altp->shadowedp()) {
-                if (!namedBySamePath(foundp, altp, depth)) continue;
-                if (AstCell* const altCellp = VN_CAST(altp->nodep(), Cell)) {
-                    altCellps.push_back(altCellp);
-                } else {
-                    nonCellAlt = true;
-                }
-            }
-        }
+        // A path selecting generate loop iterations is checked once they are built, see
+        // sharedName
+        const std::vector<AstCell*> altCellps
+            = foundp && cellSymp == foundp && path == lookupPath
+                  ? defParamAltCells(foundp, lookupPath, nonCellAlt /*ref*/)
+                  : std::vector<AstCell*>{};
         if (sharedName
             && ((!cellp && !(cellSymp && VN_IS(cellSymp->nodep(), NodeModule)))
                 || (cellSymp != foundp && !(scopedVarp && scopedVarp->isGParam())))) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: defparam with instance select through"
                                          " generate blocks of the same name");
-        } else if (nonCellAlt || (!cellp && !altCellps.empty())) {
+        } else if (nonCellAlt) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: defparam of instance that another generate "
                                          "alternative declares as other than an instance: "
                                              << path);
@@ -4251,7 +4266,7 @@ class LinkDotParamVisitor final : public VNVisitor {
         } else {
             const string anchoredPath = defParamAnchoredPath(nodep, cellPath);
             DefParamPin& prevr
-                = m_defParamPins[std::make_tuple(cellp, name, scopedVarp, anchoredPath)];
+                = m_defParamPins[std::make_tuple(cellp, nodep->name(), scopedVarp, anchoredPath)];
             if (prevr.pinp && prevr.cellSymp != cellSymp) {
                 // The same instance through generate blocks of the same name, e.g. one in each
                 // branch of a generate if, of which only one is elaborated
@@ -4331,12 +4346,13 @@ class LinkDotParamVisitor final : public VNVisitor {
                 const string scopePath
                     = cellSymp != foundp ? path.substr(cellPath.size() + 1) : "";
                 AstNode* const exprp = below ? nullptr : nodep->rhsp()->cloneTree(false);
-                UINFO(9, "Defparam cell " << path << "." << name << " attach-to " << cellp
+                UINFO(9, "Defparam cell " << path << "." << nodep->name() << " attach-to " << cellp
                                           << "  <= " << exprp);
                 // Don't need to check the name of the defparam exists.  V3Param does.
-                AstPin* const pinp = new AstPin{nodep->fileline(),
-                                                -1,  // Pin# not relevant
-                                                VString::dot(scopePath, ".", name), exprp};
+                AstPin* const pinp
+                    = new AstPin{nodep->fileline(),
+                                 -1,  // Pin# not relevant
+                                 VString::dot(scopePath, ".", nodep->name()), exprp};
                 pinp->param(true);
                 pinp->paramPath(anchoredPath);
                 pinp->defparamGenAlt(defParamGenAlt(nodep, lookupPath));
@@ -4346,11 +4362,16 @@ class LinkDotParamVisitor final : public VNVisitor {
                         .first->second);
                 pinp->modVarp(scopedVarp);
                 cellp->addParamsp(pinp);
-                prevr = DefParamPin{pinp, cellSymp, exprp && !checkTarget ? nullptr : nodep,
-                                    {}, defSymp, exprp && !checkTarget ? nodep : nullptr};
+                prevr = DefParamPin{pinp,
+                                    cellSymp,
+                                    exprp && !checkTarget ? nullptr : nodep,
+                                    defSymp,
+                                    exprp && !checkTarget ? nodep : nullptr,
+                                    {}};
                 for (AstCell* const altCellp : altCellps) {
                     AstPin* const altPinp = pinp->cloneTree(false);
                     altCellp->addParamsp(altPinp);
+                    // For the value, see ResolveVisitor::visit(AstPin)
                     if (exprp) altPinp->user1p(defSymp);
                     prevr.altPinps.push_back(altPinp);
                 }
@@ -4524,7 +4545,6 @@ class LinkDotScopeVisitor final : public VNVisitor {
     VSymEnt* m_modSymp = nullptr;  // Symbol entry for current module
     // Deferred AliasScope processing - must be done outer-to-inner for correct alias resolution
     std::vector<std::pair<AstAliasScope*, VSymEnt*>> m_deferredAliasScopes;
-    bool m_aliasDropped = false;  // An interface alias could not be resolved
     std::vector<AstRtmdIfaceRef*> m_rtmdIfaceRefs;  // RtmdIfaceRefs to resolve at the end
     std::vector<AstScope*> m_scopesWithRtmdp;  // Scopes with a rtmdp() set
     std::vector<AstPin*> m_forceConnectionPinps;  // Shells to delete after all scopes consume them
@@ -4770,15 +4790,7 @@ private:
                 if (inl == "") break;
                 inl = LinkDotState::removeLastInlineScope(inl);
             }
-            if (!symp) {
-                // Issue #5066: the alias chain through a port is not followed into arrays
-                nodep->rhsp()->v3warn(E_UNSUPPORTED, "Unsupported: Interface port connected to an "
-                                                     "element of an interface array inside an "
-                                                     "interface port");
-                m_aliasDropped = true;
-                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-                return;
-            }
+            UASSERT_OBJ(symp, nodep, "No symbol for interface alias rhs");
             UINFO(5, "       Found a linked scope RHS: " << scopename << "  se" << cvtToHex(symp)
                                                          << " " << symp->nodep());
             rhsSymp = symp;
@@ -4848,8 +4860,6 @@ private:
         // Process in sorted order
         for (auto& pair : m_deferredAliasScopes) { processAliasScope(pair.first, pair.second); }
         m_deferredAliasScopes.clear();
-        // References through a dropped alias would only report misleading errors
-        if (m_aliasDropped) V3Error::abortIfErrors();
     }
     void visit(AstNodeGen* nodep) override {  // ScopeVisitor::  // LCOV_EXCL_LINE
         nodep->v3fatalSrc("Generate constructs should have been reduced out");
@@ -4891,6 +4901,9 @@ class LinkDotIfaceVisitor final : public VNVisitor {
     VSymEnt* m_curSymp = nullptr;  // Symbol Entry for current table, where to lookup/insert
     // AstModportVarRefs to delete once all interface instances are processed
     std::vector<AstModportVarRef*> m_doneModportVarRefps;
+    // Statements other than scopes of each interface iterated, see iterateIface
+    std::unordered_map<const AstIface*, std::vector<AstNode*>> m_ifaceStmtps;
+    VDouble0 m_statStmts;  // Interface statements and scopes iterated
     // Expression ports of the current modport by name, to report duplicates, as the symbols
     // of two ports naming one variable are the same
     std::unordered_map<std::string, const AstModportVarRef*> m_exprPortps;
@@ -5177,13 +5190,27 @@ public:
         UINFO(4, __FUNCTION__ << ": ");
     }
     ~LinkDotIfaceVisitor() override {
+        V3Stats::addStatSum("LinkDot, interface statements iterated", m_statStmts);
         for (AstModportVarRef* nodep : m_doneModportVarRefps) {
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
         }
     }
     void iterateIface(AstIface* nodep, VSymEnt* curSymp) {
         m_curSymp = curSymp;
-        iterate(nodep);
+        // An interface module holds the scopes of all its instances, so iterating them for each
+        // instance would take time quadratic in their number: they are iterated with the first
+        // instance, and for the others only the statements that are not scopes
+        const auto pair = m_ifaceStmtps.emplace(nodep, std::vector<AstNode*>{});
+        if (pair.second) {
+            for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                ++m_statStmts;
+                if (!VN_IS(stmtp, Scope)) pair.first->second.push_back(stmtp);
+            }
+            iterate(nodep);
+        } else {
+            m_statStmts += pair.first->second.size();
+            for (AstNode* const stmtp : pair.first->second) iterate(stmtp);
+        }
     }
 };
 
@@ -5675,15 +5702,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // 23.10), and V3Param checks defparams of one parameter agree
         if (!nodep->paramPath().empty()) return;
         const auto pair = m_usedPins.emplace(std::make_pair(refp, nodep->paramPath()), nodep);
-        if (pair.second) return;
-        if (nodep->paramPath().empty()) {
-            duplicatePinError(nodep, pair.first->second, whatp);
-            return;
-        }
-        // IEEE 1800-2023 23.10.1: Last defparam in source text wins
-        AstPin* const prevp = pair.first->second;
-        pair.first->second = nodep;
-        VL_DO_DANGLING(pushDeletep(prevp->unlinkFrBack()), prevp);
+        if (!pair.second) duplicatePinError(nodep, pair.first->second, whatp);
     }
     static bool extendsClass(const AstClass* classp, const AstClass* targetp) {
         // Return true if classp inherits from targetp through already resolved extends
@@ -7697,7 +7716,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else if (first) {
                 foundp = findIdFallbackSkipBlocks(lookupSymp, nodep->name());
             } else {
-                // A scoped name, which does not import a wildcard candidate of its scope
                 foundp = lookupSymp->findIdFlatOrShadowed(nodep->name());
             }
             if (first) foundp = findDeclaredBefore(foundp, nodep->name());
@@ -7820,10 +7838,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         UINFO(9, indent() << " cell -> iface varref " << foundp->nodep());
                         AstNodeExpr* newp;
                         if (m_ds.m_dotText != "") {
-                            AstVarXRef* const xrefp = new AstVarXRef{
-                                nodep->fileline(), ifaceRefVarp, m_ds.m_dotText, VAccess::READ};
-                            xrefp->containsGenBlock(m_ds.m_genBlk);
-                            newp = xrefp;
+                            newp = newIfaceXRef(nodep->fileline(), ifaceRefVarp, m_ds.m_dotText);
                             if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep) {
                                 newp = new AstUnlinkedRef{nodep->fileline(), newp, newp->name(),
                                                           m_ds.m_unlinkedScopep->unlinkFrBack()};
@@ -7843,11 +7858,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                           << cellp->modp()->prettyNameQ());
                     }
                 }
-            } else if (allowScope && !allowFTask
-                       && (VN_IS(foundp->nodep(), NodeFTask)
-                           || VN_IS(foundp->nodep(), NodeSchema))) {
+            } else if (allowScope && !allowFTask && VN_IS(foundp->nodep(), NodeFTask)) {
                 // Function/task used as scope for static variable access (IEEE std 1800-2017 6.21)
-                // Also a sequence or property, as the scope of its items and methods
                 // Don't set m_dotText so the static variable resolves as a VarRef rather than
                 // VarXRef. This is so that V3Begin won't move it out of the function/task's scope.
                 // If already hierarchical, keep the function/task in the VarXRef's path, which
@@ -8069,10 +8081,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     if (cellScope.empty()) {
                         newp = new AstVarRef{nodep->fileline(), ifaceRefVarp, VAccess::READ};
                     } else {
-                        AstVarXRef* const xrefp = new AstVarXRef{nodep->fileline(), ifaceRefVarp,
-                                                                 cellScope, VAccess::READ};
-                        xrefp->containsGenBlock(m_ds.m_genBlk);
-                        newp = xrefp;
+                        newp = newIfaceXRef(nodep->fileline(), ifaceRefVarp, cellScope);
                     }
 
                     AstNode* scopep = m_ds.m_unlinkedScopep;
@@ -8212,6 +8221,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     nodep->replaceWith(new AstSchemaRef{nodep->fileline(), schemap,
                                                         foundp->classOrPackagep(), nullptr});
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                } else if (allowScope && !allowFTask) {
+                    // Used as a scope, e.g. for a sequence's 'triggered' method, or a reference
+                    // to one of its items, which is reported below
+                    ok = true;
+                    m_ds.m_dotSymp = foundp;
+                    m_ds.m_dotPos = DP_SCOPE;
                 }
             } else if (AstTypedef* const defp = VN_CAST(foundp->nodep(), Typedef)) {
                 const bool ifaceFinalSegmentAllowed
@@ -8831,10 +8846,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // A modport expression port name hides an interface item of the same name
                 AstVarScope* vscp = findVirtualPortVarScope(dotSymp, nodep->name());
                 if (!vscp) {
-                    VSymEnt* const foundp
-                        = isGlobalClockXRef(nodep)
-                              ? findGlobalClockEventSymp(dotSymp, baddot)
-                              : m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, true, true);
+                    VSymEnt* const foundp = isGlobalClockXRef(nodep)
+                                                ? findGlobalClockEventSymp(dotSymp, baddot)
+                                                : m_statep->findSymPrefixed(dotSymp, nodep->name(),
+                                                                            baddot, true, true);
                     vscp = foundp ? VN_CAST(foundp->nodep(), VarScope) : nullptr;
                 }
                 // If found, check if it's ok to access in case it's in a hier_block
@@ -8975,7 +8990,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         {
             m_ds.init(m_curSymp);
             if (nodep->name() == "randomize" && (nodep->argsp() || nodep->withp())) {
-                m_randMethodCallp = nodep;
                 const AstNodeDType* fromDtp = nodep->fromp()->dtypep();
                 if (!fromDtp) {
                     if (const AstNodeVarRef* const varRefp = VN_CAST(nodep->fromp(), NodeVarRef)) {
@@ -9023,6 +9037,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         }
                     }
                 }
+                m_randMethodCallp = nodep;
             }
             iterateChildren(nodep);
         }
@@ -9169,7 +9184,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         } else if (m_ds.m_dotp && m_ds.m_dotPos == DP_FINAL) {
             nodep->dotted(m_ds.m_dotText);  // Maybe ""
             if (m_ds.m_unresolvedDeferred) return;  // Link after V3Param
-            // Only flag FTaskRefs under generate-if/case blocks that may be
+            // Only flag FTaskRefs through generate-if/case blocks that may be
             // pruned.  GenFor and plain begin-blocks won't be pruned by V3Param.
             // VarXRef uses the broader m_genBlk flag (set for all GenBlocks)
             // because genfor unrolling also removes variables.
@@ -9493,11 +9508,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
         const bool dotFinal = m_ds.m_dotPos == DP_FINAL;
-        const bool finalPos = m_ds.m_dotPos == DP_FINAL;
         iterateAndNextNull(nodep->fromp());
         // A dotted reference ending in an element of an interface array: the instance array
         // resolved to its variable, leaving a scope position; select from it, as when not dotted
-        if (finalPos && m_ds.m_dotPos == DP_SCOPE && VN_IS(nodep->fromp(), VarXRef)) {
+        if (dotFinal && m_ds.m_dotPos == DP_SCOPE && VN_IS(nodep->fromp(), VarXRef)) {
             m_ds.m_dotPos = DP_FINAL;
         }
         if (m_ds.m_unresolvedClass) {
@@ -10103,6 +10117,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     void visit(AstClass* nodep) override {
         if (nodep->user3SetOnce()) return;
+        // A class template V3Param kept after an error is not elaborated, so not linked
+        if (!m_statep->forPrimary() && nodep->hasGParam()) return;
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
         checkNoDot(nodep);
