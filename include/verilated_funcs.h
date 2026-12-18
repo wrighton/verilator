@@ -985,10 +985,7 @@ inline IData VL_COUNTONES_W(int words, WDataInP const lwp) VL_PURE {
 inline IData VL_COUNTBITS_I(int lbits, IData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
     const int ctrlSum = (ctrl0 & 0x1) + (ctrl1 & 0x1) + (ctrl2 & 0x1);
     if (ctrlSum == 3) return VL_COUNTONES_I(lhs);
-    if (ctrlSum == 0) {
-        const IData mask = (lbits == 32) ? -1 : ((1 << lbits) - 1);
-        return VL_COUNTONES_I(~lhs & mask);
-    }
+    if (ctrlSum == 0) return VL_COUNTONES_I(~lhs & VL_MASK_I(lbits));
     return (lbits == 32) ? 32 : lbits;
 }
 inline IData VL_COUNTBITS_Q(int lbits, QData lhs, IData ctrl0, IData ctrl1, IData ctrl2) VL_PURE {
@@ -1449,7 +1446,7 @@ inline WDataOutP VL_MULS_WWW(int lbits, WDataOutP owp, WDataInP lwp, WDataInP rw
 
 inline IData VL_DIVS_III(int lbits, IData lhs, IData rhs) VL_PURE {
     if (VL_UNLIKELY(rhs == 0)) return 0;
-    // -MAX / -1 cannot be represented in twos complement, and will cause SIGFPE
+    // The most negative value / -1 wraps to itself in twos complement, but would cause SIGFPE
     if (VL_UNLIKELY(lhs == 0x80000000 && rhs == 0xffffffff)) return lhs;
     const int32_t lhs_signed = VL_EXTENDS_II(VL_IDATASIZE, lbits, lhs);
     const int32_t rhs_signed = VL_EXTENDS_II(VL_IDATASIZE, lbits, rhs);
@@ -1457,7 +1454,7 @@ inline IData VL_DIVS_III(int lbits, IData lhs, IData rhs) VL_PURE {
 }
 inline QData VL_DIVS_QQQ(int lbits, QData lhs, QData rhs) VL_PURE {
     if (VL_UNLIKELY(rhs == 0)) return 0;
-    // -MAX / -1 cannot be represented in twos complement, and will cause SIGFPE
+    // The most negative value / -1 wraps to itself in twos complement, but would cause SIGFPE
     if (VL_UNLIKELY(lhs == 0x8000000000000000ULL && rhs == 0xffffffffffffffffULL)) return lhs;
     const int64_t lhs_signed = VL_EXTENDS_QQ(VL_QUADSIZE, lbits, lhs);
     const int64_t rhs_signed = VL_EXTENDS_QQ(VL_QUADSIZE, lbits, rhs);
@@ -1915,13 +1912,11 @@ inline void VL_STREAMR_RII(int lbits, VlQueue<T>& q, IData ld, IData rd_log2) VL
 }
 
 template <std::size_t N_Words>
-inline void VL_STREAMR_RII(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q, IData ld,
+inline void VL_STREAMR_RII(int lbits, VlQueue<VlWide<N_Words>>& q, IData ld,
                            IData rd_log2) VL_PURE {
-    // Left-justified, zero-filled on the right (IEEE 1800-2023 11.4.14)
     q.clear();
     VlWide<N_Words> value;
-    VL_ZERO_W(queueBits, value);
-    _vl_insert_WI(value, ld, queueBits - 1, queueBits - lbits);
+    VL_SET_WI(value, ld);
     q.push_back(value);
 }
 
@@ -1994,13 +1989,11 @@ inline IData VL_STREAMR_QRI(int lbits, const VlQueue<T>& q, IData rd_log2) VL_PU
 }
 
 template <std::size_t N_Words>
-inline void VL_STREAMR_RQI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q, QData ld,
+inline void VL_STREAMR_RQI(int lbits, VlQueue<VlWide<N_Words>>& q, QData ld,
                            IData rd_log2) VL_PURE {
-    // Left-justified, zero-filled on the right (IEEE 1800-2023 11.4.14)
-    q.clear();
+    q.clear();  // Empty the queue first
     VlWide<N_Words> value;
-    VL_ZERO_W(queueBits, value);
-    _vl_insert_WQ(value, ld, queueBits - 1, queueBits - lbits);
+    VL_SET_WQ(value, ld);
     q.push_back(value);
 }
 
@@ -2046,17 +2039,13 @@ inline void VL_STREAMR_RWI(int lbits, int queueBits, VlQueue<T>& q, WDataInP con
 template <std::size_t N_Words>
 inline void VL_STREAMR_RWI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q,
                            WDataInP const lwp, IData rd_log2) VL_PURE {
-    // Elements take the stream from the left, the last zero-filled on the right
-    // (IEEE 1800-2023 11.4.14)
-    q.clear();
-    for (int msb = lbits - 1; msb >= 0; msb -= queueBits) {
-        const int width = std::min(queueBits, msb + 1);
-        VlWide<N_Words> bits;
-        VL_SEL_WWII(width, lbits, bits, lwp, msb - width + 1, width);
-        VlWide<N_Words> value;
-        VL_ZERO_W(queueBits, value);
-        _vl_insert_WW(value, bits, queueBits - 1, queueBits - width);
-        q.push_back(value);
+    q.clear();  // Empty the queue first
+    const int numWords = VL_BITWORD_E(lbits);
+    VlWide<N_Words> value;
+    for (int ii = 0; ii < N_Words; ii++) value.at(ii) = 0;
+    for (int word = numWords - 1; word >= 0; word--) {
+        value.at(word) = lwp[word];
+        if ((word % N_Words) == 0) { q.push_back(value); }
     }
 }
 
@@ -4595,7 +4584,7 @@ inline std::string VL_REPLICATEN_NNQ(int rbits, const std::string& lhs, QData re
     std::string result;
     // A result too long to make fails here at once, not as it grows
     result.reserve(VL_UNLIKELY(rep > result.max_size() / lhs.length()) ? result.max_size()
-                                                                        : lhs.length() * rep);
+                                                                       : lhs.length() * rep);
     for (QData times = 0; times < rep; ++times) result += lhs;
     return result;
 }
