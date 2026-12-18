@@ -988,8 +988,16 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+int AstNode::s_purityNamedMethod = 0;
+
+bool AstNode::isPureNamedMethod() {
+    if (isPure()) return true;
+    const VPurityNamedMethod namedMethod;
+    return isPure();
+}
+
 void AstNode::purityCheck() {
-    if (VL_UNLIKELY(!isPure())) {
+    if (VL_UNLIKELY(!isPureNamedMethod())) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"
                          << this->warnMore()
