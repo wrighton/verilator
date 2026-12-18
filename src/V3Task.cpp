@@ -2254,7 +2254,7 @@ class TaskVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (m_inSensesp && !nodep->isPure()) {
+        if (m_inSensesp && !nodep->isPureIgnoringOverrides()) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Impure function calls in sensitivity lists");
             nodep->taskp(nullptr);  // So V3Broken doesn't complain

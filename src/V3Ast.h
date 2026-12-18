@@ -544,6 +544,9 @@ public:
     static void debugTreeChange(const AstNode* nodep, const char* prefix, int lineno, bool next);
 
 protected:
+    friend class VPurityIgnoreOverrides;
+    static int s_purityIgnoresOverrides;  // Count of VPurityIgnoreOverrides in scope
+
     // CONSTRUCTORS
     AstNode(VNType t, FileLine* fl);
     virtual ~AstNode() = default;  // Use 'deleteTree' instead
@@ -1050,6 +1053,8 @@ public:
     virtual bool isPredictOptimizable() const { return !isTimingControl(); }
     // Else a $display, etc, that must be ordered with other displays
     virtual bool isPure() { return true; }
+    // As isPure, under VPurityIgnoreOverrides
+    bool isPureIgnoringOverrides();
     // Iff isPure on current node and any nextp()
     bool isPureAndNext() { return isPure() && (!nextp() || nextp()->isPure()); }
     // An event control, delay, wait, etc.
@@ -1386,6 +1391,23 @@ public:
         int count = 0;
         return this->exists([&count, limit](const AstNode*) { return ++count > limit; });
     }
+};
+
+// While in scope, isPure gives a virtual call only the side effects of the named method, for
+// checks that reject or warn, so effects found through overrides only stop optimizations
+class VPurityIgnoreOverrides final {
+public:
+    // Cached purity is of the other classification, so is cleared on entry and exit
+    VPurityIgnoreOverrides() {
+        VIsCached::clearCacheTree();
+        ++AstNode::s_purityIgnoresOverrides;
+    }
+    ~VPurityIgnoreOverrides() {
+        --AstNode::s_purityIgnoresOverrides;
+        VIsCached::clearCacheTree();
+    }
+    VL_UNCOPYABLE(VPurityIgnoreOverrides);
+    VL_UNMOVABLE(VPurityIgnoreOverrides);
 };
 
 // Forward declarations of specializations defined in V3Ast.cpp
