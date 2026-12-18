@@ -1,7 +1,8 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
 // A tristate driver of an interface net through an upward path, in a module with instances
-// along a path of the names of the instances above it
+// along a path of the names of the instances above it, instantiated under two instances
+// of the module the path names
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
@@ -38,6 +39,8 @@ endmodule
 
 module t;
   mid u ();
+  // Another instance, so instances of ch find different interface instances
+  mid u2 ();
   initial begin
     #1;
     `checkh(u.a.d, 1'b1);
@@ -47,6 +50,15 @@ module t;
     #1;
     `checkh(u.a.d, 1'b0);
     `checkh(u.c.t.u.a.d, 1'b1);
+    `checkh(u2.a.d, 1'b1);
+    u2.c.en = 1;
+    u2.c.v = 0;
+    u.c.v = 1;
+    #1;
+    `checkh(u.a.d, 1'b1);
+    `checkh(u2.a.d, 1'b0);
+    u2.c.en = 0;
+    u.c.v = 0;
     u.c.v = 1;
     #1;
     `checkh(u.a.d, 1'b1);

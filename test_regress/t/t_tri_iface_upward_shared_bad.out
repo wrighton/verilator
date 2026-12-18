@@ -1,0 +1,6 @@
+%Error: t/t_tri_iface_upward_shared_bad.v:16:16: Unsupported: Tristate driver of an interface net through an upward path from instances that find the same interface instance: 'mid.a'
+                                               : ... note: In instance 't.u.d2'
+   16 |   assign mid.a.d = en ? v : 1'bz;
+      |                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
