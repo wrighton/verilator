@@ -720,6 +720,14 @@ static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp,
     return plain ? netp : nullptr;
 }
 
+// Whether a value is a constant containing z bits, or a condition selecting one, as a tristate
+// driver is
+static bool drivesZ(const AstNodeExpr* exprp) {
+    if (const AstConst* const constp = VN_CAST(exprp, Const)) return constp->num().hasZ();
+    const AstCond* const condp = VN_CAST(exprp, Cond);
+    return condp && (drivesZ(condp->thenp()) || drivesZ(condp->elsep()));
+}
+
 // Bounds of the search for ports fed from inout ports, which past any of them finds fewer ports:
 // runs of a value, bits a run needs, and steps, fixed plus a number per node of the netlist.
 constexpr size_t FORCE_MAX_PIECES = 4096;
@@ -2743,13 +2751,6 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         iterateAndNextConstNull(nodep->rhsp());
     }
     void visit(AstRelease*) override {}
-    // Whether a value is a constant containing z bits, or a condition selecting one, as a
-    // tristate driver is
-    static bool drivesZ(const AstNodeExpr* exprp) {
-        if (const AstConst* const constp = VN_CAST(exprp, Const)) return constp->num().hasZ();
-        const AstCond* const condp = VN_CAST(exprp, Cond);
-        return condp && (drivesZ(condp->thenp()) || drivesZ(condp->elsep()));
-    }
     // The value of srcp reaches the variables of dstps, which V3Tristate resolves from the
     // enables of their drivers when 'resolved' or the value has a z of its own
     void addFlow(const AstNode* srcp, const std::vector<const AstVar*>& dstps, bool resolved) {
@@ -4196,6 +4197,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool m_forcedIfacePorts = false;  // Some interface inout port has a force domain
     // Comparisons of forced interface ports reported unsupported, which stay in the tree
     std::unordered_set<const AstNode*> m_unsupCompareps;
+    // Forced interface nets whose read enable is needed by a strength resolver.
+    std::unordered_set<const AstVar*> m_forceStrengthSourceps;
     // Forces of ports whose value passes through a construct not modeled, see
     // rejectUnmodeledForcePorts: node, what, forced port
     std::vector<std::tuple<const AstNode*, const char*, const AstVar*>> m_unmodeledForces;
@@ -5261,8 +5264,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         const std::unordered_set<const AstVar*>& liveForcedps = m_liveForcedps;
         // Variables a force through inout ports of interfaces joined to them reaches, each with
-        // the connection joining it and the forced port
+        // the connection joining it and the forced port; those a force of z reaches
         std::unordered_map<const AstVar*, std::pair<const AstPin*, const AstVar*>> joinedps;
+        std::unordered_map<const AstVar*, const AstVar*> joinedZps;
         std::vector<std::pair<const AstVar*, const AstVar*>> joinPortps;
         for (const AstVar* const varp : liveForcedps) {
             const AuxAstVar* const auxp = m_varAux.tryGet(varp);
@@ -5283,10 +5287,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (it == connectionsp.end()) continue;
             for (const AstPin* const pinp : it->second) {
                 const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
-                if (!refp
-                    || !joinedps.emplace(refp->varp(), std::make_pair(pinp, forcedp)).second) {
-                    continue;
-                }
+                if (!refp) continue;
+                const bool newVar
+                    = joinedps.emplace(refp->varp(), std::make_pair(pinp, forcedp)).second;
+                // A force of z reaching a variable already reached carries on past it
+                const bool newZ = m_zForcedps.count(forcedp)
+                                  && joinedZps.emplace(refp->varp(), forcedp).second;
+                if (!newVar && !newZ) continue;
                 if (refp->varp()->declDirection() == VDirection::INOUT) {
                     joinPortps.emplace_back(refp->varp(), forcedp);
                 }
@@ -5411,6 +5418,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         };
         for (const auto& pair : writersp) {
             if (pair.second.size() < 2) continue;
+            const bool ifaceStrength
+                = ifaceNetps.count(pair.first) && isStrengthGroupNet(pair.first);
             const auto firstStrengths = strengthsOf(pair.second.front());
             const bool differ = std::any_of(
                 pair.second.begin(), pair.second.end(), [&](const AstNodeAssign* assignp) {
@@ -5420,13 +5429,29 @@ class TristateVisitor final : public TristateBaseVisitor {
                 });
             if (!differ) continue;
             for (const AstNodeAssign* const assignp : pair.second) {
+                const bool rhsDrivesZ = drivesZ(assignp->rhsp());
                 foreachValueRef(assignp->rhsp(), [&](const AstNodeVarRef* refp) {
                     // Only a force or a drive with a z lets a weaker driver win
                     const AstVar* const varp = refp->varp();
-                    if (liveForcedps.count(varp) && varp->isNet()
-                        && (zCapable(varp) || m_zForcedps.count(varp))) {
+                    if (!varp->isNet()) return;
+                    // An interface strength group resolves the value and enable of a net a
+                    // force names, read by a driver already resolved with its enable; a force
+                    // of z through a joined inout port is not resolved
+                    const bool ifaceSource = rhsDrivesZ && assignp->rhsp()->isPure()
+                                             && ifaceStrength && ifaceNetps.count(varp)
+                                             && !varp->isIO() && !varp->isWiredNet()
+                                             && !varp->isPulldown() && !varp->isPullup();
+                    if (joinedZps.count(varp)) {
                         reject(assignp, "into a net with drivers of other strengths", varp);
+                        return;
                     }
+                    if (!liveForcedps.count(varp)) return;
+                    if (!zCapable(varp) && !m_zForcedps.count(varp)) return;
+                    if (ifaceSource) {
+                        m_forceStrengthSourceps.emplace(varp);
+                        return;
+                    }
+                    reject(assignp, "into a net with drivers of other strengths", varp);
                 });
             }
         }
@@ -6871,13 +6896,14 @@ class TristateVisitor final : public TristateBaseVisitor {
         return !isTristateVar(varp) && !aux.resolvedTristate && !varp->isIO() && !aux.cellOutput
                && (aux.assigned || !varp->isNet());
     }
-    // Net a force or release of which overrides its drivers rather than driving it (IEEE
-    // 1800-2023 10.6.2): an interface strength net, a net of a module that is not a port, or a
-    // forced port with the enable of the net it connects to
+    // Net a force or release of which overrides its drivers rather than driving it
+    // (IEEE 1800-2023 10.6.2): an interface strength net, a forced interface net a strength
+    // resolver reads, a net of a module that is not a port, or a forced port with the enable
+    // of the net it connects to
     bool isForceOverrideNet(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
         return isIfaceStrengthNet(varp) || (varp->isNet() && !varp->isIO() && !aux.inIface)
-               || aux.resolvedEnVarp;
+               || m_forceStrengthSourceps.count(varp) || aux.resolvedEnVarp;
     }
     // A force value keeps the value-only lowering of a module net with an alias or a
     // hierarchical writer, as making the net tristate would reject that writer
@@ -6914,8 +6940,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_varAux(varp).forcedPortEnVarp = enVarp;
     }
     // Whether a force of a net also forces its enable, known once every module is processed:
-    // an interface strength net, a net of a module that is not a port and has an enable, or a
-    // forced port with the enable of its connection
+    // an interface strength net, a net that is not a port and has an enable, or a forced port
+    // with the enable of its connection
     bool isForcedEnableNet(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
         return isIfaceStrengthNet(varp) || aux.resolvedEnVarp || aux.forcedPortEnVarp
@@ -9077,13 +9103,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                            : nullptr;
             }
             // The enable of a net excludes its pull, which a force of the net overrides. Of a
-            // forced net, only the enable of an interface strength net is taken here
+            // forced net, only the enable of an interface strength net, or of a forced net a
+            // strength resolver reads, is taken here
             if (!aux.bitPulls.empty()) return nullptr;
             if (!varp->isForced()) {
                 return aux.pullp ? newAllZerosOrOnes(lhsp, true) : newForceValueSelEnp(rhsp, refp);
             }
-            return !aux.pullp && isIfaceStrengthNet(varp) ? newForceValueSelEnp(rhsp, refp)
-                                                          : nullptr;
+            if (!aux.pullp && (isIfaceStrengthNet(varp) || m_forceStrengthSourceps.count(varp))) {
+                return newForceValueSelEnp(rhsp, refp);
+            }
+            return nullptr;
         }
         return nullptr;
     }
@@ -10218,8 +10247,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             } else if (nodep->access().isReadOnly()
                        // Not already processed, nor varref from visit(AstPin) creation
                        && !nodep->user1p()
-                       // Reference to another tristate variable
-                       && m_tgraph.isTristate(nodep->varp())
+                       // Reference to a tristate variable, including a forced interface net
+                       // whose enable is resolved in its own module
+                       && (m_tgraph.isTristate(nodep->varp())
+                           || (VN_IS(nodep, VarXRef)
+                               && m_forceStrengthSourceps.count(nodep->varp())))
                        // whose enable here has all its drivers, unlike one also written
                        // through a hierarchical reference, which reads as driven
                        && !writtenElsewhere(nodep->varp())
@@ -10271,6 +10303,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFO(9, "  setTristate-port " << nodep);
                 m_tgraph.setTristate(nodep);
             }
+            if (m_forceStrengthSourceps.count(nodep)) m_tgraph.setTristate(nodep);
             if (m_zInputWiredps.count(nodep)) {
                 UINFO(9, "  setTristate-wired " << nodep);
                 m_tgraph.setTristate(nodep);

@@ -265,7 +265,60 @@ module m_mixed;
   end
 endmodule
 
+// The weak driver wins only on bits the forwarded, forced net does not drive.
+interface force_forward_source_if (input bit en, input bit [2:0] data);
+  wire [2:0] value;
+  assign value = en ? data : 'z;
+endinterface
+
+interface force_forward_sink_if;
+  wire [2:0] value;
+  assign (weak0, weak1) value = 3'b101;
+endinterface
+
+module m_forward;
+  bit source_on = 1;
+  bit forward_on = 1;
+  bit [2:0] ordinary = 3'b010;
+  bit [2:0] replacement = 3'b011;
+  force_forward_source_if src (source_on, ordinary);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? src.value : 'z;
+  // A plain read of the sink is the resolved value
+  wire [2:0] snoop = dst.value;
+  initial begin
+    #1;
+    `checkh(dst.value, 3'b010);
+    force src.value = replacement;
+    #1;
+    `checkh(dst.value, 3'b011);
+    replacement = 3'b110;
+    #1;
+    `checkh(dst.value, 3'b110);
+    force src.value = 3'bz1z;
+    #1;
+    `checkh(dst.value, 3'b111);
+    `checkh(snoop, 3'b111);
+    ordinary = 3'b001;
+    release src.value;
+    #1;
+    `checkh(dst.value, 3'b001);
+    source_on = 0;
+    #1;
+    `checkh(dst.value, 3'b101);
+    source_on = 1;
+    forward_on = 0;
+    #1;
+    `checkh(dst.value, 3'b101);
+  end
+endmodule
+
 module t;
+  m_forward forwarded ();
+  m_release_only release_only ();
+  m_forward_plain forward_plain ();
+  m_wrap wrap ();
+  m_forward_select forward_select ();
   m #(0, 0, 0, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_direct_always ();
   m #(0, 1, 0, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_direct_floating ();
   m #(0, 0, 1, 4'b0011, 4'b1111, 4'b0001, 4'b1111) two_state_var_task_always ();
@@ -355,5 +408,117 @@ module t;
     #10;
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+endmodule
+
+// A release with no force, and a force in a task never called, leave the net driven.
+interface release_only_source_if;
+  wire [2:0] value;
+  assign value = 3'b010;
+  initial release value;
+  task automatic never();
+    force value = 3'b111;
+  endtask
+endinterface
+
+module m_release_only;
+  release_only_source_if src ();
+  force_forward_sink_if dst ();
+  assign dst.value = src.value;
+  initial begin
+    #1;
+    `checkh(dst.value, 3'b010);
+  end
+endmodule
+
+// A source net with no z driver of its own, forced to partial z, forwarded by a driver of z.
+interface forward_plain_source_if (
+    input bit [2:0] data
+);
+  wire [2:0] value = data;
+endinterface
+
+module m_forward_plain;
+  bit forward_on = 1;
+  bit [2:0] data = 3'b010;
+  forward_plain_source_if src (data);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? src.value : 'z;
+  initial begin
+    #1;
+    `checkh(dst.value, 3'b010);
+    force src.value = 3'bz1z;
+    #1;
+    `checkh(dst.value, 3'b111);
+    data = 3'b100;
+    release src.value;
+    #1;
+    `checkh(dst.value, 3'b100);
+  end
+endmodule
+
+// A wrapper forcing its port from an inner net forced from a net with a weak driver, while the
+// inner net also reaches another net with a weak driver
+interface wrap_inner_if;
+  wire [2:0] cmd;
+endinterface
+
+interface wrap_pulled_if;
+  wire [2:0] cmd;
+  assign (weak0, weak1) cmd = 3'b000;
+endinterface
+
+interface wrap_force_if (
+    inout wire [2:0] cmd,
+    input bit active
+);
+  wrap_inner_if a_if ();
+  wrap_pulled_if b_if ();
+  wrap_pulled_if c_if ();
+  always @(posedge active) begin
+    force a_if.cmd = c_if.cmd;
+    force cmd = a_if.cmd;
+  end
+  assign b_if.cmd = active ? 'z : a_if.cmd;
+endinterface
+
+module m_wrap;
+  bit active = 0;
+  bit [2:0] drive = 3'b101;
+  wire [2:0] cmd;
+  wrap_force_if u (
+      cmd,
+      active
+  );
+  assign u.c_if.cmd = active ? drive : 'z;
+  initial begin
+    #1;
+    `checkh(u.c_if.cmd, 3'b000);
+    active = 1;
+    #1;
+    `checkh(cmd, 3'b101);
+    `checkh(u.b_if.cmd, 3'b000);
+    drive = 3'b010;
+    #1;
+    `checkh(cmd, 3'b010);
+  end
+endmodule
+
+// A forwarder selecting bits of the forced source, with a z of its own.
+module m_forward_select;
+  bit forward_on = 1;
+  bit [2:0] data = 3'b011;
+  forward_plain_source_if src (data);
+  force_forward_sink_if dst ();
+  assign dst.value = forward_on ? {src.value[1:0], 1'b0} : 'z;
+  initial begin
+    #1;
+    `checkh(dst.value, 3'b110);
+    force src.value = 3'b0z0;
+    #1;
+    `checkh(dst.value, 3'b100);
+    release src.value;
+    #1;
+    `checkh(dst.value, 3'b110);
   end
 endmodule

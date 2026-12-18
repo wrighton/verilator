@@ -217,8 +217,97 @@ module u_ports (
   end
 endmodule
 
+// A net forced to z through an interface inout port joined to it, passing into a net with a
+// weak driver
+interface joined_leaf_if (
+    inout wire p
+);
+  initial force p = 1'bz;
+endinterface
+
+module u_joined_strength;
+  wire value;
+  assign value = 1'b0;
+  joined_leaf_if child (value);
+  wire y;
+  assign y = value;
+  assign (weak0, weak1) y = 1'b1;
+endmodule
+
+// A forced interface net driving, with no z of its own, a net with a weak driver
+interface plain_source_if;
+  bit en;
+  wire n;
+  assign n = en ? 1'b0 : 1'bz;
+endinterface
+
+interface plain_sink_if;
+  plain_source_if s ();
+  wire y;
+  assign y = s.n;
+  assign (weak0, weak1) y = 1'b1;
+  initial force s.n = 1'b0;
+endinterface
+
+// Forces of 0 and of z through two interface inout ports joined to one net, and a net both
+// forced and reached by a force of z through a joined port
+interface joined_zero_if (
+    inout wire p
+);
+  initial force p = 1'b0;
+endinterface
+
+module u_joined_two;
+  wire value;
+  assign value = 1'b0;
+  joined_zero_if zero (value);
+  joined_leaf_if z (value);
+  wire y;
+  assign y = value;
+  assign (weak0, weak1) y = 1'b1;
+endmodule
+
+module u_joined_forced;
+  wire value;
+  assign value = 1'b0;
+  joined_leaf_if z (value);
+  wire y;
+  assign y = value;
+  assign (weak0, weak1) y = 1'b1;
+  initial #5 force value = 1'b0;
+endmodule
+
+// A forced interface net forwarded through a select with a side effect
+interface impure_source_if;
+  wire [2:0] value = 3'b011;
+endinterface
+
+interface impure_sink_if;
+  wire [2:0] y;
+  assign (weak0, weak1) y = 3'b101;
+endinterface
+
+module u_impure_forward;
+  int count = 0;
+  function automatic int pick();
+    ++count;
+    return count % 3;
+  endfunction
+  impure_source_if src ();
+  impure_sink_if dst ();
+  // verilator lint_off SIDEEFFECT
+  assign dst.y = count[0] ? {src.value[pick()], 2'b00} : 'z;
+  // verilator lint_on SIDEEFFECT
+  initial force src.value = 3'b0z0;
+endmodule
+
 module t;
+  plain_sink_if plain_sink ();
+  u_impure_forward impure_forward ();
+  u_joined_two joined_two ();
+  u_joined_forced joined_forced ();
   u_partial_net partial_net ();
+  u_joined_strength joined_strength ();
   u_undriven_net undriven_net ();
   u_tristate_concat tristate_concat ();
   u_func_call func_call ();
