@@ -454,6 +454,12 @@ module t (
   `signal(FOLD_SELF_LE, rand_a <= rand_a);
   `signal(FOLD_SELF_LES, srand_a <= srand_a);
   `signal(FOLD_MUX_FROM_ONES, ones[rand_a[5:0]]);
+  bit [63:0] ones_2state;  // Two-state, so out of range bits read as zero
+  assign ones_2state = '1;
+  `signal(FOLD_MUX_FROM_ONES_PARTIAL, ones_2state[rand_a[5:0] +: 4]);
+  bit [8:0] ones_9;  // Index can pass the top bit
+  assign ones_9 = '1;
+  `signal(FOLD_MUX_FROM_ONES_GUARDED, ones_9[rand_a[3:0]]);
   `signal(FOLD_MUX_FROM_ZERO, zero[rand_a[5:0]]);
   `signal(REPLACE_MUX_WITH_SEL, rand_a[const_a[5:0]]);
   // Bits read out of range are X, so only the bits in range are compared
