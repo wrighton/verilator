@@ -107,6 +107,9 @@ private:
     V3UniqueNames m_disableCntNames{"__VdisableCnt"};  // Disable condition counter name generator
     V3UniqueNames m_blockNames{"__VassertBlock"};  // Names of blocks with temporaries
     V3UniqueNames m_activeNames{"__VassertsActive"};  // Active asserts map name generator
+    // Time of the last tick of each clock of an s_until in the module, by the process setting
+    // it; a module has few clocks, so it is searched linearly
+    std::vector<std::pair<const AstSenTree*, AstVar*>> m_lastTickps;
     V3UniqueNames m_drivenNames{"__VclockingDriven"};  // Clockvar drive flag name generator
     bool m_inAssign = false;  // True if in an AssignNode
     bool m_inAssignDlyLhs = false;  // True if in AssignDly's LHS
@@ -246,6 +249,16 @@ private:
         return new AstIf{flp, new AstNot{flp, isTriggeredp}, waitp};
     }
 
+    // Whether each tick of the clock is an edge of a signal, which a process on it sees
+    // before a $finish on that tick
+    static bool edgeClocked(const AstSenTree* sentreep) {
+        if (!sentreep->sensesp()) return false;
+        for (const AstSenItem* itemp = sentreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (!itemp->edgeType().anEdge()) return false;
+        }
+        return true;
+    }
     AstSenTree* newSenTree(AstNode* nodep, AstSenTree* useTreep = nullptr,
                            AstNodeCoverOrAssert* cassertp = nullptr) {
         // Create sentree based on clocked or default clock
@@ -1461,6 +1474,42 @@ private:
                                                nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activep->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(activep);
+            // The time of the last tick, which a $finish on that tick ends the simulation
+            // before the attempts waiting for it check. A process on the clock sees such a tick
+            // first only of the edge of a signal; on another clock, as of an event, a pending
+            // attempt is decided at the end by the values sampled there.
+            AstSenTree* const clockp = newSenTree(nodep);
+            AstVar* tickp = nullptr;
+            if (!edgeClocked(clockp)) {
+                VL_DO_DANGLING(clockp->deleteTree(), clockp);
+            } else {
+                // Of the same variables, which sameTree tells apart only by name
+                const auto varpsOf = [](const AstSenTree* treep) {
+                    std::vector<const AstVar*> varps;
+                    treep->foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
+                    return varps;
+                };
+                for (const auto& itr : m_lastTickps) {
+                    if (itr.first->sameTree(clockp) && varpsOf(itr.first) == varpsOf(clockp)) {
+                        tickp = itr.second;
+                        break;
+                    }
+                }
+                if (tickp) {
+                    VL_DO_DANGLING(clockp->deleteTree(), clockp);
+                } else {
+                    // In real time, which a $finish within a time unit does not round onto
+                    tickp = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vtick",
+                                       nodep->findBasicDType(VBasicDTypeKwd::DOUBLE)};
+                    tickp->lifetime(VLifetime::STATIC_EXPLICIT);
+                    m_modp->addStmtsp(tickp);
+                    m_modp->addStmtsp(
+                        new AstAlways{flp, VAlwaysKwd::ALWAYS, clockp,
+                                      new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                                    new AstTimeD{flp, m_modp->timeunit()}}});
+                    m_lastTickps.emplace_back(clockp, tickp);
+                }
+            }
 
             AstVar* const donep
                 = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertDone", nodep->findBitDType()};
@@ -1477,9 +1526,10 @@ private:
             loopp->addStmtsp(new AstLoopTest{
                 flp, loopp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}});
             {
-                AstNodeStmt* const passp = new AstPExprClause{flp};
-                passp->addNext(decrementVarp);
+                // Decided before its action runs, which may still wait at the end
+                AstNodeStmt* const passp = decrementVarp;
                 passp->addNext(setDone());
+                passp->addNext(new AstPExprClause{flp});
                 AstNodeExpr* passCondp = rhsp;
                 if (nodep->isOverlapping()) {
                     passCondp = new AstLogAnd{flp, lhsp->cloneTreePure(false), passCondp};
@@ -1487,9 +1537,9 @@ private:
                 loopp->addStmtsp(new AstIf{flp, passCondp, passp});
             }
             {
-                AstNodeStmt* const failp = new AstPExprClause{flp, false};
-                failp->addNext(decrementVarp->cloneTree(false));
+                AstNodeStmt* const failp = decrementVarp->cloneTree(false);
                 failp->addNext(setDone());
+                failp->addNext(new AstPExprClause{flp, false});
                 loopp->addStmtsp(new AstIf{
                     flp,
                     new AstLogAnd{flp,
@@ -1528,8 +1578,17 @@ private:
                 new AstLoopTest{flp, finalLoopp,
                                 new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                            new AstConst{flp, 0}}});
-            finalLoopp->addStmtsp(new AstIf{flp, finalCondp, new AstPExprClause{flp},
-                                            new AstPExprClause{flp, false}});
+            // An attempt pending at the end passes there only on a tick at the end, by its
+            // sampled values, as no later tick lets its right operand hold
+            // (IEEE 1800-2023 16.12.12, F.5.3)
+            AstNodeExpr* const passEndp
+                = tickp ? new AstLogAnd{flp,
+                                        new AstEqD{flp, new AstVarRef{flp, tickp, VAccess::READ},
+                                                   new AstTimeD{flp, m_modp->timeunit()}},
+                                        finalCondp}
+                        : finalCondp;
+            finalLoopp->addStmtsp(
+                new AstIf{flp, passEndp, new AstPExprClause{flp}, new AstPExprClause{flp, false}});
             finalLoopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
                               new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
@@ -1707,6 +1766,7 @@ private:
             m_defaultClkEvtVarp = nullptr;
         }
         m_defaultDisablep = nodep->defaultDisablep();
+        VL_RESTORER_CLEAR(m_lastTickps);
         m_modp = nodep;
         iterateChildren(nodep);
     }

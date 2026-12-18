@@ -1,0 +1,9 @@
+[15] s_until passed
+[15] s_until with a waiting fail action failed
+[15] s_until passed
+[15] s_until with a waiting fail action failed
+*-* All Finished *-*
+[20] s_until with a fail action waiting at the end failed
+[20] s_until with a fail action waiting at the end failed
+[20] s_until pending at the end failed
+[20] s_until pending at the end failed
