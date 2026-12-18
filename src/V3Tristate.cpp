@@ -2665,6 +2665,46 @@ public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
+        // A driver across hierarchy of an interface net with a value that may be z makes it
+        // tristate for every module driving it, so record those nets before any module is
+        // processed; a module driving the net with a plain assign, or an output of an instance,
+        // may come before the one driving the z. So does an instance's output whose port may
+        // drive z: a port its module drives with such a value, or connected to such a port of an
+        // instance in turn
+        std::unordered_map<const AstVar*, std::vector<const AstPin*>> portPinps;
+        netlistp->foreach([&](const AstPin* pinp) {
+            if (pinp->exprp() && pinp->modVarp() && pinp->modVarp()->isWritable()) {
+                portPinps[pinp->modVarp()].push_back(pinp);
+            }
+        });
+        std::unordered_set<const AstVar*> zPortps;
+        std::vector<const AstVar*> zPortWorkps;
+        const auto addZDriven = [&](const AstNodeVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (VN_IS(refp, VarXRef)) {
+                if (VN_IS(findParentModule(varp), Iface)) m_varAux(varp).ifaceTristate = true;
+            } else if (varp->isWritable() && zPortps.emplace(varp).second) {
+                zPortWorkps.push_back(varp);
+            }
+        };
+        netlistp->foreach([&](const AstNodeAssign* assp) {
+            if (VN_IS(assp, AssignForce)) return;
+            const bool zValue = assp->rhsp()->exists(
+                [](const AstConst* constp) { return constp->num().hasZ(); });
+            if (!zValue) return;
+            assp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW()) addZDriven(refp);
+            });
+        });
+        while (!zPortWorkps.empty()) {
+            const AstVar* const portp = zPortWorkps.back();
+            zPortWorkps.pop_back();
+            const auto it = portPinps.find(portp);
+            if (it == portPinps.end()) continue;
+            for (const AstPin* const pinp : it->second) {
+                pinp->exprp()->foreach([&](const AstNodeVarRef* refp) { addZDriven(refp); });
+            }
+        }
         // Process interface modules first, so an interface tristate net is recorded
         // (AuxAstVar::ifaceTristate) before any module that drives it across hierarchy is
         // graphed. A module driving such a net with a plain (non-Z) assign has no Z in its
