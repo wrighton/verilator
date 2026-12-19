@@ -769,6 +769,8 @@ public:
 class DelayedAnalysis final : public DelayedBase {
     // STATE
     size_t m_statPropagationSteps = 0;  // Edges followed propagating NBAs, for complexity
+    size_t m_statCalls = 0;  // Calls warned of, for complexity
+    size_t m_statLocations = 0;  // NBA locations formatted, for complexity
 
     // METHODS
 
@@ -871,6 +873,18 @@ class DelayedAnalysis final : public DelayedBase {
                 const CallVertex* const callVtxp = edge.top()->as<CallVertex>();
                 if (!callVtxp->m_mayNba) continue;
 
+                AstNodeCCall* const callp = callVtxp->m_callp;
+                ++m_statCalls;
+                static constexpr const char* msgp = "Unsupported: Non-blocking assignment in a "
+                                                    "function called from combinational logic";
+                // Where the warning is off at the call, as with -Wno-COMBDLYCALL, it is not shown,
+                // so issue it without listing the NBAs the call may execute: issued, it is still
+                // counted as suppressed, and listed for --debug
+                if (callp->fileline()->warnIsOff(V3ErrorCode::COMBDLYCALL)) {
+                    callp->v3warn(COMBDLYCALL, msgp);
+                    continue;
+                }
+
                 // Report all NBAs the call may execute, in source order
                 std::vector<const AstNodeStmt*> nbaps = reachableNbas(callVtxp);
                 std::sort(nbaps.begin(), nbaps.end(), [](const AstNode* ap, const AstNode* bp) {
@@ -878,15 +892,14 @@ class DelayedAnalysis final : public DelayedBase {
                 });
                 std::ostringstream locations;
                 for (const AstNodeStmt* const nbap : nbaps) {
+                    ++m_statLocations;
                     locations << nbap->warnOther()
                               << "... Location of reachable non-blocking assignment\n"
                               << nbap->warnContextSecondary();
                 }
-                AstNodeCCall* const callp = callVtxp->m_callp;
-                callp->v3warn(COMBDLYCALL, "Unsupported: Non-blocking assignment in a function "
-                                           "called from combinational logic\n"
-                                               << callp->warnContextPrimary() << '\n'
-                                               << locations.str());
+                callp->v3warn(COMBDLYCALL, msgp << '\n'
+                                                << callp->warnContextPrimary() << '\n'
+                                                << locations.str());
             }
         }
     }
@@ -1244,6 +1257,8 @@ class DelayedAnalysis final : public DelayedBase {
 public:
     ~DelayedAnalysis() {
         V3Stats::addStat("NBA, call graph propagation steps", m_statPropagationSteps);
+        V3Stats::addStat("NBA, calls warned of reachable NBAs", m_statCalls);
+        V3Stats::addStat("NBA, reachable NBA locations formatted", m_statLocations);
     }
     static void apply(State& state) { DelayedAnalysis{state}; }
 };
