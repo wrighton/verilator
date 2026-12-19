@@ -2802,20 +2802,22 @@ class WidthVisitor final : public VNVisitor {
 
         if (m_vup->final()) {
             AstNodeDType* expDTypep = m_vup->dtypeOverridep(nodep->dtypep());
-            AstNodeDType* const lhsDTypep = nodep->lhsp()->dtypep()->skipRefp();
-            expDTypep
-                = expDTypep->findBitOrLogicDType(expDTypep->width(), expDTypep->widthMin(),
-                                                 lhsDTypep->numeric(), expDTypep->isFourstate());
+            // The base is converted to the propagated type, so it is signed only if both are
+            // (IEEE 1800-2023 11.8.2)
+            const bool lhsSigned = nodep->lhsp()->isSigned() && expDTypep->isSigned();
+            expDTypep = expDTypep->findBitOrLogicDType(expDTypep->width(), expDTypep->widthMin(),
+                                                       VSigning::fromBool(lhsSigned),
+                                                       expDTypep->isFourstate());
             nodep->dtypep(expDTypep);
             iterateCheck(nodep, "LHS", nodep->lhsp(), CONTEXT_DET, FINAL, expDTypep, EXTEND_EXP);
             AstNode* newp = nullptr;  // No change
-            if (nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned()) {
+            if (lhsSigned && nodep->rhsp()->isSigned()) {
                 newp = new AstPowSS{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
-            } else if (nodep->lhsp()->isSigned() && !nodep->rhsp()->isSigned()) {
+            } else if (lhsSigned && !nodep->rhsp()->isSigned()) {
                 newp = new AstPowSU{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
-            } else if (!nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned()) {
+            } else if (!lhsSigned && nodep->rhsp()->isSigned()) {
                 newp = new AstPowUS{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
             }
@@ -4642,9 +4644,16 @@ class WidthVisitor final : public VNVisitor {
                 }
             }
             // Minwidth does not come from value, as spec says set based on parent
-            // and if we keep minwidth we'll consider it unsized which is incorrect
-            iterateCheck(nodep, "Enum value", nodep->valuep(), CONTEXT_DET, FINAL, nodep->dtypep(),
+            // and if we keep minwidth we'll consider it unsized which is incorrect.
+            // The value is cast to the base type (IEEE 1800-2023 6.24.1), so is evaluated as
+            // assigned, ignoring an offset added to it, then truncated
+            AstNodeDType* const valueDTypep = valuep->findBitOrLogicDType(
+                std::max(vdtypep->width(), valuep->width()),
+                std::max(vdtypep->widthMin(), valuep->widthMin()),
+                VSigning::fromBool(valuep->isSigned()), vdtypep->isFourstate());
+            iterateCheck(nodep, "Enum value", nodep->valuep(), CONTEXT_DET, FINAL, valueDTypep,
                          EXTEND_EXP, warnOn);
+            widthCheckSized(nodep, "Enum value", nodep->valuep(), vdtypep, EXTEND_EXP, warnOn);
             // Always create a cast, to avoid later ENUMVALUE warnings
             nodep->valuep(new AstCast{nodep->valuep()->fileline(), nodep->valuep()->unlinkFrBack(),
                                       nodep->dtypep()});
