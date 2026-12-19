@@ -3597,6 +3597,8 @@ class ConstVisitor final : public VNVisitor {
     }
 
     void visit(AstSenItem* nodep) override {
+        // Calls in an event expression are checked as checks rejecting impure code classify them
+        const VPurityForRemoval notForRemoval{false};
         iterateChildren(nodep);
         if (!m_doNConst) return;
         if (AstConst* const constp = VN_CAST(nodep->sensp(), Const)) {
@@ -4365,6 +4367,11 @@ class ConstVisitor final : public VNVisitor {
     }
 
     // Simplify
+    void visit(AstNodeDType* nodep) override {
+        // Expressions of a type are constant, never evaluated at run time
+        const VPurityForRemoval notForRemoval{false};
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstBasicDType* nodep) override {
         iterateChildren(nodep);
         nodep->cvtRangeConst();
@@ -4980,6 +4987,7 @@ void V3Const::constifyAllLint(AstNetlist* nodep) {
     // Only call from Verilator.cpp, as it uses user#'s
     UINFO(2, __FUNCTION__ << ":");
     {
+        const VPurityForRemoval forRemoval;
         ConstVisitor visitor{ConstVisitor::PROC_V_WARN, /* globalPass: */ true};
         (void)visitor.mainAcceptEdit(nodep);
     }  // Destruct before checking

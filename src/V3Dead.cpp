@@ -833,6 +833,7 @@ public:
         , m_elimDTypes{elimDTypes}
         , m_elimCells{elimCells}
         , m_containingFTaskRefp{nodep} {
+        const VPurityForRemoval forRemoval;
         // Prepare to remove some datatypes
         nodep->typeTablep()->clearCache();
 
