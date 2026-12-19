@@ -173,6 +173,7 @@ set(HEADERS
     V3ProtectLib.h
     V3RandSequence.h
     V3Randomize.h
+    V3RefAlias.h
     V3Reloop.h
     V3Reorder.h
     V3Rtmd.h
@@ -358,6 +359,7 @@ set(COMMON_SOURCES
     V3ProtectLib.cpp
     V3RandSequence.cpp
     V3Randomize.cpp
+    V3RefAlias.cpp
     V3Reloop.cpp
     V3Reorder.cpp
     V3Rtmd.cpp

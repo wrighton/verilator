@@ -29,6 +29,7 @@
 #include "V3Premit.h"
 
 #include "V3ConstPool.h"
+#include "V3RefAlias.h"
 #include "V3Stats.h"
 #include "V3UniqueNames.h"
 
@@ -48,6 +49,7 @@ class PremitVisitor final : public VNVisitor {
     // STATE - across all visitors
     VDouble0 m_extractedToConstPool;  // Statistic tracking
     VDouble0 m_temporaryVarsCreated;  // Statistic tracking
+    V3RefAlias m_refAlias;  // Storage shared through 'ref' arguments
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
@@ -229,6 +231,20 @@ class PremitVisitor final : public VNVisitor {
         checkNode(nodep);
     }
 
+    // Whether a wide target, written in parts, may share storage with what the RHS reads through
+    // a 'ref' argument. A whole value read is the same storage or other storage, so is not.
+    bool aliasedParts(const AstNodeAssign* nodep) {
+        const AstNodeExpr* const lhsp = nodep->lhsp();
+        const AstSel* const selp = VN_CAST(lhsp, Sel);
+        if (!lhsp->isWide() && !(selp && selp->fromp()->isWide())) return false;
+        const AstNodeExpr* const rhsp = nodep->rhsp();
+        if (VN_IS(rhsp, VarRef) || VN_IS(rhsp, ArraySel) || VN_IS(rhsp, MemberRef)
+            || VN_IS(rhsp, StructSel)) {
+            return false;
+        }
+        return m_refAlias.readsWritten(rhsp, lhsp);
+    }
+
     static bool rhsReadsLhs(const AstNodeAssign* nodep) {
         const VNUser3InUse user3InUse;
         nodep->lhsp()->foreach([](const AstVarRef* refp) {
@@ -289,8 +305,11 @@ class PremitVisitor final : public VNVisitor {
 
         // If the RHS reads the LHS, we need a temporary unless the update is atomic
         const bool isAtomic = VN_IS(nodep->lhsp(), VarRef) && !nodep->lhsp()->isWide();
-        if (!isAtomic && rhsReadsLhs(nodep)) {
-            createTemp(nodep->rhsp());
+        const bool aliased = !isAtomic && aliasedParts(nodep);
+        if (!isAtomic && (aliased || rhsReadsLhs(nodep))) {
+            AstVar* const varp = createTemp(nodep->rhsp());
+            // Substitution tracks variables, not the storage a 'ref' argument is bound to
+            if (aliased) varp->noSubst(true);
         } else {
             iterateAndNextNull(nodep->rhsp());
         }

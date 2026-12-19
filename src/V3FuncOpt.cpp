@@ -34,6 +34,7 @@
 #include "V3FuncOpt.h"
 
 #include "V3Global.h"
+#include "V3RefAlias.h"
 #include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -217,6 +218,7 @@ class FuncOptVisitor final : public VNVisitor {
 
     // STATE
     FuncOptStats& m_stats;  // Statistics
+    V3RefAlias m_refAlias;  // Storage shared through 'ref' arguments
 
     // True for e.g.: foo = foo >> 1; or foo[foo[0]] = ...;
     static bool readsLhs(AstNodeAssign* nodep) {
@@ -293,6 +295,7 @@ class FuncOptVisitor final : public VNVisitor {
 
         // If the RHS reads the LHS, we can't actually do this. Nodes inserted below are safe.
         if (!nodep->user1() && readsLhs(nodep)) return false;
+        if (!nodep->user1() && m_refAlias.readsWritten(nodep, nodep->lhsp())) return false;
 
         // Ok, actually split it now
         UINFO(5, "splitConcat optimizing " << nodep);
