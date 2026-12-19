@@ -587,8 +587,9 @@ class WidthSelVisitor final : public VNVisitor {
 
     AstNodeDType* sliceDType(AstPackArrayDType* nodep, int msb, int lsb) {
         // Return slice needed for msb/lsb, either as original dtype or a new slice dtype
+        // A part-select is unsigned even when it selects the whole array (IEEE 1800-2023 11.8.1)
         if (nodep->declRange().elements() == (msb - lsb + 1)  // Extracting whole of original array
-            && nodep->declRange().lo() == lsb) {
+            && nodep->declRange().lo() == lsb && !nodep->isSigned()) {
             return nodep;
         } else {
             // Need a slice data type, which is an array of the extracted
