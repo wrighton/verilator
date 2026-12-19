@@ -12,9 +12,9 @@
 // Wand nets driven through references by a module with a value a z may reach, and by a module
 // driving a value. Where the value is read from a variable the module assigns a z, continuously
 // or procedurally, from a net it leaves undriven, from an input port connected to a variable
-// holding a z, or is a z directly, the drivers are resolved. Where it is read from a variable
-// assigned another the module assigns a z, or one assigned from an input port tied to a z, and
-// for a net forced through a reference, one an output port of an instance drives, and one with
+// holding a z, or is a z directly, and for a net output ports of instances drive, the drivers are
+// resolved. Where it is read from a variable assigned another the module assigns a z, or one
+// assigned from an input port tied to a z, and for a net forced through a reference and one with
 // a driver in its interface that has a delay or reads a net, the net keeps its drivers.
 module pass (
     output wire o,
@@ -188,6 +188,88 @@ module val_dir (
 );
   assign i.d = x;
 endmodule
+interface ifc_pinz;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_vz (
+    output wire o,
+    input logic e
+);
+  logic a;
+  logic v;
+  assign a = e ? 1'b0 : 1'bz;
+  assign v = a;
+  assign o = v;
+endmodule
+module drv_pinz (
+    ifc_pinz i,
+    input logic e
+);
+  pass_vz u (
+      i.d,
+      e
+  );
+endmodule
+module val_pinz (
+    ifc_pinz i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
+interface ifc_pio;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_io (
+    inout wire io,
+    input logic v
+);
+  assign io = v;
+endmodule
+module drv_pio (
+    ifc_pio i,
+    input logic v
+);
+  pass_io u (
+      i.d,
+      v
+  );
+endmodule
+module val_pio (
+    ifc_pio i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
+interface ifc_pins;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_s (
+    output wire o,
+    input logic v
+);
+  assign (weak0, weak1) o = v;
+endmodule
+module drv_pins (
+    ifc_pins i,
+    input logic v
+);
+  pass_s u (
+      i.d,
+      v
+  );
+endmodule
+module val_pins (
+    ifc_pins i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
 interface ifc_kz;
   // verilator lint_off MULTIDRIVEN
   wand d;
@@ -258,8 +340,37 @@ module t;
       x
   );
   initial force u_frc.d = 1'b1;
-  // Known deviation: a net an output port drives, keeping its drivers, resolves those giving a z
-  // with or, as before, where IEEE 1800-2023 6.6.3 gives their and
+  // Test: an output port giving a z taking no part
+  // An output port whose value a z reaches through a variable keeping the net's drivers
+  ifc_pinz u_pinz ();
+  drv_pinz d_pinz (
+      u_pinz,
+      e
+  );
+  val_pinz x_pinz (
+      u_pinz,
+      x
+  );
+  // An output port driven with a strength keeping the net's drivers
+  ifc_pins u_pins ();
+  drv_pins d_pins (
+      u_pins,
+      x
+  );
+  val_pins x_pins (
+      u_pins,
+      x
+  );
+  // An inout port keeping the net's drivers
+  ifc_pio u_pio ();
+  drv_pio d_pio (
+      u_pio,
+      x
+  );
+  val_pio x_pio (
+      u_pio,
+      x
+  );
   ifc_kz u_kz ();
   drv_kz0 d_kz0 (
       u_kz,
@@ -276,7 +387,7 @@ module t;
   task automatic e_kz_check;
     wait (e);
     #0;
-    `checkh(u_kz.d, 1'b1);
+    `checkh(u_kz.d, 1'b0);
   endtask
   ifc_var u_var ();
   ifc_proc u_proc ();
