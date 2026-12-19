@@ -305,16 +305,21 @@ static bool elaboratesOnClones(const AstNodeModule* modp) {
     return VN_IS(modp, Module) || VN_IS(modp, Iface);
 }
 
-// The same-named member of the default clone of the class template declaring memberp
+// The same-named member of the default clone of templatep, the class template declaring memberp
 template <typename T>
-static T* defaultCloneMember(VMemberMap& memberMap, const T* memberp) {
-    const AstClass* const templatep = AstNode::cast<AstClass>(memberp->aboveLoopp());
+static T* defaultCloneMemberOf(VMemberMap& memberMap, const T* memberp,
+                               const AstClass* templatep) {
     if (!templatep || !templatep->hasGParam()) return nullptr;
     const AstClass* const clonep = AstNode::cast<AstClass>(templatep->user4p());
     if (!clonep) return nullptr;
     T* const newp = AstNode::cast<T>(memberMap.findMember(clonep, memberp->name()));
     UASSERT_OBJ(newp, memberp, "Default clone lacks member");
     return newp;
+}
+template <typename T>
+static T* defaultCloneMember(VMemberMap& memberMap, const T* memberp) {
+    return defaultCloneMemberOf(memberMap, memberp,
+                                AstNode::cast<AstClass>(memberp->aboveLoopp()));
 }
 
 class ParamProcessor final {
@@ -8250,6 +8255,39 @@ public:
 };
 
 //######################################################################
+// The class around each task and task reference: the module around it, if a class, found in
+// one pass
+
+class ParamFTaskClassVisitor final : public VNVisitorConst {
+    std::unordered_map<const AstNodeFTask*, AstClass*> m_classes;  // Of each task in a class
+    std::vector<std::pair<AstNodeFTaskRef*, AstClass*>> m_refs;  // Each reference, its class
+    AstClass* m_classp = nullptr;  // Module around the nodes under iteration, if a class
+
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_classp);
+        m_classp = VN_CAST(nodep, Class);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        if (m_classp) m_classes.emplace(nodep, m_classp);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        m_refs.emplace_back(nodep, m_classp);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    explicit ParamFTaskClassVisitor(AstNetlist* nodep) { iterateConst(nodep); }
+    const std::vector<std::pair<AstNodeFTaskRef*, AstClass*>>& refs() const { return m_refs; }
+    AstClass* classp(const AstNodeFTask* nodep) const {
+        const auto it = m_classes.find(nodep);
+        return it == m_classes.end() ? nullptr : it->second;
+    }
+};
+
+//######################################################################
 // Process top handler
 
 class ParamTop final : VNDeleter {
@@ -8435,38 +8473,29 @@ public:
         const ClassRefUnlinkerVisitor classUnlinkerVisitor{netlistp};
 
         VMemberMap& memberMap = paramVisitor.processor().memberMap();
-        netlistp->foreach([&memberMap](AstNodeFTaskRef* ftaskrefp) {
-            AstNodeFTask* ftaskp = ftaskrefp->taskp();
-            if (!ftaskp || !ftaskp->classMethod()) return;
-            // Find the nearest containing (ancestor) class for a node.
-            // Uses aboveLoopp() which correctly skips sibling links
-            // (e.g. covergroup classes) to find the true parent. A class is a module, so the
-            // nearest module is it, if any: stop there, as aboveLoopp() of a module is linear in
-            // the number of modules before it.
-            const auto ancestorClassOf = [](AstNode* startp) -> AstClass* {
-                for (AstNode* np = startp->aboveLoopp(); np; np = np->aboveLoopp()) {
-                    if (VN_IS(np, NodeModule)) return VN_CAST(np, Class);
-                }
-                return nullptr;
-            };
-            AstClass* refClassp = ancestorClassOf(ftaskrefp);
+        const ParamFTaskClassVisitor ftaskClasses{netlistp};
+        for (const auto& refClass : ftaskClasses.refs()) {
+            AstNodeFTaskRef* const ftaskrefp = refClass.first;
+            AstClass* const refClassp = refClass.second;
+            AstNodeFTask* const ftaskp = ftaskrefp->taskp();
+            if (!ftaskp || !ftaskp->classMethod()) continue;
             if (refClassp == ftaskrefp->classOrPackagep())
-                return;  // task is in the same class as reference
-            AstClass* classp = ancestorClassOf(ftaskp);
+                continue;  // task is in the same class as reference
+            AstClass* const classp = ftaskClasses.classp(ftaskp);
             UASSERT_OBJ(classp, ftaskrefp, "Class method has no class above it");
             // If the FUNCREF and its task are both in the same (clone) class but
             // classOrPackagep still points to the old template, just retarget it
             if (refClassp && refClassp == classp && ftaskrefp->classOrPackagep()
                 && ftaskrefp->classOrPackagep() != refClassp) {
                 ftaskrefp->classOrPackagep(refClassp);
-                return;
+                continue;
             }
             // A call to a class template's method uses its default clone
-            if (AstNodeFTask* const newp = defaultCloneMember(memberMap, ftaskp)) {
+            if (AstNodeFTask* const newp = defaultCloneMemberOf(memberMap, ftaskp, classp)) {
                 ftaskrefp->taskp(newp);
-                ftaskrefp->classOrPackagep(VN_AS(newp->aboveLoopp(), Class));
+                ftaskrefp->classOrPackagep(VN_AS(classp->user4p(), Class));
             }
-        });
+        }
 
         {
             // Names the scope of a class for each type reference it relinks. A class it adds by

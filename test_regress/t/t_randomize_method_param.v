@@ -22,6 +22,13 @@ package uvm_pkg;
       if (0 == randomize(m_randc)) begin
       end
     endtask
+    // Randomizations in the arguments of a call of a method
+    static function int chk(int v);
+      return v;
+    endfunction
+    function int nested();
+      return chk(randomize(m_rand)) + chk(this.randomize());
+    endfunction
   endclass
 endpackage
 
@@ -31,9 +38,19 @@ module t;
   class t1 extends uvm_sequence_library;
   endclass
 
+  class t2 extends uvm_sequence_library #(byte);
+  endclass
+
   initial begin
     t1 c;
+    t2 d;
     c = new;
+    d = new;
+    repeat (5) begin
+      if (c.nested() != 2) $stop;
+      if (d.nested() != 2) $stop;
+    end
+    $write("*-* All Finished *-*\n");
     $finish;
   end
 
