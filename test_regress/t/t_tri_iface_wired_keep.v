@@ -188,6 +188,88 @@ module val_dir (
 );
   assign i.d = x;
 endmodule
+interface ifc_pinz;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_vz (
+    output wire o,
+    input logic e
+);
+  logic a;
+  logic v;
+  assign a = e ? 1'b0 : 1'bz;
+  assign v = a;
+  assign o = v;
+endmodule
+module drv_pinz (
+    ifc_pinz i,
+    input logic e
+);
+  pass_vz u (
+      i.d,
+      e
+  );
+endmodule
+module val_pinz (
+    ifc_pinz i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
+interface ifc_pio;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_io (
+    inout wire io,
+    input logic v
+);
+  assign io = v;
+endmodule
+module drv_pio (
+    ifc_pio i,
+    input logic v
+);
+  pass_io u (
+      i.d,
+      v
+  );
+endmodule
+module val_pio (
+    ifc_pio i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
+interface ifc_pins;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pass_s (
+    output wire o,
+    input logic v
+);
+  assign (weak0, weak1) o = v;
+endmodule
+module drv_pins (
+    ifc_pins i,
+    input logic v
+);
+  pass_s u (
+      i.d,
+      v
+  );
+endmodule
+module val_pins (
+    ifc_pins i,
+    input logic x
+);
+  assign i.d = x;
+endmodule
 interface ifc_kz;
   // verilator lint_off MULTIDRIVEN
   wand d;
@@ -260,6 +342,36 @@ module t;
   initial force u_frc.d = 1'b1;
   // Known deviation: a net an output port drives, keeping its drivers, resolves those giving a z
   // with or, as before, where IEEE 1800-2023 6.6.3 gives their and
+  // An output port whose value a z reaches through a variable keeping the net's drivers
+  ifc_pinz u_pinz ();
+  drv_pinz d_pinz (
+      u_pinz,
+      e
+  );
+  val_pinz x_pinz (
+      u_pinz,
+      x
+  );
+  // An output port driven with a strength keeping the net's drivers
+  ifc_pins u_pins ();
+  drv_pins d_pins (
+      u_pins,
+      x
+  );
+  val_pins x_pins (
+      u_pins,
+      x
+  );
+  // An inout port keeping the net's drivers
+  ifc_pio u_pio ();
+  drv_pio d_pio (
+      u_pio,
+      x
+  );
+  val_pio x_pio (
+      u_pio,
+      x
+  );
   ifc_kz u_kz ();
   drv_kz0 d_kz0 (
       u_kz,

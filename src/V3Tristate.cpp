@@ -2635,6 +2635,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (zValueps.emplace(readerp).second) pendingps.push_back(readerp);
             }
         }
+        // Output ports a module drives with a strength, whose drivers resolve by strength
+        std::unordered_set<const AstVar*> strengthPortps;
+        netlistp->foreach([&](const AstAssignW* assp) {
+            if (!assp->strengthSpecp()) return;
+            assp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->varp()->isWritable() && refp->varp()->isIO()) {
+                    strengthPortps.emplace(refp->varp());
+                }
+            });
+        });
         std::unordered_set<const AstVar*>& keptps = m_wiredKeptps;
         std::unordered_map<const AstVar*, int> ownCounts;  // Drivers in each net's interface
         // Each net's drivers through each module and path, and their number
@@ -2656,12 +2666,24 @@ class TristateVisitor final : public TristateBaseVisitor {
                         || !VN_IS(findParentModule(varp), Iface)) {
                         return;
                     }
+                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+                    // An output port of an instance driving the net through a reference is a
+                    // driver of the module, unless driven with a strength, see strengthPortps, or
+                    // a z may reach the port
+                    const AstVar* const pinPortp = pinp ? pinp->modVarp() : nullptr;
+                    if (pinPortp && xrefp && pinPortp->isWritable() && !pinPortp->isInout()
+                        && varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                        ++siteCounts[std::make_tuple(varp, drvModp, xrefp->resolvedDotted())];
+                        if (zValueps.count(pinPortp) || strengthPortps.count(pinPortp)) {
+                            keptps.emplace(varp);
+                        }
+                        return;
+                    }
                     if (!assp || VN_IS(assp, AssignForce)
                         || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
                         keptps.emplace(varp);
                         return;
                     }
-                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
                     if (!xrefp) {
                         ++ownCounts[varp];
                         const AstAssignW* const ownp = VN_CAST(assp, AssignW);
