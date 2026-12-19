@@ -213,6 +213,83 @@ module drv_zkv (
   assign i.d = v;
 endmodule
 
+// Wand and wor nets driven through references by output ports of instances, and by modules
+// driving values
+interface ifc_pn;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  wor o;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module pas (
+    output wire o,
+    input logic v
+);
+  assign o = v;
+endmodule
+module drv_pn (
+    ifc_pn i,
+    input logic v
+);
+  pas ud (
+      i.d,
+      v
+  );
+  pas uo (
+      i.o,
+      v
+  );
+endmodule
+module drv_pv (
+    ifc_pn i,
+    input logic v
+);
+  assign i.d = v;
+  assign i.o = v;
+endmodule
+module drv_pw (
+    ifc_pn i,
+    input logic v
+);
+  assign i.d = v;
+  assign i.o = v;
+endmodule
+// A wand net driven through references by output ports of instances that may give a z
+interface ifc_pz;
+  // verilator lint_off MULTIDRIVEN
+  wand d;
+  // verilator lint_on MULTIDRIVEN
+endinterface
+module paz (
+    output wire o,
+    input logic e,
+    input logic v
+);
+  assign o = e ? v : 1'bz;
+endmodule
+module drv_pza (
+    ifc_pz i,
+    input logic e,
+    input logic v
+);
+  paz u (
+      i.d,
+      e,
+      v
+  );
+endmodule
+module drv_pzb (
+    ifc_pz i,
+    input logic e,
+    input logic v
+);
+  paz u (
+      i.d,
+      e,
+      v
+  );
+endmodule
+
 // A wand net its interface drives a bit of from an input port, and a module another bit
 interface ifc_op (
     input wire v
@@ -504,6 +581,76 @@ module t;
     #1;
     `checkh(zq.d, 2'b01);
     `checkh(zk.d, 2'b01);
+  end
+
+  // Test: output ports of instances resolved with the other drivers by the net's function
+  logic pn_a = 1'b0;
+  logic pn_b = 1'b1;
+  logic pn_c = 1'b1;
+  ifc_pn pn1 ();
+  ifc_pn pn2 ();
+  drv_pn u_pn1 (
+      pn1,
+      pn_a
+  );
+  drv_pv u_pv1 (
+      pn1,
+      pn_b
+  );
+  drv_pn u_pn2 (
+      pn2,
+      pn_a
+  );
+  drv_pv u_pv2 (
+      pn2,
+      pn_b
+  );
+  drv_pw u_pw2 (
+      pn2,
+      pn_c
+  );
+  initial begin
+    #1;
+    `checkh(pn1.d, 1'b0);
+    `checkh(pn1.o, 1'b1);
+    `checkh(pn2.d, 1'b0);
+    `checkh(pn2.o, 1'b1);
+    pn_a = 1'b1;
+    pn_b = 1'b0;
+    #1;
+    `checkh(pn1.d, 1'b0);
+    `checkh(pn1.o, 1'b1);
+    pn_b = 1'b1;
+    #1;
+    `checkh(pn2.d, 1'b1);
+    pn_a = 1'b0;
+    pn_b = 1'b0;
+    pn_c = 1'b0;
+    #1;
+    `checkh(pn2.o, 1'b0);
+  end
+  logic pz_ea = 1'b1;
+  logic pz_eb = 1'b1;
+  ifc_pz pz ();
+  drv_pza u_pza (
+      pz,
+      pz_ea,
+      1'b0
+  );
+  drv_pzb u_pzb (
+      pz,
+      pz_eb,
+      1'b1
+  );
+  initial begin
+    #1;
+    `checkh(pz.d, 1'b0);
+    pz_ea = 1'b0;
+    #1;
+    `checkh(pz.d, 1'b1);
+    pz_eb = 1'b0;
+    #1;
+    `checkh(pz.d, 1'bz);
   end
 
   // Test: a z passed on through a port taking no part, and a strong driver beating a weak one

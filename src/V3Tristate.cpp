@@ -4440,12 +4440,21 @@ class TristateVisitor final : public TristateBaseVisitor {
                 lhsp->foreach([&](const AstNodeVarRef* refp) {
                     AstVar* const varp = refp->varp();
                     if (!refp->access().isWriteOrRW() || !isWiredIfaceNet(varp)) return;
+                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+                    // An output port of an instance driving the net through a reference is a
+                    // driver of the module, unless a z reaches the port through variables
+                    const AstVar* const pinPortp = pinp ? pinp->modVarp() : nullptr;
+                    if (pinPortp && xrefp && pinPortp->isWritable() && !pinPortp->isInout()
+                        && varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                        ++siteCounts[std::make_tuple(varp, drvModp, xrefp->resolvedDotted())];
+                        if (zReachedps.count(pinPortp)) keptps.emplace(varp);
+                        return;
+                    }
                     if (!assp || VN_IS(assp, AssignForce)
                         || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
                         keptps.emplace(varp);
                         return;
                     }
-                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
                     if (!xrefp) {
                         ++ownCounts[varp];
                         // As recordPlainDriver takes an own driver, reading no net; one with a
