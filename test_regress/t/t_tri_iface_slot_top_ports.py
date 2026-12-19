@@ -10,20 +10,14 @@
 # The drivers through the two ports, which may name one interface instance, keep a contribution
 # slot each, counted by --stats
 
-import re
-
 import vltest_bootstrap
 
 test.scenarios('vlt')
 
+# Lint only: a build of a top module with interface ports stops with "Unsupported: Interfaced
+# port on top level module", as it does before this change
 test.lint(verilator_flags2=["--stats"])
 
-with open(test.glob_one(test.obj_dir + "/*__stats.txt"), 'r', encoding="utf8") as fh:
-    stats = fh.read()
-match = re.search(r'Tristate, External interface rank pairs\s+(\d+)', stats)
-if not match:
-    test.error("No statistic: Tristate, External interface rank pairs")
-elif int(match.group(1)) != 2:
-    test.error("Tristate, External interface rank pairs " + match.group(1) + ", not 2")
+test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)', 2)
 
 test.passes()

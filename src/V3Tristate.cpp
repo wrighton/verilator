@@ -4214,12 +4214,6 @@ class TristateVisitor final : public TristateBaseVisitor {
     };
     // The key groups interface templates; slot VarXRefs retain actual instance identity.
     std::unordered_map<AstVar*, std::vector<IfaceContribution>> m_ifaceContribs;
-    // The contribution slot made for the drivers of one net in one module through paths to
-    // interface instances, of each group of the paths that may share one (see ifaceShareGroup)
-    // and strength, see exportIfaceStrength
-    std::map<std::pair<int, int>, size_t> m_ifaceSlotShares;
-    // The group of the current path, see ifaceShareGroup, or -1 for none
-    int m_ifaceShareGroup = -1;
     // Retain first-discovery order instead of iterating the unordered lookup map.
     // No absolute address-independent traversal order is claimed here.
     std::vector<AstVar*> m_ifaceContribVarps;
@@ -4248,10 +4242,43 @@ class TristateVisitor final : public TristateBaseVisitor {
     VDouble0 m_statPathScans;
     // Instances of each module, see childScopes
     std::unordered_map<const AstNode*, std::unordered_map<string, const AstCell*>> m_childScopes;
+    // An instance in the design, of a module or an interface, see ifaceTargets
+    struct IfaceInst final {
+        const AstCell* cellp;  // Its cell, nullptr for the top module
+        const AstNodeModule* modp;  // Its module or interface
+        const IfaceInst* parentp;  // Instance holding it
+        std::unordered_map<const AstCell*, const IfaceInst*> children;  // Instances in it
+    };
+    std::deque<IfaceInst> m_ifaceInsts;  // Every instance, see ifaceTargets
+    // The instances of each module, see ifaceTargets
+    std::unordered_map<const AstNodeModule*, std::vector<const IfaceInst*>> m_ifaceModInsts;
+    bool m_ifaceInstsMade = false;  // m_ifaceInsts made
+    // The contribution slots of each net, by interface instance, written by drivers whose
+    // interface instances are found, see colorIfaceSlot
+    struct IfaceSlotUse final {
+        std::vector<int> slots;  // Slots any such driver may share, in the order made
+        // The slots of them written of each interface instance, a bit for each in 'slots'
+        std::unordered_map<const IfaceInst*, std::vector<uint64_t>> written;
+        // The index in 'slots' below which each interface instance writes every slot, so need
+        // not be probed again, see colorIfaceSlot
+        std::unordered_map<const IfaceInst*, size_t> written_below;
+    };
+    std::map<std::pair<const AstVar*, int>, IfaceSlotUse> m_ifaceSlotUses;
+    // Interface instances found written, once for each instance of a module writing one through
+    // each path of each net, see ifaceTargets
+    VDouble0 m_statIfaceTargets;
+    VDouble0 m_statPinsScanned;  // Pins of cells scanned finding interface ports' connections
+    VDouble0 m_statSlotProbes;  // Slots, or words of 64, tested for being free, see colorIfaceSlot
+    // The expression connected to each port of each cell, see cellPins
+    std::unordered_map<const AstCell*, std::unordered_map<string, const AstNode*>> m_cellPins;
+    // The interface instances the drivers of the current path write, see ifaceTargets
+    std::vector<const IfaceInst*> m_ifaceTargets;
     // Groups of paths that may share a contribution slot, see ifaceShareGroup
     static constexpr int SHARE_NONE = -1;  // Through an interface port or modport
     static constexpr int SHARE_MODULE = 0;  // Down from the module
     static constexpr int SHARE_TOP = 1;  // Down from the top
+    // The group of each module and path, see ifaceShareGroup
+    std::unordered_map<const AstNodeModule*, std::unordered_map<string, int>> m_ifaceShareGroups;
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
     VDouble0 m_statFormedPorts;  // Stat: forced ports given their connections' enables
@@ -4313,6 +4340,186 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return pair.first->second;
     }
+    // The instances of the design, made once, as each instance of a module, in its order
+    void makeIfaceInsts() {
+        if (m_ifaceInstsMade) return;
+        m_ifaceInstsMade = true;
+        AstNodeModule* const topp = v3Global.rootp()->topModulep();
+        // The top module, made by V3LinkLevel, is always there
+        UASSERT(topp, "No top module");
+        m_ifaceInsts.push_back({nullptr, topp, nullptr, {}});
+        m_ifaceModInsts[topp].push_back(&m_ifaceInsts.back());
+        for (size_t n = 0; n < m_ifaceInsts.size(); ++n) {
+            IfaceInst& inst = m_ifaceInsts[n];
+            // Every cell has its module once linked and parameterized
+            UASSERT(inst.modp, "Instance of no module");
+            std::vector<const AstCell*> cellps;
+            for (const auto& kv : childScopes(inst.modp)) cellps.push_back(kv.second);
+            // In the order of the cells, so the instances are made the same way each time
+            std::sort(cellps.begin(), cellps.end(), [](const AstCell* ap, const AstCell* bp) {
+                return ap->name() < bp->name();
+            });
+            for (const AstCell* const cellp : cellps) {
+                m_ifaceInsts.push_back({cellp, cellp->modp(), &inst, {}});
+                const IfaceInst* const childp = &m_ifaceInsts.back();
+                inst.children.emplace(cellp, childp);
+                if (cellp->modp()) m_ifaceModInsts[cellp->modp()].push_back(childp);
+            }
+        }
+    }
+    // The instance named by 'names' from 'i' on down from instance 'fromp', of a module whose
+    // instances ifaceShareGroup found the same names down from, so each is found
+    const IfaceInst* ifaceInstDown(const IfaceInst* fromp, const std::vector<string>& names,
+                                   size_t i) {
+        while (i < names.size()) {
+            UASSERT(fromp->modp, "Interface path through an instance of no module");
+            const AstCell* const cellp = findCell(fromp->modp, names, i);
+            UASSERT(cellp, "Interface path not found down from an instance");
+            const auto it = fromp->children.find(cellp);
+            UASSERT(it != fromp->children.end(), "Instance of a cell not made");
+            fromp = it->second;
+        }
+        return fromp;
+    }
+    // The expression connected to each port of cell 'cellp', found once
+    const std::unordered_map<string, const AstNode*>& cellPins(const AstCell* cellp) {
+        const auto pair = m_cellPins.emplace(cellp, std::unordered_map<string, const AstNode*>{});
+        if (pair.second) {
+            for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                ++m_statPinsScanned;
+                if (pinp->modVarp()) pair.first->second[pinp->modVarp()->name()] = pinp->exprp();
+            }
+        }
+        return pair.first->second;
+    }
+    // The interface instance bound to interface port 'portName' of instance 'instp', through
+    // the ports of the instances above, or nullptr if not found so
+    const IfaceInst* ifaceInstOfPort(const IfaceInst* instp, string portName) {
+        while (instp && instp->cellp && instp->parentp) {
+            const std::unordered_map<string, const AstNode*>& pins = cellPins(instp->cellp);
+            const auto pit = pins.find(portName);
+            if (pit == pins.end()) return nullptr;
+            const AstVarRef* const refp = VN_CAST(pit->second, VarRef);
+            if (!refp || !refp->varp()) return nullptr;
+            const IfaceInst* const parentp = instp->parentp;
+            // An interface instance of the module above, else a port of it bound above
+            const AstIfaceRefDType* const dtypep
+                = VN_CAST(refp->varp()->dtypep()->skipRefp(), IfaceRefDType);
+            // An interface port, which the path names, is connected to an interface instance or
+            // port, an element of an array of them being named by a path of more than a name
+            UASSERT_OBJ(dtypep, refp, "Interface port connected to no interface");
+            if (dtypep->cellp()) {
+                const auto it = parentp->children.find(dtypep->cellp());
+                if (it != parentp->children.end()) {
+                    // The cell of an interface reference is of an interface
+                    UASSERT_OBJ(VN_IS(it->second->modp, Iface), refp,
+                                "Interface reference to a cell of no interface");
+                    return it->second;
+                }
+            }
+            instp = parentp;
+            portName = refp->varp()->name();
+        }
+        // A port of a module above is found as its own instance there, so no walk passes the top,
+        // whose interface ports also have instances, nor starts at it, as its paths are found down
+        // from it (ifaceShareGroup)
+        v3fatalSrc("Interface port walk reached the top module");
+    }
+    // The interface instances the drivers in module 'modp' through resolved path 'path' write,
+    // from all instances of the module, or empty if not all are found: down from the module, or
+    // the top, or through an interface port of the module bound to one in each instance
+    std::vector<const IfaceInst*> ifaceTargets(AstNodeModule* modp, const string& path) {
+        makeIfaceInsts();
+        const std::vector<string> names = splitPath(path);
+        const int group = ifaceShareGroup(modp, path);
+        std::vector<const IfaceInst*> targets;
+        const auto mit = m_ifaceModInsts.find(modp);
+        if (mit == m_ifaceModInsts.end() || mit->second.empty()) return {};
+        for (const IfaceInst* const instp : mit->second) {
+            const IfaceInst* targetp = nullptr;
+            if (group == SHARE_MODULE) {
+                targetp = ifaceInstDown(instp, names, 0);
+            } else if (group == SHARE_TOP) {
+                targetp = ifaceInstDown(&m_ifaceInsts.front(), names, 0);
+            } else if (names.size() == 1) {
+                targetp = ifaceInstOfPort(instp, names[0]);
+            }
+            if (!targetp || !VN_IS(targetp->modp, Iface)) return {};
+            targets.push_back(targetp);
+        }
+        m_statIfaceTargets += targets.size();
+        return targets;
+    }
+    // The index of the lowest zero bit of 'bits', which has one
+    static int firstZeroBit(uint64_t bits) {
+#if defined(__GNUC__) && !defined(VL_NO_BUILTINS)
+        return __builtin_ctzll(~bits);
+#else
+        int bit = 0;
+        while (bits & 1) {
+            bits >>= 1;
+            ++bit;
+        }
+        return bit;
+#endif
+    }
+    // The contribution slot of net 'invarp', of strength 'strength' if ranked so, for drivers
+    // writing interface instances 'targets', among 'nslots' made: one no other driver writes
+    // of any of them, or 'nslots' if none, a new one
+    int colorIfaceSlot(const AstVar* invarp, int strength,
+                       const std::vector<const IfaceInst*>& targets, int nslots) {
+        IfaceSlotUse& use = m_ifaceSlotUses[std::make_pair(invarp, strength)];
+        const auto writes = [](const std::vector<uint64_t>& bits, size_t index) {
+            return index / 64 < bits.size() && ((bits[index / 64] >> (index % 64)) & 1);
+        };
+        // The first slot, in the order made, none of 'targets' writes. Each target skips the
+        // slots it writes from the start once, keeping where it stopped, so many drivers each
+        // writing one interface instance, as many modules writing one through their ports, take
+        // time linear in their number. Past that, the slots its targets write are found 64 at
+        // a time, for a driver of several targets, as one per instance of its module.
+        size_t index = 0;
+        for (const IfaceInst* const targetp : targets) {
+            const std::vector<uint64_t>& bits = use.written[targetp];
+            size_t& below = use.written_below[targetp];
+            while (below < use.slots.size() && writes(bits, below)) {
+                ++below;
+                ++m_statSlotProbes;
+            }
+            index = std::max(index, below);
+        }
+        if (targets.size() > 1) {
+            for (size_t word = index / 64; word * 64 < use.slots.size(); ++word) {
+                ++m_statSlotProbes;
+                uint64_t taken = 0;
+                for (const IfaceInst* const targetp : targets) {
+                    const std::vector<uint64_t>& bits = use.written[targetp];
+                    if (word < bits.size()) taken |= bits[word];
+                }
+                if (~taken) {
+                    index = word * 64 + firstZeroBit(taken);
+                    break;
+                }
+                index = (word + 1) * 64;
+            }
+        }
+        if (index == use.slots.size()) use.slots.push_back(nslots);
+        for (const IfaceInst* const targetp : targets) {
+            std::vector<uint64_t>& bits = use.written[targetp];
+            if (bits.size() <= index / 64) bits.resize(index / 64 + 1);
+            bits[index / 64] |= uint64_t{1} << (index % 64);
+        }
+        return use.slots[index];
+    }
+    // The names of resolved path 'path', split at its dots
+    static std::vector<string> splitPath(const string& path) {
+        std::vector<string> names;
+        for (size_t pos = 0; pos <= path.size();) {
+            const size_t dot = std::min(path.find('.', pos), path.size());
+            names.push_back(path.substr(pos, dot - pos));
+            pos = dot + 1;
+        }
+        return names;
+    }
     // The instance named by 'names' from 'i' on in module 'scopep', through generate blocks, with
     // 'i' set past its names, or nullptr
     const AstCell* findCell(const AstNodeModule* scopep, const std::vector<string>& names,
@@ -4336,12 +4543,16 @@ class TristateVisitor final : public TristateBaseVisitor {
     // top, otherwise SHARE_NONE.
     // An interface port, or a modport, may name the instance another path names.
     int ifaceShareGroup(AstNodeModule* modp, const string& path) {
-        std::vector<string> names;
-        for (size_t pos = 0; pos <= path.size();) {
-            const size_t dot = std::min(path.find('.', pos), path.size());
-            names.push_back(path.substr(pos, dot - pos));
-            pos = dot + 1;
-        }
+        // As if none while finding it, which may find others, invalidating iterators
+        std::unordered_map<string, int>& groups = m_ifaceShareGroups[modp];
+        const auto pair = groups.emplace(path, SHARE_NONE);
+        if (!pair.second) return pair.first->second;
+        const int group = findIfaceShareGroup(modp, path);
+        groups[path] = group;
+        return group;
+    }
+    int findIfaceShareGroup(AstNodeModule* modp, const string& path) {
+        const std::vector<string> names = splitPath(path);
         const AstNodeModule* scopep = modp;
         int group = SHARE_MODULE;
         size_t i = 0;
@@ -6045,8 +6256,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                     // Interface tristate vars: drivers are partitioned by the path they write.
                     // E.g. io_ifc.d and io_ifc_local.d both target the same AstVar d in the ifc
                     // interface. Drivers of one path share a slot, so writes from named scopes
-                    // of one process resolve as one driver; paths through instances only, all
-                    // from the module or all from the top, share one too (ifaceShareGroup).
+                    // of one process resolve as one driver; partitions of paths through
+                    // instances only, all from the module or all from the top (ifaceShareGroup),
+                    // writing no interface instance in common in any instance of the module,
+                    // share one too, colored greedily by the instances written (colorIfaceSlot).
                     std::map<string, RefStrengthVec> partitions;
                     for (const RefStrength& rs : *refsp) {
                         // Before V3Inline, a driver in another module is a hierarchical reference
@@ -6058,13 +6271,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                                     "Interface driver without a resolved scope path");
                         partitions[xrefp->resolvedDotted()].push_back(rs);
                     }
-                    m_ifaceSlotShares.clear();
-                    VL_RESTORER(m_ifaceShareGroup);
+                    VL_RESTORER_COPY(m_ifaceTargets);
                     for (auto& kv : partitions) {
-                        m_ifaceShareGroup = ifaceShareGroup(nodep, kv.first);
+                        m_ifaceTargets = ifaceTargets(nodep, kv.first);
                         // A path down from the top names no port of this module, whatever the
                         // name of its first instance
-                        AstModport* const modportp = m_ifaceShareGroup == SHARE_TOP
+                        AstModport* const modportp = ifaceShareGroup(nodep, kv.first) == SHARE_TOP
                                                          ? nullptr
                                                          : findModportForDotted(nodep, kv.first);
                         insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first, modportp);
@@ -6421,14 +6633,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstNodeModule* const ifaceModp = varModulep(invarp);
         UASSERT_OBJ(ifaceModp, invarp, "Interface contribution without owning module");
         FileLine* const fl = invarp->fileline();
-        // A slot of this strength already made for the group of the path, if any
-        if (m_ifaceShareGroup != SHARE_NONE) {
-            const auto pair = m_ifaceSlotShares.emplace(
-                std::make_pair(m_ifaceShareGroup, static_cast<int>(strength)), contribs.size());
-            if (!pair.second) {
-                const IfaceContribution& contrib = contribs.at(pair.first->second);
-                // A path sharing a slot is through instances, not a modport
-                UASSERT_OBJ(!modportp, nodep, "Shared interface contribution slot via modport");
+        // A slot of this strength no other driver writes of the interface instances these do,
+        // if they are found
+        if (!m_ifaceTargets.empty()) {
+            const int nslots = static_cast<int>(contribs.size());
+            const int slot
+                = colorIfaceSlot(invarp, static_cast<int>(strength), m_ifaceTargets, nslots);
+            if (slot < nslots) {
+                const IfaceContribution& contrib = contribs.at(slot);
+                UASSERT_OBJ(contrib.strength == strength, invarp,
+                            "Shared interface contribution slot of another strength");
+                if (modportp) {
+                    addModportVarRefIfMissing(modportp, contrib.outVarp, VDirection::OUTPUT);
+                    addModportVarRefIfMissing(modportp, contrib.enVarp, VDirection::OUTPUT);
+                }
                 writeIfaceSlot(nodep, fl, contrib.outVarp, contrib.enVarp, dotted, outVarp,
                                enVarp);
                 return;
@@ -11586,6 +11804,9 @@ public:
         UASSERT(m_renPins.empty(), "__ren pin left without its enable");
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
         V3Stats::addStat("Tristate, Interface path statements scanned", m_statPathScans);
+        V3Stats::addStat("Tristate, Interface instance writes found", m_statIfaceTargets);
+        V3Stats::addStat("Tristate, Interface port pins scanned", m_statPinsScanned);
+        V3Stats::addStat("Tristate, Interface slot probes", m_statSlotProbes);
         V3Stats::addStat("Tristate, Assignments of tristate variables", m_statValueAssigns);
         V3Stats::addStat("Tristate, Read enables through net drivers", m_statDrivenNetEns);
         V3Stats::addStat("Tristate, Forced ports with connection enables", m_statFormedPorts);

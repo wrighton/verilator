@@ -15,12 +15,10 @@ test.compile(
     verilator_flags2=['--binary', '--x-initial', 'unique', '--stats', '-Wno-UNOPTTHREADS'])
 
 if test.vlt_all:
-    # Other source partitions: asymmetric 3, inverse 1, sole/pair modules 2+2,
-    # packed module 2. Generated and flat specializations each drive one instance
-    # with one occupied STRONG rank. The asymmetric mask domain adds two ranks.
-    # The STRONG drivers of active and with_inactive, other instances, share a pair.
-    test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)',
-                   10 + 2 + 2 + 2 - 1)
+    # Drivers of one strength writing no interface instance in common may share a pair, colored
+    # greedily, so the pairs of each strength are at least the most drivers of that strength
+    # writing one interface instance
+    test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)', 10)
     test.execute(all_run_flags=['+verilator+rand+reset+2'])
 else:
     test.execute()

@@ -78,9 +78,10 @@ test.lint(verilator_flags2=["--stats"])
 
 with open(test.glob_one(test.obj_dir + "/*__stats.txt"), 'r', encoding="utf8") as fh:
     stats = fh.read()
-# Exactly the slots of the drivers in the module holding them, and of those in the top module and
-# its generate blocks; and the statements of the modules scanned a bounded number of times each
-for name, count, exact in (("Tristate, External interface rank pairs", 2, True),
+# Exactly the slots of the drivers in the module holding them and of those in the top module and
+# its generate blocks, which write no interface instance in common, so share; and the statements
+# of the modules scanned a bounded number of times each
+for name, count, exact in (("Tristate, External interface rank pairs", 1, True),
                            ("Tristate, Interface path statements scanned", 20 * (SIZE + GSIZE),
                             False)):
     match = re.search(re.escape(name) + r'\s+(\d+)', stats)
