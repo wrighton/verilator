@@ -3242,40 +3242,37 @@ private:
 
         if (paramspMap.empty()) return;
 
-        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            if (AstVar* const varp = VN_CAST(nodep, Var)) {
-                AstNodeDType* dtypep = varp->subDTypep()->elemDTypep();
-                if (AstIfaceGenericDType* const ifaceGDTypep
-                    = VN_CAST(dtypep, IfaceGenericDType)) {
-                    const auto iter = paramspMap.find(varp->name());
-                    if (iter == paramspMap.end()) continue;
-                    AstNode* const backp = ifaceGDTypep->backp();
-                    ifaceGDTypep->unlinkFrBack();
-                    const AstPin* const paramp = iter->second;
-                    paramspMap.erase(iter);
-                    const AstIfaceRefDType* const ifacerefp
-                        = VN_AS(paramp->exprp(), IfaceRefDType);
-                    // The modport the port names, else the one its connection names
-                    const bool portModport = !ifaceGDTypep->modportName().empty();
-                    AstIfaceRefDType* const newIfacerefp = new AstIfaceRefDType{
-                        ifaceGDTypep->fileline(),
-                        portModport ? ifaceGDTypep->modportFileline()
-                                    : ifacerefp->modportFileline(),
-                        ifaceGDTypep->name(), ifacerefp->ifaceName(),
-                        portModport ? ifaceGDTypep->modportName() : ifacerefp->modportName()};
-                    newIfacerefp->ifacep(ifacerefp->ifacep());
-                    newIfacerefp->connModport(!portModport && ifacerefp->connModport());
-                    if (auto* const arrDtp = VN_CAST(backp, NodeArrayDType)) {
-                        arrDtp->childDTypep(newIfacerefp);
-                    } else if (auto* const arrDtp = VN_CAST(backp, BracketArrayDType)) {
-                        arrDtp->childDTypep(newIfacerefp);
-                    } else {
-                        varp->childDTypep(newIfacerefp);
-                    }
-                    VL_DO_DANGLING(m_deleter.pushDeletep(ifaceGDTypep), ifaceGDTypep);
-                    if (paramspMap.empty()) return;
-                }
+        for (AstNode* const nodep : modp->stmtspList()) {
+            AstVar* const varp = VN_CAST(nodep, Var);
+            if (!varp) continue;
+            // Look up the name first: other variables may have types not linked yet
+            const auto iter = paramspMap.find(varp->name());
+            if (iter == paramspMap.end()) continue;
+            AstNodeDType* const dtypep = varp->subDTypep()->elemDTypep();
+            AstIfaceGenericDType* const ifaceGDTypep = VN_AS(dtypep, IfaceGenericDType);
+            AstNode* const backp = ifaceGDTypep->backp();
+            ifaceGDTypep->unlinkFrBack();
+            const AstPin* const paramp = iter->second;
+            paramspMap.erase(iter);
+            const AstIfaceRefDType* const ifacerefp = VN_AS(paramp->exprp(), IfaceRefDType);
+            // The modport the port names, else the one its connection names
+            const bool portModport = !ifaceGDTypep->modportName().empty();
+            AstIfaceRefDType* const newIfacerefp = new AstIfaceRefDType{
+                ifaceGDTypep->fileline(),
+                portModport ? ifaceGDTypep->modportFileline() : ifacerefp->modportFileline(),
+                ifaceGDTypep->name(), ifacerefp->ifaceName(),
+                portModport ? ifaceGDTypep->modportName() : ifacerefp->modportName()};
+            newIfacerefp->ifacep(ifacerefp->ifacep());
+            newIfacerefp->connModport(!portModport && ifacerefp->connModport());
+            if (auto* const arrDtp = VN_CAST(backp, NodeArrayDType)) {
+                arrDtp->childDTypep(newIfacerefp);
+            } else if (auto* const arrDtp = VN_CAST(backp, BracketArrayDType)) {
+                arrDtp->childDTypep(newIfacerefp);
+            } else {
+                varp->childDTypep(newIfacerefp);
             }
+            VL_DO_DANGLING(m_deleter.pushDeletep(ifaceGDTypep), ifaceGDTypep);
+            if (paramspMap.empty()) return;
         }
 
         UASSERT(paramspMap.empty(), "Not every generic interface implicit param is used");
