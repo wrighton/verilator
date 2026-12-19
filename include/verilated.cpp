@@ -897,13 +897,14 @@ WDataOutP VL_POWSS_WWQ(int obits, int lbits, int rbits, WDataOutP owp, const WDa
     VL_SET_WQ(rhsw, rhs);
     return VL_POWSS_WWW(obits, lbits, rbits, owp, lwp, rhsw, lsign, rsign);
 }
-QData VL_POWSS_QQW(int obits, int, int rbits, QData lhs, const WDataInP rwp, bool lsign,
+QData VL_POWSS_QQW(int obits, int lbits, int rbits, QData lhs, const WDataInP rwp, bool lsign,
                    bool rsign) VL_MT_SAFE {
     // Skip check for rhs == 0, as short-circuit doesn't save time
     if (rsign && VL_SIGN_W(rbits, rwp)) {
         if (lhs == 0) return 0;  // "X"
         if (lhs == 1) return 1;
-        if (lsign && lhs == VL_MASK_Q(obits)) {  // -1
+        // The base is -1 at its own width, lbits, which can be wider than obits
+        if (lsign && lhs == VL_MASK_Q(lbits)) {  // -1
             if (rwp[0] & 1) return VL_MASK_Q(obits);  // -1^odd=-1
             return 1;  // -1^even=1
         }
