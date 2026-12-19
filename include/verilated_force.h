@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 #include <type_traits>
 #include <vector>
 
@@ -170,6 +171,13 @@ private:
         return static_cast<std::size_t>(ins - m_entries.begin());
     }
 
+    template <typename T>
+    static QData readRhs(const void* datap) {
+        T value;
+        std::memcpy(&value, datap, sizeof(T));
+        return value;
+    }
+
     static QData extractRhsChunk(const Entry& entry, int rhsLsb, int width) {
         assert(width > 0 && width <= VL_QUADSIZE);
         assert(rhsLsb >= 0);
@@ -177,7 +185,19 @@ private:
         const QData mask = static_cast<QData>(VL_MASK_Q(width));
         const int rhsWidth = entry.m_msb - entry.m_rhsLsb + 1;
         if (rhsWidth <= VL_QUADSIZE) {
-            const QData rhsVal = static_cast<QData>(*static_cast<const QData*>(entry.m_rhsDatap));
+            // Read the storage as the type of the bits used, which it is at least as wide and
+            // aligned as, as a wider read is past its end
+            const void* const datap = entry.m_rhsDatap;
+            QData rhsVal;
+            if (rhsWidth > VL_IDATASIZE) {
+                rhsVal = readRhs<QData>(datap);
+            } else if (rhsWidth > VL_SHORTSIZE) {
+                rhsVal = readRhs<IData>(datap);
+            } else if (rhsWidth > VL_BYTESIZE) {
+                rhsVal = readRhs<SData>(datap);
+            } else {
+                rhsVal = readRhs<CData>(datap);
+            }
             return (rhsVal >> rhsLsb) & mask;
         }
 
