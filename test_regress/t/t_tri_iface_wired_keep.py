@@ -16,7 +16,7 @@ test.compile(verilator_flags2=["--binary", "--stats"])
 # The nets resolved from their drivers, with the variables a z reaches, against those keeping
 # their drivers
 if test.vlt_all:
-    test.file_grep(test.stats, r'Tristate, Tristate resolved nets\s+(\d+)', 11)
+    test.file_grep(test.stats, r'Tristate, Tristate resolved nets\s+(\d+)', 16)
 
 test.execute()
 

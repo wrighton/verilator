@@ -2656,12 +2656,21 @@ class TristateVisitor final : public TristateBaseVisitor {
                         || !VN_IS(findParentModule(varp), Iface)) {
                         return;
                     }
+                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+                    // An output port of an instance driving the net through a reference is a
+                    // driver of the module, unless a z may reach the port
+                    const AstVar* const pinPortp = pinp ? pinp->modVarp() : nullptr;
+                    if (pinPortp && xrefp && pinPortp->isWritable() && !pinPortp->isInout()
+                        && varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                        ++siteCounts[std::make_tuple(varp, drvModp, xrefp->resolvedDotted())];
+                        if (zValueps.count(pinPortp)) keptps.emplace(varp);
+                        return;
+                    }
                     if (!assp || VN_IS(assp, AssignForce)
                         || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
                         keptps.emplace(varp);
                         return;
                     }
-                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
                     if (!xrefp) {
                         ++ownCounts[varp];
                         const AstAssignW* const ownp = VN_CAST(assp, AssignW);
