@@ -51,6 +51,29 @@ module t;
     `checkh((s + s) inside {NEG_P}, 1'b1);
     `checkh((s - 3'sd1) inside {NEG_P}, 1'b0);
     // verilator lint_on WIDTH
+    begin
+      // A value wider than the elements is typed by each pair, signed only if both are
+      bit [3:0] u4[2];
+      logic signed [3:0] a4;
+      logic signed [7:0] b8;
+      logic signed [3:0] n4;
+      bit hit;
+      void'($sscanf("-1 0 -1", "%d %d %d", a4, b8, n4));
+      u4 = '{4'hf, 4'h1};
+      // verilator lint_off WIDTH
+      `checkh((a4 + b8) inside {u4}, 1'b1);
+      case (a4 + b8) inside
+        u4: hit = 1;
+        default: hit = 0;
+      endcase
+      `checkh(hit, 1'b1);
+      b8 = -8'sd1;
+      u4 = '{4'h0, 4'h1};
+      `checkh((b8 + 1) inside {u4}, 1'b0);
+      `checkh((9'sh1ff ** n4) inside {u4}, 1'b1);
+      `checkh((8'shff ** (n4 - 4'sd1)) inside {u4}, 1'b1);
+      // verilator lint_on WIDTH
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

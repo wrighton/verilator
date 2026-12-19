@@ -3659,20 +3659,22 @@ class WidthVisitor final : public VNVisitor {
 
         if (m_vup->final()) {
             AstNodeDType* expDTypep = m_vup->dtypeOverridep(nodep->dtypep());
-            AstNodeDType* const lhsDTypep = nodep->lhsp()->dtypep()->skipRefp();
-            expDTypep
-                = expDTypep->findBitOrLogicDType(expDTypep->width(), expDTypep->widthMin(),
-                                                 lhsDTypep->numeric(), expDTypep->isFourstate());
+            // The base is converted to the propagated type, so it is signed only if both are
+            // (IEEE 1800-2023 11.8.2)
+            const bool lhsSigned = nodep->lhsp()->isSigned() && expDTypep->isSigned();
+            expDTypep = expDTypep->findBitOrLogicDType(expDTypep->width(), expDTypep->widthMin(),
+                                                       VSigning::fromBool(lhsSigned),
+                                                       expDTypep->isFourstate());
             nodep->dtypep(expDTypep);
             iterateCheck(nodep, "LHS", nodep->lhsp(), CONTEXT_DET, FINAL, expDTypep, EXTEND_EXP);
             AstNode* newp = nullptr;  // No change
-            if (nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned()) {
+            if (lhsSigned && nodep->rhsp()->isSigned()) {
                 newp = new AstPowSS{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
-            } else if (nodep->lhsp()->isSigned() && !nodep->rhsp()->isSigned()) {
+            } else if (lhsSigned && !nodep->rhsp()->isSigned()) {
                 newp = new AstPowSU{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
-            } else if (!nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned()) {
+            } else if (!lhsSigned && nodep->rhsp()->isSigned()) {
                 newp = new AstPowUS{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                     nodep->rhsp()->unlinkFrBack()};
             }
@@ -6619,10 +6621,15 @@ class WidthVisitor final : public VNVisitor {
                     warnOn = false;  // Prevent normal WIDTHTRUNC
                 }
             }
-            // Minwidth does not come from value, as spec says set based on parent
-            // and if we keep minwidth we'll consider it unsized which is incorrect
-            iterateCheck(nodep, "Enum value", nodep->valuep(), CONTEXT_DET, FINAL, nodep->dtypep(),
+            // The value is cast to the base type (IEEE 1800-2023 6.19), so is evaluated as an
+            // assigned value is, ignoring an offset added to it, then truncated
+            AstNodeDType* const valueDTypep = valuep->findBitOrLogicDType(
+                std::max(vdtypep->width(), valuep->width()),
+                std::max(vdtypep->widthMin(), valuep->widthMin()),
+                VSigning::fromBool(valuep->isSigned()), vdtypep->isFourstate());
+            iterateCheck(nodep, "Enum value", nodep->valuep(), CONTEXT_DET, FINAL, valueDTypep,
                          EXTEND_EXP, warnOn);
+            widthCheckSized(nodep, "Enum value", nodep->valuep(), vdtypep, EXTEND_EXP, warnOn);
             // Always create a cast, to avoid later ENUMVALUE warnings
             nodep->valuep(new AstCast{nodep->valuep()->fileline(), nodep->valuep()->unlinkFrBack(),
                                       nodep->dtypep()});
@@ -7119,7 +7126,7 @@ class WidthVisitor final : public VNVisitor {
             }
             // A value wider than the elements, compared at its width, matches only one that
             // is an element value extended (IEEE 1800-2023 11.8.2)
-            AstNodeExpr* const pureExprp
+            AstNodeExpr* pureExprp
                 = VN_IS(exprp, ExprStmt) ? VN_AS(exprp, ExprStmt)->resultp() : exprp;
             // A parameter value is folded by V3Const at the common width of value and element
             const bool integral = memberTypep->isIntegralOrPacked()
@@ -7129,10 +7136,23 @@ class WidthVisitor final : public VNVisitor {
             if (integral && !folded && exprp->width() > memberTypep->width()
                 && pureExprp->isPure()) {
                 FileLine* const flp = nodep->fileline();
+                const bool isSigned = exprp->isSigned() && memberTypep->isSigned();
+                if (pairContext) {
+                    // The value's operators are typed once by the pair, signed only if both are
+                    // (IEEE 1800-2023 11.4.13, 11.8.2), for both the method and the check
+                    AstNodeDType* const pairDTypep = exprp->findBitOrLogicDType(
+                        exprp->width(), exprp->widthMin(), VSigning::fromBool(isSigned),
+                        exprp->dtypep()->isFourstate());
+                    waiveCopyWidth(exprp);
+                    exprp = VN_AS(iterateCheck(nodep, "inside value", exprp, CONTEXT_DET, FINAL,
+                                               pairDTypep, EXTEND_EXP),
+                                  NodeExpr);
+                    pureExprp = VN_IS(exprp, ExprStmt) ? VN_AS(exprp, ExprStmt)->resultp() : exprp;
+                }
                 AstNodeExpr* const lowp
                     = new AstSel{flp, pureExprp->cloneTreePure(false), 0, memberTypep->width()};
                 AstNodeExpr* const backp
-                    = exprp->isSigned() && memberTypep->isSigned()
+                    = isSigned
                           ? static_cast<AstNodeExpr*>(new AstExtendS{flp, lowp, exprp->width()})
                           : static_cast<AstNodeExpr*>(new AstExtend{flp, lowp, exprp->width()});
                 fitsp = new AstEq{flp, pureExprp->cloneTreePure(false), backp};
