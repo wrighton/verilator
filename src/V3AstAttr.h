@@ -2135,6 +2135,8 @@ class VIsCached final {
     uint64_t m_state : 1;
     static uint64_t s_cachedCntGbl;  // Global computed count
     static uint64_t s_setCntGbl;  // Results computed, for statistics
+    static bool s_forRemoval;  // Purity is computed for removing calls, see VPurityForRemoval
+    friend class VPurityForRemoval;
 
 public:
     VIsCached()
@@ -2157,6 +2159,30 @@ public:
         // 64 bits so won't overflow
         // UASSERT_STATIC(s_cachedCntGbl < MAX_CNT, "Overflow of cache counting");
     }
+    static bool forRemoval() { return s_forRemoval; }
+};
+
+// While in scope, purity also counts writes through class handles and hierarchical
+// references, or with forRemoval false, it does not. Optimizations removing or merging calls
+// need these writes, but checks rejecting impure code and evaluations of constant expressions
+// do not count them.
+class VPurityForRemoval final {
+    const bool m_prev;  // Classification outside the scope
+
+public:
+    explicit VPurityForRemoval(bool forRemoval = true)
+        : m_prev{VIsCached::s_forRemoval} {
+        if (forRemoval == m_prev) return;
+        VIsCached::s_forRemoval = forRemoval;
+        VIsCached::clearCacheTree();  // Results cached are of the other classification
+    }
+    ~VPurityForRemoval() {
+        if (VIsCached::s_forRemoval == m_prev) return;
+        VIsCached::s_forRemoval = m_prev;
+        VIsCached::clearCacheTree();
+    }
+    VL_UNCOPYABLE(VPurityForRemoval);
+    VL_UNMOVABLE(VPurityForRemoval);
 };
 
 //######################################################################

@@ -37,6 +37,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Check: nm -n ../bin/verilator_bin |
 //   grep -E "s_cachedCntGbl|s_editCntGbl|s_opCount|s_setCntGbl|s_userCntGbl"
 uint64_t VIsCached::s_cachedCntGbl = 0;  // Warm
+bool VIsCached::s_forRemoval = false;  // Warm
 uint64_t AstNode::s_editCntGbl = 0;  // Hot, leave adjacent
 std::atomic<uint64_t> V3Global::s_opCount;  // Hot, leave adjacent
 uint64_t VIsCached::s_setCntGbl = 0;  // Warm
@@ -1016,6 +1017,7 @@ static bool impureByEvaluatedOnce(AstNode* nodep) {
 }
 
 void AstNode::purityCheck() {
+    const VPurityForRemoval notForRemoval{false};
     if (VL_UNLIKELY(!isPure()) && !impureByEvaluatedOnce(this)) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"

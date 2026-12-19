@@ -4203,6 +4203,17 @@ bool AstNodeFTask::getPurityRecurse() const {
             }
             if (!itemp->isPure()) return false;
             if (itemp->exists([](AstNode* const nodep) {
+                    // A class member written through a handle, even an argument or a local,
+                    // or a variable written through a hierarchical reference, is outside the
+                    // function (IEEE 1800-2023 11.3.5)
+                    if (VIsCached::forRemoval()) {
+                        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                            if (refp->access().isWriteOrRW()) return true;
+                        }
+                        if (const AstVarXRef* const refp = VN_CAST(nodep, VarXRef)) {
+                            if (refp->access().isWriteOrRW()) return true;
+                        }
+                    }
                     if (AstNodeVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
                         return (!varrefp->varp()->isFuncLocal()
                                 || varrefp->varp()->lifetime().isStatic())
