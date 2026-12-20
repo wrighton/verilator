@@ -114,6 +114,7 @@ class LiftExprVisitor final : public VNVisitor {
     VDouble0 m_statLiftedLogIfs;  // Statistic, logical implications lifted
     VDouble0 m_statLiftedExprStmts;  // Statistic, expression statements lifted
     VDouble0 m_statLiftedCaseConds;  // Statistic, case conditions lifted
+    VDouble0 m_statLiftedCaseExprs;  // Statistic, case expressions evaluated before items
     VDouble0 m_statScanfDests;  // Statistic, $fscanf/$sscanf destinations rewritten
     VDouble0 m_statTemporariesCreated;  // Statistic, temporaries created
     VDouble0 m_statTemporariesReused;  // Statistic, temporaries reused
@@ -292,6 +293,40 @@ class LiftExprVisitor final : public VNVisitor {
         VL_RESTORER(m_doNotLiftp);
         m_doNotLiftp = nullptr;
         if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
+    }
+    void visit(AstCase* nodep) override {
+        if (nodep->user1SetOnce()) return;
+        VL_RESTORER(m_doNotLiftp);
+        m_doNotLiftp = nullptr;
+        bool impureItems = false;
+        for (const AstCaseItem* const itemp : nodep->itemspList()) {
+            for (AstNode* const condp : itemp->condspList()) {
+                // A range is a pair of bounds, each lifted on its own
+                if (const AstInsideRange* const rangep = VN_CAST(condp, InsideRange)) {
+                    if (!rangep->lhsp()->isPure() || !rangep->rhsp()->isPure()) {
+                        impureItems = true;
+                    }
+                } else if (!condp->isPure()) {
+                    impureItems = true;
+                }
+            }
+        }
+        AstNodeStmt* newStmtps = lift(nodep->exprp());
+        // Evaluate the case expression once, before the items (IEEE 1800-2023 12.5), so an
+        // item with a side effect can't change what is compared; a constant can't change
+        AstNodeExpr* const exprp = nodep->exprp();
+        if (impureItems && !VN_IS(exprp, Const)) {
+            ++m_statLiftedCaseExprs;
+            FileLine* const flp = exprp->fileline();
+            AstVar* const varp = newVar("CaseExpr", exprp);
+            exprp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+            AstAssign* const assignp
+                = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp};
+            assignp->user1(1);
+            newStmtps = AstNode::addNext(newStmtps, assignp);
+        }
+        newStmtps = AstNode::addNext(newStmtps, liftChildren(nodep));
+        if (newStmtps) nodep->addHereThisAsNext(newStmtps);
     }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->user1SetOnce()) return;
@@ -565,6 +600,7 @@ public:
         V3Stats::addStat("LiftExpr, lifted LogIf", m_statLiftedLogIfs);
         V3Stats::addStat("LiftExpr, lifted ExprStmt", m_statLiftedExprStmts);
         V3Stats::addStat("LiftExpr, lifted case conditions", m_statLiftedCaseConds);
+        V3Stats::addStat("LiftExpr, lifted case expressions", m_statLiftedCaseExprs);
         V3Stats::addStat("LiftExpr, $fscanf/$sscanf destinations rewritten", m_statScanfDests);
         V3Stats::addStat("LiftExpr, temporaries created", m_statTemporariesCreated);
         V3Stats::addStat("LiftExpr, temporaries reused", m_statTemporariesReused);

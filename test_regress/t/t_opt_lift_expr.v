@@ -134,6 +134,14 @@ module t;
     endcase
     `checkh(hit, 3);
     `checkh(cnt, 2);
+    cnt = 0;
+    case (1'b1)
+      count(0) == 1: hit = 1;
+      count(1) == 1: hit = 2;
+      default: hit = 3;
+    endcase
+    `checkh(hit, 2);
+    `checkh(cnt, 2);
     case (impure_1())
       impure_0(): hit = 1;
       impure_1(): hit = 2;
