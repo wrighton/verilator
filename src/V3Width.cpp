@@ -381,6 +381,7 @@ class WidthVisitor final : public VNVisitor {
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
     V3UniqueNames m_impureTempNames;  // Impure values used more than once
+    V3UniqueNames m_sliceSrcTempNames;  // Sources of delayed dynamic slice assignments
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     std::unordered_map<const AstModport*, std::unordered_set<string>>
         m_modportNames;  // Names listed by each modport
@@ -8156,7 +8157,19 @@ class WidthVisitor final : public VNVisitor {
                 // Collect existing slice index pins (lsb, msb)
                 AstNodeExpr* const lsbp = slicep->pinsp()->unlinkFrBack();
                 AstNodeExpr* const msbp = slicep->pinsp()->unlinkFrBack();
-                AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+                AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
+                // A blocking assignment's source is evaluated before its intra-assignment timing
+                // control, and its target after it (IEEE 1800-2023 9.4.5)
+                AstAssign* srcAssignp = nullptr;
+                if (VN_IS(nodep, Assign) && nodep->timingControlp()) {
+                    FileLine* const flp = rhsp->fileline();
+                    AstVar* const varp
+                        = makeTempVarp(m_sliceSrcTempNames.get(nodep), rhsp, rhsp->dtypep());
+                    srcAssignp = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, rhsp,
+                                               nodep->timingControlp()->unlinkFrBack()};
+                    srcAssignp->dtypeFrom(varp);
+                    rhsp = new AstVarRef{flp, varp, VAccess::READ};
+                }
                 AstCMethodHard* const newp
                     = new AstCMethodHard{nodep->fileline(), fromp, assignMethod};
                 newp->addPinsp(lsbp);
@@ -8165,7 +8178,8 @@ class WidthVisitor final : public VNVisitor {
                 newp->didWidth(true);
                 newp->protect(false);
                 newp->dtypeSetVoid();
-                nodep->replaceWith(newp->makeStmt());
+                nodep->replaceWith(
+                    AstNode::addNext<AstNodeStmt, AstNodeStmt>(srcAssignp, newp->makeStmt()));
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             }
@@ -9695,6 +9709,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER_COPY(m_enumTempNames);
             VL_RESTORER_COPY(m_insideTempNames);
             VL_RESTORER_COPY(m_impureTempNames);
+            VL_RESTORER_COPY(m_sliceSrcTempNames);
             VL_RESTORER(m_modep);
             m_modep = nodep;
             // Collect local variables for ASSIGNIN hierarchical reference check
@@ -12609,6 +12624,7 @@ public:
         : m_enumTempNames{"__Venum"}
         , m_insideTempNames{"__VInside"}
         , m_impureTempNames{"__Vimpure"}
+        , m_sliceSrcTempNames{"__VsliceSrc"}
         , m_paramsOnly{paramsOnly}
         , m_doGenerate{doGenerate} {}
     AstNode* mainAcceptEdit(AstNode* nodep) {
