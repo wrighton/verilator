@@ -165,6 +165,13 @@ class WidthCommitVisitor final : public VNVisitor {
     std::unordered_map<std::pair<const AstClass*, const AstNodeFTask*>, bool, PairHash>
         m_classFuncsChecked;
     std::unordered_map<std::string, size_t> m_ftaskNameCounts;  // Functions of classes, by name
+    // Of each function of a class, the nearest function of its name in the classes the class
+    // extends, where virtualRecurse need not walk the classes between them; see nearestBases
+    struct NearestBase final {
+        AstNodeFTask* m_basep;  // Nearest function of the name in a class extended, or nullptr
+        const AstClass* m_baseClassp;  // Its class
+    };
+    std::unordered_map<const AstNodeFTask*, NearestBase> m_nearestBases;
     size_t m_statVirtualSteps = 0;  // Functions and classes walked by virtualRecurse
     bool m_taskRefWarn = true;  // Allow task reference warnings, false under fork..join_none
     const AstAlways* m_alwaysCombp = nullptr;  // Current always_comb or always_latch
@@ -457,6 +464,18 @@ private:
                 top.m_nextp = VN_AS(extendsp->nextp(), ClassExtends);
                 AstNodeFTask* const ftaskp = top.m_ftaskp;
                 const AstClass* const eclassp = extendsp->classp();
+                // The nearest function of the name in the classes extended, if found already
+                if (!eclassp->isInterfaceClass()) {
+                    const auto it = m_nearestBases.find(ftaskp);
+                    if (it != m_nearestBases.end()) {
+                        const NearestBase nearest = it->second;
+                        if (nearest.m_basep
+                            && enter(nearest.m_basep, nearest.m_baseClassp, false)) {
+                            stack.back().m_virtual = true;
+                        }
+                        continue;
+                    }
+                }
                 // A derived declaration must not make a nonvirtual ancestor virtual.
                 if (AstNodeFTask* const fbasep
                     = VN_CAST(m_memberMap.findMember(eclassp, ftaskp->name()), NodeFTask)) {
@@ -576,6 +595,140 @@ private:
                 if (basep->isVirtual()) overrideSigCheck(nodep, basep);
             } else {
                 overrideCheck(nodep, eclassp, visited);
+            }
+        }
+    }
+
+    // Find for each function of a class the nearest function of its name in the classes the class
+    // extends, walking down each chain of classes (not interface classes) from its first class,
+    // so each class is passed once, rather than by virtualRecurse once for each function walked
+    // through it. Not where an interface class implemented by a class between them, or one it
+    // extends, has a function of the name, as virtualRecurse walks those too.
+    void nearestBases(AstNetlist* nodep) {
+        // The classes extending each class, and the classes extending none
+        std::unordered_map<const AstClass*, std::vector<AstClass*>> derivedps;
+        std::vector<AstClass*> rootps;
+        nodep->foreach([&](AstClass* classp) {
+            if (classp->isInterfaceClass()) return;
+            for (const AstClassExtends* cextp = classp->extendsp(); cextp;
+                 cextp = VN_AS(cextp->nextp(), ClassExtends)) {
+                if (!cextp->classp()->isInterfaceClass()) {
+                    derivedps[cextp->classp()].push_back(classp);
+                    return;
+                }
+            }
+            rootps.push_back(classp);
+        });
+        // The function of the name in a class, as virtualRecurse finds it
+        const auto memberFTask = [this](const AstClass* classp, const std::string& name) {
+            return VN_CAST(m_memberMap.findMember(classp, name), NodeFTask);
+        };
+        // The names of functions of each interface class, or of interface classes it extends
+        std::unordered_map<const AstClass*, std::set<std::string>> ifaceNames;
+        const auto namesOf = [&](const AstClass* ifacep) -> const std::set<std::string>& {
+            std::vector<std::pair<const AstClass*, const AstClassExtends*>> stack;
+            if (ifaceNames.find(ifacep) == ifaceNames.end())
+                stack.emplace_back(ifacep, ifacep->extendsp());
+            while (!stack.empty()) {
+                const AstClass* const classp = stack.back().first;
+                if (const AstClassExtends* const cextp = stack.back().second) {
+                    stack.back().second = VN_AS(cextp->nextp(), ClassExtends);
+                    if (ifaceNames.find(cextp->classp()) == ifaceNames.end()) {
+                        stack.emplace_back(cextp->classp(), cextp->classp()->extendsp());
+                    }
+                    continue;
+                }
+                stack.pop_back();
+                // Reached again only through a cycle, which linking reports first
+                UASSERT_OBJ(ifaceNames.find(classp) == ifaceNames.end(), classp,
+                            "Interface class reached twice");
+                std::set<std::string> names;
+                for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                    if (VN_IS(itemp, NodeFTask) && memberFTask(classp, itemp->name())) {
+                        names.insert(itemp->name());
+                    }
+                }
+                for (const AstClassExtends* cextp = classp->extendsp(); cextp;
+                     cextp = VN_AS(cextp->nextp(), ClassExtends)) {
+                    const auto it = ifaceNames.find(cextp->classp());
+                    if (it != ifaceNames.end()) names.insert(it->second.begin(), it->second.end());
+                }
+                ifaceNames.emplace(classp, std::move(names));
+            }
+            return ifaceNames.at(ifacep);
+        };
+        // Down each chain: the functions of each name in the classes on the path, each with the
+        // number of interface classes having the name, implemented by classes on the path to it
+        struct Declared final {
+            AstNodeFTask* m_ftaskp;  // Function of the name
+            const AstClass* m_classp;  // Its class
+            size_t m_ifaces;  // Interface classes with the name on the path to it
+        };
+        std::unordered_map<std::string, std::vector<Declared>> declareds;
+        std::unordered_map<std::string, size_t> ifaceCounts;  // On the path
+        std::unordered_set<const AstClass*> walked;
+        // The classes on the path, and the index of the next class extending each to walk
+        std::vector<std::pair<AstClass*, size_t>> stack;
+        const auto entering = [&](AstClass* classp) {
+            if (!walked.insert(classp).second) return;
+            for (AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                AstNodeFTask* const ftaskp = VN_CAST(itemp, NodeFTask);
+                if (!ftaskp) continue;
+                const auto cit = ifaceCounts.find(ftaskp->name());
+                const size_t ifaces = cit == ifaceCounts.end() ? 0 : cit->second;
+                const auto dit = declareds.find(ftaskp->name());
+                if (dit != declareds.end() && !dit->second.empty()) {
+                    const Declared& declared = dit->second.back();
+                    if (ifaces == declared.m_ifaces) {
+                        m_nearestBases.emplace(ftaskp,
+                                               NearestBase{declared.m_ftaskp, declared.m_classp});
+                    }
+                } else if (ifaces == 0) {
+                    m_nearestBases.emplace(ftaskp, NearestBase{nullptr, nullptr});
+                }
+            }
+            for (const AstClassExtends* cextp = classp->extendsp(); cextp;
+                 cextp = VN_AS(cextp->nextp(), ClassExtends)) {
+                if (!cextp->classp()->isInterfaceClass()) continue;
+                for (const std::string& name : namesOf(cextp->classp())) ++ifaceCounts[name];
+            }
+            std::set<std::string> names;
+            for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                if (VN_IS(itemp, NodeFTask)) names.insert(itemp->name());
+            }
+            for (const std::string& name : names) {
+                if (AstNodeFTask* const ftaskp = memberFTask(classp, name)) {
+                    declareds[name].push_back({ftaskp, classp, ifaceCounts[name]});
+                }
+            }
+            stack.emplace_back(classp, 0);
+        };
+        const auto leaving = [&](const AstClass* classp) {
+            std::set<std::string> names;
+            for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                if (VN_IS(itemp, NodeFTask)) names.insert(itemp->name());
+            }
+            for (const std::string& name : names) {
+                if (memberFTask(classp, name)) declareds[name].pop_back();
+            }
+            for (const AstClassExtends* cextp = classp->extendsp(); cextp;
+                 cextp = VN_AS(cextp->nextp(), ClassExtends)) {
+                if (!cextp->classp()->isInterfaceClass()) continue;
+                for (const std::string& name : namesOf(cextp->classp())) --ifaceCounts[name];
+            }
+        };
+        for (AstClass* const rootp : rootps) {
+            entering(rootp);
+            while (!stack.empty()) {
+                AstClass* const classp = stack.back().first;
+                const size_t index = stack.back().second++;
+                const auto it = derivedps.find(classp);
+                if (it != derivedps.end() && index < it->second.size()) {
+                    entering(it->second[index]);
+                    continue;
+                }
+                stack.pop_back();
+                leaving(classp);
             }
         }
     }
@@ -1222,6 +1375,7 @@ public:
                 if (VN_IS(itemp, NodeFTask)) ++m_ftaskNameCounts[itemp->name()];
             }
         });
+        nearestBases(nodep);
         iterate(nodep);
         // Later passes may delete the subroutine declaring a wrongly referenced variable
         if (m_hierLifetimeErr) V3Error::abortIfErrors();

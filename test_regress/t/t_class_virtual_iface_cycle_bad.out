@@ -1,0 +1,8 @@
+%Error: t/t_class_virtual_iface_cycle_bad.v:16:28: Attempting to extend class 'IB' from 'IA', which circularly inherits from it
+   16 | interface class IB extends IA;
+      |                            ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_virtual_iface_cycle_bad.v:12:28: Attempting to extend class 'IA' from 'IB', which circularly inherits from it
+   12 | interface class IA extends IB;
+      |                            ^~
+%Error: Exiting due to
