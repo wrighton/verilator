@@ -575,6 +575,8 @@ class WidthVisitor final : public VNVisitor {
     std::unordered_map<const AstVar*, AstVar*> m_arrayStreamVarps;
     V3UniqueNames m_streamWarnedNames;  // State of stream checks warning of a width once
     VMemberMap m_memberMap;  // Member names cached for fast lookup
+    size_t m_ftaskDepth = 0;  // Functions being widthed, within one another
+    size_t m_statFTaskDepthMax = 0;  // Most functions widthed within one another, for stack
     VDouble0 m_statIfaceMemberSteps;  // Interface items examined, or lookups, for member refs
     VDouble0 m_statForceSteps;  // Connections and references examined for forces of patterns
     std::unordered_map<const AstModport*, std::unordered_map<string, const AstNode*>>
@@ -9811,6 +9813,20 @@ class WidthVisitor final : public VNVisitor {
             classp = VN_CAST(nodep->classOrPackagep(), Class);
             UASSERT_OBJ(classp, nodep, "Unlinked classOrPackagep()");
             UASSERT_OBJ(nodep->taskp(), nodep, "Unlinked taskp()");
+            // Width the constructors of the classes this one extends first, the furthest first,
+            // so a long chain of classes is not widthed by recursion through each super.new,
+            // which the stack may not hold
+            std::vector<AstNodeFTask*> ctorps;
+            for (const AstClass* curp = classp; curp;) {
+                const AstClassExtends* const cextp = curp->extendsp();
+                curp = cextp ? cextp->classOrNullp() : nullptr;
+                if (!curp) break;
+                AstNodeFTask* const ctorp
+                    = VN_CAST(m_memberMap.findMember(curp, "new"), NodeFTask);
+                if (!ctorp || ctorp->didWidth() || ctorp->doingWidth()) break;
+                ctorps.push_back(ctorp);
+            }
+            for (auto it = ctorps.rbegin(); it != ctorps.rend(); ++it) userIterate(*it, nullptr);
         }
         processFTaskRefArgs(nodep);
         if (!assign) nodep->dtypeFrom(nodep->taskp());
@@ -13830,6 +13846,10 @@ class WidthVisitor final : public VNVisitor {
             nodep->didWidth(true);
             return;
         }
+        // The functions widthed within one another, which the stack holds
+        VL_RESTORER(m_ftaskDepth);
+        ++m_ftaskDepth;
+        m_statFTaskDepthMax = std::max(m_statFTaskDepthMax, m_ftaskDepth);
         // A body widthed from a call in an assertion is not part of the assertion expression
         VL_RESTORER(m_underConcAssert);
         m_underConcAssert = false;
@@ -21083,6 +21103,7 @@ public:
             }
         }
     }
+    size_t statFTaskDepthMax() const { return m_statFTaskDepthMax; }
     ~WidthVisitor() override {
         for (AstNodeSchema* const declp : m_untypedFormalDecls) {
             VL_DO_DANGLING(pushDeletep(declp->unlinkFrBack()), declp);
@@ -21115,6 +21136,8 @@ void V3Width::width(AstNetlist* nodep) {
         const VDTypeNameScopes scopes{nodep};
         WidthVisitor visitor{false, false};
         (void)visitor.mainAcceptEdit(nodep);
+        V3Stats::addStat("Width, functions widthed within one another",
+                         visitor.statFTaskDepthMax());
         WidthZVarVisitor{nodep};
         visitor.coercePorts(nodep);
         WidthRemoveVisitor rvisitor;
