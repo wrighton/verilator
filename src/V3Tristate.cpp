@@ -4279,6 +4279,13 @@ class TristateVisitor final : public TristateBaseVisitor {
     static constexpr int SHARE_TOP = 1;  // Down from the top
     // The group of each module and path, see ifaceShareGroup
     std::unordered_map<const AstNodeModule*, std::unordered_map<string, int>> m_ifaceShareGroups;
+    // Variables, of each strength, a module holds the drive and enable of the drivers of one
+    // path in, for the instance holding an interface instance some instances of the module
+    // write through the path to combine, see combineIfaceWriters
+    using IfaceStrengthVars = std::vector<std::tuple<VStrength, AstVar*, AstVar*>>;
+    // Where exportIfaceStrength gives them, instead of writing a slot, if not nullptr
+    IfaceStrengthVars* m_ifaceWriterStrengthsp = nullptr;
+    VDouble0 m_statIfaceWriterSlots;  // Slots combining instances of a module, see above
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statDrivenNetEns;  // Stat: read enables formed through nets' drivers
     VDouble0 m_statFormedPorts;  // Stat: forced ports given their connections' enables
@@ -4535,6 +4542,117 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         return nullptr;
+    }
+    // The | of 'exprps', as a tree of depth logarithmic in their number, as there may be many
+    static AstNodeExpr* orBalanced(FileLine* fl, std::vector<AstNodeExpr*> exprps) {
+        UASSERT(!exprps.empty(), "No terms");
+        while (exprps.size() > 1) {
+            std::vector<AstNodeExpr*> pairs;
+            for (size_t i = 0; i + 1 < exprps.size(); i += 2) {
+                pairs.push_back(new AstOr{fl, exprps[i], exprps[i + 1]});
+            }
+            if (exprps.size() % 2) pairs.push_back(exprps.back());
+            exprps.swap(pairs);
+        }
+        return exprps.front();
+    }
+    static string joinDotted(const std::vector<string>& names) {
+        string dotted;
+        for (const string& name : names) dotted += (dotted.empty() ? "" : ".") + name;
+        return dotted;
+    }
+    // The cells from instance 'fromp' down to instance 'instp', below it, or false if not below
+    static bool cellsDown(const IfaceInst* fromp, const IfaceInst* instp,
+                          std::vector<string>& names) {
+        names.clear();
+        for (; instp && instp != fromp; instp = instp->parentp) {
+            if (!instp->cellp) return false;
+            names.push_back(instp->cellp->name());
+        }
+        std::reverse(names.begin(), names.end());
+        return instp == fromp;
+    }
+    // Combine, for drivers in module 'modp' through path 'path' of net 'invarp', which in some
+    // instance of the interface are of several instances of the module, so cannot write one
+    // contribution slot from the code of the module, the variables 'strengths' they write in
+    // each instance of it, in the instance holding each interface instance written,
+    // 'targets', or the top for a path from it, writing one slot of each strength there, as one
+    // driver of that strength of all the instances. The instances holding one interface
+    // instance, of one module, have its writers at the same paths below them, as the module's
+    // instances are alike once parameterized, so its code combines them.
+    void combineIfaceWriters(AstNodeModule* modp, const string& path, AstVar* invarp,
+                             const std::vector<const IfaceInst*>& targets,
+                             const IfaceStrengthVars& strengths) {
+        const bool fromTop = ifaceShareGroup(modp, path) == SHARE_TOP;
+        const std::vector<const IfaceInst*>& writers = m_ifaceModInsts[modp];
+        UASSERT_OBJ(writers.size() == targets.size(), modp, "Writer per interface target");
+        // Paths below the holder of the writers of each interface instance, by its holding
+        // module and cell, the same in every instance of that module
+        struct Holder final {
+            const AstNodeModule* modp;  // The module holding the interface instance
+            string ifacePath;  // The interface instance, down from the module
+            std::set<std::vector<string>> writerPaths;  // The writers, down from it
+            std::vector<const IfaceInst*> ifaceInsts;  // The interface instances written
+        };
+        std::map<std::pair<const AstNodeModule*, string>, Holder> holders;
+        std::map<const IfaceInst*, std::set<std::vector<string>>> pathsOfIface;
+        std::vector<string> names;
+        for (size_t i = 0; i < writers.size(); ++i) {
+            const IfaceInst* const ifacep = targets[i];
+            const IfaceInst* const holderp = fromTop ? &m_ifaceInsts.front() : ifacep->parentp;
+            const bool below = cellsDown(holderp, writers[i], names);
+            UASSERT_OBJ(below, modp, "Writer of an interface instance not below its holder");
+            pathsOfIface[ifacep].insert(names);
+        }
+        for (const auto& kv : pathsOfIface) {
+            const IfaceInst* const ifacep = kv.first;
+            const IfaceInst* const holderp = fromTop ? &m_ifaceInsts.front() : ifacep->parentp;
+            const bool below = cellsDown(holderp, ifacep, names);
+            // Not the holder itself, as that is its parent, or the top, which is a module, as is
+            // the module of the writers below it, which an interface cannot hold
+            UASSERT_OBJ(below && !names.empty(), modp, "Interface instance not below its holder");
+            const string ifacePath = joinDotted(names);
+            const auto pair = holders.emplace(std::make_pair(holderp->modp, ifacePath), Holder{});
+            Holder& holder = pair.first->second;
+            if (pair.second) {
+                holder.modp = holderp->modp;
+                holder.ifacePath = ifacePath;
+                holder.writerPaths = kv.second;
+            } else {
+                UASSERT_OBJ(holder.writerPaths == kv.second, modp,
+                            "Instances of one module with writers of an interface instance at "
+                            "different paths below them");
+            }
+            holder.ifaceInsts.push_back(ifacep);
+        }
+        FileLine* const fl = invarp->fileline();
+        for (auto& kv : holders) {
+            Holder& holder = kv.second;
+            AstNodeModule* const holderModp = const_cast<AstNodeModule*>(holder.modp);
+            for (const auto& strength : strengths) {
+                ++m_statIfaceWriterSlots;
+                const IfaceContribution contrib
+                    = ifaceStrengthSlot(invarp, std::get<0>(strength), holder.ifaceInsts, nullptr);
+                std::vector<AstNodeExpr*> outps;
+                std::vector<AstNodeExpr*> enps;
+                for (const std::vector<string>& writerPath : holder.writerPaths) {
+                    const string dotted = joinDotted(writerPath);
+                    outps.push_back(
+                        new AstVarXRef{fl, std::get<1>(strength), dotted, VAccess::READ});
+                    enps.push_back(
+                        new AstVarXRef{fl, std::get<2>(strength), dotted, VAccess::READ});
+                }
+                for (const bool isEn : {false, true}) {
+                    AstVar* const contribp = isEn ? contrib.enVarp : contrib.outVarp;
+                    AstVarXRef* const lhsp
+                        = new AstVarXRef{fl, contribp, holder.ifacePath, VAccess::WRITE};
+                    AstAssignW* const assp
+                        = new AstAssignW{fl, lhsp, orBalanced(fl, isEn ? enps : outps)};
+                    assp->user2Or(U2_BOTH);
+                    holderModp->addStmtsp(new AstAlways{assp});
+                }
+            }
+        }
     }
     // The group of partitions of drivers in module 'modp' of interface nets through the
     // resolved path 'path' whose targets are other interface instances from each other in every
@@ -6279,6 +6397,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                         AstModport* const modportp = ifaceShareGroup(nodep, kv.first) == SHARE_TOP
                                                          ? nullptr
                                                          : findModportForDotted(nodep, kv.first);
+                        // Several instances of the module writing one interface instance
+                        // through the path cannot write one slot from the code of the module,
+                        // so the instance holding it combines what each drives
+                        const std::unordered_set<const IfaceInst*> distinct{m_ifaceTargets.begin(),
+                                                                            m_ifaceTargets.end()};
+                        if (distinct.size() < m_ifaceTargets.size()) {
+                            IfaceStrengthVars strengths;
+                            VL_RESTORER(m_ifaceWriterStrengthsp);
+                            m_ifaceWriterStrengthsp = &strengths;
+                            insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first,
+                                                  modportp);
+                            m_ifaceWriterStrengthsp = nullptr;
+                            combineIfaceWriters(nodep, kv.first, invarp, m_ifaceTargets,
+                                                strengths);
+                            continue;
+                        }
                         insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first, modportp);
                     }
                 } else if (VN_IS(nodep, Iface) && !invarp->isIO()) {
@@ -6630,15 +6764,30 @@ class TristateVisitor final : public TristateBaseVisitor {
             contribs.push_back({strength, enVarp, outVarp});
             return;
         }
+        if (m_ifaceWriterStrengthsp) {
+            m_ifaceWriterStrengthsp->emplace_back(strength, outVarp, enVarp);
+            return;
+        }
+        const IfaceContribution contrib
+            = ifaceStrengthSlot(invarp, strength, m_ifaceTargets, modportp);
+        writeIfaceSlot(nodep, invarp->fileline(), contrib.outVarp, contrib.enVarp, dotted, outVarp,
+                       enVarp);
+    }
+    // The contribution slot of strength 'strength' of net 'invarp' for drivers writing the
+    // interface instances 'targets', if found: one of those made no other driver writes of
+    // any of them, else a new one; through modport 'modportp' if not nullptr
+    IfaceContribution ifaceStrengthSlot(AstVar* invarp, const VStrength strength,
+                                        const std::vector<const IfaceInst*>& targets,
+                                        AstModport* modportp) {
+        std::vector<IfaceContribution>& contribs = m_ifaceContribs.at(invarp);
         AstNodeModule* const ifaceModp = varModulep(invarp);
         UASSERT_OBJ(ifaceModp, invarp, "Interface contribution without owning module");
         FileLine* const fl = invarp->fileline();
         // A slot of this strength no other driver writes of the interface instances these do,
         // if they are found
-        if (!m_ifaceTargets.empty()) {
+        if (!targets.empty()) {
             const int nslots = static_cast<int>(contribs.size());
-            const int slot
-                = colorIfaceSlot(invarp, static_cast<int>(strength), m_ifaceTargets, nslots);
+            const int slot = colorIfaceSlot(invarp, static_cast<int>(strength), targets, nslots);
             if (slot < nslots) {
                 const IfaceContribution& contrib = contribs.at(slot);
                 UASSERT_OBJ(contrib.strength == strength, invarp,
@@ -6647,9 +6796,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                     addModportVarRefIfMissing(modportp, contrib.outVarp, VDirection::OUTPUT);
                     addModportVarRefIfMissing(modportp, contrib.enVarp, VDirection::OUTPUT);
                 }
-                writeIfaceSlot(nodep, fl, contrib.outVarp, contrib.enVarp, dotted, outVarp,
-                               enVarp);
-                return;
+                return contrib;
             }
         }
         ++m_statIfacePairs;
@@ -6668,8 +6815,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             addModportVarRef(modportp, contribOutp, VDirection::OUTPUT);
             addModportVarRef(modportp, contribEnp, VDirection::OUTPUT);
         }
-        writeIfaceSlot(nodep, fl, contribOutp, contribEnp, dotted, outVarp, enVarp);
         contribs.push_back({strength, contribEnp, contribOutp});
+        return contribs.back();
     }
     // Write the contribution slot 'contribOutp'/'contribEnp' of the interface instance 'dotted'
     // from module 'nodep' with the value 'outVarp' and enable 'enVarp'
@@ -11814,6 +11961,8 @@ public:
         V3Stats::addStat("Tristate, Variable module searches", m_statModuleSearches);
         V3Stats::addStat("Tristate, Nets read by assignments resolved", m_statValueNetReads);
         V3Stats::addStat("Tristate, External interface rank pairs", m_statIfacePairs);
+        V3Stats::addStat("Tristate, Interface slots combining instances of a module",
+                         m_statIfaceWriterSlots);
         V3Stats::addStat("Tristate, Interface own drivers as contributions",
                          m_statIfaceOwnContribs);
         V3Stats::addStat("Tristate, Interface inout ports driven through references",
