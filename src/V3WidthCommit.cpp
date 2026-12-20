@@ -31,6 +31,7 @@
 #include "V3Const.h"
 #include "V3MemberMap.h"
 #include "V3SenExprBuilder.h"
+#include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -160,6 +161,11 @@ class WidthCommitVisitor final : public VNVisitor {
     bool m_contReads = false;  // Check read continuous automatic variables
     bool m_dynsizedelem = false;  // Under an element of a dynamically sized variable, not itself
     VMemberMap m_memberMap;  // Member names cached for fast lookup
+    // Of each function and class walked from it by virtualRecurse, whether virtual
+    std::unordered_map<std::pair<const AstClass*, const AstNodeFTask*>, bool, PairHash>
+        m_classFuncsChecked;
+    std::unordered_map<std::string, size_t> m_ftaskNameCounts;  // Functions of classes, by name
+    size_t m_statVirtualSteps = 0;  // Functions and classes walked by virtualRecurse
     bool m_taskRefWarn = true;  // Allow task reference warnings, false under fork..join_none
     const AstAlways* m_alwaysCombp = nullptr;  // Current always_comb or always_latch
     bool m_inFinal = false;  // Under final procedure
@@ -421,37 +427,59 @@ private:
     }
 
     void virtualRecurse(AstNodeFTask* nodep, const AstClass* classp, bool& isVirtualr) {
-        static std::unordered_map<std::pair<const AstClass*, const AstNodeFTask*>, bool, PairHash>
-            s_classFuncsChecked;  // Track what was recursed to avoid O(class*funcs^2)
         // IEEE doesn't require virtual marking at derived classes' functions.
         // Propagate virtual marking from base class function upwards.
-        auto pair = s_classFuncsChecked.emplace(std::make_pair(classp, nodep), isVirtualr);
-        if (!pair.second) {
-            if (pair.first->second) isVirtualr = true;
-            return;
-        }
-        //
-        if (nodep->isVirtual()) isVirtualr = true;
-        // Propagate value from extends/implements
-        for (AstClassExtends* const extendsp : classp->extendspList()) {
-            const AstClass* const eclassp = extendsp->classp();
-            // A derived declaration must not make a nonvirtual ancestor virtual.
-            bool baseVirtual = false;
-            if (AstNodeFTask* const fbasep
-                = VN_CAST(m_memberMap.findMember(eclassp, nodep->name()), NodeFTask)) {
-                if (fbasep != nodep) {
-                    virtualRecurse(fbasep, eclassp, baseVirtual);
-                    isVirtualr |= baseVirtual;
-                    continue;
+        // Walked with an explicit stack, as a chain of derived classes can be long. Each function
+        // is walked from each class once, which m_classFuncsChecked tracks.
+        // No base class has a function of the name if it is the only one, so need not be walked
+        const bool onlyOne = m_ftaskNameCounts[nodep->name()] == 1;
+        struct Frame final {
+            AstNodeFTask* m_ftaskp;  // Function walked
+            const AstClass* m_classp;  // Class walked
+            const AstClassExtends* m_nextp;  // Next extends of the class to walk
+            bool m_virtual;  // Whether virtual, so far
+        };
+        std::vector<Frame> stack;
+        // Walk 'ftaskp' in 'cp', unless walked already, then returning whether it is virtual
+        const auto enter = [&](AstNodeFTask* ftaskp, const AstClass* cp, bool virt) {
+            const auto pair = m_classFuncsChecked.emplace(std::make_pair(cp, ftaskp), virt);
+            if (!pair.second) return pair.first->second;
+            ++m_statVirtualSteps;
+            if (ftaskp->isVirtual()) virt = true;
+            stack.push_back({ftaskp, cp, onlyOne ? nullptr : cp->extendsp(), virt});
+            return false;
+        };
+        if (enter(nodep, classp, isVirtualr)) isVirtualr = true;
+        while (!stack.empty()) {
+            // Propagate value from extends/implements
+            Frame& top = stack.back();  // Until enter() adds a frame
+            if (const AstClassExtends* const extendsp = top.m_nextp) {
+                top.m_nextp = VN_AS(extendsp->nextp(), ClassExtends);
+                AstNodeFTask* const ftaskp = top.m_ftaskp;
+                const AstClass* const eclassp = extendsp->classp();
+                // A derived declaration must not make a nonvirtual ancestor virtual.
+                if (AstNodeFTask* const fbasep
+                    = VN_CAST(m_memberMap.findMember(eclassp, ftaskp->name()), NodeFTask)) {
+                    if (fbasep != ftaskp) {
+                        if (enter(fbasep, eclassp, false)) stack.back().m_virtual = true;
+                        continue;
+                    }
                 }
+                if (enter(ftaskp, eclassp, false)) stack.back().m_virtual = true;
+                continue;
             }
-            virtualRecurse(nodep, eclassp, baseVirtual);
-            isVirtualr |= baseVirtual;
-        }
-        if (isVirtualr) {
-            nodep->isVirtual(true);
-            // Update memoize map in case had a false when first created
-            s_classFuncsChecked[std::make_pair(classp, nodep)] = isVirtualr;
+            const Frame frame = stack.back();
+            stack.pop_back();
+            if (frame.m_virtual) {
+                frame.m_ftaskp->isVirtual(true);
+                // Update memoize map in case had a false when first created
+                m_classFuncsChecked[std::make_pair(frame.m_classp, frame.m_ftaskp)] = true;
+            }
+            if (stack.empty()) {
+                isVirtualr = frame.m_virtual;
+            } else if (frame.m_virtual) {
+                stack.back().m_virtual = true;
+            }
         }
     }
 
@@ -1187,6 +1215,13 @@ public:
         });
         // Were changing widthMin's, so the table is now somewhat trashed
         nodep->typeTablep()->clearCache();
+        // Count the functions of classes by name, for virtualRecurse. Classes have no scopes
+        // yet, so all their functions are members.
+        nodep->foreach([this](const AstClass* classp) {
+            for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+                if (VN_IS(itemp, NodeFTask)) ++m_ftaskNameCounts[itemp->name()];
+            }
+        });
         iterate(nodep);
         // Later passes may delete the subroutine declaring a wrongly referenced variable
         if (m_hierLifetimeErr) V3Error::abortIfErrors();
@@ -1202,7 +1237,9 @@ public:
         // have been added back in; a repair would prevent dead nodes from
         // being detected
     }
-    ~WidthCommitVisitor() override = default;
+    ~WidthCommitVisitor() override {
+        V3Stats::addStat("WidthCommit, virtual functions walked", m_statVirtualSteps);
+    }
 };
 
 //######################################################################
