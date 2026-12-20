@@ -452,6 +452,24 @@ class WidthVisitor final : public VNVisitor {
 
     StreamUse currentStreamUse() const { return m_vup ? m_vup->streamUse() : STREAM_USE_NONE; }
 
+    // Replace an untagged unpacked union stream operand with its first-declared member, which
+    // is what it streams as (IEEE 1800-2023 11.4.14.1); returns if replaced
+    static bool streamUnionFirstMember(AstNodeExpr* nodep) {
+        bool replaced = false;
+        while (const AstUnionDType* const udtypep
+               = VN_CAST(nodep->dtypep()->skipRefp(), UnionDType)) {
+            if (udtypep->packed() || udtypep->isTagged()) break;
+            VNRelinker relinker;
+            nodep->unlinkFrBack(&relinker);
+            AstStructSel* const selp
+                = new AstStructSel{nodep->fileline(), nodep, udtypep->membersp()};
+            selp->didWidth(true);
+            relinker.relink(selp);
+            nodep = selp;
+            replaced = true;
+        }
+        return replaced;
+    }
     static void packIfUnpacked(AstNodeExpr* const nodep) {
         AstUnpackArrayDType* const unpackDTypep = VN_CAST(nodep->dtypep(), UnpackArrayDType);
         // Not an array of unpacked structs, which only packStreamOperand packs, e.g. in a cast,
@@ -999,6 +1017,13 @@ class WidthVisitor final : public VNVisitor {
                 iterateCheckIntegralSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
 
                 if (m_streamConcat) {
+                    // A union is checked again as the member it streams as
+                    if (streamUnionFirstMember(nodep->lhsp())) {
+                        iterateCheckIntegralSelf(nodep, "LHS", nodep->lhsp(), SELF, FINAL);
+                    }
+                    if (streamUnionFirstMember(nodep->rhsp())) {
+                        iterateCheckIntegralSelf(nodep, "RHS", nodep->rhsp(), SELF, FINAL);
+                    }
                     packIfUnpacked(nodep->lhsp());
                     packIfUnpacked(nodep->rhsp());
                 }
@@ -1324,6 +1349,10 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             m_streamConcat = true;
             iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
+            if (streamUnionFirstMember(nodep->lhsp())) {
+                // Checked again as the member it streams as
+                iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, FINAL);
+            }
             if (VN_IS(nodep->lhsp(), NodeStream) && VN_IS(nodep->lhsp()->dtypep(), StreamDType)) {
                 // A stream of unknown width is a queue of its bits (IEEE 1800-2023 11.4.14)
                 AstNodeExpr* const streamp = nodep->lhsp()->unlinkFrBack();

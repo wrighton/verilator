@@ -45,15 +45,14 @@ module t;
     int words[2];
     string str;
     int word;
-    uni_t uni;
+    uni_t unis[2];
     real_t rs;
     s16 = s16_t'({<<8{dyn}});  // Stream of a dynamically sized array
     s16 = s16_t'({<<8{que}});  // Or queue
     s16 = s16_t'({<<8{dyn, s16}});  // Also concatenated with other values
     word = int'({<<8{dyn, s16}});  // Also cast to an integral type
     word = int'({<<8{{>>{dyn}}}});  // Also in another stream
-    word = int'({>>{uni, s16}});  // Stream of a union
-    s16 = s16_t'({>>{uni}});  // Also alone, which the stream reports
+    s16 = s16_t'({>>{unis}});  // Array of unions, which the stream reports
     s16 = s16_t'(str);  // Dynamically sized string
     sts = str_t'(s16);  // Dynamically sized string member
     s16 = s16_t'(wild);  // Dynamically sized associative array member

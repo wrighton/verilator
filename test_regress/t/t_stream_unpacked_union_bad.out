@@ -1,0 +1,22 @@
+%Error: t/t_stream_unpacked_union_bad.v:22:13: Expected integral input to CONCAT
+                                             : ... note: In instance 't'
+   22 |     r = {>>{ur, c}};
+      |             ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-WIDTHEXPAND: t/t_stream_unpacked_union_bad.v:22:7: Operator ASSIGN expects 68 bits on the Assign RHS, but Assign RHS's STREAMR generates 36 bits.
+                                                          : ... note: In instance 't'
+   22 |     r = {>>{ur, c}};
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-REALCVT: t/t_stream_unpacked_union_bad.v:23:15: Implicit conversion of real to integer; expected integral input to STREAMR
+                                                       : ... note: In instance 't'
+   23 |     r64 = {>>{ur}};
+      |               ^~
+                  ... For warning description see https://verilator.org/warn/REALCVT?v=latest
+                  ... Use "/* verilator lint_off REALCVT */" and lint_on around source to disable this message.
+%Warning-WIDTHEXPAND: t/t_stream_unpacked_union_bad.v:23:9: Operator ASSIGN expects 64 bits on the Assign RHS, but Assign RHS's STREAMR generates 32 bits.
+                                                          : ... note: In instance 't'
+   23 |     r64 = {>>{ur}};
+      |         ^
+%Error: Exiting due to
