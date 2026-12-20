@@ -484,6 +484,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
         AstVar* outVarp = nullptr;  // output __out var
+        // Interface port: the __out and __en references its own drivers are assigned to
+        AstVarRef* ownOutRefp = nullptr;
+        AstVarRef* ownEnRefp = nullptr;
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -2102,14 +2105,15 @@ class TristateVisitor final : public TristateBaseVisitor {
             orp = orp ? new AstOr{invarp->fileline(), orp, undrivenp} : undrivenp;
         }
 
+        AstVarRef* enRefp = nullptr;
         if (enFromParent) {
             // Only pullup/pulldown drivers exist, so the local enable is unused
             VL_DO_DANGLING(enp->deleteTree(), enp);
         } else if (envarp) {
             // Ensure enp is valid (pullup/pulldown only = no active driver)
             if (!enp) enp = newAllZerosOrOnes(invarp, false);
-            AstAssignW* const enAssp = new AstAssignW{
-                enp->fileline(), new AstVarRef{envarp->fileline(), envarp, VAccess::WRITE}, enp};
+            enRefp = new AstVarRef{envarp->fileline(), envarp, VAccess::WRITE};
+            AstAssignW* const enAssp = new AstAssignW{enp->fileline(), enRefp, enp};
             UINFOTREE(9, enAssp, "", "enAssp");
             nodep->addStmtsp(new AstAlways{enAssp});
         }
@@ -2117,6 +2121,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         // __out (child) or <in> (parent) = drive-value expression
         AstVarRef* const lhsRefp = new AstVarRef{lhsp->fileline(), lhsp, VAccess::WRITE};
         AstAssignW* const assp = new AstAssignW{lhsp->fileline(), lhsRefp, orp};
+        if (outvarp && enRefp && VN_IS(nodep, Iface)) {
+            // Drivers across hierarchy of this port are resolved with these in
+            // combineIfaceContribs()
+            m_varAux(invarp).ownOutRefp = lhsRefp;
+            m_varAux(invarp).ownEnRefp = enRefp;
+        }
         if (!isIfaceTri && !invarp->isIO() && m_aliasMap.count(invarp)) {
             m_aliasTriLhs.emplace(invarp, lhsRefp);
         }
@@ -3355,10 +3365,30 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (const std::pair<AstVar* const, std::vector<std::pair<AstVar*, AstVar*>>>& kv :
              m_ifaceContribs) {
             AstVar* const invarp = kv.first;
-            const std::vector<std::pair<AstVar*, AstVar*>>& contribs = kv.second;
+            std::vector<std::pair<AstVar*, AstVar*>> contribs = kv.second;
             AstNodeModule* const ifaceModp = findParentModule(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             FileLine* const fl = invarp->fileline();
+
+            // An interface port drives its connection through __out and __en, and reads the
+            // resolved net back (IEEE 1800-2023 23.3.3). Its own drivers are one more
+            // contribution, and the resolution drives __out and __en, not the port.
+            AstVar* lhsVarp = invarp;
+            AuxAstVar& aux = m_varAux(invarp);
+            if (aux.ownOutRefp) {
+                AstVar* const ownOutp = new AstVar{fl, VVarType::MODULETEMP,
+                                                   invarp->name() + "__VtriOwn__out", invarp};
+                AstVar* const ownEnp = new AstVar{fl, VVarType::MODULETEMP,
+                                                  invarp->name() + "__VtriOwn__en", invarp};
+                ownOutp->setDfgTriLowered();
+                ownEnp->setDfgTriLowered();
+                ifaceModp->addStmtsp(ownOutp);
+                ifaceModp->addStmtsp(ownEnp);
+                aux.ownOutRefp->varp(ownOutp);
+                aux.ownEnRefp->varp(ownEnp);
+                contribs.emplace_back(ownEnp, ownOutp);
+                lhsVarp = aux.outVarp;
+            }
 
             UINFO(8, "  IFACE COMBINE " << contribs.size() << " contribs for " << invarp);
 
@@ -3403,9 +3433,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             undrivenp = new AstAnd{fl, undrivenp, newAllZerosOrOnes(invarp, pull1)};
             orp = new AstOr{fl, orp, undrivenp};
 
-            // Assign final value to invarp
+            // Assign final value to invarp, or to the __out of a port
             AstAssignW* const assp
-                = new AstAssignW{fl, new AstVarRef{fl, invarp, VAccess::WRITE}, orp};
+                = new AstAssignW{fl, new AstVarRef{fl, lhsVarp, VAccess::WRITE}, orp};
             assp->user2Or(U2_BOTH);
             UINFOTREE(9, assp, "", "iface-lhsp-eqn");
             ifaceModp->addStmtsp(new AstAlways{assp});
