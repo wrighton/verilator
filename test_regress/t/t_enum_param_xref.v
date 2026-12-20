@@ -21,9 +21,43 @@ interface ifc #(
   logic [W-1:0] data;
 endinterface
 
+// Enum items reached upward through the instantiating module's subroutines
+module up;
+  int func_work;
+  int task_work;
+  int blk_work;
+  int gen_work;
+  int top_work;
+  initial begin
+    func_work = int'(fn.F_WORK);
+    task_work = int'(tk.T_WORK);
+    blk_work = int'(fn.fblk.FB_WORK);
+    gen_work = int'(blk.B_WORK);
+    top_work = int'(tblk.T_TOP);
+  end
+endmodule
+
+module mid;
+  up u ();
+endmodule
+
 module child #(
     parameter int W = 1
 );
+  function int fn();
+    typedef enum logic [5:0] {F_WORK = 6'(W + 20)} fn_t;
+    begin : fblk
+      typedef enum logic [5:0] {FB_WORK = 6'(W + 30)} fblk_t;
+    end
+    return 0;
+  endfunction
+  task tk();
+    typedef enum logic [5:0] {T_WORK = 6'(W + 40)} tk_t;
+  endtask
+  up u_up ();
+  mid m ();
+  int func_work;
+  initial func_work = int'(fn.F_WORK);
   typedef enum logic [4:0] {
     S_IDLE = 0,
     S_WORK = 5'(W)
@@ -68,6 +102,9 @@ module t;
   ifc #(.W(6)) i6 ();
   ifc #(.W(7)) i7[2] ();
   sub s (.i(i6));
+  if (1) begin : tblk
+    typedef enum logic [5:0] {T_TOP = 50} top_t;
+  end
 
   wire working = a.fsm == a.S_WORK;
   wire beat = |a.beats[a.P_BEAT].data;
@@ -97,6 +134,21 @@ module t;
     `checkd(i7[0].I_WORK, 7);
     `checkd(i7[1].I_WORK, 7);
     `checkd(s.work, 6);
+    `checkd(a.func_work, 22);
+    `checkd(a.u_up.func_work, 22);
+    `checkd(b.u_up.func_work, 23);
+    `checkd(c.u_up.func_work, 21);
+    `checkd(gen[1].u.u_up.func_work, 25);
+    `checkd(a.u_up.task_work, 42);
+    `checkd(b.u_up.task_work, 43);
+    `checkd(a.u_up.blk_work, 32);
+    `checkd(b.u_up.blk_work, 33);
+    `checkd(a.u_up.gen_work, 12);
+    `checkd(b.u_up.gen_work, 13);
+    `checkd(a.m.u.func_work, 22);
+    `checkd(b.m.u.func_work, 23);
+    `checkd(a.u_up.top_work, 50);
+    `checkd(b.m.u.top_work, 50);
     $write("*-* All Finished *-*\n");
     $finish;
   end

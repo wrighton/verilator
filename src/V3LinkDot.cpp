@@ -415,8 +415,10 @@ public:
         rootEntp()->insert("$packages ", m_packageEntp);
     }
     // When an upward reference resolves to different targets from different instances of its
-    // module, mark each module it resolves outside of, so V3Param specializes them per context
-    void markUpwardEscapes(AstNodeModule* modp, const string& ident, const string& altIdent) {
+    // module, mark each module it resolves outside of, so V3Param specializes them per context.
+    // With 'paramed', a single target suffices, as it may differ between specializations.
+    void markUpwardEscapes(AstNodeModule* modp, const string& ident, const string& altIdent,
+                           bool paramed = false) {
         std::vector<AstNodeModule*> escapedModps{modp};
         std::set<const AstNode*> targetps;
         for (VSymEnt* const instSymp : m_modInstSyms[modp]) {
@@ -432,7 +434,7 @@ public:
                 if (cellp) escapedModps.push_back(cellp->modp());
             }
         }
-        if (targetps.size() < 2) return;
+        if (targetps.empty() || (targetps.size() < 2 && !paramed)) return;
         for (AstNodeModule* const escModp : escapedModps) escModp->hasUpwardRef(true);
     }
     VSymEnt* insertTopCell(AstNodeModule* nodep, const string& scopename) {
@@ -3572,6 +3574,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         AstDisable* m_disablep;  // Disable statement under which the reference is
         bool m_dotErr;  // Error found in dotted resolution, ignore upwards
         string m_dotText;  // String of dotted names found in below parseref
+        string m_ftaskText;  // Leading function/task scope path that m_dotText leaves out
         DotStates() { init(nullptr); }
         ~DotStates() = default;
         void init(VSymEnt* curSymp, bool unresolvedClass = false) {
@@ -3582,6 +3585,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_super = false;
             m_dotErr = false;
             m_dotText = "";
+            m_ftaskText = "";
             m_unresolvedCell = false;
             m_unresolvedClass = unresolvedClass;
             m_unresolvedGenericIface = false;
@@ -3943,6 +3947,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
         return dotSymp;
     }
 
+    // True if a parameterized module encloses symp, up to the innermost module that also
+    // encloses the reference, so that an item found in symp may differ per specialization.
+    bool paramedAboveRef(const VSymEnt* symp) const {
+        for (; symp; symp = symp->parentp()) {
+            const AstCell* const cellp = VN_CAST(symp->nodep(), Cell);
+            const AstNodeModule* const modp
+                = cellp ? cellp->modp() : VN_CAST(symp->nodep(), NodeModule);
+            if (!modp) continue;
+            if (modp->hasGParam()) return true;
+            if (m_curSymp->isEnclosedBy(symp, nullptr)) break;
+        }
+        return false;
+    }
     static bool isParamedClassRefDType(const AstNode* classp) {
         while (const AstRefDType* const refp = VN_CAST(classp, RefDType))
             classp = refp->subDTypep();
@@ -5169,6 +5186,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // Function/task used as scope for static variable access (IEEE std 1800-2017 6.21)
                 // Don't set m_dotText so the static variable resolves as a VarRef rather than
                 // VarXRef. This is so that V3Begin won't move it out of the function/task's scope.
+                if (m_ds.m_dotText == "") m_ds.m_ftaskText = nodep->name();
                 ok = true;
                 m_ds.m_dotSymp = foundp;
                 m_ds.m_dotPos = DP_SCOPE;
@@ -5396,7 +5414,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     AstNode* newp = refp;
                     // Hierarchical reference, relinked after V3Param as the referenced
                     // module may be specialized, similar to AstVarXRef
-                    refp->dotted(m_ds.m_dotText);
+                    const string dotted = VString::dot(m_ds.m_ftaskText, ".", m_ds.m_dotText);
+                    refp->dotted(dotted);
+                    // Found by searching upward, its value may differ between instances.
+                    const string firstName = dotted.substr(0, dotted.find('.'));
+                    if (!dotted.empty() && !m_curSymp->findIdFallback(firstName)
+                        && paramedAboveRef(m_ds.m_dotSymp)) {
+                        m_statep->markUpwardEscapes(m_modp, firstName, "", true);
+                    }
                     refp->containsGenBlock(m_ds.m_genBlk);
                     if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep) {
                         UINFO(9, indent() << "deferring until post-V3Param: " << refp);
