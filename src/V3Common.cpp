@@ -37,6 +37,7 @@
 
 #include "V3EmitCBase.h"
 #include "V3MemberMap.h"
+#include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -194,22 +195,81 @@ static void makeToStringMiddle(AstClass* nodep) {
     nodep->addMembersp(funcp);
 }
 
-static void makeClone(AstClass* classp, VMemberMap& memberMap) {
+// Whether 'varp' is of an embedded covergroup class, with a pointer back to its enclosing class
+static bool isEmbeddedCovergroupVar(const AstVar* varp) {
+    const AstClassRefDType* const refp = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+    return refp && refp->classp()->isCovergroup()
+           && refp->classp()->existsMember([](const AstClass*, const AstVar* const memberp) {
+                  const AstClassRefDType* const backRefp
+                      = VN_CAST(memberp->dtypep()->skipRefp(), ClassRefDType);
+                  return backRefp && backRefp->rawPointer();
+              });
+}
+
+// The classes in a chain of classes extending each other, and whether a member of each or of a
+// class it extends is of an embedded covergroup class. Kept for each class, so a chain of classes
+// is walked once.
+class EmbeddedCovergroupVars final {
+    std::unordered_map<const AstClass*, bool> m_has;  // Class -> whether it or a base has one
+    size_t m_statClasses = 0;  // Classes walked, for complexity
+
+public:
+    ~EmbeddedCovergroupVars() {
+        V3Stats::addStat("Common, classes walked for embedded covergroups", m_statClasses);
+    }
+    bool has(AstClass* classp) {
+        // The classes from 'classp' down not known yet
+        std::vector<AstClass*> classps;
+        bool baseHas = false;
+        for (AstClass* curp = classp; curp;) {
+            const auto it = m_has.find(curp);
+            if (it != m_has.end()) {
+                baseHas = it->second;
+                break;
+            }
+            classps.push_back(curp);
+            const AstClassExtends* const cextendsp = curp->extendsp();
+            curp = cextendsp ? cextendsp->classp() : nullptr;
+        }
+        // Add theirs, from the furthest
+        for (auto it = classps.rbegin(); it != classps.rend(); ++it) {
+            ++m_statClasses;
+            if (!baseHas) {
+                for (AstNode* const stmtp : (*it)->memberspList()) {
+                    const AstVar* const varp = VN_CAST(stmtp, Var);
+                    if (varp && isEmbeddedCovergroupVar(varp)) {
+                        baseHas = true;
+                        break;
+                    }
+                }
+            }
+            m_has.emplace(*it, baseHas);
+        }
+        return baseHas;
+    }
+};
+
+static void makeClone(AstClass* classp, VMemberMap& memberMap,
+                      EmbeddedCovergroupVars& embeddedCovergroupVarsInfo) {
     using EmbeddedCovergroupVar = std::pair<const AstClass*, const AstVar*>;
     std::vector<EmbeddedCovergroupVar> embeddedCovergroupVars;
-    const auto hasEnclosingBackPointer = [](const AstClass* covergroupp) {
-        return covergroupp->existsMember([](const AstClass*, const AstVar* const varp) {
-            const AstClassRefDType* const refp
-                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
-            return refp && refp->rawPointer();
-        });
-    };
-    classp->foreachMember([&](AstClass* const memberClassp, AstVar* const varp) {
-        const AstClassRefDType* const refp = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
-        if (refp && refp->classp()->isCovergroup() && hasEnclosingBackPointer(refp->classp())) {
-            embeddedCovergroupVars.emplace_back(memberClassp, varp);
+    if (embeddedCovergroupVarsInfo.has(classp)) {
+        // The members of the class and the classes it extends, from the furthest
+        std::vector<AstClass*> classps;
+        for (AstClass* curp = classp; curp;) {
+            classps.push_back(curp);
+            const AstClassExtends* const cextendsp = curp->extendsp();
+            curp = cextendsp ? cextendsp->classp() : nullptr;
         }
-    });
+        for (auto it = classps.rbegin(); it != classps.rend(); ++it) {
+            for (AstNode* const stmtp : (*it)->memberspList()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (varp && isEmbeddedCovergroupVar(varp)) {
+                    embeddedCovergroupVars.emplace_back(*it, varp);
+                }
+            }
+        }
+    }
     FileLine* const flp = classp->fileline();
     AstCFunc* const funcp = new AstCFunc{flp, "clone", nullptr, "VlClass*"};
     funcp->isConst(true);
@@ -430,11 +490,12 @@ void V3Common::commonAll() {
     ToStringVisitor{v3Global.rootp()};
 
     VMemberMap memberMap;
+    EmbeddedCovergroupVars embeddedCovergroupVars;
     for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
         AstClass* const classp = VN_CAST(modp, Class);
         if (classp && !classp->isInterfaceClass() && !classp->isVirtual()
             && classp != v3Global.rootp()->stdPackageProcessp()) {
-            makeClone(classp, memberMap);
+            makeClone(classp, memberMap, embeddedCovergroupVars);
         }
     }
 
