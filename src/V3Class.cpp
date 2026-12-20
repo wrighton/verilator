@@ -24,10 +24,12 @@
 
 #include "V3Class.h"
 
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
 #include <set>
+#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -54,6 +56,8 @@ class ClassVisitor final : public VNVisitor {
     // Contains all public packed structs and unions, using a queue to
     // mark embedded struct / union public by BFS
     std::queue<AstNodeUOrStructDType*> m_pubStrDtypeps;
+    std::unordered_set<const AstClass*> m_implementsWalked;  // Classes recurseImplements walked
+    size_t m_statImplementsSteps = 0;  // Classes recurseImplements walked, for complexity
 
     // METHODS
 
@@ -63,10 +67,19 @@ class ClassVisitor final : public VNVisitor {
         //   as there is only single ancestor allowed
         // - implements of concrete classes / extends of interface classes: mapped
         //   to virtual inheritance to allow diamond patterns with multiple ancestors
-        if (nodep->useVirtualPublic()) return;  // Short-circuit to exit diamond cycles
-        if (nodep->isInterfaceClass()) { nodep->useVirtualPublic(true); }
-        for (const AstClassExtends* const extp : nodep->extendspList()) {
-            recurseImplements(extp->classp());
+        // Walked with an explicit stack, as a chain of classes can be long, each class once, as
+        // a class walked already has had the classes it extends walked
+        std::vector<AstClass*> stack{nodep};
+        while (!stack.empty()) {
+            AstClass* const classp = stack.back();
+            stack.pop_back();
+            if (!m_implementsWalked.insert(classp).second) continue;
+            if (classp->useVirtualPublic()) continue;  // Short-circuit to exit diamond cycles
+            ++m_statImplementsSteps;
+            if (classp->isInterfaceClass()) { classp->useVirtualPublic(true); }
+            for (const AstClassExtends* const extp : classp->extendspList()) {
+                stack.push_back(extp->classp());
+            }
         }
     }
 
@@ -243,6 +256,7 @@ public:
     // CONSTRUCTORS
     explicit ClassVisitor(AstNetlist* nodep) { iterate(nodep); }
     ~ClassVisitor() override {
+        V3Stats::addStat("Class, classes walked for implements", m_statImplementsSteps);
         for (auto moved : m_toScopeMoves) {
             AstNode* const nodep = moved.first;
             AstScope* const scopep = moved.second;
