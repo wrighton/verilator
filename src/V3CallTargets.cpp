@@ -16,8 +16,8 @@
 //
 // Builds a graph of the class inheritance hierarchy, and from it, the
 // functions directly overriding each member function. A call may then
-// resolve to the function called, and the functions overriding it,
-// recursively.
+// resolve to the function called, the functions overriding it, those
+// overriding them, and so on.
 //
 // Only usable after V3Task and before V3Descope
 //
@@ -30,7 +30,6 @@
 #include "V3Graph.h"
 
 #include <algorithm>
-#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -115,15 +114,73 @@ V3CallTargets::V3CallTargets() {
             const auto it = visibleInThis.find(cfuncp->name());
             const bool overrides = it != visibleInThis.end();
             if (overrides) {
-                for (AstCFunc* const basep : it->second) m_overriderps[basep].push_back(cfuncp);
+                const uint32_t overrider = indexOf(cfuncp);
+                for (AstCFunc* const basep : it->second) {
+                    const uint32_t base = indexOf(basep);
+                    m_overriders[base].push_back(overrider);
+                }
             }
             if (overrides || cfuncp->isVirtual()) visibleInThis[cfuncp->name()] = {cfuncp};
         }
     }
+    m_lists.resize(m_funcps.size());
+    m_reached.resize(m_funcps.size(), false);
+    m_walked.resize(m_funcps.size(), 0);
+    m_walkedPlain.resize(m_funcps.size(), 0);
+}
+
+uint32_t V3CallTargets::indexOf(AstCFunc* const cfuncp) {
+    const auto pair = m_indices.emplace(cfuncp, static_cast<uint32_t>(m_funcps.size()));
+    if (pair.second) {
+        m_funcps.push_back(cfuncp);
+        m_overriders.emplace_back();
+    }
+    return pair.first->second;
 }
 
 std::unique_ptr<V3CallTargets> V3CallTargets::build() {
     return std::unique_ptr<V3CallTargets>{new V3CallTargets};
+}
+
+void V3CallTargets::walkFrom(uint32_t index, std::vector<uint32_t>& listed,
+                             std::vector<uint32_t>& walked, bool reuse) const {
+    const uint32_t walk = ++m_walks;
+    walked[index] = walk;
+    m_reached[index] = true;
+    listed.push_back(index);
+    // The functions overriding each function on the path walked, and the index of the next one
+    std::vector<std::pair<const std::vector<uint32_t>*, size_t>> stack{{&m_overriders[index], 0}};
+    while (!stack.empty()) {
+        const std::vector<uint32_t>& overriders = *stack.back().first;
+        const size_t next = stack.back().second++;
+        if (next == overriders.size()) {
+            stack.pop_back();
+            continue;
+        }
+        const uint32_t overrider = overriders[next];
+        ++m_statInspected;
+        if (walked[overrider] == walk) continue;
+        // Where another walk reached the function, its list, made once, replaces walking past it
+        // again: what it reaches not listed yet, in its order, which is the order of this walk
+        if (reuse && (!m_lists[overrider].empty() || m_reached[overrider])) {
+            if (m_lists[overrider].empty()) {
+                walkFrom(overrider, m_lists[overrider], m_walkedPlain, false);
+            }
+            for (const uint32_t reached : m_lists[overrider]) {
+                ++m_statInspected;
+                if (walked[reached] == walk) continue;
+                walked[reached] = walk;
+                ++m_statListed;
+                listed.push_back(reached);
+            }
+            continue;
+        }
+        walked[overrider] = walk;
+        m_reached[overrider] = true;
+        ++m_statListed;
+        listed.push_back(overrider);
+        stack.emplace_back(&m_overriders[overrider], 0);
+    }
 }
 
 const std::vector<AstCFunc*>& V3CallTargets::getDynCallees(AstCFunc* const funcp) const {
@@ -131,16 +188,26 @@ const std::vector<AstCFunc*>& V3CallTargets::getDynCallees(AstCFunc* const funcp
     // Empty means not computed yet (it always holds 'funcp' itself at least)
     if (!calleeps.empty()) return calleeps;
 
-    calleeps.push_back(funcp);
-    const auto it = m_overriderps.find(funcp);
-    if (it == m_overriderps.end()) return calleeps;
-
-    // Interface classes can override a function through several paths, so avoid duplicates
-    std::unordered_set<const AstCFunc*> seen{funcp};
-    for (AstCFunc* const overriderp : it->second) {
-        for (AstCFunc* const cfuncp : getDynCallees(overriderp)) {
-            if (seen.emplace(cfuncp).second) calleeps.push_back(cfuncp);
+    // 'funcp', then the functions overriding it, depth first in the order they override, each
+    // once, as interface classes can override a function through several paths. Walked with an
+    // explicit stack, as a chain of derived classes can be long. Lists are kept for the functions
+    // called, and for the functions where the walks of several meet, so a function reached from
+    // several is walked once.
+    const auto it = m_indices.find(funcp);
+    if (it == m_indices.end()) {
+        calleeps.push_back(funcp);
+        return calleeps;
+    }
+    std::vector<uint32_t>& listed = m_lists[it->second];
+    if (listed.empty()) walkFrom(it->second, listed, m_walked, true);
+    calleeps.reserve(listed.size());
+    for (const uint32_t index : listed) calleeps.push_back(m_funcps[index]);
+    if (debug() >= 9) {
+        std::ostringstream classes;
+        for (const AstCFunc* const cfuncp : calleeps) {
+            classes << ' ' << cfuncp->scopep()->modp()->prettyName();
         }
+        UINFO(9, "Calls of " << funcp->prettyNameQ() << " may call that of" << classes.str());
     }
     return calleeps;
 }

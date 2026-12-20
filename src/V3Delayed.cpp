@@ -747,6 +747,12 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     // CONSTRUCTORS
+    ~DelayedRecord() override {
+        V3Stats::addStat("NBA, overriding functions listed for calls",
+                         m_callTargetsp->statListed());
+        V3Stats::addStat("NBA, overriding functions inspected for calls",
+                         m_callTargetsp->statInspected());
+    }
     DelayedRecord(State& state, AstNetlist* netlistp)
         : DelayedBase{state} {
         iterateConst(netlistp);
