@@ -1,0 +1,5 @@
+%Error: t/t_tri_iface_slot_writers_bad.v:35:11: Can't find definition of variable: 'undeclared_q_xyz'
+   35 |   initial undeclared_q_xyz = 1;
+      |           ^~~~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
