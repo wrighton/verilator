@@ -156,6 +156,27 @@
                                     }
                                 }
                             }
+                        },
+                        {
+                            "message": {
+                                "text": "... Location of other write\n... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest\n... Use \"/* verilator lint_off MULTIDRIVEN */\" and lint_on around source to disable this message.",
+                                "markdown": "```\n                      t/t_sarif.v:15:29: ... Location of other write\n   15 |   always_ff @(posedge clk1) multidriven <= '1;\n      |                             ^~~~~~~~~~~\n                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest\n                      ... Use \"/* verilator lint_off MULTIDRIVEN */\" and lint_on around source to disable this message.\n\n```\n"
+                            },
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uri": "file:///.../t_sarif.v"
+                                },
+                                "region": {
+                                    "sourceLanguage": "systemverilog",
+                                    "startLine": 15,
+                                    "startColumn": 29,
+                                    "endColumn": 40,
+                                    "snippit": {
+                                        "text": "  always_ff @(posedge clk1) multidriven <= '1;",
+                                        "markdown": "```\n   15 |   always_ff @(posedge clk1) multidriven <= '1;\n      |                             ^~~~~~~~~~~\n\n```\n"
+                                    }
+                                }
+                            }
                         }
                     ],
                     "ruleId": "MULTIDRIVEN",

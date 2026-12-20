@@ -114,6 +114,7 @@ class V3DiagSarifImp final {
                 const size_t index = std::atoi(text.substr(start, end + 1).c_str());
                 if (end < text.size()) end += std::strlen(")");
                 text = text.substr(end, text.size());
+                pos = 0;  // Searching the rest of the text
                 UASSERT_STATIC(index < msg.filelines().size(),
                                "Error message warnRelated without fileline");
 

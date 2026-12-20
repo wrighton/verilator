@@ -1,0 +1,10 @@
+%Warning-MULTIDRIVEN: t/t_sarif_related.v:15:29: Variable written to in always_ff also written by other process (IEEE 1800-2023 9.2.2.4): 'multidriven'
+                                               : ... note: In instance 't'
+                      t/t_sarif_related.v:15:29: 
+   15 |   always_ff @(posedge clk2) multidriven <= '0;
+      |                             ^~~~~~~~~~~
+                      t/t_sarif_related.v:14:29: ... Location of other write
+   14 |   always_ff @(posedge clk1) multidriven <= '1;
+      |                             ^~~~~~~~~~~
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
