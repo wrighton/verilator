@@ -18549,13 +18549,24 @@ class SolverSmtLowering final : public V3SolverLowering {
         nodep->addMembersp(updatep);
         nodep->hasRandVarsUpdate(true);
 
-        for (AstClass* classp = nodep; classp; classp = classp->baseClassp()) {
-            if (AstTask* const setupp = randSetupTaskp(classp)) {
-                addUpdateRandVarsStmts(updatep, setupp->stmtsp());
-            }
-        }
+        // Its registrations are added by addUpdateRandVarsRegistrations once all classes are
+        // lowered, as lowering a derived class may register variables of this class in its tasks
         m_updateRandVarsFuncps.emplace_back(nodep, updatep);
         return updatep;
+    }
+    // Add the registrations of each __VupdateRandVars, before the statements it has
+    void addUpdateRandVarsRegistrations() {
+        for (const auto& pair : m_updateRandVarsFuncps) {
+            AstFunc* const updatep = pair.second;
+            AstNode* const laterp
+                = updatep->stmtsp() ? updatep->stmtsp()->unlinkFrBackWithNext() : nullptr;
+            for (AstClass* classp = pair.first; classp; classp = classp->baseClassp()) {
+                if (AstTask* const setupp = randSetupTaskp(classp)) {
+                    addUpdateRandVarsStmts(updatep, setupp->stmtsp());
+                }
+            }
+            if (laterp) updatep->addStmtsp(VN_AS(laterp, NodeStmt));
+        }
     }
 
     // Rewrite a LogIf-of-Dist chain into nested AstConstraintIf. The outermost
@@ -22008,6 +22019,7 @@ public:
     void finish() override {
         m_staticReaches.makeBodies();
         readPathsOnce();
+        addUpdateRandVarsRegistrations();
     }
     // The constraint setups reading paths of two or more class handles, as the clones of the
     // constraints of member objects do, read each prefix of the paths once
