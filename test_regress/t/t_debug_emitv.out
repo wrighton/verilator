@@ -2598,7 +2598,9 @@ package std;
             $stop;
         endtask
         task resume();
-            set_status(process::RUNNING);
+            if ((status() == process::SUSPENDED)) begin
+                set_status(process::RUNNING);
+            end
         endtask
         task await();
             wait(((status() == process::FINISHED) || 

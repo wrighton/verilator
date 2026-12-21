@@ -238,8 +238,9 @@ package std;
       $error("std::process::suspend() not supported");
     endfunction
 
+    // IEEE 1800-2023 9.7: resume() of a process not suspended has no effect
     function void resume();
-      set_status(RUNNING);
+      if (status() == SUSPENDED) set_status(RUNNING);
     endfunction
 
     task await();
