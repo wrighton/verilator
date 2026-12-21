@@ -4052,14 +4052,115 @@ public:
     bool proved(const AstNode* procp) const { return check(VN_CAST(procp, Always)); }
 };
 
+// A variable assigned as a whole in one if arm need not be live on entry. Accept only
+// a single blocking definition with all reads later in that arm or its descendants.
+// Scan a process once on its first overlap, independently of the element proof budget.
+class LibArmDefVisitor final : public VNVisitorConst {
+    enum class State : uint8_t { ACTIVE, DONE, INVALID };
+    const std::unordered_set<const AstVar*>& m_funcWrittenr;  // Variables functions write
+    std::unordered_map<const AstVarScope*, State> m_state;  // Definition state of each variable
+    std::vector<const AstVarScope*> m_active;  // Definitions in the enclosing branches
+    bool m_inArm = false;  // Under a branch of an if
+    bool m_checked = false;  // The process was scanned
+    bool m_supported = true;  // The process has only supported statements
+
+    void arm(AstNodeStmt* stmtsp) {
+        VL_RESTORER(m_inArm);
+        m_inArm = true;
+        const size_t depth = m_active.size();
+        iterateAndNextConstNull(stmtsp);
+        // Pop only this arm's definitions, retaining those from enclosing arms.
+        while (m_active.size() > depth) {
+            State& state = m_state.at(m_active.back());
+            if (state == State::ACTIVE) state = State::DONE;
+            m_active.pop_back();
+        }
+    }
+    void visit(AstIf* nodep) override {
+        if (nodep->controlVarp() || nodep->isAssertPassGate()) {
+            m_supported = false;
+            return;
+        }
+        iterateConst(nodep->condp());
+        arm(nodep->thensp());
+        arm(nodep->elsesp());
+    }
+    void visit(AstVarRef* nodep) override {
+        // Outside the defining assignment only a dominated read is allowed. This
+        // includes index expressions and disqualifies writes through part-selects.
+        State& state = m_state.emplace(nodep->varScopep(), State::INVALID).first->second;
+        if (state != State::ACTIVE || !nodep->access().isReadOnly()) state = State::INVALID;
+    }
+    void visit(AstAssign* nodep) override {
+        if (nodep->timingControlp()) {
+            m_supported = false;
+            return;
+        }
+        iterateConst(nodep->rhsp());
+        const AstVarRef* const refp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!m_inArm || !refp || !refp->access().isWriteOnly()) {
+            iterateConst(nodep->lhsp());
+            return;
+        }
+        const AstVarScope* const vscp = refp->varScopep();
+        const auto result = m_state.emplace(vscp, State::ACTIVE);
+        if (result.second) {
+            m_active.push_back(vscp);
+        } else {
+            result.first->second = State::INVALID;
+        }
+    }
+    void visit(AstNode* nodep) override {
+        // Only expressions with no control transfers or hidden writes. Unknown
+        // statements, loops, calls, delays, and nonblocking assignments fail closed.
+        if (!(VN_IS(nodep, Const) || VN_IS(nodep, Sel) || VN_IS(nodep, Extend)
+              || VN_IS(nodep, Concat) || VN_IS(nodep, Cond) || VN_IS(nodep, Add)
+              || VN_IS(nodep, Sub) || VN_IS(nodep, Mul) || VN_IS(nodep, And) || VN_IS(nodep, Or)
+              || VN_IS(nodep, Xor) || VN_IS(nodep, Not) || VN_IS(nodep, RedOr)
+              || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, Eq)
+              || VN_IS(nodep, Neq) || VN_IS(nodep, Gt) || VN_IS(nodep, Gte) || VN_IS(nodep, Lt))) {
+            m_supported = false;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit LibArmDefVisitor(const std::unordered_set<const AstVar*>& funcWrittenVarps)
+        : m_funcWrittenr{funcWrittenVarps} {}
+    bool proved(AstNode* procp, const AstVarScope* vscp) {
+        if (!m_checked) {
+            m_checked = true;
+            AstAlways* const alwaysp = VN_CAST(procp, Always);
+            m_supported = alwaysp && alwaysp->userComb();
+            if (m_supported) iterateAndNextConstNull(alwaysp->stmtsp());
+        }
+        if (!m_supported || !vscp) return false;
+        const auto it = m_state.find(vscp);
+        if (it == m_state.end() || it->second != State::DONE) return false;
+        const AstVar* const varp = vscp->varp();
+        return vscp->dtypep()->skipRefp()->isIntegralOrPacked() && !varp->isIO()
+               && !varp->isClassMember() && !varp->isIndirect() && !varp->isSc()
+               && !varp->isSigPublic() && !varp->isSigCppPublic() && !varp->isVpiVisible()
+               && !varp->isSigUserRWPublic() && !varp->isForced() && !varp->sampled()
+               && !varp->isWrittenByDpi() && !m_funcWrittenr.count(varp);
+    }
+};
+
 // Whether a process reads a variable it also writes before an unconditional write to
 // it, so repeating its evaluation with unchanged inputs could change its result
-static bool libComboHasSelfState(AstNode* procp) {
+static bool libComboHasSelfState(AstNode* procp,
+                                 const std::unordered_set<const AstVar*>& funcWrittenVarps) {
     std::unordered_set<const AstVarScope*> liveIn;
     LibLiveInVisitor{procp, liveIn};
+    LibArmDefVisitor arms{funcWrittenVarps};
     size_t budget = 4;  // Proofs per process, bounding the cost
     return procp->exists([&](const AstVarRef* refp) {
         if (!refp->access().isWriteOrRW() || !liveIn.erase(refp->varScopep())) return false;
+        if (arms.proved(procp, refp->varScopep())) {
+            V3Stats::addStat("Scheduling, library proven ICO branch definition", 1);
+            return false;
+        }
         if (!budget || !LibElementProof{refp->varScopep()}.proved(procp)) return true;
         --budget;
         V3Stats::addStat("Scheduling, library proven ICO element", 1);
@@ -4174,7 +4275,7 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
            && std::none_of(
                logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(), [&](const Process& proc) {
                    return LibComboGuardUnsafeVisitor::foundIco(proc.m_procp, funcWrittenVarps)
-                          || libComboHasSelfState(proc.m_procp);
+                          || libComboHasSelfState(proc.m_procp, funcWrittenVarps);
                });
 }
 
