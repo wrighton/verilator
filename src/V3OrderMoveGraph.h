@@ -90,8 +90,8 @@ public:
 
     OrderGraph& orderGraph() const { return m_orderGraph; }
 
-    // Build an OrderMoveGraph from an OrderGraph
-    static std::unique_ptr<OrderMoveGraph> build(OrderGraph&);
+    // Build an OrderMoveGraph from an OrderGraph, to be ordered in parallel or serially
+    static std::unique_ptr<OrderMoveGraph> build(OrderGraph&, bool parallel);
 };
 
 //======================================================================

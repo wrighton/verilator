@@ -125,7 +125,7 @@ AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
     processDomains(*graph, tag, externalTriggers);
     // Build the move graph
     OrderMoveDomScope::clear();
-    const std::unique_ptr<OrderMoveGraph> moveGraphp = OrderMoveGraph::build(*graph);
+    const std::unique_ptr<OrderMoveGraph> moveGraphp = OrderMoveGraph::build(*graph, parallel);
     if (dumpGraphLevel() >= 9) moveGraphp->dumpDotFilePrefixed(tag + "_ordermv");
 
     // The ordered statements, if there are any
