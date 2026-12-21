@@ -1,0 +1,5 @@
+[25] %Error: t_hier_block_lease.v:89: Assertion failed in t: LEASE_DIAG_FIRST
+-Info: t/t_hier_block_lease.v:89: Verilog $stop, ignored due to +verilator+error+limit
+[25] %Fatal: t_hier_block_lease.v:90: Assertion failed in t: LEASE_DIAG_FATAL
+%Error: t/t_hier_block_lease.v:90: Verilog $stop
+Aborting...

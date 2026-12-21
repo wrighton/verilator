@@ -275,7 +275,11 @@ public:
     }
     void freeWorkerIndexes(std::vector<size_t>& indexes) {
         const VerilatedLockGuard lock{m_mutex};
-        for (const size_t index : indexes) m_unassignedWorkers.push(index);
+        // Push in reverse, restoring the free workers as they were before the batch was taken, so
+        // the next batch of the same size, with no other borrower between, is in the same order
+        for (auto it = indexes.crbegin(); it != indexes.crend(); ++it) {
+            m_unassignedWorkers.push(*it);
+        }
         indexes.clear();
     }
     unsigned assignTaskIndex() { return m_assignedTasks++; }
