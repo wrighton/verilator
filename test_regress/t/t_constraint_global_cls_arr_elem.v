@@ -286,6 +286,70 @@ class NullEnv;
   endfunction
 endclass
 
+// Of arrays of more dimensions, of fixed size, dynamic or a queue of them, also with the
+// objects' own constraints on their member objects
+class InstOwn extends Inst;
+  constraint c_own {init.glb.g == init.profile + 8'd10;}
+endclass
+
+typedef Inst inst_row_t[1:2];
+
+class GridEnv;
+  rand Inst grid[2][3:1];
+  rand inst_row_t tq[$];
+  rand Inst dq[$][2];
+  rand Inst dyn[][2];
+  rand Inst cube[2][3:1][0:3];
+  rand InstOwn own[1:3][2];
+  constraint c_grid {
+    foreach (grid[i, j]) {
+      grid[i][j].init.glb.g > 8'd10;
+      grid[i][j].init.profile != 8'd2;
+    }
+    foreach (dq[i, j]) dq[i][j].init.glb.g > 8'd10;
+    foreach (tq[i, j]) tq[i][j].init.glb.g > 8'd10;
+    foreach (dyn[i, j]) dyn[i][j].init.core[1].g == 8'd7;
+    foreach (cube[i, j, k]) soft cube[i][j][k].init.profile == 8'd30;
+    foreach (own[i, j]) own[i][j].init.profile != 8'd2;
+  }
+  function new();
+    Inst row[2];
+    foreach (grid[i, j]) grid[i][j] = new;
+    repeat (2) begin
+      foreach (row[j]) row[j] = new;
+      dq.push_back(row);
+      begin
+        inst_row_t trow;
+        foreach (trow[j]) trow[j] = new;
+        tq.push_back(trow);
+      end
+    end
+    dyn = new[3];
+    foreach (dyn[i, j]) dyn[i][j] = new;
+    foreach (cube[i, j, k]) cube[i][j][k] = new;
+    foreach (own[i, j]) own[i][j] = new;
+  endfunction
+endclass
+
+// Of an array of more dimensions of a member object
+class GridOwner;
+  rand GridEnv env;
+  constraint c_env {foreach (env.grid[i, j]) env.grid[i][j].init.glb.g > 8'd12;}
+  function new();
+    env = new;
+  endfunction
+endclass
+
+// Of an array of more dimensions read only by an inline constraint
+class GridInline;
+  rand Inst il[$][1:2];
+  function new();
+    Inst row[1:2];
+    foreach (row[j]) row[j] = new;
+    il.push_back(row);
+  endfunction
+endclass
+
 // Through a rand handle, not an array
 class SingleEnv;
   rand Inst h;
@@ -494,6 +558,7 @@ module t;
     NullEnv ne = new;
     SingleEnv sge = new;
     ModeEnv me = new;
+    GridEnv ge = new;
     int randomize_result;
     bit profiles[bit [7:0]];
     repeat (20) begin
@@ -521,6 +586,49 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(me.a[0].m.profile inside {[8'd2 : 8'd3]}, 1'b1);
       `checkd(me.a[1].m.profile inside {[8'd6 : 8'd8]}, 1'b1);
+      randomize_result = ge.randomize();
+      `checkd(randomize_result, 1);
+      foreach (ge.grid[i, j]) begin
+        `checkd(ge.grid[i][j].init.glb.g > 8'd10 && ge.grid[i][j].init.glb.g < 8'd20, 1'b1);
+        `checkd(ge.grid[i][j].init.profile inside {0, 1, 3}, 1'b1);
+      end
+      foreach (ge.dq[i, j]) begin
+        `checkd(ge.dq[i][j].init.glb.g > 8'd10 && ge.dq[i][j].init.glb.g < 8'd20, 1'b1);
+      end
+      foreach (ge.tq[i, j]) begin
+        `checkd(ge.tq[i][j].init.glb.g > 8'd10 && ge.tq[i][j].init.glb.g < 8'd20, 1'b1);
+      end
+      begin
+        automatic GridOwner go = new;
+        automatic GridInline gi = new;
+        randomize_result = go.randomize();
+        `checkd(randomize_result, 1);
+        foreach (go.env.grid[i, j]) begin
+          `checkd(go.env.grid[i][j].init.glb.g > 8'd12 && go.env.grid[i][j].init.glb.g < 8'd20,
+                  1'b1);
+        end
+        randomize_result = gi.randomize() with {
+          foreach (il[i, j]) il[i][j].init.glb.g > 8'd10;
+        };
+        `checkd(randomize_result, 1);
+        foreach (gi.il[i, j]) begin
+          `checkd(gi.il[i][j].init.glb.g > 8'd10 && gi.il[i][j].init.glb.g < 8'd20, 1'b1);
+        end
+      end
+      foreach (ge.dyn[i, j]) begin
+        `checkd(ge.dyn[i][j].init.core[1].g, 7);
+        `checkd(ge.dyn[i][j].init.profile < 8'd4, 1'b1);
+        `checkd(ge.dyn[i][j].init.glb.g < 8'd20, 1'b1);
+        `checkd(ge.dyn[i][j].init.profile != ge.dyn[i][j].init.glb.g, 1'b1);
+      end
+      foreach (ge.cube[i, j, k]) begin
+        `checkd(ge.cube[i][j][k].init.profile < 8'd4, 1'b1);
+        `checkd(ge.cube[i][j][k].init.profile != ge.cube[i][j][k].init.glb.g, 1'b1);
+      end
+      foreach (ge.own[i, j]) begin
+        `checkd(ge.own[i][j].init.profile inside {0, 1, 3}, 1'b1);
+        `checkd(ge.own[i][j].init.glb.g, ge.own[i][j].init.profile + 8'd10);
+      end
     end
     `checkd(profiles.num() > 1, 1'b1);
   endtask

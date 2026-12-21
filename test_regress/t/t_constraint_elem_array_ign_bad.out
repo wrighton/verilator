@@ -15,4 +15,25 @@
 %Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:36:53: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
    36 |   constraint c_row {grid[1].sum() with (int'(item)) < 25;}
       |                                                     ^
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:91:23: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+   91 |   constraint c_m {m.g > 8'd2;}
+      |                       ^
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:85:21: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+   85 |   constraint c_g {g < 8'd100;}
+      |                     ^
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:110:32: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+  110 |   constraint c_vals {m.vals[0] > 8'd1;}
+      |                                ^
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:130:21: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+  130 |   constraint c_v {v != m.g;}
+      |                     ^~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:159:21: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+  159 |   constraint c_v {v != m.g;}
+      |                     ^~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:179:23: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+  179 |   constraint c_g {m.g > 8'd2;}
+      |                       ^
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:174:22: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+  174 |   constraint c_gi {g < 8'd250;}
+      |                      ^
 %Error: Exiting due to

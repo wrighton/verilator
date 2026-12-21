@@ -2282,19 +2282,54 @@ class RandomizeMarkVisitor final : public VNVisitor {
         // The paths of the scalar fields through member objects of the elements that
         // targetClassp's constraints read
         std::set<std::string> solvedPaths;
+        // For an array of more dimensions, the solve does not apply the rand_mode() of a member
+        // object's field, or of a handle it is reached through: randomize() fails with an
+        // unknown constant, or, for one element of a member's array, changes it. So the path of
+        // such a field is not solved, and the items reading it stay ignored, with the warning.
+        const bool multiDim
+            = arrVarp->dtypep()->skipRefp()->subDTypep()->skipRefp()->isNonPackedArray();
+        const auto usesMode = [&](AstVar* varp) {
+            const RandomizeMode randMode = {.asUQuad = varp->user1()};
+            return randMode.usesMode || m_elemModeArrays.count(varp);
+        };
+        // Nor any member object's field while a field of the element class uses rand_mode(),
+        // or while member objects are solved by their own class, as the array, of more
+        // dimensions, is not merged: their constraints would be lost. Their paths are those
+        // through handles the solve merges, also of each handle of a dispatching class.
+        const bool elemLimited
+            = multiDim
+              && (!m_dispatch.mergedPaths(elemDtp->classp()).empty()
+                  || elemDtp->classp()->existsMember([&](const AstClass*, const AstVar* varp) {
+                         return varp->rand().isRandomizable()
+                                && !VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)
+                                && usesMode(const_cast<AstVar*>(varp));
+                     }));
+        std::set<std::string> limitedPaths;  // The paths not solved for rand_mode()
         const auto addPathsp = [&](const AstNode* nodep) {
             nodep->foreach([&](const AstNodeExpr* refp) {
                 if (!samePath(refp, arrRefp)) return;
-                const AstNodeExpr* const selp = VN_CAST(refp->backp(), NodeExpr);
-                if (!selp || selp->op1p() != refp) return;
+                // The element, selected in each dimension
+                const AstNodeExpr* selp = refp;
+                do {
+                    const AstNodeSel* const upp = VN_CAST(selp->backp(), NodeSel);
+                    if (!upp || upp->fromp() != selp) return;
+                    selp = upp;
+                } while (!VN_IS(selp->dtypep()->skipRefp(), ClassRefDType));
                 std::string path;
+                bool limited = false;
                 for (const AstNodeExpr* exprp = selp;;) {
                     const AstMemberRef* const memberp = VN_CAST(exprp->backp(), MemberRef);
                     if (!memberp || memberp->fromp() != exprp) break;
+                    if (multiDim && usesMode(memberp->varp())) limited = true;
                     path += (path.empty() ? "" : ".") + memberp->name();
                     exprp = memberp;
                 }
-                if (!path.empty()) solvedPaths.emplace(path);
+                if (path.empty()) return;
+                if (limited) {
+                    limitedPaths.emplace(path);
+                } else {
+                    solvedPaths.emplace(path);
+                }
             });
         };
         targetClassp->foreachMember(
@@ -2333,24 +2368,20 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
                 continue;
             }
-            // The cloned items are in the order of the original ones. The scalar fields of
-            // member objects that targetClassp's constraints or the clone read are solver
-            // variables of the elements of a one-dimensional array, also of an associative one
-            // or one of a member object.
-            const bool scalarsSolved
-                = idxVarps.size() == 1
-                  && !VN_IS(arrVarp->dtypep()->skipRefp(), WildcardArrayDType);
-            // And those the clone reads, which it registers (see registerPathArray)
+            // The cloned items are in the order of the original ones. The scalar fields of member
+            // objects that targetClassp's constraints or the clone read, which the clone registers
+            // (see registerPathArray), are solver variables of the elements.
             addPathsp(cloneConstrp);
             // A constraint the class of the objects has cloned from one of its rand objects is
             // otherwise solved by that object's own randomize(), so its dropped items are not
-            // reported
+            // reported, but for the limits above
             const auto cloneIt = m_cloneObjps.find(constrp);
             const bool fromMember
                 = cloneIt != m_cloneObjps.end()
                   && VN_IS(cloneIt->second.objp->dtypep()->skipRefp(), ClassRefDType);
             dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp(),
-                                       scalarsSolved ? &solvedPaths : nullptr, !fromMember);
+                                       elemLimited ? nullptr : &solvedPaths,
+                                       !fromMember || elemLimited, &limitedPaths);
             // A member object's own constraints, which the element class cloned, apply while
             // it is not null; the element class's own read of a null member object's field
             // fails the solve, as any constraint's (IEEE 1800-2023 18.5.12)
@@ -2540,19 +2571,26 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         }
     }
-    // Drop such items of the clones clonesp of the constraint items origsp, reporting, if
-    // report, each item of the constraint with one dropped, as a waiver of the item applies
+    // Drop the items of clonep, cloned from origp, that read a field not in solvedPathsp;
+    // reported at the original item, as a waiver of the item applies, if report, or if the item
+    // reads a field of limitedPathsp
     static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep,
-                                           const std::set<std::string>* solvedPathsp,
-                                           bool report) {
+                                           const std::set<std::string>* solvedPathsp, bool report,
+                                           const std::set<std::string>* limitedPathsp = nullptr) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
             bool dropped = false;
+            const bool limited
+                = limitedPathsp && !limitedPathsp->empty()
+                  && origp->exists([&](const AstVarRef* const refp) {
+                         return VN_IS(refp->varp()->dtypep()->skipRefp(), ClassRefDType)
+                                && isScalarMemberChain(refp, *limitedPathsp);
+                     });
             if (isIgnoredItem(origp, clonep, dropped, solvedPathsp)) {
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
             // Reported once for each location, also when cloned for several arrays
-            if (dropped && report) {
+            if (dropped && (report || limited)) {
                 origp->v3warn(CONSTRAINTIGN,
                               "Unsupported: Constraint item on an array or object member of an"
                               " element of a rand class handle array, which the containing"
