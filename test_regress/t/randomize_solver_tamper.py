@@ -247,6 +247,8 @@
 #   as the solver does (default 0, none)
 # TAMPER_BV: 1 to write the replies' literals as indexed (_ bvX n) ones, with any mode
 # TAMPER_LIFT: 1 to answer as lift_ignored does too, with slow_match or another limit mode
+# TAMPER_SIDE: 1 to act only as the runtime's second solver, which starts with a (reset), 0 only
+#   as its first (default both)
 # TAMPER_WORK: N, the work of a check slow_match matches: answered unknown under a limit below
 # it, else as z3 does, adding N to :rlimit-count; a TAMPER_MATCH alternative ending in @N takes
 # that work instead
@@ -291,6 +293,7 @@ limit_value = os.environ.get("TAMPER_LIMIT", "")
 match = os.environ.get("TAMPER_MATCH", "")
 # A fresh solver may decide a check in time that an incremental one does not
 fresh = int(os.environ.get("TAMPER_FRESH", "0"))
+side = os.environ.get("TAMPER_SIDE", "")
 # TAMPER_BV: 1 to write every literal of the replies as bv_literals does, with any mode
 bv_replies = os.environ.get("TAMPER_BV", "") == "1"
 get_unsupported = os.environ.get("TAMPER_GET_UNSUPPORTED", "")
@@ -484,7 +487,7 @@ def real_solver():
 
 
 proc = subprocess.Popen(real_solver(),
-                        stdin=subprocess.PIPE if mode in INPUT_MODES else sys.stdin,
+                        stdin=subprocess.PIPE if mode in INPUT_MODES or side else sys.stdin,
                         stdout=subprocess.PIPE,
                         text=True)
 
@@ -679,7 +682,7 @@ def feed():  # pylint: disable=too-many-branches,too-many-statements
     proc.stdin.close()
 
 
-if mode in INPUT_MODES:
+if mode in INPUT_MODES or side:
     threading.Thread(target=feed, daemon=True).start()
 
 
@@ -813,6 +816,9 @@ inside = False  # Inside an SMT string literal, where parens do not nest
 
 for line in proc.stdout:
     line = line.rstrip("\n")
+    if side and side != str(int(limits.checker)):
+        emit(line)
+        continue
     if sizes_over and not sizes_seen["seen"]:
         names, value = sizes_over.split("=")
         line = re.sub(r"\((" + names + r") #x[0-9a-f]+\)", r"(\1 " + value + ")", line)

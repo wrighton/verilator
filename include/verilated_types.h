@@ -320,20 +320,31 @@ public:
     static VlRNG& vl_thread_rng() VL_MT_SAFE;
 };
 
-// VlRNG that also counts how often it was reseeded, for randomize() to notice.
+// VlRNG that also counts how often it was reseeded, and tells whether its state was saved, for
+// randomize() to notice.
 class VlRNGReseeds final : public VlRNG {
     uint64_t m_reseeds = 0;  // Times the state was set from outside
+    bool m_saved = false;  // The state was read or set since the last srandom()
 
 public:
     void srandom(uint64_t n) VL_MT_UNSAFE {
         VlRNG::srandom(n);
         ++m_reseeds;
+        m_saved = false;
     }
     void set_randstate(const std::string& state) VL_MT_UNSAFE {
         VlRNG::set_randstate(state);
         ++m_reseeds;
+        m_saved = true;
+    }
+    std::string get_randstate() VL_MT_UNSAFE {
+        m_saved = true;
+        return VlRNG::get_randstate();
     }
     uint64_t reseeds() const VL_MT_UNSAFE { return m_reseeds; }
+    // The calls after a state is read are to repeat once it is set again, here or in another
+    // object, so while this is set none may depend on what calls before it kept
+    bool saved() const VL_MT_UNSAFE { return m_saved; }
 };
 
 //===================================================================

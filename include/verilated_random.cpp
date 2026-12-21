@@ -873,8 +873,11 @@ class VlSolverSession final {
     bool m_persist VL_GUARDED_BY(m_mutex) = false;  // The base may be used in this run
     bool m_isZ3 VL_GUARDED_BY(m_mutex) = false;  // The solver names itself z3
     bool m_persistCheck VL_GUARDED_BY(m_mutex) = false;  // +verilator+solver+persist+check
-    VlRProcess m_checkProc VL_GUARDED_BY(m_mutex);  // Its solver, never one with the base
-    bool m_checkOpen VL_GUARDED_BY(m_mutex) = false;  // m_checkProc was started
+    VlRProcess m_sideProc VL_GUARDED_BY(m_mutex);  // See sideSolver(), never one with the base
+    bool m_sideOpen VL_GUARDED_BY(m_mutex) = false;  // m_sideProc was started
+    // Of each set of dists and constraints distFixed() asked it of, in full, whether they fix them
+    std::unordered_map<std::string, bool> m_distsFixed VL_GUARDED_BY(m_mutex);
+    size_t m_distsFixedBytes VL_GUARDED_BY(m_mutex) = 0;  // Of those sets
     const VerilatedContext* m_persistContextp VL_GUARDED_BY(m_mutex) = nullptr;  // Its context
     std::thread::id m_persistThread VL_GUARDED_BY(m_mutex);  // The one thread randomizing
     std::string m_baseHead VL_GUARDED_BY(m_mutex);  // Logic, defines and declarations; or none
@@ -967,16 +970,24 @@ public:
         m_limitedDepth = -1;
         m_liftDepth = -1;
     }
-    // The solver of +verilator+solver+persist+check, started at its first use; nullptr if it
-    // cannot be
-    std::iostream* checkSolver() VL_REQUIRES(m_mutex) {
-        if (!m_checkOpen) {
-            m_checkOpen = true;
-            m_checkProc.noLog();
+    // A second solver, started at its first use, not logged: its checks leave the session's own
+    // solver, and so the values it gives, as they were. nullptr if it cannot be used.
+    std::iostream* sideSolver() VL_REQUIRES(m_mutex) {
+        if (!m_sideOpen) {
+            m_sideOpen = true;
+            m_sideProc.noLog();
             // cppcheck-suppress knownConditionTrueFalse  // open() fails at runtime
-            if (!m_checkProc.open(m_argv.data())) m_persistCheck = false;
+            if (!m_sideProc.open(m_argv.data())) m_sideProc.setstate(std::ios::failbit);
         }
-        return m_persistCheck ? &m_checkProc : nullptr;
+        return m_sideProc.fail() ? nullptr : &m_sideProc;
+    }
+    // The status of a check by the side solver, not warned of if unknown, as the call can do
+    // without it. A reply that is not one may leave others queued, so it is asked no more.
+    VlSolverStatus sideStatus() VL_REQUIRES(m_mutex) {
+        std::string reply;
+        const VlSolverStatus status = ::readStatus(m_sideProc, true, reply);
+        if (status == VlSolverStatus::FAIL) m_sideProc.setstate(std::ios::failbit);
+        return status;
     }
     // Leave the base, for a solve that builds all it asserts itself, as after a (reset)
     void leaveBase() VL_REQUIRES(m_mutex) {
@@ -3757,6 +3768,9 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         m_ug2 = Unigen2State{};
         m_phaseSampleStats.clear();
     }
+    if (rngr.saved() || distPauses().rngReseeds != rngr.reseeds()) {
+        distPauses() = DistPauses{rngr.reseeds(), {}};
+    }
 
     // Fix the function arguments solved in earlier rounds (IEEE 1800-2023 18.5.11); a solve
     // of the sizes fixes the sizes of arrays only, as it has no elements
@@ -4508,7 +4522,7 @@ void VlRandomizerState::emitOverBase(VlSolverSession& sess, const char* logicp,
 void VlRandomizerState::checkPersisted(VlSolverSession& sess,
                                        const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
-    std::iostream* const osp = sess.checkSolver();
+    std::iostream* const osp = sess.m_persistCheck ? sess.sideSolver() : nullptr;
     if (!osp) return;
     std::iostream& os = *osp;
     os << "(reset)\n";
@@ -4532,9 +4546,8 @@ void VlRandomizerState::checkPersisted(VlSolverSession& sess,
     }
     emitAsserts(os, uniqueExprs, false);
     os << "(check-sat)\n";
-    std::string reply;
     // Not a failed check, which a broken solver gives
-    if (::readStatus(os, sess.takesLimit(), reply) == VlSolverStatus::UNSAT) {
+    if (sess.sideStatus() == VlSolverStatus::UNSAT) {
         VL_WARN_MT(__FILE__, __LINE__, "randomize",
                    "Internal: +verilator+solver+persist+check: a solve over the persistent base "
                    "gave values its constraints do not allow");
@@ -7861,6 +7874,20 @@ static constexpr int distPointTrials = 8;
 // beyond them: of its bucket and of each value tried
 static constexpr int distMaxTrials = 256;
 static constexpr int distSiteTrials = 1 + distPointTrials;
+// Dists of an array in a row whose draws leave the solution they started from, and dists left of
+// it to draw, from which these are tested for values the constraints fix (see distFixed), whose
+// draws then take many times the work of the test
+static constexpr size_t distFixedMin = 16;
+// Dists of an array from which the first solve of an object to draw them tests them too. For fewer
+// an object solved once gains nothing, but does not pay for a test in vain, a tenth of the solve
+static constexpr size_t distFixedFirst = 512;
+// Bytes of the sets of dists and constraints whose answers are kept, unless the last has more
+static constexpr size_t distFixedBytesMax = 4 * 1024 * 1024;
+// Solves the first of an object's tests in vain in a row pauses those of the array for, each
+// further one twice as many, up to the most, as state in the constraints that changes from call
+// to call makes each test another
+static constexpr uint32_t distPauseMin = 4;
+static constexpr uint32_t distPauseMax = 64;
 
 using VlDistWords = std::vector<EData>;
 
@@ -8066,17 +8093,17 @@ VlSolverStatus VlRandomizerState::distBatch(VlRNG& rngr, VlSolverSession& sess,
 VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
                                              const DistSite& site, const DistPick* replayp,
                                              DistChecks& checksr, DistCut& cutr,
-                                             std::vector<std::string>& assertedr, DistWords& keptr)
+                                             std::vector<std::string>& assertedr, DistPick& keptr)
     VL_REQUIRES(sess.m_mutex) {
     VlDistBuckets buckets{site.buckets, site.width};
     const auto newValue = [&](size_t bucket) {
         return buckets.value(rngr, bucket, site.buckets[bucket].pieces, site.width);
     };
-    keptr.clear();
+    keptr = DistPick{site.buckets.size(), {}};
     // Kept, the value tried
     const auto keepValue = [&](const VlDistWords& value) {
         assertedr.push_back("(__Vbv " + vl_distIs(site.target, value, site.width) + ')');
-        keptr = value;
+        keptr.value = value;
     };
     const auto cut = [&](DistCut kind) {
         cutr = kind;
@@ -8120,6 +8147,7 @@ VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
             status = distProbe(sess, pred, checksr);
             if (status == VlSolverStatus::SAT) {
                 assertedr.push_back("(__Vbv " + pred + ')');
+                keptr.bucket = bucket;
                 break;
             }
             if (status != VlSolverStatus::UNSAT) return status;
@@ -8141,6 +8169,120 @@ VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
         if (status != VlSolverStatus::UNSAT) return status;
     }
     return cut(DistCut::POINT);
+}
+
+static bool smtBitBlastCostly(const std::string& term);
+
+// The arrays of the sites, by name, those to be tested (see distFixed), of dists enough, more in
+// the first solve that draws them (see distFixedFirst), and whose tests are not paused, with the
+// values their elements hold before the draws
+std::unordered_map<std::string, VlRandomizerState::DistArray>
+VlRandomizerState::distArrays(const std::vector<const DistSite*>& sites) {
+    std::unordered_map<std::string, size_t> dists;  // Of each variable
+    for (const DistSite* const sitep : sites) {
+        std::vector<std::string> indices;
+        ++dists[termVarName(sitep->target, indices)];
+    }
+    std::unordered_map<std::string, DistArray> arrays;
+    for (const auto& pair : dists) {
+        const auto varIt = m_vars.find(pair.first);
+        if (pair.second < 2 * distFixedMin || varIt == m_vars.end()) continue;
+        const auto pauseIt = distPauses().arrays.emplace(pair.first, DistPause{});
+        if (pauseIt.second && pair.second < distFixedFirst) continue;
+        DistPause& pause = pauseIt.first->second;
+        if (pause.skips) {
+            --pause.skips;
+            continue;
+        }
+        const VlRandomVar& var = *varIt->second;
+        DistArray& array = arrays[pair.first];
+        for (int j = 0; j < var.elementCount(); ++j) {
+            std::ostringstream term;
+            std::ostringstream value;
+            var.emitElement(term, j);
+            var.emitConcreteValue(value, j);
+            array.written.emplace(term.str().substr(1), value.str());  // Past the space before it
+        }
+    }
+    return arrays;
+}
+
+// Whether a draw of site, which kept a value, or else a bucket, may leave the value written
+bool VlRandomizerState::distAgrees(const DistSite& site, const DistPick& kept,
+                                   const std::string& written) {
+    VlDistWords value(VL_WORDS_I(site.width));
+    parseSMTNum(site.width, WDataOutP::external(value.data()), written);
+    if (!kept.value.empty()) {
+        return vl_distLiteral(kept.value, site.width) == vl_distLiteral(value, site.width);
+    }
+    if (kept.bucket == site.buckets.size()) return false;
+    const std::vector<DistPiece>& pieces = site.buckets[kept.bucket].pieces;
+    return std::any_of(pieces.begin(), pieces.end(), [&](const DistPiece& piece) {
+        // As the bucket's check, value - first < count, wrapping at the width
+        const size_t words = std::max({value.size(), piece.first.size(), piece.count.size()});
+        VlDistWords offset = value;
+        VlDistWords first = piece.first;
+        VlDistWords count = piece.count;
+        for (VlDistWords* const wordsp : {&offset, &first, &count}) wordsp->resize(words, 0);
+        VL_SUB_W(words, WDataOutP::external(offset.data()), WDataInP::external(offset.data()),
+                 WDataInP::external(first.data()));
+        std::fill(offset.begin() + value.size(), offset.end(), 0);
+        offset[value.size() - 1] &= VL_MASK_E(site.width);
+        return VL_LT_W(words, WDataInP::external(offset.data()), WDataInP::external(count.data()));
+    });
+}
+
+// The sites from the one numbered first of array, if the constraints kept leave each of them only
+// the value written before the draws, as a draw by weight finds it again, after checks of all the
+// constraints; else none. Tested by one check that some can take another value, which the side
+// solver makes, so if one can the draws are the same as without it. It is of the constraints
+// alone, so its answer, kept for the calls of the same ones, depends on no call before; without
+// those slow to solve, so fewer may be found fixed; and of a literal assumed, as z3 solves chains
+// of sums many times faster so.
+std::vector<size_t> VlRandomizerState::distFixed(VlSolverSession& sess,
+                                                 const std::vector<const DistSite*>& sites,
+                                                 size_t first, const DistArray& array)
+    VL_REQUIRES(sess.m_mutex) {
+    std::vector<size_t> members;
+    std::string pred = "(or false";
+    std::ostringstream os;
+    for (size_t i = first; i < sites.size(); ++i) {
+        const auto it = array.written.find(sites[i]->target);
+        if (it == array.written.end()) continue;
+        members.push_back(i);
+        os << it->first << ' ';
+        pred += " (distinct " + it->first + ' ' + it->second + ')';
+    }
+    if (members.size() < distFixedMin) return {};
+    os << "\n(reset)\n";
+    if (sess.takesLimit()) VlSolverSession::emitLimit(os, boundedLimit() / diversityFreshLimit);
+    emitSetLogic(os, solverLogic(), usesConstArrays());
+    emitDefines(os);
+    emitDeclares(os, false);
+    std::vector<std::string> terms = keptTerms();
+    terms.insert(terms.end(), m_constraints.begin(), m_constraints.end());
+    terms.erase(std::remove_if(terms.begin(), terms.end(), smtBitBlastCostly), terms.end());
+    emitExtraAsserts(os, terms);
+    const std::string text = os.str();
+    // Once it failed, no answer kept is used either, so none depends on what was asked before
+    std::iostream* const sidep = sess.sideSolver();
+    if (!sidep) return {};
+    const auto it = sess.m_distsFixed.find(text);
+    bool fixed = it != sess.m_distsFixed.end() && it->second;
+    if (it == sess.m_distsFixed.end()) {
+        *sidep << text.substr(text.find('\n') + 1) << "(declare-fun __VdistFree () Bool)\n"
+               << "(assert (=> __VdistFree " << pred << ")))\n"
+               << "(check-sat-assuming (__VdistFree))\n";
+        fixed = sess.sideStatus() == VlSolverStatus::UNSAT;
+        sess.m_distsFixedBytes += text.size();
+        if (sess.m_distsFixedBytes > distFixedBytesMax) {
+            sess.m_distsFixed.clear();
+            sess.m_distsFixedBytes = text.size();
+        }
+        sess.m_distsFixed.emplace(text, fixed);
+    }
+    if (!fixed) members.clear();
+    return members;
 }
 
 // The dists solveDist draws
@@ -8166,9 +8308,13 @@ std::vector<const VlRandomizerState::DistSite*> VlRandomizerState::distSites() c
 // with one check; else they are tried again one by one, so this changes no probability. The
 // checks are limited, for each dist a share, after those the dists before it used, leaving a
 // first trial to each dist after it; a dist cut short keeps the bucket it holds, which the
-// debug output reports. The draws are asserted, also in assertedr for a solve asserting the
-// constraints again; the values of the draws are written, or left in the solver's model for the
-// spreading that follows (deferredr, see distWritten).
+// debug output reports. Once the draws of distFixedMin dists of an array in a row, of two checks
+// or more on average, leave the solution they started from, those after are tested for values the
+// constraints fix, which they keep undrawn (see distFixed); a draw that does not, as of a dist
+// not fixed, doubles that count, and tests in vain pause them (see distPauseMin). The draws are
+// asserted, also in assertedr for a solve asserting the constraints again; the values of the draws
+// are written, or left in the solver's model for the spreading that follows (deferredr, see
+// distWritten).
 VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
                                             std::vector<std::string>& assertedr, bool& deferredr)
     VL_REQUIRES(sess.m_mutex) {
@@ -8197,6 +8343,9 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
     if (batched == VlSolverStatus::SAT) {
         for (int i = 0; i < count; ++i) recordDistValue(*sites[i], picks[i].value);
     }
+    std::unordered_map<std::string, DistArray> arrays;  // Those to test for fixed values
+    if (batched == VlSolverStatus::UNSAT) arrays = distArrays(sites);
+    std::unordered_set<size_t> fixed;  // The sites keeping a fixed value undrawn
     // Drawn one by one after the first trial was cut short, the values of the draws kept so far
     // are written before the 1st, 2nd, 4th, 8th... next site is drawn, from the last draw's
     // model, so they stand if a later draw and the check after it are both cut short too, and
@@ -8209,11 +8358,12 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
             if (!applyModel(sess)) return VlSolverStatus::FAIL;
             witnessed = i;
         }
+        if (fixed.count(i)) continue;
         const int left = checks.left;
         checks.left = std::min(distMaxTrials + distSiteTrials, left - (count - 1 - i));
         const int share = checks.left;
         DistCut cut = DistCut::NONE;
-        DistWords kept;
+        DistPick kept;
         const VlSolverStatus status = distSample(
             rngr, sess, site, picks.empty() ? nullptr : &picks[i], checks, cut, assertedr, kept);
         if (cutShort(status)) {
@@ -8225,14 +8375,38 @@ VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
             return wstatus == VlSolverStatus::SAT ? status : wstatus;
         }
         if (status != VlSolverStatus::SAT) return status;
-        if (!kept.empty()) recordDistValue(site, kept);
-        checks.left = left - (share - checks.left);
+        if (!kept.value.empty()) recordDistValue(site, kept.value);
+        const int used = share - checks.left;
+        checks.left = left - used;
         if (cut != DistCut::NONE) {
             VL_DEBUG_IF(VL_DBG_MSGF("- randomize: %s:%" PRIu32 ": DIST weighting limited: %s\n",
                                     site.filename, site.linenum,
                                     cut == DistCut::POINT
                                         ? "no uniform point found in the selected bucket"
                                         : "sampling limit reached"););
+        }
+        std::vector<std::string> indices;
+        const auto arrayIt = arrays.find(termVarName(site.target, indices));
+        if (arrayIt == arrays.end()) continue;
+        DistArray& array = arrayIt->second;
+        const auto writtenIt = array.written.find(site.target);
+        if (writtenIt == array.written.end()) continue;
+        if (!distAgrees(site, kept, writtenIt->second)) {
+            array.agreed = array.checks = 0;
+            array.doubt *= 2;
+            continue;
+        }
+        ++array.agreed;
+        array.checks += used;
+        if (array.agreed >= array.doubt * distFixedMin && array.checks >= 2 * array.agreed) {
+            const std::vector<size_t> found = distFixed(sess, sites, i + 1, array);
+            fixed.insert(found.begin(), found.end());
+            DistPause& pause = distPauses().arrays[arrayIt->first];
+            pause.length = !found.empty() ? 0
+                           : pause.length ? std::min(2 * pause.length, distPauseMax)
+                                          : distPauseMin;
+            pause.skips = pause.length;
+            arrays.erase(arrayIt);  // Tested once
         }
     }
     // The model of the draws is left for the spreading, which writes the values it ends with
