@@ -3850,7 +3850,9 @@ public:
 // Whether a combinational process writes each element of a variable (each bit of a packed
 // variable, or each element of an unpacked array of packed values) before any read of that
 // element, so the variable holds no state from an earlier evaluation. Only constant selects in
-// straight-line code, and one counted loop that writes every element of an array, are proven.
+// straight-line code, one counted loop that writes every element of an array, and a fold into
+// the two low bits of a packed variable that a constant writes first, where the process reads
+// no other bit, are proven.
 class LibElementProof final {
     static constexpr int MAX_ELEMS = 256;
     const AstVarScope* const m_targetp;  // Variable proven
@@ -3927,6 +3929,76 @@ class LibElementProof final {
         }
         return true;
     }
+    // A packed reduction seeds the low two bits before the loop. Only that slice is
+    // defined, not the enclosing object. Match the bounds check and truncated i % 2
+    // index; no other dynamic subscript or read of the enclosing object qualifies.
+    bool packedFold(const AstAssign* seedp) const {
+        if (m_arrayp || m_size <= 2 || !seedp || !VN_IS(seedp->rhsp(), Const)) return false;
+        const AstSel* const slice = VN_CAST(seedp->lhsp(), Sel);
+        if (!slice || slice->widthConst() != 2 || !number(slice->lsbp(), 0)
+            || !isRef(slice->fromp(), m_targetp))
+            return false;
+        const AstAssign* const initp = VN_CAST(seedp->nextp(), Assign);
+        if (!initp || !number(initp->rhsp(), 0)) return false;
+        const AstVarRef* const ip = VN_CAST(initp->lhsp(), VarRef);
+        if (!ip || ip->width() != 32 || !ip->varScopep() || ip->varScopep() == m_targetp) {
+            return false;
+        }
+        const AstVarScope* const ivp = ip->varScopep();
+        const AstLoop* const loopp = VN_CAST(initp->nextp(), Loop);
+        if (!loopp || loopp->nextp() || loopp->contsp()) return false;
+        const AstLoopTest* const testp = VN_CAST(loopp->stmtsp(), LoopTest);
+        if (!testp || testp->loopp() != loopp) return false;
+        const AstGtS* const cmp = VN_CAST(testp->condp(), GtS);
+        if (!cmp || !VN_IS(cmp->lhsp(), Const) || !isRef(cmp->rhsp(), ivp)) return false;
+        const AstIf* const ifp = VN_CAST(testp->nextp(), If);
+        if (!ifp || !ifp->isBoundsCheck() || ifp->elsesp()) return false;
+        const AstGte* const boundp = VN_CAST(ifp->condp(), Gte);
+        if (!boundp || !number(boundp->lhsp(), 1)) return false;
+        const AstModDivS* const modp = VN_CAST(boundp->rhsp(), ModDivS);
+        if (!modp || !isRef(modp->lhsp(), ivp) || !number(modp->rhsp(), 2)) return false;
+        const AstAssign* const stepp = VN_CAST(ifp->nextp(), Assign);
+        if (!stepp || stepp->nextp() || !isRef(stepp->lhsp(), ivp)) return false;
+        const AstAdd* const addp = VN_CAST(stepp->rhsp(), Add);
+        if (!addp || !number(addp->lhsp(), 1) || !isRef(addp->rhsp(), ivp)) return false;
+        const AstAssign* const foldp = VN_CAST(ifp->thensp(), Assign);
+        if (!foldp || foldp->nextp() || !VN_IS(foldp->rhsp(), Xor)) return false;
+        const AstSel* const dstp = VN_CAST(foldp->lhsp(), Sel);
+        if (!dstp || dstp->widthConst() != 1 || !isRef(dstp->fromp(), m_targetp)) return false;
+        const AstExtend* const extp = VN_CAST(dstp->lsbp(), Extend);
+        if (!extp) return false;
+        const AstSel* const idxp = VN_CAST(extp->lhsp(), Sel);
+        if (!idxp || idxp->widthConst() != 1 || !number(idxp->lsbp(), 0)
+            || !idxp->fromp()->sameTree(modp))
+            return false;
+        // Check every reference, including any embedded in an index or the other XOR
+        // operand. Keep the previous-value proof independent of external effects.
+        unsigned reads = 0;
+        const bool unsafe = foldp->rhsp()->exists([&](const AstNode* np) {
+            if (VN_IS(np, NodeStmt) || VN_IS(np, CMethodHard) || VN_IS(np, CExpr)
+                || VN_IS(np, MemberRef))
+                return true;
+            const AstVarRef* const refp = VN_CAST(np, VarRef);
+            if (!refp) return false;
+            if (!refp->access().isReadOnly()) return true;
+            if (refp->varScopep() != m_targetp) return false;
+            const AstSel* const readp = VN_CAST(refp->backp(), Sel);
+            if (!readp || readp->fromp() != refp || readp->widthConst() != 2
+                || !number(readp->lsbp(), 0))
+                return true;
+            const AstExtend* const padp = VN_CAST(readp->backp(), Extend);
+            if (!padp) return true;
+            const AstSel* const bitp = VN_CAST(padp->backp(), Sel);
+            if (!bitp || bitp->fromp() != padp || bitp->widthConst() != 1) return true;
+            const AstSel* const indexp = VN_CAST(bitp->lsbp(), Sel);
+            if (!indexp || indexp->widthConst() != 1 || !number(indexp->lsbp(), 0)) return true;
+            const AstExtendS* const signp = VN_CAST(indexp->fromp(), ExtendS);
+            if (!signp || !signp->lhsp()->sameTree(modp)) return true;
+            ++reads;
+            return false;
+        });
+        return !unsafe && reads == 1;
+    }
     bool check(const AstAlways* always) const {
         if (!always || !always->userComb() || m_size <= 1 || m_size > MAX_ELEMS) return false;
         if (m_arrayp ? !m_arrayp->subDTypep()->skipRefp()->isIntegralOrPacked()
@@ -3938,6 +4010,7 @@ class LibElementProof final {
                        || VN_IS(np, CAwait) || VN_IS(np, Fork) || VN_IS(np, AssignDly);
             }))
             return false;
+        if (packedFold(VN_CAST(firstp, Assign))) return true;
         if (const AstLoop* const loopp = VN_CAST(firstp->nextp(), Loop)) {
             if (loopp->exists([&](const AstNode* np) {
                     return (VN_IS(np, Loop) && np != loopp)
