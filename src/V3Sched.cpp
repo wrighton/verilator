@@ -3778,6 +3778,265 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
     return false;
 }
 
+// A narrowly bounded packed-lane transform. Certify the call and the two local
+// definitions together. No other call or statement can use this certificate.
+class LibLaneProof final : public VNVisitorConst {
+public:
+    using Cache = std::unordered_map<const AstCFunc*, bool>;
+
+private:
+    static constexpr int LANES = 4;
+    static constexpr int BITS = 32;
+    static constexpr int DATA_BITS = 1024;
+    static constexpr int BANK_BITS = LANES * BITS;
+    static constexpr int SHIFT = 5;
+    static constexpr int INDEX_BITS = 7;
+    const AstStmtExpr* m_stmtp = nullptr;  // The certified call statement, or nullptr
+    const AstVarScope* m_resultp = nullptr;  // Return temporary of the call
+    const AstVarScope* m_bankp = nullptr;  // Packed bank whose lanes the loop stores
+    const AstVarScope* m_ivp = nullptr;  // Loop counter
+    const AstNodeExpr* m_indexp = nullptr;  // Lane offset expression of the store
+    bool m_valid = true;  // No disallowed node or reference seen
+    bool m_readBank = false;  // Checking the block that reads the stored lane
+    bool m_read = false;  // The bank is read after the store
+
+    static bool plain(const AstVar* varp, int bits) {
+        return varp && varp->width() == bits && varp->dtypep()->skipRefp()->isIntegralOrPacked()
+               && !varp->isInoutOrRef() && !varp->isIndirect() && !varp->isClassMember()
+               && !varp->isSc() && !varp->isSigPublic() && !varp->isSigCppPublic()
+               && !varp->isVpiVisible() && !varp->isSigUserRWPublic() && !varp->isForced()
+               && !varp->isWrittenByDpi() && !varp->sampled();
+    }
+    static int value(const AstNode* nodep) {
+        const AstConst* const cp = VN_CAST(nodep, Const);
+        if (!cp || cp->width() > 32 || cp->num().isOpaque() || cp->num().isFourState()
+            || cp->toUInt() > DATA_BITS)
+            return -1;
+        return static_cast<int>(cp->toUInt());
+    }
+    static bool ref(const AstNode* nodep, const AstVarScope* vscp, bool write = false) {
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp && refp->varScopep() == vscp
+               && (write ? refp->access().isWriteOnly() : refp->access().isReadOnly());
+    }
+    static bool formal(const AstVar* varp, int bits) {
+        return plain(varp, bits) && varp->isFuncLocal() && varp->lifetime().isAutomatic()
+               && !varp->valuep();
+    }
+    // Each leaf may read only one constant bit of an explicit input formal.
+    static bool equation(const AstNodeExpr* exprp, const AstVar* seedp, const AstVar* datap) {
+        std::vector<const AstNodeExpr*> pending{exprp};
+        size_t budget = 2 * (BITS + DATA_BITS);
+        while (!pending.empty()) {
+            if (!budget) return false;
+            --budget;
+            const AstNodeExpr* const nodep = pending.back();
+            pending.pop_back();
+            if (nodep->width() != 1) return false;
+            if (const AstXor* const xorp = VN_CAST(nodep, Xor)) {
+                pending.push_back(xorp->lhsp());
+                pending.push_back(xorp->rhsp());
+                continue;
+            }
+            const AstSel* const selp = VN_CAST(nodep, Sel);
+            if (!selp || selp->widthConst() != 1) return false;
+            const AstVarRef* const inputp = VN_CAST(selp->fromp(), VarRef);
+            const int bit = value(selp->lsbp());
+            if (!inputp || !inputp->access().isReadOnly() || bit < 0 || bit >= inputp->width()
+                || (inputp->varp() != seedp && inputp->varp() != datap))
+                return false;
+        }
+        return true;
+    }
+    static bool body(const AstCFunc* fp) {
+        if (!fp->fromFTask() || !fp->verilogFunction() || !fp->scopep()
+            || !VN_IS(fp->scopep()->modp(), Package) || fp->varsp() || fp->scopeNamep()
+            || fp->dpiImportPrototype() || fp->dpiImportWrapper() || fp->dpiExportDispatcher()
+            || fp->dpiExportImpl() || fp->dpiContext() || fp->funcPublic() || fp->isVirtual()
+            || fp->recursive() || fp->isCoroutine() || fp->needsVlProcess() || fp->isOutlinePart()
+            || fp->isCovergroupSample() || fp->rtnTypeVoid() != "void")
+            return false;
+        const AstVar* const seedp = fp->argsp();
+        if (!formal(seedp, BITS) || !seedp->isInput()) return false;
+        const AstVar* const datap = VN_CAST(seedp->nextp(), Var);
+        if (!formal(datap, DATA_BITS) || !datap->isInput()) return false;
+        const AstVar* const outp = VN_CAST(datap->nextp(), Var);
+        if (!formal(outp, BITS) || !outp->direction().isOutput() || outp->nextp()) return false;
+        // The automatic integral function-local reset emits zero. It does not
+        // establish coverage: every output bit must still be explicitly assigned.
+        const AstAssign* const initp = VN_CAST(fp->stmtsp(), Assign);
+        if (!initp || initp->timingControlp()) return false;
+        const AstCReset* const resetp = VN_CAST(initp->rhsp(), CReset);
+        const AstVarRef* const destp = VN_CAST(initp->lhsp(), VarRef);
+        if (!resetp || resetp->renewsEvents() || !destp || destp->varp() != outp
+            || !destp->varScopep() || !destp->access().isWriteOnly())
+            return false;
+        std::array<bool, BITS> seen{};
+        unsigned count = 0;
+        for (const AstNode* sp = initp->nextp(); sp; sp = sp->nextp()) {
+            const AstAssign* const assignp = VN_CAST(sp, Assign);
+            if (!assignp || assignp->timingControlp()) return false;
+            const AstSel* const bitp = VN_CAST(assignp->lhsp(), Sel);
+            if (!bitp || bitp->widthConst() != 1 || !ref(bitp->fromp(), destp->varScopep(), true))
+                return false;
+            const int index = value(bitp->lsbp());
+            if (index < 0 || index >= BITS || seen[index]
+                || !equation(assignp->rhsp(), seedp, datap))
+                return false;
+            seen[index] = true;
+            ++count;
+        }
+        return count == BITS;
+    }
+    // Exact lowering of a four-lane packed select. For i=0..3 the guard is
+    // always true and the truncated offset is 0, 32, 64 or 96 respectively.
+    bool lane(const AstNodeExpr* indexp, const AstNodeExpr* testp) const {
+        const AstSel* const truncp = VN_CAST(indexp, Sel);
+        const AstGte* const guardp = VN_CAST(testp, Gte);
+        if (!truncp || truncp->widthConst() != INDEX_BITS || value(truncp->lsbp()) != 0 || !guardp
+            || value(guardp->lhsp()) != BANK_BITS - 1)
+            return false;
+        const AstCond* const offp = VN_CAST(truncp->fromp(), Cond);
+        if (!offp || offp->width() != BITS || value(offp->elsep()) != BANK_BITS
+            || !guardp->rhsp()->sameTree(offp))
+            return false;
+        const AstGte* const validp = VN_CAST(offp->condp(), Gte);
+        const AstShiftL* const shiftp = VN_CAST(offp->thenp(), ShiftL);
+        return validp && value(validp->lhsp()) == LANES - 1 && ref(validp->rhsp(), m_ivp) && shiftp
+               && shiftp->width() == BITS && ref(shiftp->lhsp(), m_ivp)
+               && value(shiftp->rhsp()) == SHIFT;
+    }
+    // Require three distinct actuals: a selected seed, a data vector, and the
+    // compiler's private return temporary. Neither input can alias the destination.
+    bool actuals(const AstCCall* callp, const AstNodeExpr* guardp) const {
+        const AstCond* const seedp = VN_CAST(callp->argsp(), Cond);
+        if (!seedp || seedp->width() != BITS || !seedp->condp()->sameTree(guardp)
+            || value(seedp->elsep()) != 0)
+            return false;
+        const AstSel* const selp = VN_CAST(seedp->thenp(), Sel);
+        if (!selp || selp->widthConst() != BITS || !selp->lsbp()->sameTree(m_indexp)) return false;
+        const AstVarRef* const inputp = VN_CAST(selp->fromp(), VarRef);
+        const AstVarRef* const datap = VN_CAST(seedp->nextp(), VarRef);
+        if (!inputp || !datap || !inputp->access().isReadOnly() || !datap->access().isReadOnly()
+            || !plain(inputp->varp(), BANK_BITS) || !plain(datap->varp(), DATA_BITS)
+            || inputp->varp() == m_bankp->varp() || !ref(datap->nextp(), m_resultp, true)
+            || datap->nextp()->nextp())
+            return false;
+        return true;
+    }
+    void visit(AstVarRef* nodep) override {
+        const AstVar* const varp = nodep->varp();
+        if (varp == m_bankp->varp() || varp == m_resultp->varp()
+            || (varp == m_ivp->varp() && !nodep->access().isReadOnly()))
+            m_valid = false;
+    }
+    void visit(AstSel* nodep) override {
+        if (m_readBank && ref(nodep->fromp(), m_bankp)) {
+            if (nodep->widthConst() != BITS || !nodep->lsbp()->sameTree(m_indexp)) m_valid = false;
+            m_read = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (const AstAssign* const ap = VN_CAST(nodep, Assign)) {
+            if (ap->timingControlp()) m_valid = false;
+        } else if (const AstIf* const ifp = VN_CAST(nodep, If)) {
+            if (ifp->controlVarp() || ifp->isAssertPassGate()) m_valid = false;
+        } else if (!(VN_IS(nodep, Const) || VN_IS(nodep, Extend) || VN_IS(nodep, Cond)
+                     || VN_IS(nodep, ShiftL) || VN_IS(nodep, Concat) || VN_IS(nodep, StreamL)
+                     || VN_IS(nodep, Gte) || VN_IS(nodep, Lt) || VN_IS(nodep, Gt)
+                     || VN_IS(nodep, Eq) || VN_IS(nodep, And) || VN_IS(nodep, Add)
+                     || VN_IS(nodep, Sub))) {
+            m_valid = false;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+    const AstStmtExpr* check(AstNode* procp, Cache& cache,
+                             const std::unordered_set<const AstVar*>& writes) {
+        AstAlways* const alwaysp = VN_CAST(procp, Always);
+        if (!alwaysp || !alwaysp->userComb()) return nullptr;
+        AstAssign* initp = nullptr;
+        for (AstNode* sp = alwaysp->stmtsp(); sp; sp = sp->nextp()) {
+            if (VN_IS(sp, Loop)) break;
+            initp = VN_CAST(sp, Assign);
+            if (!initp || initp->timingControlp()) return nullptr;
+        }
+        if (!initp) return nullptr;
+        const AstLoop* const loopp = VN_CAST(initp->nextp(), Loop);
+        if (!loopp || loopp->nextp() || loopp->contsp() || value(initp->rhsp()) != 0)
+            return nullptr;
+        const AstVarRef* const ivp = VN_CAST(initp->lhsp(), VarRef);
+        if (!ivp || !ivp->varScopep() || !ivp->access().isWriteOnly() || !ivp->isSigned()
+            || !plain(ivp->varp(), BITS) || ivp->varp()->isIO() || writes.count(ivp->varp()))
+            return nullptr;
+        m_ivp = ivp->varScopep();
+        const AstLoopTest* const testp = VN_CAST(loopp->stmtsp(), LoopTest);
+        if (!testp || testp->loopp() != loopp) return nullptr;
+        const AstGtS* const cmpp = VN_CAST(testp->condp(), GtS);
+        if (!cmpp || value(cmpp->lhsp()) != LANES || !ref(cmpp->rhsp(), m_ivp)) return nullptr;
+        const AstNode* sp = testp->nextp();
+        if (VN_IS(sp, Comment)) sp = sp->nextp();
+        const AstStmtExpr* const stmtp = VN_CAST(sp, StmtExpr);
+        if (!stmtp) return nullptr;
+        const AstCCall* const callp = VN_CAST(stmtp->exprp(), CCall);
+        if (!callp || callp->superReference() || callp->inCallerProcess()
+            || callp->inAssertAction() || callp->mayEnqueueGlobalNBA())
+            return nullptr;
+        const AstIf* const guardp = VN_CAST(stmtp->nextp(), If);
+        if (!guardp || !guardp->isBoundsCheck() || guardp->elsesp() || guardp->controlVarp()
+            || guardp->isAssertPassGate())
+            return nullptr;
+        const AstAssign* const storep = VN_CAST(guardp->thensp(), Assign);
+        if (!storep || storep->timingControlp() || storep->nextp()) return nullptr;
+        const AstSel* const dstp = VN_CAST(storep->lhsp(), Sel);
+        if (!dstp || dstp->widthConst() != BITS || !lane(dstp->lsbp(), guardp->condp()))
+            return nullptr;
+        const AstVarRef* const bankp = VN_CAST(dstp->fromp(), VarRef);
+        const AstVarRef* const resultp = VN_CAST(storep->rhsp(), VarRef);
+        if (!bankp || !bankp->varScopep() || !bankp->access().isWriteOnly()
+            || !plain(bankp->varp(), BANK_BITS) || bankp->varp()->isIO()
+            || writes.count(bankp->varp()) || !resultp || !resultp->varScopep()
+            || !resultp->access().isReadOnly() || !plain(resultp->varp(), BITS)
+            || !resultp->varp()->isInternal() || !resultp->varp()->isTemp()
+            || !resultp->varp()->lifetime().isAutomatic() || resultp->varp()->isIO()
+            || resultp->varp() == ivp->varp())
+            return nullptr;
+        m_bankp = bankp->varScopep();
+        m_resultp = resultp->varScopep();
+        m_indexp = dstp->lsbp();
+        if (!actuals(callp, guardp->condp())) return nullptr;
+        AstIf* const usep = VN_CAST(guardp->nextp(), If);
+        if (!usep) return nullptr;
+        const AstAssign* const stepp = VN_CAST(usep->nextp(), Assign);
+        if (!stepp || stepp->nextp() || stepp->timingControlp()
+            || !ref(stepp->lhsp(), m_ivp, true))
+            return nullptr;
+        const AstAdd* const addp = VN_CAST(stepp->rhsp(), Add);
+        if (!addp || addp->width() != BITS || value(addp->lhsp()) != 1
+            || !ref(addp->rhsp(), m_ivp))
+            return nullptr;
+        for (AstNode* priorp = alwaysp->stmtsp(); priorp != initp; priorp = priorp->nextp())
+            iterateConst(priorp);
+        m_readBank = true;
+        iterateConst(usep);
+        if (!m_valid || !m_read) return nullptr;
+        const auto entry = cache.emplace(callp->funcp(), false);
+        if (entry.second) entry.first->second = body(callp->funcp());
+        return entry.first->second ? stmtp : nullptr;
+    }
+
+public:
+    LibLaneProof(AstNode* procp, Cache& cache, const std::unordered_set<const AstVar*>& writes) {
+        m_stmtp = check(procp, cache, writes);
+    }
+    const AstStmtExpr* stmtp() const { return m_stmtp; }
+    bool defined(const AstVarScope* vscp) const {
+        return m_stmtp && (vscp == m_resultp || vscp == m_bankp);
+    }
+};
+
 // Whether repeating the evaluation of a subtree with unchanged inputs could have a
 // different result or effect: impure or output-producing nodes, formatting (which
 // reads the global time format), class members, publicly writable variables (except reads in
@@ -3789,6 +4048,7 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
 // assertion action (V3Assert), and the commit trigger of the queue of nonblocking assignments
 // (V3Delayed).
 class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
+    const AstStmtExpr* const m_allowedp;  // The one call proven pure, or nullptr
     bool m_unsafe = false;  // Found a node that makes the subtree unsafe
 
     // Variables written in functions, given only for input logic
@@ -3825,6 +4085,15 @@ class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
         }
         visit(static_cast<AstNode*>(nodep));
     }
+    void visit(AstStmtExpr* nodep) override {
+        if (nodep != m_allowedp) {
+            visit(static_cast<AstNode*>(nodep));
+            return;
+        }
+        // Only this certified call is pure. Check all actuals normally, including
+        // the output argument, so no sampled or public access is overlooked.
+        iterateAndNextConstNull(VN_AS(nodep->exprp(), CCall)->argsp());
+    }
     void visit(AstNode* nodep) override {
         if (nodep->isOutputter() || !nodep->isPure() || !nodep->isPredictOptimizable()) {
             m_unsafe = true;
@@ -3835,15 +4104,18 @@ class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
 
     explicit LibComboGuardUnsafeVisitor(const AstNode* nodep,
                                         const std::unordered_set<const AstVar*>* funcWrittenp
-                                        = nullptr)
-        : m_funcWrittenp{funcWrittenp} {
+                                        = nullptr,
+                                        const AstStmtExpr* allowedp = nullptr)
+        : m_allowedp{allowedp}
+        , m_funcWrittenp{funcWrittenp} {
         iterateConst(const_cast<AstNode*>(nodep));
     }
 
 public:
     static bool found(const AstNode* nodep) { return LibComboGuardUnsafeVisitor{nodep}.m_unsafe; }
-    static bool foundIco(const AstNode* nodep, const std::unordered_set<const AstVar*>& writes) {
-        return LibComboGuardUnsafeVisitor{nodep, &writes}.m_unsafe;
+    static bool foundIco(const AstNode* nodep, const std::unordered_set<const AstVar*>& writes,
+                         const AstStmtExpr* allowedp) {
+        return LibComboGuardUnsafeVisitor{nodep, &writes, allowedp}.m_unsafe;
     }
 };
 
@@ -4052,14 +4324,119 @@ public:
     bool proved(const AstNode* procp) const { return check(VN_CAST(procp, Always)); }
 };
 
+// A variable assigned as a whole in one if arm need not be live on entry. Accept only
+// a single blocking definition with all reads later in that arm or its descendants.
+// Scan a process once on its first overlap, independently of the element proof budget.
+class LibArmDefVisitor final : public VNVisitorConst {
+    enum class State : uint8_t { ACTIVE, DONE, INVALID };
+    const std::unordered_set<const AstVar*>& m_funcWrittenr;  // Variables functions write
+    std::unordered_map<const AstVarScope*, State> m_state;  // Definition state of each variable
+    std::vector<const AstVarScope*> m_active;  // Definitions in the enclosing branches
+    bool m_inArm = false;  // Under a branch of an if
+    bool m_checked = false;  // The process was scanned
+    bool m_supported = true;  // The process has only supported statements
+
+    void arm(AstNodeStmt* stmtsp) {
+        VL_RESTORER(m_inArm);
+        m_inArm = true;
+        const size_t depth = m_active.size();
+        iterateAndNextConstNull(stmtsp);
+        // Pop only this arm's definitions, retaining those from enclosing arms.
+        while (m_active.size() > depth) {
+            State& state = m_state.at(m_active.back());
+            if (state == State::ACTIVE) state = State::DONE;
+            m_active.pop_back();
+        }
+    }
+    void visit(AstIf* nodep) override {
+        if (nodep->controlVarp() || nodep->isAssertPassGate()) {
+            m_supported = false;
+            return;
+        }
+        iterateConst(nodep->condp());
+        arm(nodep->thensp());
+        arm(nodep->elsesp());
+    }
+    void visit(AstVarRef* nodep) override {
+        // Outside the defining assignment only a dominated read is allowed. This
+        // includes index expressions and disqualifies writes through part-selects.
+        State& state = m_state.emplace(nodep->varScopep(), State::INVALID).first->second;
+        if (state != State::ACTIVE || !nodep->access().isReadOnly()) state = State::INVALID;
+    }
+    void visit(AstAssign* nodep) override {
+        if (nodep->timingControlp()) {
+            m_supported = false;
+            return;
+        }
+        iterateConst(nodep->rhsp());
+        const AstVarRef* const refp = VN_CAST(nodep->lhsp(), VarRef);
+        if (!m_inArm || !refp || !refp->access().isWriteOnly()) {
+            iterateConst(nodep->lhsp());
+            return;
+        }
+        const AstVarScope* const vscp = refp->varScopep();
+        const auto result = m_state.emplace(vscp, State::ACTIVE);
+        if (result.second) {
+            m_active.push_back(vscp);
+        } else {
+            result.first->second = State::INVALID;
+        }
+    }
+    void visit(AstNode* nodep) override {
+        // Only expressions with no control transfers or hidden writes. Unknown
+        // statements, loops, calls, delays, and nonblocking assignments fail closed.
+        if (!(VN_IS(nodep, Const) || VN_IS(nodep, Sel) || VN_IS(nodep, Extend)
+              || VN_IS(nodep, Concat) || VN_IS(nodep, Cond) || VN_IS(nodep, Add)
+              || VN_IS(nodep, Sub) || VN_IS(nodep, Mul) || VN_IS(nodep, And) || VN_IS(nodep, Or)
+              || VN_IS(nodep, Xor) || VN_IS(nodep, Not) || VN_IS(nodep, RedOr)
+              || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, Eq)
+              || VN_IS(nodep, Neq) || VN_IS(nodep, Gt) || VN_IS(nodep, Gte) || VN_IS(nodep, Lt))) {
+            m_supported = false;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit LibArmDefVisitor(const std::unordered_set<const AstVar*>& funcWrittenVarps)
+        : m_funcWrittenr{funcWrittenVarps} {}
+    bool proved(AstNode* procp, const AstVarScope* vscp) {
+        if (!m_checked) {
+            m_checked = true;
+            AstAlways* const alwaysp = VN_CAST(procp, Always);
+            m_supported = alwaysp && alwaysp->userComb();
+            if (m_supported) iterateAndNextConstNull(alwaysp->stmtsp());
+        }
+        if (!m_supported || !vscp) return false;
+        const auto it = m_state.find(vscp);
+        if (it == m_state.end() || it->second != State::DONE) return false;
+        const AstVar* const varp = vscp->varp();
+        return vscp->dtypep()->skipRefp()->isIntegralOrPacked() && !varp->isIO()
+               && !varp->isClassMember() && !varp->isIndirect() && !varp->isSc()
+               && !varp->isSigPublic() && !varp->isSigCppPublic() && !varp->isVpiVisible()
+               && !varp->isSigUserRWPublic() && !varp->isForced() && !varp->sampled()
+               && !varp->isWrittenByDpi() && !m_funcWrittenr.count(varp);
+    }
+};
+
 // Whether a process reads a variable it also writes before an unconditional write to
 // it, so repeating its evaluation with unchanged inputs could change its result
-static bool libComboHasSelfState(AstNode* procp) {
+static bool libComboHasSelfState(AstNode* procp, const LibLaneProof& lane,
+                                 const std::unordered_set<const AstVar*>& funcWrittenVarps) {
     std::unordered_set<const AstVarScope*> liveIn;
     LibLiveInVisitor{procp, liveIn};
+    LibArmDefVisitor arms{funcWrittenVarps};
     size_t budget = 4;  // Proofs per process, bounding the cost
     return procp->exists([&](const AstVarRef* refp) {
         if (!refp->access().isWriteOrRW() || !liveIn.erase(refp->varScopep())) return false;
+        if (lane.defined(refp->varScopep())) {
+            V3Stats::addStat("Scheduling, library proven ICO lane definition", 1);
+            return false;
+        }
+        if (arms.proved(procp, refp->varScopep())) {
+            V3Stats::addStat("Scheduling, library proven ICO branch definition", 1);
+            return false;
+        }
         if (!budget || !LibElementProof{refp->varScopep()}.proved(procp)) return true;
         --budget;
         V3Stats::addStat("Scheduling, library proven ICO element", 1);
@@ -4170,11 +4547,14 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
     const std::vector<const AstSenTree*> senTreeps
         = getSenTreesUsedBy({&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
                              &logicRegions.m_obs, &logicRegions.m_react, &timingKit.m_procList});
+    LibLaneProof::Cache cache;
     return std::none_of(senTreeps.begin(), senTreeps.end(), LibComboGuardUnsafeVisitor::found)
            && std::none_of(
                logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(), [&](const Process& proc) {
-                   return LibComboGuardUnsafeVisitor::foundIco(proc.m_procp, funcWrittenVarps)
-                          || libComboHasSelfState(proc.m_procp);
+                   const LibLaneProof lane{proc.m_procp, cache, funcWrittenVarps};
+                   return LibComboGuardUnsafeVisitor::foundIco(proc.m_procp, funcWrittenVarps,
+                                                               lane.stmtp())
+                          || libComboHasSelfState(proc.m_procp, lane, funcWrittenVarps);
                });
 }
 
