@@ -351,7 +351,10 @@ private:
         nodep->foreach([&](AstNode* np) {
             if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
                 if (refp->access().isReadOrRW()) body.m_reads.emplace(refp->varScopep());
-                if (refp->access().isWriteOrRW() && !refp->varp()->ignoreSchedWrite()) {
+                // A disable after a #0 drops the reports pending at the disabled block, so the
+                // logic making them must run before it, though such writes trigger nothing
+                if (refp->access().isWriteOrRW()
+                    && (!refp->varp()->ignoreSchedWrite() || refp->varp()->disableCount())) {
                     body.m_writes.emplace(refp->varScopep());
                 }
             } else if (const AstMemberRef* const memberp = VN_CAST(np, MemberRef)) {
