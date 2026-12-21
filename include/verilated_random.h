@@ -1685,6 +1685,21 @@ class VlRandomizerState VL_NOT_FINAL {
     // Of the randomizer of the object this one, of a 'randomize() with', is a copy of, whose
     // samples it draws from while of the same constraints, see shareSamples
     Unigen2State* m_ug2Sharedp = nullptr;
+    // The arrays whose dists an earlier solve drew one by one, with the pause of testing them for
+    // fixed values (see distFixed). Whether they are tested can change the values drawn after
+    // them, so these are of this object, or that it is a copy of, since it was reseeded, and none
+    // are kept once its random state was saved (see VlRNGReseeds::saved)
+    struct DistPause final {
+        uint32_t skips = 0;  // Later solves that do not test them
+        uint32_t length = 0;  // Solves the last test, in vain, paused them for
+    };
+    struct DistPauses final {
+        uint64_t rngReseeds = 0;  // rngr.reseeds() they are of
+        std::unordered_map<std::string, DistPause> arrays;  // By name
+    };
+    DistPauses m_distPauses;
+    DistPauses* m_distPausesSharedp = nullptr;  // As m_ug2Sharedp, those of its object
+    DistPauses& distPauses() { return m_distPausesSharedp ? *m_distPausesSharedp : m_distPauses; }
 
     // Bits [lsb, lsb + width) of element elem of a variable, steered by solveDiversity
     struct PinTerm final {
@@ -1801,6 +1816,19 @@ class VlRandomizerState VL_NOT_FINAL {
                                     const std::vector<const DistSite*>& sites, DistChecks& checksr,
                                     std::vector<DistPick>& picksr,
                                     std::vector<std::string>& assertedr);
+    // Of an array whose dists solveDist draws one by one, to test them for fixed values
+    struct DistArray final {
+        std::unordered_map<std::string, std::string> written;  // Its values before, by term
+        size_t agreed = 0;  // The draws in a row leaving those values
+        size_t checks = 0;  // The solver checks those took
+        size_t doubt = 1;  // Times distFixedMin, those it is tested after
+    };
+    std::unordered_map<std::string, DistArray>
+    distArrays(const std::vector<const DistSite*>& sites);
+    static bool distAgrees(const DistSite& site, const DistPick& kept, const std::string& written);
+    // The sites from first of array, if the constraints fix them all, see solveDist
+    std::vector<size_t> distFixed(VlSolverSession& sess, const std::vector<const DistSite*>& sites,
+                                  size_t first, const DistArray& array);
     // Write the values of a model of the draws kept, after them; the session is built again
     // if the check is cut short (see solveDist)
     VlSolverStatus distWrite(VlSolverSession& sess, DistChecks& checksr,
@@ -1808,7 +1836,7 @@ class VlRandomizerState VL_NOT_FINAL {
     // Draw one dist, first trying replayp if given, see solveDist
     static VlSolverStatus distSample(VlRNG& rngr, VlSolverSession& sess, const DistSite& site,
                                      const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
-                                     std::vector<std::string>& assertedr, DistWords& keptr);
+                                     std::vector<std::string>& assertedr, DistPick& keptr);
     // Moves the current model's values of terms towards random ones (see solveDiversity);
     // true if the model current after it holds them, still to be read
     bool spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
@@ -2024,6 +2052,7 @@ public:
     // its next call or copy (see unigen2)
     void shareSamples(VlRandomizerState* sourcep) {
         m_ug2Sharedp = sourcep ? &sourcep->m_ug2 : nullptr;
+        m_distPausesSharedp = sourcep ? &sourcep->m_distPauses : nullptr;
     }
 
     // Ordinal naming a string key of an associative array to the solver: its characters, however
