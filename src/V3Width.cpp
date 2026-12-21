@@ -9303,6 +9303,7 @@ class WidthVisitor final : public VNVisitor {
             }
             if (AstNodeFTask* const ftaskp
                 = VN_CAST(m_memberMap.findMember(classp, nodep->name()), NodeFTask)) {
+                widthCalleesFirst(ftaskp);
                 userIterate(ftaskp, nullptr);
                 if (ftaskp->isStatic()) {
                     AstArg* const argsp = nodep->argsp();
@@ -14614,6 +14615,88 @@ class WidthVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(repp->srcp(), Const);
         return constp && constp->num().isFromString();
     }
+    // The subroutine 'refp' calls, if known before widthing the call: linked, or a method of the
+    // class of the variable it is called on
+    AstNodeFTask* calleeOf(AstNodeFTaskRef* refp) {
+        if (AstNodeFTask* const taskp = refp->taskp()) return taskp;
+        const AstMethodCall* const callp = VN_CAST(refp, MethodCall);
+        const AstNodeVarRef* const varrefp = callp ? VN_CAST(callp->fromp(), NodeVarRef) : nullptr;
+        if (!varrefp) return nullptr;
+        const AstClassRefDType* const classRefp
+            = VN_CAST(varrefp->varp()->subDTypep()->skipRefOrNullp(), ClassRefDType);
+        if (!classRefp) return nullptr;
+        return VN_CAST(m_memberMap.findMember(classRefp->classp(), callp->name()), NodeFTask);
+    }
+    // Width the subroutines rootp calls, not yet widthed, before it, iteratively, so widthing a
+    // long chain of calls does not overflow the stack: each widthed then finds those it calls
+    // widthed. The subroutines calling each other, a strongly connected component of the calls,
+    // are widthed from the first of them reached, after those they call, so it is still the one
+    // found recursive, and widthing it recurses only through the component, whose others then
+    // do the same excluding it.
+    void widthCalleesFirst(AstNodeFTask* rootp) {
+        if (rootp->didWidth() || rootp->doingWidth()) return;
+        struct Frame final {
+            AstNodeFTask* taskp;  // Subroutine being expanded
+            std::vector<AstNodeFTask*> calleeps;  // The subroutines it calls, in order
+            size_t next = 0;  // Index of the next of calleeps to expand
+        };
+        struct Visit final {
+            uint32_t index;  // Order first reached
+            uint32_t lowlink;  // Least index reachable through those not yet in a component
+            bool onStack;  // Not yet in a component
+        };
+        std::unordered_map<const AstNodeFTask*, Visit> visits;
+        std::vector<AstNodeFTask*> componentStack;  // Reached, not yet in a component
+        std::vector<AstNodeFTask*> firstps;  // First reached of each component, callees first
+        std::vector<Frame> stack;
+        const auto push = [&](AstNodeFTask* taskp) {
+            const uint32_t index = static_cast<uint32_t>(visits.size());
+            visits.emplace(taskp, Visit{index, index, true});
+            componentStack.push_back(taskp);
+            stack.emplace_back();
+            stack.back().taskp = taskp;
+            taskp->foreach([&](AstNodeFTaskRef* refp) {
+                AstNodeFTask* const calleep = calleeOf(refp);
+                if (calleep && !calleep->didWidth() && !calleep->doingWidth()) {
+                    stack.back().calleeps.push_back(calleep);
+                }
+            });
+        };
+        push(rootp);
+        while (!stack.empty()) {
+            Frame& frame = stack.back();
+            if (frame.next < frame.calleeps.size()) {
+                AstNodeFTask* const calleep = frame.calleeps[frame.next++];
+                const auto it = visits.find(calleep);
+                if (it == visits.end()) {
+                    push(calleep);  // Invalidates frame
+                } else if (it->second.onStack) {
+                    Visit& visit = visits.at(frame.taskp);
+                    visit.lowlink = std::min(visit.lowlink, it->second.index);
+                }
+                continue;
+            }
+            AstNodeFTask* const taskp = frame.taskp;
+            stack.pop_back();
+            const Visit& visit = visits.at(taskp);
+            if (!stack.empty()) {
+                Visit& callerVisit = visits.at(stack.back().taskp);
+                callerVisit.lowlink = std::min(callerVisit.lowlink, visit.lowlink);
+            }
+            if (visit.lowlink != visit.index) continue;
+            // taskp is the first reached of its component, which is on componentStack above it
+            while (true) {
+                AstNodeFTask* const memberp = componentStack.back();
+                componentStack.pop_back();
+                visits.at(memberp).onStack = false;
+                if (memberp == taskp) break;
+            }
+            firstps.push_back(taskp);
+        }
+        for (AstNodeFTask* const taskp : firstps) {
+            if (taskp != rootp) userIterate(taskp, nullptr);
+        }
+    }
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -14622,6 +14705,7 @@ class WidthVisitor final : public VNVisitor {
         UINFO(5, "  FTASKREF " << nodep);
         UASSERT_OBJ(nodep->taskp(), nodep, "Unlinked");
         if (nodep->didWidth()) return;
+        widthCalleesFirst(nodep->taskp());
         userIterate(nodep->taskp(), nullptr);
         if (m_varStepFTasks.count(nodep->taskp())) {
             if (m_constraintp || !m_withArgps.empty()) {
