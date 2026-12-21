@@ -16012,7 +16012,10 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
-            if (!real_ok) checkCvtUS(nodep->lhsp(), false);
+            if (!real_ok) {
+                checkCvtUS(nodep->lhsp(), false);
+                checkBitwiseHandle(nodep, "LHS", nodep->lhsp());
+            }
         }
         if (real_ok && nodep->lhsp()->isDouble()) {
             spliceCvtD(nodep->lhsp());
@@ -16159,6 +16162,8 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             checkCvtUS(nodep->lhsp(), false);
             checkCvtUS(nodep->rhsp(), false);
+            checkBitwiseHandle(nodep, "LHS", nodep->lhsp());
+            checkBitwiseHandle(nodep, "RHS", nodep->rhsp());
             const int width = std::max(nodep->lhsp()->width(), nodep->rhsp()->width());
             const int mwidth = std::max(nodep->lhsp()->widthMin(), nodep->rhsp()->widthMin());
             const bool expSigned = (nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned());
@@ -17815,6 +17820,17 @@ class WidthVisitor final : public VNVisitor {
     //----------------------------------------------------------------------
     // SIGNED/DOUBLE METHODS
 
+    // An object handle is only compared, tested or assigned (IEEE 1800-2023 8.4), so is no
+    // operand of a bitwise operator; replace one so the operator is checked as of a number
+    void checkBitwiseHandle(AstNode* parentp, const char* side, AstNodeExpr* exprp) {
+        const AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
+        if (!VN_IS(dtypep, ClassRefDType)) return;
+        parentp->v3error(ucfirst(parentp->prettyOperatorName())
+                         << " expects a numeric " << side << " operand, but it has data type "
+                         << dtypep->prettyDTypeNameQ() << " (IEEE 1800-2023 8.4)");
+        exprp->replaceWith(new AstConst{exprp->fileline(), AstConst::BitFalseErroring{}});
+        VL_DO_DANGLING(pushDeletep(exprp), exprp);
+    }
     AstNodeExpr* checkCvtUS(AstNodeExpr* nodep, bool fatal) {
         if (nodep && nodep->dtypep()->skipRefp()->isDouble()) {
             if (fatal) {

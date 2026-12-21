@@ -1,0 +1,62 @@
+%Error: t/t_class_bitwise_bad.v:19:15: Operator XOR expects a numeric RHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   19 |     y = 8'hff ^ h;
+      |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_bitwise_bad.v:20:11: Operator AND expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   20 |     y = h & 8'h01;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:21:11: Operator OR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   21 |     y = h | h2;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:21:11: Operator OR expects a numeric RHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   21 |     y = h | h2;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:22:11: Operator XOR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   22 |     y = h ~^ 8'h0f;
+      |           ^~
+%Error: t/t_class_bitwise_bad.v:23:9: Operator NOT expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   23 |     y = ~h;
+      |         ^
+%Error: t/t_class_bitwise_bad.v:24:9: Operator REDOR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                    : ... note: In instance 't'
+   24 |     b = |h;
+      |         ^
+%Error: t/t_class_bitwise_bad.v:25:7: Operator AND expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   25 |     h &= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:25:7: Assign RHS expects a CLASSREFDTYPE 'Cls', got BASICDTYPE 'bit'
+                                    : ... note: In instance 't'
+   25 |     h &= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:26:7: Operator OR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   26 |     h |= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:26:7: Assign RHS expects a CLASSREFDTYPE 'Cls', got BASICDTYPE 'bit'
+                                    : ... note: In instance 't'
+   26 |     h |= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:27:7: Operator XOR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   27 |     h ^= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:27:7: Assign RHS expects a CLASSREFDTYPE 'Cls', got BASICDTYPE 'bit'
+                                    : ... note: In instance 't'
+   27 |     h ^= 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:28:11: Operator XOR expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   28 |     if (h ^ h2) i = 3;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:28:11: Operator XOR expects a numeric RHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   28 |     if (h ^ h2) i = 3;
+      |           ^
+%Error: Exiting due to
