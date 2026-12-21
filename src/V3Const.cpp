@@ -1448,8 +1448,8 @@ class ConstVisitor final : public VNVisitor {
     const AstArraySel* m_selp = nullptr;  // Current select
     const AstScope* m_scopep = nullptr;  // Current scope
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
-    const AstNodeExpr* m_extendp = nullptr;  // Last Extend/ExtendS made by replaceExtend
-    uint64_t m_extendEditCnt = 0;  // AstNode::editCountGbl() when m_extendp was made
+    const AstNodeExpr* m_remadep = nullptr;  // Last node made by replaceExtend/replaceXorOnes
+    uint64_t m_remadeEditCnt = 0;  // AstNode::editCountGbl() when m_remadep was made
     VDouble0 m_statBitOpReduction;  // Ops reduced in ConstBitOpTreeVisitor
     VDouble0 m_statConcatAssignSplits;  // Assignments to concatenations split
     VDouble0 m_statConcatMerge;  // Concat merges
@@ -3146,8 +3146,16 @@ class ConstVisitor final : public VNVisitor {
                    : static_cast<AstNodeExpr*>(new AstExtend{nodep->fileline(), arg0p}));
         nodep->replaceWithKeepDType(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        m_extendp = newp;
-        m_extendEditCnt = AstNode::editCountGbl();
+        m_remadep = newp;
+        m_remadeEditCnt = AstNode::editCountGbl();
+    }
+    void replaceXorOnes(AstXor* nodep) {
+        // XOR(ONES, a) -> NOT(a)
+        AstNot* const newp = new AstNot{nodep->fileline(), nodep->rhsp()->unlinkFrBack()};
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        m_remadep = newp;
+        m_remadeEditCnt = AstNode::editCountGbl();
     }
     void replacePowShift(AstNodeBiop* nodep) {  // Pow or PowS
         UINFO(5, "POW(2,b)->SHIFTL(1,b) " << nodep);
@@ -4839,7 +4847,7 @@ class ConstVisitor final : public VNVisitor {
         // be quadratic. No edit since shows that nodep is that node, with that operand. Nodes
         // built under the operand without being visited, as by moveConcat, are left to a later
         // V3Const run.
-        if (nodep != m_extendp || AstNode::editCountGbl() != m_extendEditCnt) {
+        if (nodep != m_remadep || AstNode::editCountGbl() != m_remadeEditCnt) {
             iterateChildren(nodep);
         }
     }
@@ -5078,7 +5086,13 @@ class ConstVisitor final : public VNVisitor {
         visitGen(nodep);
     }
     void visit(AstNot* nodep) override {
-        iterateBitwiseOperands(nodep);
+        // The iterator revisits a Not made by replaceXorOnes next. Its operand was visited just
+        // before, and walking it again on every level of a chain such as
+        // 'a ^ (ONES ^ (b ^ (ONES ^ ...)))' would be quadratic. No edit since shows that nodep
+        // is that node, with that operand.
+        if (nodep != m_remadep || AstNode::editCountGbl() != m_remadeEditCnt) {
+            iterateBitwiseOperands(nodep);
+        }
         visitGen(nodep);
     }
     void visit(AstCond* nodep) override {
@@ -6232,7 +6246,7 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstLogAnd{$lhsp, $rhsp.isTrue}",        "replaceWLhsBool(nodep)");
     TREEOP ("AstOr    {$lhsp, $rhsp.isAllOnes, $lhsp.isPure}",        "replaceWRhs(nodep)");  // ->allOnes
     TREEOP ("AstLogOr {$lhsp, $rhsp.isTrue, $lhsp.isPure, nodep->isPure()}",        "replaceNum(nodep,1)");
-    TREEOP ("AstXor   {$lhsp.isAllOnes, $rhsp}",        "AstNot{$rhsp}");
+    TREEOP ("AstXor   {$lhsp.isAllOnes, $rhsp}",        "replaceXorOnes(nodep)");
     TREEOP ("AstMul   {$lhsp.isOne, $rhsp, operandNeverZ($rhsp)}",    "replaceWRhs(nodep)");
     TREEOP ("AstMulS  {$lhsp.isOne, $rhsp, operandNeverZ($rhsp)}",    "replaceWRhs(nodep)");
     TREEOP ("AstDiv   {$lhsp, $rhsp.isOne, operandNeverZ($lhsp)}",    "replaceWLhs(nodep)");
