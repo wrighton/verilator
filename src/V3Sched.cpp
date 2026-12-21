@@ -3780,8 +3780,10 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
 
 // Whether repeating the evaluation of a subtree with unchanged inputs could have a
 // different result or effect: impure or output-producing nodes, formatting (which
-// reads the global time format), class members, publicly writable variables, sampled
-// variables (which each evaluation samples again), and always-true sensitivities. Two
+// reads the global time format), class members, publicly writable variables (except reads in
+// the input logic of a hierarchical block of those only the VPI writes from outside, whose
+// writes have the block evaluated again), sampled variables (which each evaluation samples
+// again), and always-true sensitivities. Two
 // sensitivities of the scheduler's own state are false whenever an evaluation returns, as the
 // evaluation runs what they trigger and nothing else sets them: a rising note of a pending
 // assertion action (V3Assert), and the commit trigger of the queue of nonblocking assignments
@@ -3789,8 +3791,15 @@ bool util::addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& fo
 class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
     bool m_unsafe = false;  // Found a node that makes the subtree unsafe
 
+    // Variables written in functions, given only for input logic
+    const std::unordered_set<const AstVar*>* const m_funcWrittenp;
     void visit(AstNodeVarRef* nodep) override {
-        if (nodep->varp()->isSigUserRWPublic() || nodep->varp()->sampled()) m_unsafe = true;
+        if (nodep->varp()->sampled()) m_unsafe = true;
+        if (!nodep->varp()->isSigUserRWPublic()) return;
+        // Restrict the exception to reads in a hierarchical child's input logic.
+        if (!m_funcWrittenp || !v3Global.opt.hierChild() || !nodep->access().isReadOnly()
+            || !vpiWriteOnlyPublic(nodep->varp(), *m_funcWrittenp))
+            m_unsafe = true;
     }
     void visit(AstMemberRef*) override { m_unsafe = true; }
     void visit(AstSFormatF*) override { m_unsafe = true; }
@@ -3824,12 +3833,18 @@ class LibComboGuardUnsafeVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
 
-    explicit LibComboGuardUnsafeVisitor(const AstNode* nodep) {
+    explicit LibComboGuardUnsafeVisitor(const AstNode* nodep,
+                                        const std::unordered_set<const AstVar*>* funcWrittenp
+                                        = nullptr)
+        : m_funcWrittenp{funcWrittenp} {
         iterateConst(const_cast<AstNode*>(nodep));
     }
 
 public:
     static bool found(const AstNode* nodep) { return LibComboGuardUnsafeVisitor{nodep}.m_unsafe; }
+    static bool foundIco(const AstNode* nodep, const std::unordered_set<const AstVar*>& writes) {
+        return LibComboGuardUnsafeVisitor{nodep, &writes}.m_unsafe;
+    }
 };
 
 // Whether a process reads a variable it also writes before an unconditional write to
@@ -3904,7 +3919,8 @@ static bool libComboHasEvents(AstNetlist* netlistp,
 // libComboCache already caches combo_update on the caller side.
 static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicClasses,
                               const LogicRegions& logicRegions, const LogicReplicas& logicReplicas,
-                              const TimingKit& timingKit) {
+                              const TimingKit& timingKit,
+                              const std::unordered_set<const AstVar*>& funcWrittenVarps) {
     if (v3Global.libComboCache() || v3Global.opt.savable() || v3Global.opt.profExec()
         || v3Global.opt.trace() || v3Global.opt.coverage() || netlistp->delaySchedulerp()
         || !logicClasses.m_postponed.empty()) {
@@ -3945,11 +3961,11 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
         = getSenTreesUsedBy({&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
                              &logicRegions.m_obs, &logicRegions.m_react, &timingKit.m_procList});
     return std::none_of(senTreeps.begin(), senTreeps.end(), LibComboGuardUnsafeVisitor::found)
-           && std::none_of(logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(),
-                           [](const Process& proc) {
-                               return LibComboGuardUnsafeVisitor::found(proc.m_procp)
-                                      || libComboHasSelfState(proc.m_procp);
-                           });
+           && std::none_of(
+               logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(), [&](const Process& proc) {
+                   return LibComboGuardUnsafeVisitor::foundIco(proc.m_procp, funcWrittenVarps)
+                          || libComboHasSelfState(proc.m_procp);
+               });
 }
 
 void schedule(AstNetlist* netlistp) {
@@ -4057,7 +4073,8 @@ void schedule(AstNetlist* netlistp) {
     }
 
     if (!v3Global.opt.libCreate().empty()
-        && libComboGuardable(netlistp, logicClasses, logicRegions, logicReplicas, timingKit)) {
+        && libComboGuardable(netlistp, logicClasses, logicRegions, logicReplicas, timingKit,
+                             funcWrittenVarps)) {
         v3Global.libComboGuard(true);
         V3Stats::addStat("Scheduling, library combo eval guard enabled", 1);
     }
