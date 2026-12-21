@@ -126,6 +126,9 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         // The domains with those of callers and callees, see computeExternalDomains
         const SenTreeSet* m_domainsp = nullptr;
         std::set<AstVarScope*> m_writes;  // Variables written
+        // Disable counts written, which trigger nothing but order the logic making the reports
+        // they drop around a #0 (see ZeroDelayPinning)
+        std::set<AstVarScope*> m_disableCountWrites;
         bool m_zeroDelay = false;  // May run on resuming after a zero delay
         std::set<AstSenTree*> m_waits;  // Sentrees waited on, other than for delays
         // The waits with those of callers and callees, see computeExternalDomains
@@ -247,6 +250,8 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             Vertex* const mergep = vtxp->as<Vertex>();
             keepp->m_domains.insert(mergep->m_domains.begin(), mergep->m_domains.end());
             keepp->m_writes.insert(mergep->m_writes.begin(), mergep->m_writes.end());
+            keepp->m_disableCountWrites.insert(mergep->m_disableCountWrites.begin(),
+                                               mergep->m_disableCountWrites.end());
             keepp->m_zeroDelay |= mergep->m_zeroDelay;
             keepp->m_waits.insert(mergep->m_waits.begin(), mergep->m_waits.end());
             keepp->m_reads.insert(mergep->m_reads.begin(), mergep->m_reads.end());
@@ -370,6 +375,8 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             SuspendableCode code;
             code.m_reads.insert(vtxp->m_reads.begin(), vtxp->m_reads.end());
             code.m_writes.insert(vtxp->m_writes.begin(), vtxp->m_writes.end());
+            const auto& dcw = vtxp->m_disableCountWrites;
+            code.m_writes.insert(dcw.begin(), dcw.end());
             code.m_memberReads.insert(vtxp->m_memberReads.begin(), vtxp->m_memberReads.end());
             code.m_memberWrites.insert(vtxp->m_memberWrites.begin(), vtxp->m_memberWrites.end());
             std::shared_ptr<const std::unordered_set<const AstVarScope*>>& triggersp
@@ -558,6 +565,9 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         }
         if (!m_vtxp) return;  // Not in suspendable code, or outside processes/functions
         if (nodep->access().isReadOrRW()) m_vtxp->m_reads.insert(nodep->varScopep());
+        if (nodep->access().isWriteOrRW() && nodep->varp()->disableCount()) {
+            m_vtxp->m_disableCountWrites.insert(nodep->varScopep());
+        }
         if (nodep->access().isWriteOrRW() && !nodep->varp()->ignoreSchedWrite()) {
             m_vtxp->m_writes.insert(nodep->varScopep());
             // A writable argument of a function, unlike of a coroutine, which may wait before
