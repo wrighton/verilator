@@ -3847,13 +3847,150 @@ public:
     }
 };
 
+// Whether a combinational process writes each element of a variable (each bit of a packed
+// variable, or each element of an unpacked array of packed values) before any read of that
+// element, so the variable holds no state from an earlier evaluation. Only constant selects in
+// straight-line code, and one counted loop that writes every element of an array, are proven.
+class LibElementProof final {
+    static constexpr int MAX_ELEMS = 256;
+    const AstVarScope* const m_targetp;  // Variable proven
+    const AstUnpackArrayDType* const m_arrayp;  // Its unpacked array type, nullptr if packed
+    const int m_size;  // Elements of the array, or bits of the packed variable
+
+    static bool isRef(const AstNode* nodep, const AstVarScope* vscp) {
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp && refp->varScopep() == vscp;
+    }
+    static bool number(const AstNode* nodep, int value) {
+        const AstConst* const cp = VN_CAST(nodep, Const);
+        return cp && cp->width() <= 32 && !cp->num().isFourState()
+               && cp->toUInt() == static_cast<uint32_t>(value);
+    }
+    // Only a direct single-bit select or a complete unpacked element.
+    const AstNodeExpr* indexp(const AstVarRef* refp) const {
+        if (m_arrayp) {
+            const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel);
+            return selp && selp->fromp() == refp ? selp->bitp() : nullptr;
+        }
+        const AstSel* const selp = VN_CAST(refp->backp(), Sel);
+        return selp && selp->fromp() == refp && selp->widthConst() == 1 ? selp->lsbp() : nullptr;
+    }
+    // A literal counter from 0 through N-1, N a power of two. Only the low
+    // log2(N) bits of the counter can index the array. No body mutation of i.
+    bool loopProof(const AstAssign* initp, const AstLoop* loopp) const {
+        if (!m_arrayp || !initp || loopp->nextp() || loopp->contsp() || (m_size & (m_size - 1))) {
+            return false;
+        }
+        const AstVarRef* const ip = VN_CAST(initp->lhsp(), VarRef);
+        if (!ip || ip->width() != 32 || ip->varScopep() == m_targetp || !initp->rhsp()->isZero()) {
+            return false;
+        }
+        const AstVarScope* const ivp = ip->varScopep();
+        const AstLoopTest* const testp = VN_CAST(loopp->stmtsp(), LoopTest);
+        if (!testp || testp->loopp() != loopp) return false;
+        const AstGtS* const cmp = VN_CAST(testp->condp(), GtS);
+        if (!cmp || !number(cmp->lhsp(), m_size) || !isRef(cmp->rhsp(), ivp)) return false;
+        const AstNode* const firstp = testp->nextp();
+        const AstNode* seedp = firstp;
+        if (const AstIf* const ifp = VN_CAST(firstp, If)) {
+            const AstGte* const boundp = VN_CAST(ifp->condp(), Gte);
+            if (!ifp->isBoundsCheck() || ifp->elsesp() || !boundp
+                || !number(boundp->lhsp(), m_size - 1) || !isRef(boundp->rhsp(), ivp)
+                || !ifp->thensp() || ifp->thensp()->nextp())
+                return false;
+            seedp = ifp->thensp();
+        }
+        const AstAssign* const assignp = VN_CAST(seedp, Assign);
+        if (!assignp) return false;
+        const AstArraySel* const lhs = VN_CAST(assignp->lhsp(), ArraySel);
+        if (!lhs || !isRef(lhs->fromp(), m_targetp)) return false;
+        const AstSel* const idxp = VN_CAST(lhs->bitp(), Sel);
+        if (!idxp || !isRef(idxp->fromp(), ivp) || !idxp->lsbp()->isZero()
+            || idxp->widthConst() <= 0 || idxp->widthConst() > 8
+            || (1 << idxp->widthConst()) != m_size)
+            return false;
+        const AstNode* tailp = firstp;
+        while (tailp->nextp()) tailp = tailp->nextp();
+        const AstAssign* const incp = VN_CAST(tailp, Assign);
+        if (!incp || !isRef(incp->lhsp(), ivp)) return false;
+        const AstAdd* const addp = VN_CAST(incp->rhsp(), Add);
+        if (!addp || !addp->lhsp()->isOne() || !isRef(addp->rhsp(), ivp)) return false;
+        for (const AstNode* sp = firstp; sp != tailp; sp = sp->nextp()) {
+            if (sp->exists([&](const AstVarRef* refp) {
+                    if (refp->varScopep() == ivp) return refp->access().isWriteOrRW();
+                    if (refp->varScopep() != m_targetp) return false;
+                    if (sp == firstp && refp != lhs->fromp()) return true;
+                    const AstNodeExpr* const selp = indexp(refp);
+                    return !selp || !selp->sameTree(idxp);
+                }))
+                return false;
+        }
+        return true;
+    }
+    bool check(const AstAlways* always) const {
+        if (!always || !always->userComb() || m_size <= 1 || m_size > MAX_ELEMS) return false;
+        if (m_arrayp ? !m_arrayp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                     : !m_targetp->dtypep()->skipRefp()->isIntegralOrPacked())
+            return false;
+        const AstNode* const firstp = always->stmtsp();
+        if (!firstp || always->exists([](const AstNode* np) {
+                return VN_IS(np, JumpGo) || VN_IS(np, JumpBlock) || VN_IS(np, NodeCCall)
+                       || VN_IS(np, CAwait) || VN_IS(np, Fork) || VN_IS(np, AssignDly);
+            }))
+            return false;
+        if (const AstLoop* const loopp = VN_CAST(firstp->nextp(), Loop)) {
+            if (loopp->exists([&](const AstNode* np) {
+                    return (VN_IS(np, Loop) && np != loopp)
+                           || (VN_IS(np, LoopTest) && np != loopp->stmtsp());
+                }))
+                return false;
+            return loopProof(VN_CAST(firstp, Assign), loopp);
+        }
+        std::array<bool, MAX_ELEMS> written{};
+        for (const AstNode* sp = firstp; sp; sp = sp->nextp()) {
+            if (sp->exists([](const AstLoop*) { return true; })) return false;
+            const AstAssign* const assignp = VN_CAST(sp, Assign);
+            int write = -1;
+            if (sp->exists([&](const AstVarRef* refp) {
+                    if (refp->varScopep() != m_targetp) return false;
+                    const AstConst* const index = VN_CAST(indexp(refp), Const);
+                    if (!index || index->width() > 32 || index->num().isFourState()
+                        || index->toUInt() >= static_cast<uint32_t>(m_size))
+                        return true;
+                    const int i = index->toUInt();
+                    if (refp->access().isReadOrRW() && !written[i]) return true;
+                    if (assignp && assignp->lhsp() == refp->backp()
+                        && refp->access().isWriteOnly()) {
+                        write = i;
+                    }
+                    return false;
+                }))
+                return false;
+            if (write >= 0) written[write] = true;
+        }
+        return true;
+    }
+
+public:
+    explicit LibElementProof(const AstVarScope* vscp)
+        : m_targetp{vscp}
+        , m_arrayp{VN_CAST(vscp->dtypep()->skipRefp(), UnpackArrayDType)}
+        , m_size{m_arrayp ? m_arrayp->elementsConst() : vscp->width()} {}
+    bool proved(const AstNode* procp) const { return check(VN_CAST(procp, Always)); }
+};
+
 // Whether a process reads a variable it also writes before an unconditional write to
 // it, so repeating its evaluation with unchanged inputs could change its result
 static bool libComboHasSelfState(AstNode* procp) {
     std::unordered_set<const AstVarScope*> liveIn;
     LibLiveInVisitor{procp, liveIn};
-    return procp->exists([&liveIn](const AstVarRef* refp) {
-        return refp->access().isWriteOrRW() && liveIn.count(refp->varScopep()) != 0;
+    size_t budget = 4;  // Proofs per process, bounding the cost
+    return procp->exists([&](const AstVarRef* refp) {
+        if (!refp->access().isWriteOrRW() || !liveIn.erase(refp->varScopep())) return false;
+        if (!budget || !LibElementProof{refp->varScopep()}.proved(procp)) return true;
+        --budget;
+        V3Stats::addStat("Scheduling, library proven ICO element", 1);
+        return false;
     });
 }
 
