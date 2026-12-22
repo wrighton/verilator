@@ -1982,6 +1982,40 @@ size_t VlRandomizerState::hashConstraints(const std::vector<std::string>& extras
     return h;
 }
 
+std::string VlRandomizerState::constraintsKey(const std::vector<std::string>& extras) const {
+    std::string key;
+    // Each part with its length, so no two lists of parts give one key
+    const auto add = [&key](const std::string& part) {
+        key += std::to_string(part.size());
+        key += ':';
+        key += part;
+    };
+    for (size_t i = 0; i < m_constraints.size(); ++i) {
+        add(m_constraints[i]);
+        add(std::to_string(m_constraintTablesHash[i]));
+    }
+    add("");
+    for (const auto& c : extras) add(c);
+    add("");
+    for (const auto& var : m_vars) {
+        add(var.first);
+        add(std::to_string(var.second->width()) + ' ' + std::to_string(var.second->dimension()));
+    }
+    add("");
+    for (const auto& elem : m_arr_vars) {
+        add(elem.first.first);
+        std::string indices = std::to_string(elem.first.second);
+        for (const IData index : elem.second->m_indices) indices += ' ' + std::to_string(index);
+        add(indices);
+    }
+    add("");
+    for (const Candidate& cand : m_candidates) {
+        add(cand.value);
+        add(std::to_string(reinterpret_cast<uintptr_t>(cand.datap)));
+    }
+    return key;
+}
+
 // The solver term of element j of var, which keys the used values of a randc variable, as
 // each element of a randc array cycles on its own (IEEE 1800-2023 18.4)
 static std::string randcElementTerm(const VlRandomVar& var, int j) {
@@ -4745,13 +4779,25 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     if (solverBits() > ug2MaxBits) return false;
 
     const size_t currentHash = hashConstraints(uniqueExprs);
+    // The set in full, made only where the hash matches, as two sets can have one hash: the
+    // samples of one would then be drawn for the other, violating its constraints
+    std::string currentKey;
+    bool keyMade = false;
+    const auto sameSet = [&](const Unigen2State& state) {
+        if (state.paramHash != currentHash) return false;
+        if (!keyMade) {
+            currentKey = constraintsKey(uniqueExprs);
+            keyMade = true;
+        }
+        return state.paramKey == currentKey;
+    };
     // Of the constraints of the randomizer this one is a copy of, as of the same seed, its
     // samples are drawn, swapped in for the draw, so another call draws the next (see
     // shareSamples)
-    Unigen2State* const sharedp = m_ug2Sharedp && m_ug2Sharedp->paramHash == currentHash
-                                          && m_ug2Sharedp->rngReseeds == m_ug2.rngReseeds
-                                      ? m_ug2Sharedp
-                                      : nullptr;
+    Unigen2State* const sharedp
+        = m_ug2Sharedp && m_ug2Sharedp->rngReseeds == m_ug2.rngReseeds && sameSet(*m_ug2Sharedp)
+              ? m_ug2Sharedp
+              : nullptr;
     struct SharedSwap final {
         Unigen2State& m_own;  // This randomizer's state, holding the shared one meanwhile
         Unigen2State* const m_sharedp;  // The shared state swapped in, nullptr if none
@@ -4762,12 +4808,14 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     if (sharedp) std::swap(m_ug2, *sharedp);
     // Params and batch are computed for specific constraint set, so drop them
     // once it changes.
-    if (m_ug2.paramHash != currentHash) {
+    if (!sameSet(m_ug2)) {
         m_ug2.loThreshWitnesses.clear();
         m_ug2.paramsValid = false;
         m_ug2.isLargeSpace = false;
         m_ug2.abv = false;
         m_ug2.paramHash = currentHash;
+        if (!keyMade) currentKey = constraintsKey(uniqueExprs);
+        m_ug2.paramKey = std::move(currentKey);
         // First sighting of this constraint set.
         // Decline now and let the next call with the same set run UG2.
         return false;
