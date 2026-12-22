@@ -5741,6 +5741,7 @@ class ConstVisitor final : public VNVisitor {
         }
     }
     void visit(AstRelease* nodep) override {
+        iterateChildren(nodep);
         // cppcheck-suppress constVariablePointer // children unlinked below
         if (AstConcat* const concatp = VN_CAST(nodep->lhsp(), Concat)) {
             FileLine* const flp = nodep->fileline();
