@@ -496,6 +496,29 @@ void RandDispatch::mergePending() {
     }
 }
 
+// Whether methodp reads the size of a rand array, also of an element of one through selects and
+// the methods reading elements
+static bool isRandArraySize(const AstCMethodHard* methodp) {
+    if (methodp->method() != VCMethod::DYN_SIZE && methodp->method() != VCMethod::ASSOC_SIZE) {
+        return false;
+    }
+    const AstNodeExpr* fromp = methodp->fromp();
+    while (true) {
+        if (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
+            fromp = selp->fromp();
+        } else if (const AstCMethodHard* const atp = VN_CAST(fromp, CMethodHard)) {
+            fromp = atp->fromp();
+        } else {
+            break;
+        }
+    }
+    if (const AstMemberRef* const memberp = VN_CAST(fromp, MemberRef)) {
+        return memberp->varp()->rand().isRandomizable();
+    }
+    const AstVarRef* const refp = VN_CAST(fromp, VarRef);
+    return !refp || refp->varp()->rand().isRandomizable();
+}
+
 const char* RandDispatch::unmergeableWhy(const AstClass* classp) {
     // SMT symbols the constraints may use, which an SMT let binding of the name of a variable
     // of a merged object would hide (see VlRandomizer::merge_nested)
@@ -510,12 +533,11 @@ const char* RandDispatch::unmergeableWhy(const AstClass* classp) {
         "forall", "ite",         "let",          "not",        "or",
         "repeat", "rotate_left", "rotate_right", "select",     "sign_extend",
         "store",  "true",        "xor",          "zero_extend"};
-    // Nor array sizes, which the object's own randomize() solves first
+    // Nor the sizes of rand arrays, which the object's own randomize() solves first; the size
+    // of another array is a state value (IEEE 1800-2023 18.4)
     const bool sizes = classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
-        return constrp->exists([](const AstCMethodHard* methodp) {
-            return methodp->method() == VCMethod::DYN_SIZE
-                   || methodp->method() == VCMethod::ASSOC_SIZE;
-        });
+        return constrp->exists(
+            [](const AstCMethodHard* methodp) { return isRandArraySize(methodp); });
     });
     if (sizes) return "constrains the size of an array";
     // Nor arrays of class handles, whose objects' constraints are cloned into each class
