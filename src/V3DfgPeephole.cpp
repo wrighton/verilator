@@ -209,6 +209,7 @@ class V3DfgPeephole final : public DfgVisitor {
     DfgVertex* m_vtxp = nullptr;  // Currently considered vertex
     std::vector<DfgVertex*> m_movedSinks;  // In replace(), the sinks moving to the replacement
     std::vector<DfgVertexVar*> m_siblings;  // In visit(DfgVertexVar*), removable variable sinks
+    std::vector<DfgVertex*> m_chainOperandps;  // In rotateAssocCommMultiuse, the operands
     size_t m_currentGeneration = 0;  // Current generation number
     size_t m_lastId = 0;  // Last unique vertex ID assigned
     // Scope for transient temporariy variables cerated in this pass. They should all be
@@ -609,6 +610,54 @@ class V3DfgPeephole final : public DfgVisitor {
                || (rSamep && (isSame(lhsp, rSamep->lhsp()) || isSame(lhsp, rSamep->rhsp())));
     }
 
+    // In a chain of a commutative and associative operator 'a OP (b OP (c OP ... z))', linked
+    // through right operands used only there, move the operands also used elsewhere ahead of the
+    // others, keeping their order, so their uses can be shared. Moving them by one place at a
+    // time would be quadratic in the length of the chain, so the whole chain is rearranged at
+    // once, from its root. Returns true if vtxp was replaced.
+    template <typename Vertex>
+    VL_ATTR_WARN_UNUSED_RESULT bool rotateAssocCommMultiuse(Vertex* const vtxp) {
+        // Only from the root of the chain, which rearranges the rest of it
+        if (DfgVertex* const sinkp = vtxp->singleSink()) {
+            if (Vertex* const parentp = sinkp->template cast<Vertex>()) {
+                if (parentp->rhsp() == vtxp) return false;
+            }
+        }
+        // Gather the operands, checking whether one used elsewhere follows one used only here
+        std::vector<DfgVertex*>& operandps = m_chainOperandps;
+        operandps.clear();
+        bool singleSeen = false;
+        bool rearrange = false;
+        Vertex* nodep = vtxp;
+        while (true) {
+            DfgVertex* const operandp = nodep->lhsp();
+            if (!operandp->hasMultipleSinks()) {
+                singleSeen = true;
+            } else if (singleSeen) {
+                rearrange = true;
+            }
+            operandps.push_back(operandp);
+            Vertex* const nextp = nodep->rhsp()->template cast<Vertex>();
+            if (!nextp || nextp->hasMultipleSinks()) break;
+            nodep = nextp;
+        }
+        m_ctx.m_chainOperands += operandps.size();
+        if (!rearrange) return false;
+        APPLYING(ROTATE_ASSOC_COMM_MULTIUSE) {
+            std::stable_partition(operandps.begin(), operandps.end(),
+                                  [](const DfgVertex* operandp) {  //
+                                      return operandp->hasMultipleSinks();
+                                  });
+            DfgVertex* resultp = nodep->rhsp();
+            for (auto it = operandps.rbegin(); it != operandps.rend(); ++it) {
+                resultp = make<Vertex>(vtxp, *it, resultp);
+            }
+            replace(resultp);
+            return true;
+        }
+        return false;
+    }
+
     // Generic transformations that apply to binary vertices. Returns true if vtxp was replaced,
     // or was put back on the work list to be processed later.
     template <typename Vertex>
@@ -738,15 +787,6 @@ class V3DfgPeephole final : public DfgVisitor {
                 DfgVertex* const rlVtxp = rSamep->lhsp();
                 DfgVertex* const rrVtxp = rSamep->rhsp();
 
-                if VL_CONSTEXPR_CXX17 (IsCommutative<Vertex>::value) {
-                    if (!lhsp->hasMultipleSinks() && rlVtxp->hasMultipleSinks()) {
-                        APPLYING(ROTATE_ASSOC_COMM_MULTIUSE) {
-                            replace(make<Vertex>(vtxp, rlVtxp, make<Vertex>(vtxp, lhsp, rrVtxp)));
-                            return true;
-                        }
-                    }
-                }
-
                 // Attempt to reuse associative binary expressions if hey already exist, e.g.:
                 // '(a OP (b OP c))' -> '(a OP b) OP c', iff '(a OP b)' already exists, or
                 // '(a OP c) OP b' iff '(a OP c)' already exists and the vertex is commutative.
@@ -777,6 +817,9 @@ class V3DfgPeephole final : public DfgVisitor {
                             }
                         }
                     }
+                    // After the reuse above, which shortens the chain from its root one operand at
+                    // a time, so the chain is not walked again for each of them
+                    if (rotateAssocCommMultiuse(vtxp)) return true;
                 }
             }
         }

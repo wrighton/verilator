@@ -166,6 +166,7 @@ public:
     std::array<bool, VDfgPeepholePattern::_ENUM_END> m_enabled;
     // Count of applications for each optimization (for statistics)
     std::array<VDouble0, VDfgPeepholePattern::_ENUM_END> m_count;
+    VDouble0 m_chainOperands;  // Operands looked at to rearrange chains (for statistics)
     std::vector<AstNode*> m_deleteps;  // AstVar/AstVarScope that can be deleted at the end
 
 private:
@@ -196,6 +197,7 @@ private:
 #define OPTIMIZATION_EMIT_STATS(id, name) emitStat(VDfgPeepholePattern::id);
         FOR_EACH_DFG_PEEPHOLE_OPTIMIZATION(OPTIMIZATION_EMIT_STATS)
 #undef OPTIMIZATION_EMIT_STATS
+        addStat("chain operands looked at", m_chainOperands);
     }
 };
 class V3DfgPushDownSelsContext final : public V3DfgSubContext {
