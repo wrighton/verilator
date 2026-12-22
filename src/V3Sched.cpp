@@ -3666,8 +3666,26 @@ static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicCla
                               : triggeredBy(process, nbaDerived) ? POST_NBA
                                                                  : EITHER);
     }
-    for (const ProcessList* const listp : {&logicClasses.m_comb, &logicClasses.m_hybrid,
-                                           &logicClasses.m_changed, &timingKit.m_procList}) {
+    // Combinational logic runs only when variables it reads change, so likewise by what those
+    // derive from
+    const auto readsOnly
+        = [&](AstNode* procp, const std::unordered_set<const AstVarScope*>& vscps) {
+              bool any = false;
+              const bool only = procp->forall([&](const AstNodeVarRef* refp) {
+                  if (!refp->access().isReadOrRW()) return true;
+                  any = true;
+                  return vscps.count(refp->varScopep()) != 0;
+              });
+              return any && only;
+          };
+    for (const Process& process : logicClasses.m_comb) {
+        AstNode* const procp = process.m_procp;
+        scan(procp, readsOnly(procp, inputDerived) ? EARLY
+                    : readsOnly(procp, nbaDerived) ? POST_NBA
+                                                   : EITHER);
+    }
+    for (const ProcessList* const listp :
+         {&logicClasses.m_hybrid, &logicClasses.m_changed, &timingKit.m_procList}) {
         for (const Process& process : *listp) scan(process.m_procp, EITHER);
     }
     for (const Process& process : logicClasses.m_initial) {
