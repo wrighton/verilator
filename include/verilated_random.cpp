@@ -11297,10 +11297,18 @@ bool VlRandomizerState::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     // No layers means no solve_before pair survived
     if (layers.empty()) return nextFlat(rngr, sess, uniqueExprs);
 
-    VlSolverTxn txn{sess};
-    if (!txn.ok()) return false;
+    bool ok = false;
     m_aliasesOn = true;
-    const bool ok = solvePhases(rngr, sess, layers, uniqueExprs);
+    {
+        VlSolverTxn txn{sess};
+        if (txn.ok()) ok = solvePhases(rngr, sess, layers, uniqueExprs);
+    }
+    // Unsatisfied constraints are reported as by nextFlat, in a session of their own, as the
+    // phases' session holds assertions
+    if (!ok && m_unsat && !m_quietUnsat) {
+        VlSolverTxn txn{sess};
+        if (txn.ok()) reportUnsatSetup(sess, uniqueExprs);
+    }
     m_aliasesOn = false;
     return ok;
 }
