@@ -3510,6 +3510,42 @@ libNbaWritten(AstNetlist* netlistp, const LogicClasses& logicClasses, const Timi
     return nbaWritten;
 }
 
+// Return the variables of the wrappers of libraries inside a library that only their initial
+// procedures without timing controls write, besides their initial values
+static std::unordered_set<const AstVarScope*>
+libWrapperInitWritten(AstNetlist* netlistp, const LogicClasses& logicClasses,
+                      const TimingKit& timingKit) {
+    std::unordered_set<const AstVarScope*> initWritten;
+    std::unordered_set<const AstVarScope*> otherWritten;
+    const auto addWrites = [&](AstNode* nodep, std::unordered_set<const AstVarScope*>& vscps) {
+        nodep->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW()) vscps.emplace(refp->varScopep());
+        });
+    };
+    for (const Process& process : logicClasses.m_initial) {
+        AstNodeProcedure* const procp = process.m_procp;
+        addWrites(procp, procp->isSuspendable() ? otherWritten : initWritten);
+    }
+    for (const ProcessList* const listp :
+         {&logicClasses.m_final, &logicClasses.m_comb, &logicClasses.m_clocked,
+          &logicClasses.m_hybrid, &logicClasses.m_changed, &logicClasses.m_postponed,
+          &logicClasses.m_observed, &logicClasses.m_reactive, &timingKit.m_procList}) {
+        for (const Process& process : *listp) addWrites(process.m_procp, otherWritten);
+    }
+    netlistp->foreach([&](AstCFunc* funcp) { addWrites(funcp, otherWritten); });
+    for (const SuspendableCode& code : timingKit.m_suspendables) {
+        otherWritten.insert(code.m_writes.begin(), code.m_writes.end());
+    }
+    for (auto it = initWritten.begin(); it != initWritten.end();) {
+        if (otherWritten.count(*it) || !(*it)->scopep()->modp()->verilatorLib()) {
+            it = initWritten.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return initWritten;
+}
+
 // Summarize runtime effects of a library's eval-time processes so callers'
 // zero-delay partitioning can keep pure hierarchical children in 'nba' while
 // preserving ordering for runtime I/O, user C/DPI, exports, $finish/$stop, or VPI.
@@ -3641,6 +3677,12 @@ static uint8_t libEvalEffects(AstNetlist* netlistp, const LogicClasses& logicCla
     netlistp->foreach([&](const AstVarScope* vscp) {
         if (vscp->varp()->isPrimaryIO() && vscp->varp()->isReadOnly()) inputs.emplace(vscp);
     });
+    // The wrapper of a library inside evaluates it on a change of a variable its initial
+    // procedure sets, at time zero, in the Active region
+    for (const AstVarScope* const vscp :
+         libWrapperInitWritten(netlistp, logicClasses, timingKit)) {
+        inputs.emplace(vscp);
+    }
     const std::unordered_set<const AstVarScope*> inputDerived
         = libDerived(logicClasses, timingKit, inputs);
     const std::unordered_set<const AstVarScope*> nbaDerived
