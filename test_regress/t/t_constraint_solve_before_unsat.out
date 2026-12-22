@@ -1,0 +1,9 @@
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:17: Unsatisfied constraint: 'constraint c_ten {a + b == 10;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:17: Unsatisfied constraint: 'constraint c_ten {a + b == 10;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:17: Unsatisfied constraint: 'constraint c_ten {a + b == 10;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:18: Unsatisfied constraint: 'constraint c_eleven {a + b == 11;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:18: Unsatisfied constraint: 'constraint c_eleven {a + b == 11;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:18: Unsatisfied constraint: 'constraint c_eleven {a + b == 11;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:25: Unsatisfied constraint: 'constraint c_ten {a + b == 10;}'
+%Warning-UNSATCONSTR: t/t_constraint_solve_before_unsat.v:51: Unsatisfied constraint: 'ok = s.randomize() with {a + b == 3;};'
+*-* All Finished *-*
