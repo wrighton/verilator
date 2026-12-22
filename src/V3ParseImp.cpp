@@ -30,6 +30,7 @@
 #include "V3ParseImp.h"
 
 #include "V3Ast.h"
+#include "V3DiagSarif.h"
 #include "V3Error.h"
 #include "V3File.h"
 #include "V3Global.h"
@@ -163,7 +164,9 @@ void V3ParseImp::lexPpline(const char* textp) {
     lexFileline()->lineDirectiveParse(textp, newFilename /*ref*/, newLineno /*ref*/,
                                       enterExit /*ref*/);
     if (enterExit == 1) {  // Enter
-        FileLine* const prevFl = lexFileline()->copyOrSameFileLine();  // Without applyIgnores
+        // Without applyIgnores; not in the parse arena, as filelines copied later keep it as
+        // their parent
+        FileLine* const prevFl = new FileLine{lexFileline()};
         FileLine* const newFl
             = new FileLine{prevFl};  // Not copyOrSameFileLine as need to keep old value
         lexFileline(newFl);
@@ -990,6 +993,36 @@ std::ostream& operator<<(std::ostream& os, const V3ParseBisonYYSType& rhs) {
     return os;
 }
 
+//######################################################################
+// Move the filelines nodes use out of the parse arena, which is dropped afterwards. A FileLine
+// member of a node other than AstNode::m_fileline must be moved here as well.
+
+class ParseArenaVisitor final : public VNVisitor {
+    void visit(AstConst* nodep) override {
+        nodep->num().fileline(FileLine::parseArenaMoved(nodep->num().fileline()));
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstIfaceGenericDType* nodep) override {
+        nodep->modportFileline(FileLine::parseArenaMoved(nodep->modportFileline()));
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstIfaceRefDType* nodep) override {
+        nodep->modportFileline(FileLine::parseArenaMoved(nodep->modportFileline()));
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstCell* nodep) override {
+        nodep->modNameFileline(FileLine::parseArenaMoved(nodep->modNameFileline()));
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstNode* nodep) override {
+        nodep->fileline(FileLine::parseArenaMoved(nodep->fileline()));
+        iterateChildren(nodep);
+    }
+
+public:
+    explicit ParseArenaVisitor(AstNetlist* nodep) { iterate(nodep); }
+};
+
 //======================================================================
 // V3Parse functions
 
@@ -999,6 +1032,12 @@ V3Parse::V3Parse(AstNetlist* rootp, VInFilter* filterp) {
 V3Parse::~V3Parse() {  //
     VL_DO_CLEAR(delete m_impp, m_impp = nullptr);
 }
+void V3Parse::dropFileLineArena(AstNetlist* nodep) {
+    { ParseArenaVisitor{nodep}; }
+    V3DiagSarif::parseArenaRelocate();
+    FileLine::parseArenaEnd();
+}
+
 void V3Parse::parseFile(FileLine* fileline, const string& modname, bool inLibrary, bool inLibMap,
                         const string& libname, const string& errmsg,
                         const std::string& notFoundName) {

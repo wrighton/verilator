@@ -51,6 +51,8 @@ public:
 
     // Suggest PLI functions for spell check
     static void candidatePli(VSpellCheck* spellerp) VL_MT_DISABLED;
+    // Move the filelines nodes use out of the parse arena, and drop the arena
+    static void dropFileLineArena(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

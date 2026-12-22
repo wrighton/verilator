@@ -145,6 +145,9 @@ public:
     }
 
     void pushMessage(const VErrorMessage& msg) { m_messages.push_back(msg); }
+    void parseArenaRelocate() {
+        for (VErrorMessage& msg : m_messages) msg.parseArenaRelocate();
+    }
 
     void output(bool success) {
         V3OutJsonFile of{v3Global.opt.diagnosticsSarifOutput()};
@@ -187,6 +190,8 @@ void V3DiagSarif::pushMessage(const VErrorMessage& msg) VL_MT_DISABLED {
     if (!v3Global.opt.diagnosticsSarif()) return;
     V3DiagSarifImp::s().pushMessage(msg);
 }
+
+void V3DiagSarif::parseArenaRelocate() VL_MT_DISABLED { V3DiagSarifImp::s().parseArenaRelocate(); }
 
 void V3DiagSarif::output(bool success) {
     if (!v3Global.opt.diagnosticsSarif()) return;

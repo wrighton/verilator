@@ -32,8 +32,10 @@
 // clang-format on
 
 #include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <limits>
+#include <new>
 #include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -331,14 +333,84 @@ FileLine* FileLine::copyOrSameFileLine() {
     // Return this, or a copy of this
     // There are often more than one token per line, thus we use the
     // same pointer as long as we're on the same line, file & warn state.
-    static FileLine* s_lastNewp = nullptr;
-    if (s_lastNewp && *s_lastNewp == *this) {  // Compares lineno, filename, etc
-        return s_lastNewp;
+    FileLineSingleton& s = singleton();
+    if (s.m_lastNewp && *s.m_lastNewp == *this) {  // Compares lineno, filename, etc
+        return s.m_lastNewp;
     }
-    FileLine* const newp = new FileLine{this};
-    s_lastNewp = newp;
+    s.m_lastNewp = s.parseArenaNew(this);
+    return s.m_lastNewp;
+}
+
+// FileLines per parse arena chunk. A chunk is above common allocator thresholds for separate
+// mappings, so its memory can go back to the system when dropped.
+static constexpr size_t PARSE_ARENA_CHUNK_LINES = 1 << 20;
+
+FileLine* FileLineSingleton::parseArenaNew(FileLine* fromp) {
+    UASSERT(!m_parseArenaDropped, "Token copied after the parse arena was dropped");
+    if (!m_parseArenaChunkp || m_parseArenaChunkp->m_used == PARSE_ARENA_CHUNK_LINES) {
+        FileLine* const linesp
+            = static_cast<FileLine*>(::operator new(PARSE_ARENA_CHUNK_LINES * sizeof(FileLine)));
+        m_parseArenaChunkp = &m_parseArenaChunks[linesp];
+        m_parseArenaChunkp->m_linesp = linesp;
+    }
+    ++m_parseArenaMade;
+    return ::new (m_parseArenaChunkp->m_linesp + m_parseArenaChunkp->m_used++) FileLine{fromp};
+}
+
+FileLine* FileLineSingleton::parseArenaMoved(const FileLine* flp) {
+    auto it = m_parseArenaChunks.upper_bound(flp);
+    if (it == m_parseArenaChunks.begin()) return nullptr;
+    ParseArenaChunk& chunk = (--it)->second;
+    // Compared as integers, as flp may be outside the chunk's storage
+    const uintptr_t offset
+        = reinterpret_cast<uintptr_t>(flp) - reinterpret_cast<uintptr_t>(chunk.m_linesp);
+    if (offset >= chunk.m_used * sizeof(FileLine)) return nullptr;
+    const size_t index = offset / sizeof(FileLine);
+    FileLine* const origp = chunk.m_linesp + index;
+    if (chunk.m_moved.empty()) chunk.m_moved.resize(chunk.m_used);
+    if (chunk.m_moved[index]) return origp->m_parent;
+    // The copy keeps the parent, so the original, dropped later, can point to the copy
+    FileLine* const newp = new FileLine{origp};
+    chunk.m_moved[index] = true;
+    origp->m_parent = newp;
+    ++m_parseArenaKept;
     return newp;
 }
+
+void FileLineSingleton::parseArenaEnd() {
+    m_parseArenaDropped = true;
+    m_lastNewp = nullptr;
+    for (const auto& it : m_parseArenaChunks) {
+        const ParseArenaChunk& chunk = it.second;
+        for (size_t i = 0; i < chunk.m_used; ++i) chunk.m_linesp[i].~FileLine();
+#ifdef VL_DEBUG
+        // A use of a dropped FileLine reads this pattern
+        static constexpr int PARSE_ARENA_POISON = 0xa5;
+        std::memset(static_cast<void*>(chunk.m_linesp), PARSE_ARENA_POISON,
+                    chunk.m_used * sizeof(FileLine));
+#endif
+        ::operator delete(chunk.m_linesp);
+    }
+    m_parseArenaChunks.clear();
+    m_parseArenaChunkp = nullptr;
+}
+
+FileLine* FileLine::parseArenaMoved(FileLine* flp) {
+    FileLine* const movedp = singleton().parseArenaMoved(flp);
+    return movedp ? movedp : flp;
+}
+
+const FileLine* FileLine::parseArenaMoved(const FileLine* flp) {
+    const FileLine* const movedp = singleton().parseArenaMoved(flp);
+    return movedp ? movedp : flp;
+}
+
+void VErrorMessage::parseArenaRelocate() {
+    m_fileline = FileLine::parseArenaMoved(m_fileline);
+    for (const FileLine*& flp : m_filelines) flp = FileLine::parseArenaMoved(flp);
+}
+
+void FileLine::parseArenaEnd() { singleton().parseArenaEnd(); }
 
 string FileLine::filebasename() const VL_MT_SAFE { return V3Os::filenameNonDir(filename()); }
 
@@ -542,6 +614,8 @@ void FileLine::stats() {
                         singleton().m_names.size());  // Max m_filenameno
     V3Stats::addStatSum("FileLines, Message enable sets",
                         singleton().m_internedMsgEns.size());  // Max m_msgEnIdx
+    V3Stats::addStatSum("FileLines, Parse copies made", singleton().m_parseArenaMade);
+    V3Stats::addStatSum("FileLines, Parse copies kept", singleton().m_parseArenaKept);
     // Don't currently have a good path to recording max line/column,
     // Infrequently useful, alternatively we could keep globals we update as make each FileLine
     // or could use fileLineLeakChecks.
@@ -550,6 +624,8 @@ void FileLine::stats() {
 
 void FileLine::deleteAllRemaining() {
 #ifdef VL_LEAK_CHECKS
+    // The parse arena is still held where parsing stopped on an error
+    singleton().parseArenaEnd();
     // FileLines are allocated, but never nicely freed, as it's much faster
     // that way.  Unfortunately this makes our leak checking a big mess, so
     // only when leak checking we'll track them all and cleanup.

@@ -846,7 +846,8 @@ class V3ControlResolverHierWorkerEntry final {
 public:
     explicit V3ControlResolverHierWorkerEntry(int workers, FileLine* flp)
         : m_workers{workers}
-        , m_flp{flp} {}
+        // A copy, as flp may be in the parse arena, which is dropped after parsing
+        , m_flp{new FileLine{flp}} {}
     int workers() const { return m_workers; }
     FileLine* flp() const { return m_flp; }
 };
@@ -884,7 +885,8 @@ public:
     }
     void addProfileData(FileLine* fl, const string& model, const string& key, uint64_t cost,
                         ProfileDataMode mode = MTASK) {
-        if (!m_profileFileLine) m_profileFileLine = fl;
+        // A copy, as fl may be in the parse arena, which is dropped after parsing
+        if (!m_profileFileLine) m_profileFileLine = new FileLine{fl};
         if (cost == 0) cost = 1;  // Cost 0 means delete (or no data)
         if (mode == MTASK) {
             m_profileData[model][key] += cost;
@@ -1060,8 +1062,9 @@ void V3Control::addThreadsGroupWorkers(FileLine* fl, const string& module, uint3
                                                      << "' workers, but expects '" << instances
                                                      << "' instances.");
     }
+    // A copy of fl, as it may be in the parse arena, which is dropped after parsing
     if (!V3ControlResolver::s().modules().at(module).addThreadsGroupWorkers(
-            instances, threads, ThreadsGroupWorkers{fl, workers})) {
+            instances, threads, ThreadsGroupWorkers{new FileLine{fl}, workers})) {
         fl->v3error("threads_group -workers '" << instances << "->" << threads
                                                << "' is given more than once for module '"
                                                << module << "'.");

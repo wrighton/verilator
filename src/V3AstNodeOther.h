@@ -889,6 +889,7 @@ public:
     string modName() const { return m_modName; }  // * = Instance name
     void modName(const string& name) { m_modName = name; }
     FileLine* modNameFileline() const { return m_modNameFileline; }
+    void modNameFileline(FileLine* flp) { m_modNameFileline = flp; }
     AstNodeModule* modp() const { return m_modp; }  // [AfterLink] = Pointer to module instantiated
     void modp(AstNodeModule* nodep) { m_modp = nodep; }
     AstVar* assertCtlIfaceOriginp() const { return m_assertCtlIfaceOriginp; }

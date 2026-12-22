@@ -411,6 +411,7 @@ public:
     void nodep(AstNode* nodep) VL_MT_STABLE;
     AstNode* nodep() const VL_MT_SAFE { return m_nodep; }  // For debug only
     FileLine* fileline() const VL_MT_SAFE { return m_fileline; }
+    void fileline(FileLine* flp) { m_fileline = flp; }
     V3Number& setZero();
     V3Number& setQuad(uint64_t value);
     V3Number& setLong(uint32_t value);

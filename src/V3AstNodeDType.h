@@ -1119,6 +1119,7 @@ public:
     bool isModport() { return !m_modportName.empty(); }
     bool isCompound() const override { return true; }
     FileLine* modportFileline() const { return m_modportFileline; }
+    void modportFileline(FileLine* const modportFileline) { m_modportFileline = modportFileline; }
     string name() const override { return m_modportName; }
 };
 
