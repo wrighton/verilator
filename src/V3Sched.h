@@ -235,10 +235,11 @@ inline bool accessesRuntimeState(AstNode* nodep) {
 // Record the zero-delay partitioning effects of calling a DPI import wrapper. 'isPublic' is set
 // if the call evaluates a library with variables public to VPI, 'endsTimeStep' if it evaluates
 // one that may end the time step before the 'inact' region would run, 'late' if it evaluates
-// one with effects after that region.
+// one with effects after that region, 'assertCtl' if it evaluates one reading the assertion
+// controls before that region.
 // Returns true iff funcp is a generated verilator_lib eval wrapper with a known summary.
 bool addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign, bool& contextDpi,
-                         bool& isPublic, bool& endsTimeStep, bool& late);
+                         bool& isPublic, bool& endsTimeStep, bool& late, bool& assertCtl);
 
 }  // namespace util
 
@@ -627,6 +628,7 @@ struct SuspendableCode final {
     bool m_zeroDelay = false;  // Runs, calls or is called with a delay that may be zero
     bool m_wakeAny = false;  // Awaits something else, e.g. a join, that anything may complete
     bool m_sideEffect = false;  // Has an output or DPI effect ordered against other processes
+    bool m_assertCtl = false;  // Changes the assertion controls
     bool m_contextDpi = false;  // Calls a context DPI import, which may call DPI exports
     bool m_foreign = false;  // Runs user C code or a DPI import, which may access through VPI
     // May resume after a zero delay again in a loop without waiting for an event or time, so

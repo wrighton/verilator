@@ -16,7 +16,7 @@ test.compile(verilator_flags2=['--binary', '--hierarchical', '--assert', '--stat
 
 # The library ends the time step both before and after the caller's code after a #0
 test.file_grep(test.obj_dir + "/Vsub_both/sub_both.sv",
-               r'^verilator_lib -module "sub_both" -effects 32\'d99$')
+               r'^verilator_lib -module "sub_both" -effects 32\'d227$')
 
 test.execute()
 

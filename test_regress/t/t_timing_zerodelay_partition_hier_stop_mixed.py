@@ -17,7 +17,7 @@ test.compile(verilator_flags2=['--binary', '--hierarchical', '--assert', '--stat
 # The library ends the time step both before and after the caller's code after a #0, which
 # nothing observes, so it stays in 'nba'
 test.file_grep(test.obj_dir + "/Vsub_mixed/sub_mixed.sv",
-               r'^verilator_lib -module "sub_mixed" -effects 32\'d99$')
+               r'^verilator_lib -module "sub_mixed" -effects 32\'d227$')
 stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt"
 test.file_grep(stats, r'Scheduling, zero delay, logic pinned to .act.\s+(\d+)', 0)
 

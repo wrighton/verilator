@@ -18,7 +18,7 @@ test.compile(verilator_flags2=[
 
 # The library has effects after the Inactive region, so is not pinned for ending the time step
 test.file_grep(test.obj_dir + "/Vsub_late/sub_late.sv",
-               r'^verilator_lib -module "sub_late" -effects 32\'d103$')
+               r'^verilator_lib -module "sub_late" -effects 32\'d231$')
 
 test.execute()
 

@@ -317,6 +317,9 @@ private:
         bool m_libEndsTimeStep = false;
         bool m_libLate = false;  // Evaluates a library with effects after that region
         bool m_libUnknown = false;  // Evaluates a library with unknown effects
+        // Evaluates a library reading the assertion controls before the 'inact' region
+        bool m_libAssertCtl = false;
+        bool m_assertCtl = false;  // Changes the assertion controls
         // Moving it to 'act' would move logic evaluating a library that may end the time step
         // after the 'inact' region, or with unknown effects
         bool m_movesLate = false;
@@ -342,6 +345,7 @@ private:
     std::vector<const AstVar*> m_pendingMembers;  // Members written, readers not yet woken
     std::vector<const AstVarScope*> m_dpiWritten;  // Variables a DPI export may write
     bool m_afterSideEffect = false;  // Code after a #0 has an output or DPI effect
+    bool m_afterAssertCtl = false;  // Code after a #0 changes the assertion controls
     size_t m_nAfterSideEffect = 0;  // Number of bodies after a #0 accessing runtime state
     bool m_afterContextDpi = false;  // Code after a #0 calls a context DPI import
     bool m_anyMember = false;  // Whether any body accesses a member through a reference
@@ -432,7 +436,8 @@ private:
                     if (funcp->dpiImportWrapper()) {
                         if (util::addDpiImportEffects(funcp, body.m_sideEffect, body.m_foreign,
                                                       body.m_contextDpi, body.m_public,
-                                                      body.m_libEndsTimeStep, body.m_libLate)) {
+                                                      body.m_libEndsTimeStep, body.m_libLate,
+                                                      body.m_libAssertCtl)) {
                             body.m_lib = true;
                             continue;
                         }
@@ -444,6 +449,9 @@ private:
                 }
             } else if (util::accessesRuntimeState(np)) {
                 body.m_sideEffect = true;
+                const AstCStmt* const cstmtp = VN_CAST(np, CStmt);
+                if (cstmtp && cstmtp->stmtType() == VCStmtType::ASSERT_CTL)
+                    body.m_assertCtl = true;
                 if (VN_IS(np, Finish) || VN_IS(np, Stop)) body.m_endsTimeStep = true;
                 if (VN_IS(np, CExprUser) || VN_IS(np, CStmtUser)) body.m_foreign = true;
             }
@@ -523,11 +531,13 @@ private:
             m_writtenVars.emplace(varp);
             if (m_memberWritten.emplace(varp).second) m_pendingMembers.push_back(varp);
         }
-        if (body.m_sideEffect) {
+        if (body.m_sideEffect || body.m_libLate) {
             m_afterSideEffect = true;
             ++m_nAfterSideEffect;
         }
         if (body.m_public) m_afterPublic = true;
+        // User C code, and libraries of unknown effects, may change them too
+        if (body.m_assertCtl || body.m_foreign) m_afterAssertCtl = true;
         if (body.m_lib) m_afterLib = true;
         if (body.m_spins) m_afterSpins = true;
         for (const AstVarScope* const vscp : body.m_writes) {
@@ -657,6 +667,10 @@ private:
             // library's ends fires is unknown, so either order may be wrong, and this is the
             // order it has against libraries with variables public to VPI of unknown effects.
             reason = SIDE_EFFECT;
+        } else if (body.m_libAssertCtl && m_afterAssertCtl) {
+            // A library reading the assertion controls before the 'inact' region is ordered
+            // against code after a #0 changing them
+            reason = SIDE_EFFECT;
         } else if (((body.m_foreign || libEndsEither(body)) && m_afterPublic)
                    || (body.m_public && m_afterForeign)) {
             // It may access through VPI the variables public to it that code after a #0
@@ -730,6 +744,7 @@ public:
             body.m_memberWrites = code.m_memberWrites;
             body.m_sharedTriggersp = code.m_triggersp.get();
             body.m_sideEffect = code.m_sideEffect;
+            body.m_assertCtl = code.m_assertCtl;
             body.m_contextDpi = code.m_contextDpi;
             body.m_foreign = code.m_foreign;
             body.m_spins = code.m_spins;

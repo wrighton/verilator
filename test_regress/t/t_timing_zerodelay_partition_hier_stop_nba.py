@@ -14,8 +14,9 @@ test.scenarios('vlt_all')
 test.compile(verilator_flags2=['--binary', '--hierarchical', '--stats'],
              threads=(2 if test.vltmt else 1))
 
-# The library's $finish may run before or after the caller's code after a #0
-test.file_grep(test.obj_dir + "/Vsub_nba/sub_nba.sv", r'^verilator_lib -module "sub_nba"$')
+# The library's $finish runs after its own NBA region, so after the caller's code after a #0
+test.file_grep(test.obj_dir + "/Vsub_nba/sub_nba.sv",
+               r'^verilator_lib -module "sub_nba" -effects 32\'d65$')
 
 test.execute()
 

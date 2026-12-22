@@ -70,7 +70,8 @@ public:
     static constexpr uint8_t LIB_EFFECT_PUBLIC = 1U << 4;
     static constexpr uint8_t LIB_EFFECT_ENDS_TIME_STEP = 1U << 5;
     static constexpr uint8_t LIB_EFFECT_LATE = 1U << 6;
-    static constexpr uint8_t LIB_EFFECT_ALL = (1U << 7) - 1U;
+    static constexpr uint8_t LIB_EFFECT_ASSERT_CTL = 1U << 7;
+    static constexpr uint8_t LIB_EFFECT_ALL = (1U << 8) - 1U;
     static void addVerilatorLibEffects(FileLine* fl, const string& module, const V3Number& num);
     static void markVerilatorLibEffectsUnknown(const string& module);
     static uint8_t getVerilatorLibEffects(const AstNodeModule* modp);

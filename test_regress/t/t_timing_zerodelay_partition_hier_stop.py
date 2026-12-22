@@ -15,9 +15,9 @@ test.compile(verilator_flags2=['--binary', '--hierarchical', '--assert', '--stat
              threads=(2 if test.vltmt else 1))
 
 test.file_grep(test.obj_dir + "/Vsub_late/sub_late.sv",
-               r'^verilator_lib -module "sub_late" -effects 32\'d67$')
+               r'^verilator_lib -module "sub_late" -effects 32\'d193$')
 test.file_grep(test.obj_dir + "/Vsub_early/sub_early.sv",
-               r'^verilator_lib -module "sub_early" -effects 32\'d35$')
+               r'^verilator_lib -module "sub_early" -effects 32\'d163$')
 stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt"
 test.file_grep(stats, r"Scheduling, zero delay, logic pinned to 'act'\s+(\d+)", 0)
 

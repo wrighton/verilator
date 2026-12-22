@@ -140,6 +140,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         // Variables written, and the statements writing them
         std::vector<std::pair<AstNodeStmt*, const AstVar*>> m_writeStmts;
         bool m_sideEffect = false;  // Has an output or DPI effect
+        bool m_assertCtl = false;  // Changes the assertion controls
         bool m_contextDpi = false;  // Calls a context DPI import
         bool m_foreign = false;  // Runs user C code or a DPI import
         bool m_spins = false;  // May resume after a zero delay without an event in a loop
@@ -273,6 +274,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             keepp->m_writeStmts.insert(keepp->m_writeStmts.end(), mergep->m_writeStmts.begin(),
                                        mergep->m_writeStmts.end());
             keepp->m_sideEffect |= mergep->m_sideEffect;
+            keepp->m_assertCtl |= mergep->m_assertCtl;
             keepp->m_contextDpi |= mergep->m_contextDpi;
             keepp->m_foreign |= mergep->m_foreign;
             keepp->m_spins |= mergep->m_spins;
@@ -406,6 +408,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             code.m_zeroDelay = vtxp->m_zeroDelay;
             code.m_wakeAny = vtxp->m_wakeAny;
             code.m_sideEffect = vtxp->m_sideEffect;
+            code.m_assertCtl = vtxp->m_assertCtl;
             code.m_contextDpi = vtxp->m_contextDpi;
             code.m_foreign = vtxp->m_foreign;
             code.m_spins = vtxp->m_spins;
@@ -478,6 +481,8 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             return;
         }
         m_vtxp->m_sideEffect = true;
+        const AstCStmt* const cstmtp = VN_CAST(nodep, CStmt);
+        if (cstmtp && cstmtp->stmtType() == VCStmtType::ASSERT_CTL) m_vtxp->m_assertCtl = true;
         if (VN_IS(nodep, CExprUser) || VN_IS(nodep, CStmtUser)) m_vtxp->m_foreign = true;
     }
 
@@ -587,7 +592,8 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
                 // ending the time step by having a side effect
                 if (util::addDpiImportEffects(cfuncp, m_vtxp->m_sideEffect, m_vtxp->m_foreign,
                                               m_vtxp->m_contextDpi, m_vtxp->m_foreign,
-                                              m_vtxp->m_sideEffect, m_vtxp->m_sideEffect)) {
+                                              m_vtxp->m_sideEffect, m_vtxp->m_sideEffect,
+                                              m_vtxp->m_sideEffect)) {
                     // Generated library wrappers call eval entry points only from
                     // processes that do not suspend
                     return;  // LCOV_EXCL_LINE
