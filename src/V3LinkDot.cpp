@@ -10670,7 +10670,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     return;
                 }
 
-                const bool doDefaultTypedef = !(m_resolvingTypedef && m_statep->forPrimary());
+                // In a typedef, a reference through a type parameter or a parameterized class is
+                // resolved once V3Param gives its class, not through the default
+                const bool doDefaultTypedef = !(m_resolvingTypedef && m_statep->forPrimary()
+                                                && isParamedClassRef(cpackagerefp));
                 if (!cpackagerefp->classOrPackageSkipp(doDefaultTypedef)
                     && !cpackagerefp->classOrPackageNodep()) {
                     VSymEnt* const foundp = m_statep->resolveClassOrPackage(

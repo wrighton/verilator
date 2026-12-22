@@ -18,6 +18,39 @@ class class_b;
   typedef logic [63:0] type_2;
 endclass
 
+class Holder;
+  class Item #(
+      int N = 1
+  );
+    localparam int W = N + 100;
+    static function int width();
+      return W;
+    endfunction
+  endclass
+endclass
+
+class Sized #(
+    int N = 1
+);
+  typedef logic [N-1:0] value_t;
+endclass
+
+typedef Holder holder_t;
+// A typedef naming a class through a typedef of a class
+typedef holder_t::Item#(5) top_item_t;
+typedef Sized#(9) sized9_t;
+typedef sized9_t::value_t sized9_value_t;
+
+class Scoped;
+  typedef Holder scope_t;
+  typedef scope_t::Item#(7) item_t;
+  class Derived extends item_t;
+    static function int derivedWidth();
+      return width();
+    endfunction
+  endclass
+endclass
+
 module top #(
     parameter type class_t = class_a
 ) (
@@ -34,6 +67,10 @@ module t;
   top #(.class_t(class_b)) dut (.in_val('0));
 
   initial begin
+    `checkd(top_item_t::W, 105);
+    `checkd(Scoped::item_t::W, 107);
+    `checkd(Scoped::Derived::derivedWidth(), 107);
+    `checkd($bits(sized9_value_t), 9);
     dut.internal_sig = $c(1);
     `checkd(dut.internal_sig, 1);
     $write("*-* All Finished *-*\n");
