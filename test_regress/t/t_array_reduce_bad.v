@@ -53,4 +53,10 @@ module t;
     $display(qi.sum() with (real'(item)));
     $display(wi.sum() with (item.index));
   end
+
+  // Handles, once each
+  initial begin
+    $display(ua.product());
+    $display(ua.or());
+  end
 endmodule

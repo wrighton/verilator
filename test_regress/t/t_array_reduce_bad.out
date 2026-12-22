@@ -67,4 +67,12 @@
                                     : ... note: In instance 't'
    51 |     $display(qa.or() with (item));
       |                 ^~
+%Error: t/t_array_reduce_bad.v:59:17: Array reduction method 'product' without a 'with' clause requires an integral element type, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   59 |     $display(ua.product());
+      |                 ^~~~~~~
+%Error: t/t_array_reduce_bad.v:60:17: Array reduction method 'or' without a 'with' clause requires an integral element type, but has data type 'class Cls' (IEEE 1800-2023 7.12.3)
+                                    : ... note: In instance 't'
+   60 |     $display(ua.or());
+      |                 ^~
 %Error: Exiting due to

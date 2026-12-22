@@ -59,4 +59,64 @@
                                      : ... note: In instance 't'
    28 |     if (h ^ h2) i = 3;
       |           ^
+%Error: t/t_class_bitwise_bad.v:30:11: Operator ADD expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   30 |     y = h + 8'h01;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:31:15: Operator SUB expects a numeric RHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   31 |     y = 8'h01 - h;
+      |               ^
+%Error: t/t_class_bitwise_bad.v:32:11: Operator MUL expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   32 |     y = h * 2;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:33:11: Operator DIV expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   33 |     y = h / 2;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:34:11: Operator MODDIV expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   34 |     y = h % 2;
+      |           ^
+%Error: t/t_class_bitwise_bad.v:35:11: Operator POW expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   35 |     y = h ** 2;
+      |           ^~
+%Error: t/t_class_bitwise_bad.v:36:11: Operator POW expects a numeric RHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   36 |     y = 2 ** h;
+      |           ^~
+%Error: t/t_class_bitwise_bad.v:37:9: Operator NEGATE expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   37 |     y = -h;
+      |         ^
+%Error: t/t_class_bitwise_bad.v:38:11: Operator SHIFTL expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   38 |     y = h << 1;
+      |           ^~
+%Error: t/t_class_bitwise_bad.v:39:11: Operator SHIFTRS expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   39 |     y = h >>> 1;
+      |           ^~~
+%Error: t/t_class_bitwise_bad.v:40:7: Operator ADD expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   40 |     h += 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:40:7: Assign RHS expects a CLASSREFDTYPE 'Cls', got BASICDTYPE 'bit'
+                                    : ... note: In instance 't'
+   40 |     h += 1;
+      |       ^~
+%Error: t/t_class_bitwise_bad.v:41:6: Operator ADD expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                    : ... note: In instance 't'
+   41 |     h++;
+      |      ^~
+%Error: t/t_class_bitwise_bad.v:41:6: Assign RHS expects a CLASSREFDTYPE 'Cls', got BASICDTYPE 'bit'
+                                    : ... note: In instance 't'
+   41 |     h++;
+      |      ^~
+%Error: t/t_class_bitwise_bad.v:42:11: Operator POW expects a numeric LHS operand, but it has data type 'class Cls' (IEEE 1800-2023 8.4)
+                                     : ... note: In instance 't'
+   42 |     if (h ** 2) i = 4;
+      |           ^~
 %Error: Exiting due to

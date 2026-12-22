@@ -3672,6 +3672,8 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
+            checkHandleOperand(nodep, "LHS", nodep->lhsp());
+            checkHandleOperand(nodep, "RHS", nodep->rhsp());
             if (nodep->lhsp()->isDouble() || nodep->rhsp()->isDouble()) {
                 spliceCvtD(nodep->lhsp());
                 spliceCvtD(nodep->rhsp());
@@ -9463,6 +9465,10 @@ class WidthVisitor final : public VNVisitor {
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(nodep->deleteTree(), nodep);
                 return;
+            } else if (VN_IS(adtypep->subDTypep()->skipRefp(), ClassRefDType)) {
+                // Reported above, so not again as operands of the operator the elements expand to
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
             } else {
                 // TODO use this code for small vectors, otherwise use runtime reduction.
                 // Historically we expand all vectors.
@@ -16016,10 +16022,8 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
-            if (!real_ok) {
-                checkCvtUS(nodep->lhsp(), false);
-                checkBitwiseHandle(nodep, "LHS", nodep->lhsp());
-            }
+            if (!real_ok) checkCvtUS(nodep->lhsp(), false);
+            checkHandleOperand(nodep, "LHS", nodep->lhsp());
         }
         if (real_ok && nodep->lhsp()->isDouble()) {
             spliceCvtD(nodep->lhsp());
@@ -16098,6 +16102,7 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+            checkHandleOperand(nodep, "LHS", nodep->lhsp());
             checkCvtUS(nodep->lhsp(), false);
             iterateCheckSizedSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
             nodep->dtypeFrom(nodep->lhsp());
@@ -16166,8 +16171,8 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             checkCvtUS(nodep->lhsp(), false);
             checkCvtUS(nodep->rhsp(), false);
-            checkBitwiseHandle(nodep, "LHS", nodep->lhsp());
-            checkBitwiseHandle(nodep, "RHS", nodep->rhsp());
+            checkHandleOperand(nodep, "LHS", nodep->lhsp());
+            checkHandleOperand(nodep, "RHS", nodep->rhsp());
             const int width = std::max(nodep->lhsp()->width(), nodep->rhsp()->width());
             const int mwidth = std::max(nodep->lhsp()->widthMin(), nodep->rhsp()->widthMin());
             const bool expSigned = (nodep->lhsp()->isSigned() && nodep->rhsp()->isSigned());
@@ -16203,6 +16208,8 @@ class WidthVisitor final : public VNVisitor {
             // Determine expression widths only relying on what's in the subops
             userIterateAndNext(nodep->lhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
             userIterateAndNext(nodep->rhsp(), WidthVP{CONTEXT_DET, PRELIM}.p());
+            checkHandleOperand(nodep, "LHS", nodep->lhsp());
+            checkHandleOperand(nodep, "RHS", nodep->rhsp());
             if (!real_ok) {
                 checkCvtUS(nodep->lhsp(), false);
                 checkCvtUS(nodep->rhsp(), false);
@@ -17825,8 +17832,9 @@ class WidthVisitor final : public VNVisitor {
     // SIGNED/DOUBLE METHODS
 
     // An object handle is only compared, tested or assigned (IEEE 1800-2023 8.4), so is no
-    // operand of a bitwise operator; replace one so the operator is checked as of a number
-    void checkBitwiseHandle(AstNode* parentp, const char* side, AstNodeExpr* exprp) {
+    // operand of an arithmetic, shift or bitwise operator; replace one so the operator is
+    // checked as of a number
+    void checkHandleOperand(AstNode* parentp, const char* side, AstNodeExpr* exprp) {
         const AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
         if (!VN_IS(dtypep, ClassRefDType)) return;
         parentp->v3error(ucfirst(parentp->prettyOperatorName())
