@@ -30,4 +30,21 @@ module t;
   defparam u_defparam.T = 5;  // <--- Bad: not a type
   ifc #(.T(5)) u_ifc ();  // <--- Bad: not a type
   Cls #(5) c;  // <--- Bad: not a type
+
+  class VifCls #(
+      parameter int W = 0
+  );
+    virtual gen_ifc #(W) vi;
+  endclass
+  VifCls #(1) v;
 endmodule
+
+interface gen_ifc #(
+    parameter int W = 0
+);
+  if (W == 0) begin : gen
+    int x;
+  end else begin : gen
+    int y;
+  end
+endinterface

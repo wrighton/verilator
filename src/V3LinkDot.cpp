@@ -840,6 +840,11 @@ public:
     VDouble0 statAlternativesLinked() const { return m_statAlternativesLinked; }
     int stepNumber() const { return static_cast<int>(m_step); }
     bool forPrimary() const { return m_step == LDS_PRIMARY; }
+    // Whether 'modp' is a template V3Param kept after an error; its contents are not elaborated,
+    // and only an unelaborated template, also kept after the error, refers to it
+    bool keptTemplate(const AstNodeModule* modp) const {
+        return !forPrimary() && V3Error::errorCount() && modp->parameterizedTemplate();
+    }
     void defParamInstScope(const AstDefParam* nodep, VSymEnt* symp) {
         m_defParamInstScopes[nodep].push_back(symp);
     }
@@ -1436,6 +1441,9 @@ public:
                                         "are missing parenthesis (IEEE 1800-2023 25.3)?");
                     continue;
                 }
+            } else if (keptTemplate(ifacerefp->ifaceViaCellp())
+                       && !existsNodeSym(ifacerefp->ifaceViaCellp())) {
+                continue;
             } else if (ifacerefp->ifaceViaCellp()->dead()
                        || !existsNodeSym(ifacerefp->ifaceViaCellp())) {
                 ifacerefp->ifaceViaCellp()->v3fatalSrc(
@@ -2419,7 +2427,7 @@ class LinkDotFindVisitor final : public VNVisitor {
     // Note the interface a virtual interface type names, see handleUnvisitedVirtIfaces()
     void noteVirtIface(const AstIfaceRefDType* nodep) {
         if (!m_statep->forScopeCreation() && nodep->isVirtual() && nodep->ifacep()
-            && !nodep->ifacep()->user3()) {
+            && !nodep->ifacep()->user3() && !m_statep->keptTemplate(nodep->ifacep())) {
             m_virtIfaces.push_back(nodep->ifacep());
             m_statep->addVirtIface(nodep->ifacep());
             nodep->ifacep()->user3(true);
