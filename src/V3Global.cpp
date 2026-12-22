@@ -156,6 +156,7 @@ void V3Global::readFiles() {
         // Resolve all modules cells refer to
         V3LinkCells::link(v3Global.rootp(), &filter);
     }
+    V3Parse::dropFileLineArena(v3Global.rootp());
 
     V3Global::dumpCheckGlobalTree("cells", false, dumpTreeEitherLevel() >= 9);
 }

@@ -118,11 +118,29 @@ class FileLineSingleton final {
     // Interned message enablement flag sets
     std::vector<MsgEnBitSet> m_internedMsgEns;
 
+    // The parse arena: chunks of storage for the copies made for tokens while parsing, by their
+    // first FileLine (see FileLine::parseArenaMoved)
+    struct ParseArenaChunk final {
+        FileLine* m_linesp = nullptr;  // The chunk's storage
+        size_t m_used = 0;  // FileLines made in it
+        std::vector<bool> m_moved;  // Whether each was moved out, so points to its copy
+    };
+    std::map<const FileLine*, ParseArenaChunk> m_parseArenaChunks;
+    ParseArenaChunk* m_parseArenaChunkp = nullptr;  // Chunk being filled
+    bool m_parseArenaDropped = false;  // Whether the parse arena was dropped
+    size_t m_parseArenaMade = 0;  // Copies made in the parse arena
+    size_t m_parseArenaKept = 0;  // Of those, moved out as still used
+    FileLine* m_lastNewp = nullptr;  // Last copy made, see FileLine::copyOrSameFileLine
+
     // CONSTRUCTORS
     FileLineSingleton() = default;
     ~FileLineSingleton() = default;
 
     fileNameIdx_t nameToNumber(const string& filename);
+    FileLine* parseArenaNew(FileLine* fromp);
+    // The copy of flp moved out of the parse arena, or nullptr if flp is not in it
+    FileLine* parseArenaMoved(const FileLine* flp);
+    void parseArenaEnd();
     const std::string& numberToName(fileNameIdx_t filenameno) const VL_MT_SAFE {
         return m_names[filenameno];
     }
@@ -298,6 +316,12 @@ public:
     void applyIgnores();
     FileLine* copyOrSameFileLine();
     FileLine* copyOrSameFileLineApplied();
+    // The copies made for tokens while parsing go to an arena, which parseArenaEnd drops. Those
+    // still used are first moved out of it: this returns the copy flp is moved to, or flp if it
+    // is not in the arena.
+    static FileLine* parseArenaMoved(FileLine* flp) VL_MT_DISABLED;
+    static const FileLine* parseArenaMoved(const FileLine* flp) VL_MT_DISABLED;
+    static void parseArenaEnd() VL_MT_DISABLED;
     static void deleteAllRemaining();
     static void stats();
     ~FileLine();

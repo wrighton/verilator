@@ -27,6 +27,8 @@
 class V3DiagSarif final {
 public:
     static void pushMessage(const VErrorMessage& msg) VL_MT_DISABLED;
+    // Move the filelines of the messages out of the parse arena (see FileLine::parseArenaMoved)
+    static void parseArenaRelocate() VL_MT_DISABLED;
     static void output(bool success) VL_MT_DISABLED;
 };
 

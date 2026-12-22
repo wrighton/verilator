@@ -453,6 +453,8 @@ public:
     FileLine* fileline() const { return m_fileline; }
     void fileline(FileLine* fl) { m_fileline = fl; }
     FileLines filelines() const { return m_filelines; }
+    // Replace its FileLines in the parse arena by their copies out of it
+    void parseArenaRelocate();
     // Returns identifier for use in warnRelated()
     int pushFileline(const FileLine* fl) {
         m_filelines.emplace_back(fl);
