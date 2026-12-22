@@ -1539,6 +1539,9 @@ class VlRandomizerState VL_NOT_FINAL {
     bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
                             std::vector<bool>& restartr);
     size_t hashConstraints(const std::vector<std::string>& extras) const;
+    // What hashConstraints() hashes, but for the tables a constraint calls, of which their hash,
+    // in full, so two sets of constraints, variables and keys with one hash are told apart
+    std::string constraintsKey(const std::vector<std::string>& extras) const;
     // Register a read for candidate(), of the storage at datap, and name it
     std::string addCandidate(const void* datap, int width, const std::string& value);
     // Remove the reads through 'path' registered here, see clear_nested()
@@ -1670,6 +1673,7 @@ class VlRandomizerState VL_NOT_FINAL {
         // change so the expensive search is not repeated on every call.
         bool paramsValid = false;  // Whether the values below are set
         size_t paramHash = 0;  // Constraint set they were computed for
+        std::string paramKey;  // That set in full, see constraintsKey
         bool abv = false;  // Its cells are enumerated with QF_ABV (see unigen2)
         int hashBits = 0;  // How many XOR equations to cut the space with
         int loThresh = 0;  // Smallest usable cell, and how many samples to take
