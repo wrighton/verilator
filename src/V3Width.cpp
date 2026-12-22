@@ -7230,6 +7230,10 @@ class WidthVisitor final : public VNVisitor {
             if (fitsp) return new AstLogAnd{nodep->fileline(), inewp, fitsp};
             return inewp;
         }
+        // A class handle, not integral, is compared by equality (IEEE 1800-2023 11.4.13)
+        if (exprp->isClassHandleValue()) {
+            return AstEq::newTyped(itemp->fileline(), exprp, itemp->unlinkFrBack());
+        }
         return AstEqWild::newTyped(itemp->fileline(), exprp, itemp->unlinkFrBack());
     }
     void visit(AstInsideRange* nodep) override {

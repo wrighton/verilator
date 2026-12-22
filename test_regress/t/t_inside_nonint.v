@@ -19,6 +19,14 @@ function bit check_double(real d);
   return 1'b0;
 endfunction
 
+class Cls;
+endclass
+
+function bit check_handle(Cls c, Cls a, Cls b);
+  if (c inside {a, b}) return 1'b1;
+  return 1'b0;
+endfunction
+
 function bit check_string_range(string s);
   return s inside {["a rock":"hard place"]};
 endfunction
@@ -121,6 +129,22 @@ module t;
       `checkd(n inside {[1:2.5]}, 1'b0);
       `checkd(n inside {[2.5:3]}, 1'b1);
       `checkd(check_upper_wide(x), 1'b1);
+    end
+    begin
+      // Class handles compare by equality
+      Cls c1;
+      Cls c2;
+      Cls cnull;
+      bit in_handle;
+      c1 = new;
+      c2 = new;
+      `checkd(check_handle(c1, c2, c1), 1'b1);
+      `checkd(check_handle(c1, c2, cnull), 1'b0);
+      `checkd(check_handle(cnull, c2, cnull), 1'b1);
+      in_handle = c1 inside {c2, null};
+      `checkd(in_handle, 1'b0);
+      in_handle = c2 inside {c1, c2};
+      `checkd(in_handle, 1'b1);
     end
     begin
       // Ranges with negative bounds compare signed
