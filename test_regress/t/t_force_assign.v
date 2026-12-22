@@ -20,6 +20,29 @@ module t;
   logic fb;
   logic fc  /* verilator forceable */;
 
+  // The value of a non-static class property, procedurally assigned or forced
+  class Cnt;
+    int cnt = 3;
+  endclass
+  Cnt cobj = new;
+  int ca;
+  int cf;
+  initial begin
+    assign ca = cobj.cnt + 1;
+    force cf = cobj.cnt;
+    `checkb(ca, 4)
+    cobj.cnt = 7;
+    `checkb(ca, 8)
+    #1;
+    `checkb(cf, 7)
+    deassign ca;
+    release cf;
+    cobj.cnt = 9;
+    #1;
+    `checkb(ca, 8)
+    `checkb(cf, 7)
+  end
+
   initial begin
     r = 2'b00;
     assign r = 2'b01;

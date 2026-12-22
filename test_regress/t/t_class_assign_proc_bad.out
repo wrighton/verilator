@@ -1,0 +1,26 @@
+%Error: t/t_class_assign_proc_bad.v:19:22: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   19 |       assign ok_rd = m_val + 1;   
+      |                      ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_assign_proc_bad.v:20:27: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   20 |       assign ok_rd = this.m_val;   
+      |                           ^~~~~
+%Error: t/t_class_assign_proc_bad.v:21:14: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   21 |       assign m_val = 1;   
+      |              ^~~~~
+%Error: t/t_class_assign_proc_bad.v:30:23: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   30 |     assign ok_rd = lc.m_val;   
+      |                       ^~~~~
+%Error: t/t_class_assign_proc_bad.v:38:14: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   38 |     assign c.m_val = 1;   
+      |              ^~~~~
+%Error: t/t_class_assign_proc_bad.v:39:18: Class non-static variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'm_val'
+                                         : ... note: In instance 't'
+   39 |     assign arr[c.m_val % 4] = 1;   
+      |                  ^~~~~
+%Error: Exiting due to

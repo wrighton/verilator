@@ -155,6 +155,7 @@ class WidthCommitVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     const char* m_contNbap = nullptr;  // In continuous- or non-blocking assignment, or trigger
     bool m_inNba = false;  // In a non-blocking assignment or event trigger
+    bool m_contTarget = false;  // In the target of a procedural continuous assignment
     // In an assignment whose value is read after the enclosing subroutine returns
     bool m_contOutlivesCall = false;
     bool m_forceValue = false;  // In the value of a force, not its target
@@ -392,7 +393,17 @@ private:
                                                 " (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).");
         m_hierLifetimeErr = true;
     }
-    void varLifetimeCheck(AstNode* nodep, AstVar* varp) {
+    // Whether nodep reads a member through a handle held in a static variable that is not a
+    // property of an object
+    static bool readThroughStaticHandle(const AstNodeExpr* nodep) {
+        const AstMemberRef* const refp = VN_CAST(nodep, MemberRef);
+        if (!refp) return false;
+        const AstNodeExpr* basep = refp->fromp();
+        while (const AstMemberRef* const selp = VN_CAST(basep, MemberRef)) basep = selp->fromp();
+        const AstNodeVarRef* const baseRefp = VN_CAST(basep, NodeVarRef);
+        return baseRefp && baseRefp->varp()->lifetime().isStatic();
+    }
+    void varLifetimeCheck(AstNodeExpr* nodep, AstVar* varp) {
         // Skip if we are under a member select (lhs of a dot)
         // We don't care about lifetime of anything else than rhs of a dot
         if (!m_underSel && m_contNbap) {
@@ -401,8 +412,12 @@ private:
             if (m_contOutlivesCall) {
                 // Checked by outlivingRefCheck wherever the variable appears
             } else if (varp->isClassMember() && !varp->lifetime().isStatic()) {
-                // Only an NBA may update a non-static class property
-                if (!m_inNba) varType = "Class non-static";
+                // Only an NBA may update a non-static class property; any may read one, but the
+                // value of a procedural continuous assignment is evaluated outside the method,
+                // which only a handle in a static variable reaches
+                if (!m_inNba
+                    && (nodep->isLValue() || m_contTarget || !readThroughStaticHandle(nodep)))
+                    varType = "Class non-static";
             } else if (varp->lifetime().isAutomatic() && (!varp->isIO() || varp->user2())) {
                 // V3LinkParse may also make ports of static subroutines automatic, so check user2.
                 varType = "Automatic lifetime";
@@ -1147,7 +1162,11 @@ private:
             VL_RESTORER(m_contReads);
             m_contNbap = "procedural continuous assignment";
             m_contReads = true;
-            iterateAndNextNull(nodep->lhsp());
+            {
+                VL_RESTORER(m_contTarget);
+                m_contTarget = true;
+                iterateAndNextNull(nodep->lhsp());
+            }
             iterateAndNextNull(nodep->rhsp());
         }
         editDType(nodep);
