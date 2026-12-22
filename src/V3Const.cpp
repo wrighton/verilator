@@ -5260,7 +5260,14 @@ class ConstVisitor final : public VNVisitor {
                 // Looks visually better if we keep sorted by name
                 if (aRefp->name() < bRefp->name()) return -1;
                 if (aRefp->name() > bRefp->name()) return 1;
-                // But might be same name with different scopes
+                // But might be same name with different scopes, sorted by their names so the
+                // order does not depend on where they are in memory
+                if (aRefp->varScopep() && bRefp->varScopep()) {
+                    const std::string& aScope = aRefp->varScopep()->scopep()->name();
+                    const std::string& bScope = bRefp->varScopep()->scopep()->name();
+                    if (aScope < bScope) return -1;
+                    if (aScope > bScope) return 1;
+                }
                 if (aRefp->varScopep() < bRefp->varScopep()) return -1;
                 if (aRefp->varScopep() > bRefp->varScopep()) return 1;
                 // Or rarely, different data types
