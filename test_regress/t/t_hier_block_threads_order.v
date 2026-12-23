@@ -43,7 +43,11 @@ module t (
   import "DPI-C" function int sub_collisions();
   import "DPI-C" function int sub_most_at_once();
 
+`ifdef TEST_ONE_BLOCK
+  localparam int SUBS = 1;
+`else
   localparam int SUBS = 2;
+`endif
   int cyc = 0;
 
   // No nonblocking assignment changes an input of an instance, and none is read at the edge it
@@ -75,7 +79,7 @@ module t (
     cyc <= cyc + 1;
     if (cyc == 40) begin
       `checkh(sub_collisions(), 0);
-`ifndef TEST_FORCEABLE  // Which orders the instances
+`ifndef TEST_ONE_BLOCK
       // Different instances do run at the same time
       `checkh(sub_most_at_once() > 1, 1'b1);
 `endif
