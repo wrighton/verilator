@@ -22,11 +22,69 @@ module t;
     `checkh($time, t + 2);
   endtask
 
+  function automatic int set(input int i, output int o);
+    o = i;
+    return i + 1;
+  endfunction
+
+  int index;
+  int value;
+  int called;
+  int by_event[5];
+  int by_output[5];
+  bit [10:0] bits;
+  bit [10:0] parts;
+  bit matched;
+  event e;
+
+  // The value is evaluated before the wait, the target selected after it (IEEE 1800-2023 9.4.5)
+  task automatic moving(input int from, input int to);
+    time t = $time;
+    arr = '{default: 0};
+    by_event = '{default: 0};
+    by_output = '{default: 0};
+    bits = 0;
+    parts = 0;
+    matched = 0;
+    index = from;
+    value = 5;
+    called = 0;
+    fork
+      begin
+        #1;
+        index = to;
+        value = 6;
+        #1;
+        ->e;
+      end
+      arr[index] = #2 value;
+      by_event[index] = @(e) value;
+      begin
+        called = #2 set(value, by_output[index]);
+        matched = called ==? 32'b11?;
+      end
+      bits[index*2] = #2 1'b1;
+      parts[index*2+:2] = #2 2'b11;
+    join
+    foreach (arr[i]) `checkh(arr[i], (i == to) ? 5 : 0);
+    foreach (by_event[i]) `checkh(by_event[i], (i == to) ? 5 : 0);
+    foreach (by_output[i]) `checkh(by_output[i], (i == from) ? 5 : 0);
+    `checkh(called, 6);
+    `checkh(matched, 1'b1);
+    `checkh(bits, 11'(1 << (to * 2)));
+    `checkh(parts, 11'(3 << (to * 2)));
+    `checkh($time, t + 2);
+  endtask
+
   initial begin
     intra(0);
     intra(7);
     intra(4);
     intra(1);
+    moving(7, 2);
+    moving(2, 7);
+    moving(1, 4);
+    moving(6, 7);
 
     $write("*-* All Finished *-*\n");
     $finish;

@@ -201,7 +201,7 @@ class UnknownVisitor final : public VNVisitor {
     }
     // Whether 'nodep' is in the target of 'assignp'
     static bool inTarget(const AstNode* nodep, const AstNodeAssign* assignp) {
-        for (; nodep != assignp; nodep = nodep->firstAbovep()) {
+        for (; nodep != assignp; nodep = nodep->backp()) {
             if (nodep == assignp->lhsp()) return true;
         }
         return false;
