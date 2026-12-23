@@ -124,6 +124,18 @@ module t;
     end
     done = 1'b1;
   end
+
+  // Each execution starts at once when a disable ends the one before, and the next disable ends it
+  int n_next_start = 0, n_next_end = 0, t_next = 0;
+  initial begin : main_next
+    repeat (3) begin : b_next
+      ++n_next_start;
+      #50 ++n_next_end;
+    end
+    t_next = int'($time);
+  end
+  initial repeat (3) #20 disable main_next.b_next;
+
   // By a disable in a block nested in the target, with many finished processes of it
   int n_in_start = 0, n_in_inner = 0, n_in_end = 0, t_in = 0;
   initial begin : main_in
@@ -307,6 +319,9 @@ module t;
     `checkd(n_outer_end, 100);
     `checkd(n_inner_start, 500);
     `checkd(n_inner_end, 300);
+    `checkd(n_next_start, 3);
+    `checkd(n_next_end, 0);
+    `checkd(t_next, 60);
     `checkd(n_in_start, 4);
     `checkd(n_in_inner, 3);
     `checkd(n_in_end, 3);
