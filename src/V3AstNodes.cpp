@@ -5366,6 +5366,14 @@ void AstSenItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, forceUpdate);
     dumpJsonGen(str);
 }
+void AstSenTree::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (preEachItem()) str << " [PREEACHITEM]";
+}
+void AstSenTree::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, preEachItem);
+    dumpJsonGen(str);
+}
 bool AstSenTree::hasClocked() const {
     UASSERT_OBJ(sensesp(), this, "SENTREE without any SENITEMs under it");
     for (AstSenItem* const senp : sensespList()) {

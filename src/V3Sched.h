@@ -451,6 +451,11 @@ private:
     std::unordered_map<VNRef<const AstSenItem>, size_t> m_senItem2TrigIdx;
     // Bit index to corresponding SenItem, nullptr for padding and Extra triggers
     std::vector<const AstSenItem*> m_trigIdx2SenItem;
+    // 'pre' SenTrees of several SenItems, the logic of which runs once before the 'nba' region.
+    // Each has a trigger index past the end of the extended trigger vector, so without a bit
+    // there, which 'lowerPreTreeTriggers' replaces.
+    std::vector<const AstSenTree*> m_preTreeps;
+    std::unordered_map<const AstSenTree*, uint32_t> m_preTree2TrigIdx;
     // Data type of a single trigger word
     AstNodeDType* m_wordDTypep = nullptr;
     // Data type of a trigger vector holding one copy of all triggers
@@ -502,6 +507,10 @@ private:
     // member variable, each group computed only once the member was written in an instance
     mutable std::unordered_map<const AstVar*, uint32_t> m_vifGroups;
     mutable AstVarScope* m_vifDirtyVscp = nullptr;  // A byte per group: a member was written
+
+    // Indices of the triggers of the SenItems of the given SenTree, either of the 'pre' copy, or
+    // of the regular triggers
+    std::set<uint32_t> itemTriggerIndices(const AstSenTree* senTreep, bool pre) const;
 
     // Methods to lazy construct functions processing trigger vectors
     AstCFunc* createDumpExtFunc() const;
@@ -583,9 +592,15 @@ public:
     // Index in the trigger vector of the given Extra trigger
     uint32_t extraTriggerIndex(uint32_t index) const;
 
-    // Indices in the trigger vector of the items of the given SenTree, either of the 'pre' copy,
-    // or of the regular triggers
+    // Indices of the triggers the logic under the given SenTree runs on, either 'pre' logic, or
+    // regular logic
     std::set<uint32_t> triggerIndices(const AstSenTree* senTreep, bool pre) const;
+
+    // Whether any 'pre' logic runs once before the 'nba' region for all its SenItems
+    bool hasPreTreeTriggers() const { return !m_preTreeps.empty(); }
+    // Replace the tests of the triggers of such logic in 'funcp', the ordered 'act' logic.
+    // 'latchedp' is the vector the 'act' triggers are latched in for the 'nba' region.
+    void lowerPreTreeTriggers(AstCFunc* funcp, AstVarScope* latchedp) const;
 
     // Statement setting the extra trigger bit at 'index' to the value of 'vscp'
     AstNodeStmt* newExtraTriggerAssignment(AstVarScope* vscp, uint32_t index) const;

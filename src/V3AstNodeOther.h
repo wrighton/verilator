@@ -2278,13 +2278,24 @@ public:
 class AstSenTree final : public AstNode {
     // A sensitivity list
     // @astgen op1 := sensesp : List[AstSenItem]
+    // The 'pre' logic under it runs when each of its SenItems first fires, rather than once
+    // before each 'nba' region (see V3SchedTrigger)
+    bool m_preEachItem = false;
+
 public:
     AstSenTree(FileLine* fl, AstSenItem* sensesp)
         : ASTGEN_SUPER_SenTree(fl) {
         addSensesp(sensesp);
     }
     ASTGEN_MEMBERS_AstSenTree;
+    void dump(std::ostream& str = std::cout) const override;
+    void dumpJson(std::ostream& str = std::cout) const override;
+    bool sameNode(const AstNode* samep) const override {
+        return m_preEachItem == VN_DBG_AS(samep, SenTree)->m_preEachItem;
+    }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }
+    bool preEachItem() const { return m_preEachItem; }
+    void preEachItem(bool flag) { m_preEachItem = flag; }
     // METHODS
     bool hasClocked() const;  // Includes a clocked statement
     bool hasEdge() const;  // Includes a posedge/negedge/bothedge clocked statement

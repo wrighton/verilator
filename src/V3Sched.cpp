@@ -4493,6 +4493,9 @@ void schedule(AstNetlist* netlistp) {
     AstCFunc* const actFuncp = V3Order::order(
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),
         cgRefBindings, virtIfaceTriggers.m_clockedReads, "act", false, false, externalTriggers);
+    AstVarScope* const nbaTrigVscp
+        = trigKit.hasPreTreeTriggers() ? trigKit.newTrigVec("nba") : nullptr;
+    trigKit.lowerPreTreeTriggers(actFuncp, nbaTrigVscp);
     util::splitCheck(actFuncp);
     dispatchSkip(netlistp, actFuncp, "act", trigKit);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-act");
@@ -4503,7 +4506,8 @@ void schedule(AstNetlist* netlistp) {
     const auto order = [&](const std::string& name,
                            const std::vector<V3Sched::ProcessList*>& logic) -> EvalKit {
         UINFO(2, "Scheduling " << name << " #logic = " << logic.size());
-        AstVarScope* const trigVscp = trigKit.newTrigVec(name);
+        AstVarScope* const trigVscp
+            = nbaTrigVscp && name == "nba" ? nbaTrigVscp : trigKit.newTrigVec(name);
         // Add the trigger indices of the input logic
         for (ProcessList* procListp : logic) addTriggerIndices(*procListp, trigKit, false);
 

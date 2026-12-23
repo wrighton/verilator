@@ -479,7 +479,7 @@ uint32_t TriggerKit::extraTriggerIndex(uint32_t index) const {
     return index + nSenses();
 }
 
-std::set<uint32_t> TriggerKit::triggerIndices(const AstSenTree* senTreep, bool pre) const {
+std::set<uint32_t> TriggerKit::itemTriggerIndices(const AstSenTree* senTreep, bool pre) const {
     std::set<uint32_t> indices;
     for (const AstSenItem* const sip : senTreep->sensespList()) {
         uint32_t index = m_senItem2TrigIdx.at(*sip);
@@ -490,6 +490,58 @@ std::set<uint32_t> TriggerKit::triggerIndices(const AstSenTree* senTreep, bool p
         indices.insert(index);
     }
     return indices;
+}
+
+std::set<uint32_t> TriggerKit::triggerIndices(const AstSenTree* senTreep, bool pre) const {
+    if (pre) {
+        const auto it = m_preTree2TrigIdx.find(senTreep);
+        if (it != m_preTree2TrigIdx.end()) return {it->second};
+    }
+    return itemTriggerIndices(senTreep, pre);
+}
+
+void TriggerKit::lowerPreTreeTriggers(AstCFunc* funcp, AstVarScope* latchedp) const {
+    if (m_preTreeps.empty()) return;
+    FileLine* const flp = funcp->fileline();
+    const uint32_t firstTreeIndex = (m_nVecWords + m_nPreWords) * WORD_SIZE;
+    const auto wordp = [flp](AstVarScope* vscp, uint32_t word) {
+        return new AstArraySel{flp, new AstVarRef{flp, vscp, VAccess::READ},
+                               static_cast<int>(word)};
+    };
+    std::vector<AstIf*> ifps;
+    funcp->foreach([&](AstIf* ifp) {
+        const AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered);
+        if (trigp && trigp->indices().back() >= firstTreeIndex) ifps.push_back(ifp);
+    });
+    for (AstIf* const ifp : ifps) {
+        AstTriggered* const trigp = VN_AS(ifp->condp(), Triggered);
+        // Only nonblocking assignments use what 'pre' logic writes, so it triggers nothing else
+        UASSERT_OBJ(trigp->indices().size() == 1, trigp, "'pre' logic with other triggers");
+        const AstSenTree* const senTreep = m_preTreeps[trigp->indices().back() - firstTreeIndex];
+        const std::set<uint32_t> indices = itemTriggerIndices(senTreep, true);
+        // Run the logic if a 'pre' trigger of its SenItems is set, and none fired in an earlier
+        // pass. The triggers of this pass are latched by now, but the 'pre' trigger of those that
+        // fired in an earlier pass is not set, so the latched triggers of the earlier passes are
+        // those that differ from the 'pre' triggers. The outer test is only of the trigger
+        // vector, as the other tests of the ordered logic, so can be grouped with them.
+        std::map<uint32_t, uint64_t> wordMasks;
+        for (const uint32_t index : indices) {
+            wordMasks[index / WORD_SIZE] |= 1ULL << (index % WORD_SIZE);
+        }
+        AstNodeExpr* condp = nullptr;
+        for (const auto& pair : wordMasks) {
+            AstNodeExpr* const earlierp = new AstXor{
+                flp, wordp(latchedp, pair.first - m_nVecWords), wordp(m_vscp, pair.first)};
+            AstConst* const maskp = new AstConst{flp, AstConst::Unsized64{}, pair.second};
+            AstConst* const zerop = new AstConst{flp, AstConst::Unsized64{}, 0};
+            AstEq* const nonep = new AstEq{flp, zerop, new AstAnd{flp, maskp, earlierp}};
+            condp = condp ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, condp, nonep}) : nonep;
+        }
+        AstNode* const stmtsp = ifp->thensp()->unlinkFrBackWithNext();
+        ifp->addThensp(new AstIf{flp, condp, VN_AS(stmtsp, NodeStmt)});
+        trigp->replaceWith(new AstTriggered{flp, m_vscp, {indices.begin(), indices.end()}});
+        VL_DO_DANGLING(trigp->deleteTree(), trigp);
+    }
 }
 
 AstNodeStmt* TriggerKit::newExtraTriggerAssignment(AstVarScope* vscp, uint32_t index) const {
@@ -1386,6 +1438,17 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
     senExprBuilder.eventSeqAfterp(eventSeqPrevp);
     kit.m_gating = gated;
     kit.m_gatingWritesp = gatingWritesp;
+    // The 'pre' logic of a SenTree of several SenItems, as copying a variable written under
+    // several clocks, runs once before the 'nba' region: when one of its SenItems fires and none
+    // has fired since the 'nba' region
+    for (const AstSenTree* const senTreep : preTreeps) {
+        if (!senTreep->sensesp()->nextp() || senTreep->preEachItem()) continue;
+        kit.m_preTree2TrigIdx.emplace(senTreep, kit.m_trigIdx2SenItem.size());
+        kit.m_trigIdx2SenItem.push_back(nullptr);
+        kit.m_preTreeps.push_back(senTreep);
+    }
+    V3Stats::addStat("Scheduling, '" + name + "' pre triggers of several items",
+                     kit.m_preTreeps.size());
 
     // If there are no triggers we are done
     if (!kit.m_nVecWords) return kit;

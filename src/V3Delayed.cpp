@@ -1187,6 +1187,14 @@ class DelayedAnalysis final : public DelayedBase {
             TargetInfo& targetInfo = m_state.targetInfo(vscp);
             targetInfo.mergeSensitivities();
             targetInfo.m_scheme = chooseScheme(vscp, targetInfo);
+            // The updates of an array of several sensitivities commit in the order of the
+            // statements, which holds for those made in one pass of the 'act' region, so its
+            // 'pre' logic runs in each pass one of them fires
+            AstSenTree* const senTreep = targetInfo.senTreep();
+            if (senTreep && senTreep->sensesp() && senTreep->sensesp()->nextp()
+                && VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType)) {
+                senTreep->preEachItem(true);
+            }
         }
     }
 
