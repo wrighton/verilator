@@ -20,6 +20,8 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3CallTargets.h"
+#include "V3Control.h"
 #include "V3Graph.h"
 #include "V3OrderGraph.h"
 #include "V3OrderInternal.h"
@@ -128,7 +130,125 @@ class OrderGraphBuilder final : public VNVisitorConst {
     // Barrier vertices the current logic already points to
     std::unordered_set<const OrderVarVertex*> m_logicVifBarrierps;
 
+    std::unique_ptr<V3CallTargets> m_callTargetsp;  // Functions each call may call
+    std::unordered_map<const AstCFunc*, bool> m_usesC;  // Whether a function may run user C code
+
     // METHODS
+
+    static bool inLibrary(const AstScope* scopep) {
+        return scopep && scopep->modp()->verilatorLib();
+    }
+    // Whether 'nodep' may run user C code, not only evaluate a library
+    bool usesC(const AstNode* nodep) {
+        return nodep->exists([&](const AstNode* np) {
+            if (VN_IS(np, CStmtUser) || VN_IS(np, CExprUser)) {
+                // The methods of the std package only change their own state
+                return np->fileline()->filename() != V3Options::getStdPackagePath();
+            }
+            const AstNodeCCall* const callp = VN_CAST(np, NodeCCall);
+            if (!callp) return false;
+            for (const AstCFunc* const funcp : m_callTargetsp->getTargets(callp)) {
+                if (funcp->dpiImportWrapper()) {
+                    if (!funcp->dpiPure() && !inLibrary(funcp->scopep())) return true;
+                    continue;
+                }
+                // A recursive call adds nothing to what the function does itself
+                const auto pair = m_usesC.emplace(funcp, false);
+                if (pair.second && usesC(funcp)) m_usesC[funcp] = true;
+                if (m_usesC[funcp]) return true;
+            }
+            return false;
+        });
+    }
+    // Whether only nonblocking assignments trigger the combinational logic 'logicp'
+    static bool onlyNbaTriggers(const OrderLogicVertex* logicp) {
+        std::unordered_set<const V3GraphVertex*> visited{logicp};
+        std::vector<const V3GraphVertex*> stack{logicp};
+        while (!stack.empty()) {
+            const V3GraphVertex* const vtxp = stack.back();
+            stack.pop_back();
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                const V3GraphVertex* const fromp = edge.fromp();
+                const OrderLogicVertex* const writerp = fromp->cast<OrderLogicVertex>();
+                if (!writerp && !fromp->is<OrderVarStdVertex>()) continue;
+                if (writerp) {
+                    if (VN_IS(writerp->nodep(), AlwaysPost)) continue;
+                    if (!writerp->comb() || inLibrary(writerp->scopep())) return false;
+                }
+                if (visited.insert(fromp).second) stack.push_back(fromp);
+            }
+        }
+        return true;
+    }
+    // Order 'fromps' before 'tops' through one vertex, so with edges linear in their number, and
+    // without ordering either among themselves
+    void connectBarrier(const std::vector<OrderLogicVertex*>& fromps,
+                        const std::vector<OrderLogicVertex*>& tops, AstVarScope* vscp) {
+        if (fromps.empty() || tops.empty()) return;
+        OrderVarVertex* const barrierp = new OrderVarBarrierVertex{m_graphp, vscp};
+        for (OrderLogicVertex* const logicp : fromps) {
+            m_graphp->addSoftEdge(logicp, barrierp, WEIGHT_NORMAL);
+        }
+        for (OrderLogicVertex* const logicp : tops) {
+            m_graphp->addSoftEdge(barrierp, logicp, WEIGHT_NORMAL);
+        }
+        V3Stats::addStatSum("Scheduling, library C state ordering edges",
+                            fromps.size() + tops.size());
+    }
+    // A library (see V3ProtectLib), as a hierarchical block, and the design using it can access
+    // the same C state, through DPI imports, $c, or public variables. IEEE 1800-2023 4.4.2 decides
+    // some of these orders:
+    // - Clocked logic runs in the Active region, before what the nonblocking assignments of the
+    //   library, or to its inputs, trigger, so runs before the library. Against what the library
+    //   does at the edge itself either order is allowed.
+    // - Combinational logic only nonblocking assignments trigger runs after what the library does
+    //   at the edge, so after its evaluation for the clocks. Against what the nonblocking
+    //   assignments of the library trigger either order is allowed.
+    // The effects recorded for a library tell neither what it does at the edge from what it does
+    // later, so libraries are not ordered against each other, nor files from other output, which
+    // is not ordered.
+    void connectLibraryStateBarriers(AstVarScope* vscp) {
+        std::vector<OrderLogicVertex*> libps;  // Evaluate a library that may access C state
+        std::vector<OrderLogicVertex*> clockLibps;  // Those for its clocks, with nothing later
+        std::vector<OrderLogicVertex*> logicps;  // Logic of the design
+        for (V3GraphVertex& vtx : m_graphp->vertices()) {
+            OrderLogicVertex* const logicp = vtx.cast<OrderLogicVertex>();
+            if (!logicp) continue;
+            if (!inLibrary(logicp->scopep())) {
+                logicps.push_back(logicp);
+                continue;
+            }
+            if (!logicp->nodep()->exists([](const AstNodeCCall* callp) {
+                    return callp->funcp()->dpiImportWrapper();
+                })) {
+                continue;
+            }
+            const uint8_t effects = V3Control::getVerilatorLibEffects(logicp->scopep()->modp());
+            const bool known = effects & V3Control::LIB_EFFECT_KNOWN;
+            if (known
+                && !(effects & (V3Control::LIB_EFFECT_FOREIGN | V3Control::LIB_EFFECT_PUBLIC))) {
+                continue;
+            }
+            libps.push_back(logicp);
+            if (logicp->domainp() && known && !(effects & V3Control::LIB_EFFECT_LATE)) {
+                clockLibps.push_back(logicp);
+            }
+        }
+        if (libps.empty()) return;
+        m_callTargetsp = V3CallTargets::build();
+        std::vector<OrderLogicVertex*> beforeps;
+        std::vector<OrderLogicVertex*> afterps;
+        for (OrderLogicVertex* const logicp : logicps) {
+            if (logicp->hybridp() || !usesC(logicp->nodep())) continue;
+            if (logicp->domainp()) {
+                beforeps.push_back(logicp);
+            } else if (onlyNbaTriggers(logicp)) {
+                afterps.push_back(logicp);
+            }
+        }
+        connectBarrier(beforeps, libps, vscp);
+        connectBarrier(clockLibps, afterps, vscp);
+    }
 
     void iterateLogic(AstNodeProcedure* nodep) {
         UASSERT_OBJ(!m_logicVxp, nodep, "Should not nest");
@@ -392,6 +512,25 @@ class OrderGraphBuilder final : public VNVisitorConst {
         }
     }
 
+    // The DPI calls of a library's wrapper (see V3ProtectLib) evaluate the model of their
+    // instance. V3OrderMTaskFixHazards exempts these calls, by their cost, from the order of DPI
+    // hazards, to run instances in parallel. Count each call as writing the handle of the
+    // instance, to order the calls of one instance.
+    void accountLibraryCall(AstNodeCCall* nodep) {
+        const AstCFunc* const funcp = nodep->funcp();
+        if (!funcp->dpiImportWrapper() || !funcp->scopep()->modp()->verilatorLib()) return;
+        // The first argument is the handle, or if that is forceable, an expression that reads the
+        // same variables in each call
+        AstVarScope* handlep = nullptr;
+        if (const AstNodeExpr* const argp = nodep->argsp()) {
+            argp->foreach([&](const AstVarRef* refp) {
+                if (!handlep) handlep = refp->varScopep();
+            });
+        }
+        if (!handlep) return;
+        recordRawAccess(handlep, VAccess::READWRITE, nodep);
+    }
+
     void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
@@ -399,6 +538,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
     void visit(AstCCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
+        accountLibraryCall(nodep);
         // A logic callee accesses its non-local variables at the call
         V3Sched::util::foreachCallAccess(nodep, [&](AstVarScope* vscp, VAccess access) {
             accountVarAccess(vscp, access, nodep);
@@ -530,6 +670,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
         }
         connectVirtIfaceBarriers();
         connectAssertCtlBarrier(trigVscp);
+        if (m_parallel) connectLibraryStateBarriers(trigVscp);
     }
     ~OrderGraphBuilder() override = default;
 
