@@ -1,8 +1,8 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
 // Tristate drivers of an interface net through the port of a module, one instance of which is
-// bound to an interface instance inside another instance, so not found, with another driver of
-// that interface instance from the top module: each driver keeps its own value
+// bound to an interface instance inside another instance, with another driver of that interface
+// instance from the top module: each driver keeps its own value
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates

@@ -4420,8 +4420,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             // port, an element of an array of them being named by a path of more than a name
             UASSERT_OBJ(dtypep, refp, "Interface port connected to no interface");
             if (dtypep->cellp()) {
-                const auto it = parentp->children.find(dtypep->cellp());
-                if (it != parentp->children.end()) {
+                // One a cross reference names inside other instances is below them
+                const IfaceInst* holderp = parentp;
+                if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+                    const std::vector<string> names = splitPath(xrefp->dotted());
+                    for (size_t i = 0; holderp && i < names.size();) {
+                        const AstCell* const cellp = findCell(holderp->modp, names, i);
+                        const auto cit
+                            = cellp ? holderp->children.find(cellp) : holderp->children.end();
+                        holderp = cit != holderp->children.end() ? cit->second : nullptr;
+                    }
+                    if (!holderp || !holderp->children.count(dtypep->cellp())) holderp = parentp;
+                }
+                const auto it = holderp->children.find(dtypep->cellp());
+                if (it != holderp->children.end()) {
                     // The cell of an interface reference is of an interface
                     UASSERT_OBJ(VN_IS(it->second->modp, Iface), refp,
                                 "Interface reference to a cell of no interface");
@@ -4603,16 +4615,37 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::map<std::pair<const AstNodeModule*, string>, Holder> holders;
         std::map<const IfaceInst*, std::set<std::vector<string>>> pathsOfIface;
         std::vector<string> names;
+        // The holder of each interface instance written: the instance holding it, or one above
+        // that also holds its writers, as for one inside another instance beside them
+        std::map<const IfaceInst*, const IfaceInst*> holderOf;
         for (size_t i = 0; i < writers.size(); ++i) {
             const IfaceInst* const ifacep = targets[i];
-            const IfaceInst* const holderp = fromTop ? &m_ifaceInsts.front() : ifacep->parentp;
-            const bool below = cellsDown(holderp, writers[i], names);
+            const auto pair
+                = holderOf.emplace(ifacep, fromTop ? &m_ifaceInsts.front() : ifacep->parentp);
+            const IfaceInst*& holderp = pair.first->second;
+            while (!cellsDown(holderp, writers[i], names)) holderp = holderp->parentp;
+        }
+        // The interface instances of one cell are written by the code of the module holding
+        // them, for all its instances, so a cell whose instances have holders a different number
+        // of instances above them has all of them held by the top
+        std::map<const AstCell*, std::set<size_t>> levelsOfCell;
+        for (const auto& kv : holderOf) {
+            size_t levels = 0;
+            for (const IfaceInst* p = kv.first->parentp; p != kv.second; p = p->parentp) ++levels;
+            levelsOfCell[kv.first->cellp].insert(levels);
+        }
+        for (auto& kv : holderOf) {
+            if (levelsOfCell[kv.first->cellp].size() > 1) kv.second = &m_ifaceInsts.front();
+        }
+        for (size_t i = 0; i < writers.size(); ++i) {
+            const IfaceInst* const ifacep = targets[i];
+            const bool below = cellsDown(holderOf[ifacep], writers[i], names);
             UASSERT_OBJ(below, modp, "Writer of an interface instance not below its holder");
             pathsOfIface[ifacep].insert(names);
         }
         for (const auto& kv : pathsOfIface) {
             const IfaceInst* const ifacep = kv.first;
-            const IfaceInst* const holderp = fromTop ? &m_ifaceInsts.front() : ifacep->parentp;
+            const IfaceInst* const holderp = holderOf[ifacep];
             const bool below = cellsDown(holderp, ifacep, names);
             // Not the holder itself, as that is its parent, or the top, which is a module, as is
             // the module of the writers below it, which an interface cannot hold

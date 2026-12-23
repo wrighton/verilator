@@ -13,9 +13,8 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=["--binary", "--stats"])
 
-# Only the partitions whose interface instances are all found count: one instance written by
-# one partition, not the instances of the partitions unfound
-test.file_grep(test.stats, r'Tristate, Interface instance writes found\s+(\d+)', 1)
+# The interface instance inside another instance is found too, so both partitions count
+test.file_grep(test.stats, r'Tristate, Interface instance writes found\s+(\d+)', 3)
 
 test.execute()
 
