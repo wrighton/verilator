@@ -32,6 +32,30 @@ endpackage
 
 // Static variables in an automatic task retain storage after a call.
 module t;
+  // Static variables of the same name and type are not the same variable
+  int count = 6;
+  task counter_a;
+    static int count = 1000;
+  endtask
+  task counter_b;
+    static int count = 30;
+  endtask
+  function static void check_block;
+    int count = 7;
+    begin : inner
+      static int count = 3;
+      `checkd(check_block.count == count, 0);
+      `checkd(check_block.count - count, 4);
+    end
+  endfunction
+  initial begin
+    `checkd(counter_a.count == count, 0);
+    `checkd(counter_a.count - count, 994);
+    `checkd(counter_a.count == counter_b.count, 0);
+    `checkd(counter_a.count - counter_b.count, 970);
+    check_block();
+  end
+
   task st(input int si);
     begin : blk
       int ba;

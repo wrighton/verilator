@@ -3030,7 +3030,7 @@ void AstMemberRef::dumpJson(std::ostream& str) const {
 bool AstMemberRef::sameNode(const AstNode* samep) const {
     const AstMemberRef* const sp = VN_DBG_AS(samep, MemberRef);
     return sp && access() == sp->access() && fromp()->isSame(sp->fromp()) && name() == sp->name()
-           && (varp() == sp->varp() || (varp() && sp->varp() && varp()->sameNode(sp->varp())));
+           && varp() == sp->varp();
 }
 void AstModportClockingRef::dump(std::ostream& str) const {
     Super::dump(str);

@@ -165,7 +165,6 @@ class CombineVisitor final : VNVisitor, V3DupFinderUserSame {
             // The target differs between scopes. Make the placeholder a member pointing
             // to the target of each scope.
             varp->name("__Vindirect" + std::to_string(m_nIndirect++));
-            varp->setIndirect();
             modp->addStmtsp(varp);
             FileLine* const flp = varp->fileline();
             for (const auto& pair : info.m_targets) {
@@ -355,6 +354,7 @@ class CombineVisitor final : VNVisitor, V3DupFinderUserSame {
             const std::string name = "__Vindirect" + std::to_string(info.m_placeholders.size());
             AstVar* const varp
                 = new AstVar{nodep->fileline(), VVarType::MODULETEMP, name, nodep->varp()};
+            varp->setIndirect();
             info.m_placeholders.push_back({varp, {}});
             info.m_targets[m_cfuncp->scopep()].push_back(target);
         }

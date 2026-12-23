@@ -189,6 +189,12 @@ bool AstVar::sameNode(const AstNode* samep) const {
            && isAssertActionPending() == asamep->isAssertActionPending()
            && clockvarOutput() == asamep->clockvarOutput();
 }
+bool AstVar::sameVar(const AstVar* samep) const {
+    const auto isByName = [](const AstVar* varp) {
+        return varp->isIndirect() || (varp->isFuncLocal() && !varp->lifetime().isStatic());
+    };
+    return this == samep || (isByName(this) && isByName(samep) && sameNode(samep));
+}
 
 AstMatchMasked::AstMatchMasked(FileLine* fl, AstNodeExpr* lhsp, AstVarRef* matchp)
     : ASTGEN_SUPER_MatchMasked(fl) {
@@ -223,14 +229,14 @@ bool AstVarRef::sameNode(const AstVarRef* samep) const {
     if (varScopep()) return (varScopep() == samep->varScopep() && access() == samep->access());
     return (selfPointer() == samep->selfPointer() && classOrPackagep() == samep->classOrPackagep()
             && access() == samep->access()
-            && (varp() && samep->varp() && varp()->sameNode(samep->varp())));
+            && (varp() && samep->varp() && varp()->sameVar(samep->varp())));
 }
 bool AstVarRef::sameNoLvalue(const AstVarRef* samep) const {
     if (varScopep()) return (varScopep() == samep->varScopep());
 
     return (selfPointer() == samep->selfPointer() && classOrPackagep() == samep->classOrPackagep()
             && (!selfPointer().isEmpty() || !samep->selfPointer().isEmpty())
-            && varp()->sameNode(samep->varp()));
+            && varp()->sameVar(samep->varp()));
 }
 
 AstVarXRef::AstVarXRef(FileLine* fl, AstVar* varp, const string& dotted, const VAccess& access)

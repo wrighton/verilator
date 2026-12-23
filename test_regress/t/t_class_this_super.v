@@ -13,6 +13,7 @@
 
 class B;
   int m_x, m_y;
+  int m_z = 1000;
 
   task set_y;
     m_y = 2000;
@@ -25,6 +26,7 @@ endclass
 
 class C extends B;
   byte m_x, m_y;
+  int m_z = 6;
   task set_x;
     m_x = 6;
     this.m_y = 7;
@@ -35,6 +37,14 @@ class C extends B;
     `checkd(m_x, 6);
     `checkd(this.m_y, 7);
     `checkd(this.super.m_y, 2000);
+  endfunction
+
+  // Variables of the same name and type are not the same variable
+  function void check_z(bit zero);
+    `checkd(m_z == super.m_z, 0);
+    `checkd(super.m_z - m_z, 994);
+    `checkd(zero ? m_z : super.m_z, 1000);
+    `checkd(B::m_z != this.m_z, 1);
   endfunction
 endclass
 
@@ -47,6 +57,7 @@ module test;
     c.set_y();
     c.check_x();
     c.check_y();
+    c.check_z(0);
     $finish;
   end
 endmodule

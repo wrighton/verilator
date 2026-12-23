@@ -2859,6 +2859,10 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     inline bool sameNode(const AstNode* samep) const override;
+    // Is it the same variable? Another one can have its name, as a member that a derived class
+    // hides, or a static local of another task. For V3Combine to find equal functions, it is
+    // enough that other locals and the indirect variables have the same name.
+    inline bool sameVar(const AstVar* samep) const;
     string name() const override VL_MT_STABLE { return m_name; }  // * = Var name
     bool hasDType() const override VL_MT_SAFE { return true; }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }
