@@ -81,6 +81,23 @@ class ReversedRows;
   constraint c_cond { if ((sel ? down_row_t'(q[0]) : d[0]) == d[0]) x == 1; }
 endclass
 
+class Rows;
+  rand bit [6:0] values[2];
+endclass
+
+class StateOperands;
+  rand RandIndexElem solved = new;
+  RandIndexElem elem = solved;
+  rand Rows held = new;
+  Rows rows = held;
+  rand bit [6:0] x;
+  rand bit [62:0] wide;
+  constraint c_real { x == 7'(int'(real'(elem.v) * 0.5)); }
+  constraint c_dist { x dist { [0 : elem.v] := 1 }; }
+  constraint c_wide_base { wide == 63'h1_0000_0001 ** x; }
+  constraint c_element { x == 7'(int'(real'(rows.values[1]) * 0.5)); }
+endclass
+
 module t;
   Packet p;
   Wildcard w;
@@ -103,6 +120,10 @@ module t;
     begin
       automatic ReversedRows r = new;
       void'(r.randomize());
+    end
+    begin
+      automatic StateOperands o = new;
+      void'(o.randomize());
     end
   end
 endmodule

@@ -2906,6 +2906,17 @@ List Of Warnings
    Each unsatisfied constraint is reported with its source location to help
    identify conflicting constraints.
 
+   It also warns, once for each place, where a constraint reads a member
+   through a class handle that is not rand, and the call randomizes the
+   object of the member. The member is then a random variable of the call,
+   but where Verilator does not support reading it so, the constraint reads
+   its value from before the call. That is so for a member wider than 64
+   bits, a member passed to a function, a randc member that no constraint of
+   its object names, and a member of an object randomized by its own
+   ``randomize()``. It is also so for every such read in a constraint that
+   calls a function with random arguments. The call may then fail, or give
+   values that break the constraint.
+
    This warning can be disabled by setting the runtime option
    ``+verilator+wno+unsatconstr+1`` or by calling
    ``Verilated::threadContextp()->warnUnsatConstr(false)`` in C++.

@@ -680,6 +680,7 @@ public:
     }
 };
 static VlWarnedAt s_warnedAt;
+static VlWarnedAt s_stateWarnedAt;  // Of VlRandomizerState::state_constr, as UNSATCONSTR
 
 // Of each phased solve probed (see phasedProbeKey), whether it takes QF_BV, decided once for all
 // the objects of its constraints, as randomizers of every thread can probe
@@ -706,6 +707,19 @@ static VlPhasedLogics s_phasedLogics;
 void VlRandomizerState::warn_ignored(const std::string& msg, const char* filename,
                                      uint32_t linenum) {
     if (s_warnedAt.add(filename, linenum)) VL_WARN_MT(filename, linenum, "", msg.c_str());
+}
+
+void VlRandomizerState::state_constr(const std::string& what, const char* filename,
+                                     uint32_t linenum, const char* why) {
+    if (!Verilated::threadContextp()->warnUnsatConstr() || !s_stateWarnedAt.add(filename, linenum))
+        return;
+    const std::string msg = "UNSATCONSTR: randomize() reads '" + what
+                            + "' through a non-rand class handle as its value before the call,"
+                              " though the call randomizes its object (unsupported: "
+                            + why
+                            + "); read it through a rand class handle, or declare the handle"
+                              " rand";
+    VL_WARN_MT(filename, linenum, "", msg.c_str());
 }
 
 static void warnSolverReply(const std::string& reply) {
@@ -2211,9 +2225,16 @@ VlRandomizerState::FreeElements VlRandomizerState::freeElements() const {
         named.insert(pair.first.name);
         named.insert(pair.second.name);
     }
+    // A read by its object is named by its constraint. So is the variable of its storage (see
+    // candidate()).
+    std::unordered_set<const void*> namedData;
+    for (const Candidate& cand : m_candidates) {
+        if (cand.objp) namedData.insert(cand.datap);
+    }
     const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
     for (const auto& var : m_vars) {
         if (named.count(var.first) || isFrozenVar(var.first, *var.second)) continue;
+        if (var.second->dimension() == 0 && namedData.count(var.second->datap(0))) continue;
         if (var.second->dimension() > 0) var.second->setArrayInfo(arrVarsp);
         for (int j = 0; j < var.second->elementCount(); ++j) {
             elements.emplace_back(var.second.get(), j);
@@ -3638,6 +3659,8 @@ static constexpr uint32_t uniqueLazyMinElements = 32;
 static constexpr int uniqueLazyRounds = 2;
 
 bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const bool sizeSolve) {
+    // The setup is done, and so is that of the objects merged into it
+    resolveObjectReads();
     m_unsat = false;
     m_softUndecided = false;
     m_relaxRaised = 0;
@@ -10497,8 +10520,9 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     for (const Candidate& cand : from.m_candidates) {
         std::string name = "__Vq" + std::to_string(m_candidates.size());
         bindings += " (" + cand.name + " " + name + ")";
-        m_candidates.push_back(Candidate{std::move(name), cand.datap, cand.width, cand.value,
-                                         m_constraints.size() + cand.constraint});
+        m_candidates.push_back(cand);
+        m_candidates.back().name = std::move(name);
+        m_candidates.back().constraint = m_constraints.size() + cand.constraint;
     }
     const std::string letBegin = bindings.empty() ? "" : "(let (" + bindings + ") ";
     const std::string letEnd = bindings.empty() ? "" : ")";
@@ -10946,9 +10970,68 @@ std::string VlRandomizerState::addCandidate(const void* datap, int width,
     return name;
 }
 
+bool VlRandomizerState::inRandomSet(const void* objp, bool own) const {
+    // Only in a randomize() that recorded its object, so not randomize(null), whose reads stay
+    // state
+    const VlRandomizerState* rootp = this;
+    while (rootp->m_nestedIntop) rootp = rootp->m_nestedIntop;
+    if (rootp->m_randomObjps.empty() || (own && m_ownObjps.empty() && !m_nestedIntop)) {
+        return false;
+    }
+    for (const VlRandomizerState* statep = this; statep; statep = statep->m_nestedIntop) {
+        if ((own ? statep->m_ownObjps : statep->m_randomObjps).count(objp)) return true;
+    }
+    return false;
+}
+
+void VlRandomizerState::resolveObjectReads() {
+    // Each read is resolved once. nextRandomize() runs again for the phases of a call, and the
+    // variables of the reads are kept until clearConstraints(). Only reads by their object are
+    // resolved.
+    const size_t from = m_resolvedCandidates;
+    m_resolvedCandidates = m_candidates.size();
+    if (std::none_of(m_candidates.begin() + from, m_candidates.end(),
+                     [](const Candidate& cand) { return cand.objp; })) {
+        return;
+    }
+    std::unordered_set<const void*> registered;
+    for (const auto& var : m_vars) {
+        if (!var.second->dimension()) registered.insert(var.second->datap(0));
+    }
+    for (size_t i = from; i < m_candidates.size(); ++i) {
+        const Candidate& cand = m_candidates[i];
+        if (!cand.objp || registered.count(cand.datap) || !cand.active
+            || !inRandomSet(cand.objp)) {
+            continue;
+        }
+        if (cand.randc) {
+            // A variable of its own would not cycle with the member (IEEE 1800-2023 18.4.2)
+            state_constr(cand.readName, cand.filename, cand.linenum,
+                         "a randc member no constraint of its object names");
+            continue;
+        }
+        const std::string name = "__Vmo" + std::to_string(m_objectReadVars.size());
+        m_vars[name]
+            = std::make_shared<const VlRandomVar>(name, cand.width, const_cast<void*>(cand.datap),
+                                                  0, std::numeric_limits<std::uint32_t>::max());
+        if (cand.domain) enum_domain(name, cand.domain);
+        m_objectReadVars.push_back(name);
+        registered.insert(cand.datap);
+    }
+}
+
 void VlRandomizerState::clearConstraints() {
     m_stringKeys.newGeneration();
     m_candidates.clear();
+    // Registered again for the reads the setup makes again (see resolveObjectReads)
+    for (const std::string& name : m_objectReadVars) {
+        m_vars.erase(name);
+        m_enumDomains.erase(name);
+    }
+    m_objectReadVars.clear();
+    m_resolvedCandidates = 0;
+    m_randomObjps.clear();
+    m_ownObjps.clear();
     m_nestedIntop = nullptr;
     m_nestedPath.clear();
     m_dists.clear();

@@ -251,6 +251,78 @@ bool RandomizeUtil::isRandPath(const AstNodeExpr* exprp) {
     }
 }
 
+// Whether exprp, an index, reads only class members and constants, not through class handles
+// or calling functions, so it may be evaluated anywhere a constraint is set up
+static bool isPlainIndex(const AstNodeExpr* exprp) {
+    return !exprp->exists([](const AstNode* nodep) {
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            return !refp->varp()->isClassMember() && !refp->varp()->isParam();
+        }
+        return !VN_IS(nodep, Const) && !VN_IS(nodep, NodeBiop) && !VN_IS(nodep, NodeUniop)
+               && !VN_IS(nodep, Extend) && !VN_IS(nodep, Sel);
+    });
+}
+
+// Whether nodep reads a rand member through a non-rand class handle reached through class
+// members, or elements of arrays of them at plain indices, only, as other selects, calls or
+// null checks of their own need reading the path once, under the null guards of the read (see
+// V3SolverSmt editStateMemberRead)
+static bool isMemberPathRead(const AstMemberRef* nodep) {
+    if (!nodep->varp()->rand().isRandomizable() || !nodep->fromp()->isClassHandleValue()
+        || RandomizeUtil::isRandPath(nodep->fromp())) {
+        return false;
+    }
+    for (const AstNodeExpr* exprp = nodep->fromp(); !VN_IS(exprp, NodeVarRef);) {
+        if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+            exprp = refp->fromp();
+        } else if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            if (!isPlainIndex(selp->bitp())) return false;
+            exprp = selp->fromp();
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RandomizeUtil::isObjectRead(const AstMemberRef* nodep) {
+    return nodep->dtypep()->skipRefp()->isIntegralOrPacked() && nodep->width() <= VL_QUADSIZE
+           && isMemberPathRead(nodep);
+}
+
+bool RandomizeUtil::isSkippedObjectRead(const AstMemberRef* nodep) {
+    const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+    // Not of a class handle, or an array of them, whose objects are randomized where they are
+    const AstNodeDType* const elemDTypep
+        = dtypep->subDTypep() ? dtypep->subDTypep()->skipRefp() : nullptr;
+    if (VN_IS(dtypep, ClassRefDType) || (elemDTypep && VN_IS(elemDTypep, ClassRefDType))) {
+        return false;
+    }
+    return !(dtypep->isIntegralOrPacked() && nodep->width() <= VL_QUADSIZE)
+           && isMemberPathRead(nodep);
+}
+
+bool RandomizeUtil::readsByObject(const AstNode* itemsp) {
+    return itemsp->existsAndNext(
+        [](const AstMemberRef* refp) { return isObjectRead(refp) || isSkippedObjectRead(refp); });
+}
+
+bool RandomizeUtil::readsByObject(AstNetlist* nodep) {
+    // The with-block of a randomize() reads the members of the object randomized through its
+    // own references, which are not class handle variables until it is lowered
+    const auto withReads = [](const AstWith* withp) {
+        return withp->exists([](const AstMemberRef* refp) {
+            return refp->varp()->rand().isRandomizable() && refp->fromp()->isClassHandleValue()
+                   && !isRandPath(refp->fromp());
+        });
+    };
+    return nodep->exists([](const AstConstraint* constrp) {
+        return constrp->itemsp() && readsByObject(constrp->itemsp());
+    }) || nodep->exists([&](const AstNodeFTaskRef* refp) {
+        return refp->withp() && withReads(refp->withp());
+    });
+}
+
 const AstStructSel* RandomizeUtil::solvedStructHandlep(const AstNodeExpr* exprp,
                                                        const RandDispatch& dispatch) {
     while (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) exprp = refp->fromp();

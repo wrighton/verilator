@@ -9157,6 +9157,17 @@ public:
 //######################################################################
 // Protect the names of variables in the randomizer's strings
 
+// Whether pin 'pin' of a randomizer call of 'method' holds no name of the design: a file name,
+// which V3EmitCFunc protects as such, or the fixed reason of a warning
+static bool isRandomizerNoNamePin(VCMethod method, size_t pin) {
+    return (pin == 2
+            && (method == VCMethod::RANDOMIZER_HARD || method == VCMethod::RANDOMIZER_SOFT
+                || method == VCMethod::RANDOMIZER_SOFT_DIST
+                || method == VCMethod::RANDOMIZER_DIST_ADD))
+           || ((pin == 1 || pin == 3) && method == VCMethod::RANDOMIZER_STATE_CONSTR)
+           || (pin == 8 && method == VCMethod::RANDOMIZER_CANDIDATE);
+}
+
 // Collects, for RandomizeProtectNames, the nodes of a tree holding strings of constraint text,
 // each once: not those in a value of the design the text reads, whose strings, as a key "k" of
 // an associative array, are no names. Such a value is a key of an associative array or an
@@ -9191,8 +9202,16 @@ class RandomizeStringCollector final : public VNVisitorConst {
         const AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
         const bool ofString = nodep->fromp()->isString();
         iterateValue(nodep->fromp(), ofString);
-        iterateValue(nodep->pinsp(), ofString || VN_IS(fromDtp, AssocArrayDType)
-                                         || VN_IS(fromDtp, WildcardArrayDType));
+        const bool value
+            = ofString || VN_IS(fromDtp, AssocArrayDType) || VN_IS(fromDtp, WildcardArrayDType);
+        // Of a randomizer call in a value, as of a read by its object, not a pin holding no name
+        size_t pin = 0;
+        for (AstNode* pinp = nodep->pinsp(); pinp; pinp = pinp->nextp(), ++pin) {
+            if (isRandomizerNoNamePin(nodep->method(), pin)) continue;
+            VL_RESTORER(m_value);
+            m_value = m_value || value;
+            iterateConst(pinp);
+        }
     }
     void visit(AstArg* nodep) override { iterateValue(nodep->exprp(), true); }
     void visit(AstNodeBiop* nodep) override {
@@ -9366,13 +9385,6 @@ class RandomizeProtectNames final {
         }
         return out;
     }
-    // Whether pin 'pin' of a call of 'method' is a file name, which V3EmitCFunc protects as such
-    static bool isFileNamePin(VCMethod method, size_t pin) {
-        return pin == 2
-               && (method == VCMethod::RANDOMIZER_HARD || method == VCMethod::RANDOMIZER_SOFT
-                   || method == VCMethod::RANDOMIZER_SOFT_DIST
-                   || method == VCMethod::RANDOMIZER_DIST_ADD);
-    }
     // Protect the names in the string of nodep, one RandomizeStringCollector collected
     void protectString(AstNode* nodep) const {
         if (AstConst* const constp = VN_CAST(nodep, Const)) {
@@ -9460,8 +9472,8 @@ public:
             size_t pin = 0;
             for (AstNode* pinp = callp->pinsp(); pinp; pinp = pinp->nextp(), ++pin) {
                 // The file name of hard(), soft() and the like is protected as a file name
-                // (see V3EmitCFunc)
-                if (isFileNamePin(callp->method(), pin)) continue;
+                // (see V3EmitCFunc); the reason of a warning holds no name
+                if (isRandomizerNoNamePin(callp->method(), pin)) continue;
                 addTextVars(pinp);
                 RandomizeStringCollector{pinp, nodeps, seen};
             }

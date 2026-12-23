@@ -685,16 +685,31 @@ class VlRandomizerState VL_NOT_FINAL {
     // Of each random scalar a hard constraint holds below a bound, by its storage, the fewest
     // bits the bounds leave it, see upper_bound()
     std::unordered_map<const void*, int> m_upperBits;
-    // A read, through a non-rand class handle, of a constraint of an object that may be
-    // merged into another's randomizer, see candidate()
+    // A read through a non-rand class handle, see candidate()
     struct Candidate final {
         std::string name;  // Solver name of the read
         const void* datap;  // Storage read
         int width;  // Bits read
         std::string value;  // Value read when its constraints were set up
         size_t constraint;  // The hard constraint reading it, if the next one set up is
+        // Of a read by its object, as resolveObjectReads() resolves it
+        const void* objp = nullptr;  // The object read
+        bool active = false;  // Whether the member's rand_mode is on
+        const char* domain = nullptr;  // The values of its enum, if it has one
+        const char* readName = nullptr;  // The name of the read, for its warning
+        bool randc = false;  // Whether the member is randc
+        const char* filename = nullptr;  // Where it is read
+        uint32_t linenum = 0;  // Where it is read
     };
     std::vector<Candidate> m_candidates;  // Since clearConstraints()
+    size_t m_resolvedCandidates = 0;  // Of m_candidates, those resolveObjectReads() resolved
+    // The objects of the random set of this randomize(), each merged into its solve or the
+    // object randomized (see random_object), the objects of rand class handles randomized by
+    // their own randomize() (see own_object), and the variables resolveObjectReads() registered
+    // for members of objects of the set no other registration has; since clearConstraints()
+    std::unordered_set<const void*> m_randomObjps;
+    std::unordered_set<const void*> m_ownObjps;
+    std::vector<std::string> m_objectReadVars;
     // Constants of indices a constraint selects from a scalar array that has no element there,
     // by name, with their widths: declared, so a guard of the select keeps its meaning (an
     // array whose size is solved has the elements of its size only after the size phase), but
@@ -1544,6 +1559,15 @@ class VlRandomizerState VL_NOT_FINAL {
     std::string constraintsKey(const std::vector<std::string>& extras) const;
     // Register a read for candidate(), of the storage at datap, and name it
     std::string addCandidate(const void* datap, int width, const std::string& value);
+    // Whether the object objp, by its address as dynamic_cast<const void*> gives it, is in the
+    // random set of this randomize(), or of one it is merged into (see nested_into); of the
+    // objects of its own randomize() if own
+    bool inRandomSet(const void* objp, bool own = false) const;
+    // Register, for each read through a non-rand class handle (see candidate()) since the last
+    // call, whose storage no variable of the solve has, of an object in the random set, of a
+    // member active and not randc, a variable of its own, once for each storage; a randc one is
+    // its value, warned of
+    void resolveObjectReads();
     // Remove the reads through 'path' registered here, see clear_nested()
     void clearNestedReads(const std::string& path);
     // Restart the randc cycles whose constraints changed, or keep them if keep
@@ -2947,9 +2971,50 @@ public:
     // through a non-rand class handle: the variable of the same storage the solve randomizes,
     // registered by this randomizer or by an object merged into it (see merge_nested), unless
     // its rand_mode is off; else the value (IEEE 1800-2023 18.4, 18.5.8)
-    template <typename T>
-    std::string candidate(const T& var, int width, const std::string& value) {
-        return addCandidate(&var, width, value);
+    /// The object of handle objh is in the random set of this randomize(): the object
+    /// randomized, or one its solve solves, so its variables are this solve's (IEEE 1800-2023
+    /// 18.5.8)
+    template <typename T_Class>
+    void random_object(const VlClassRef<T_Class>& objh) {
+        m_randomObjps.insert(dynamic_cast<const void*>(objh.operator->()));
+    }
+    /// The object of handle objh, of a rand class handle, is randomized by its own randomize(),
+    /// as its class cannot be merged into this solve, so its members read through non-rand
+    /// class handles stay their values, warned of (see alias_random)
+    template <typename T_Class>
+    void own_object(const VlClassRef<T_Class>& objh) {
+        m_ownObjps.insert(dynamic_cast<const void*>(objh.operator->()));
+    }
+    /// Name, for a constraint, the read of var, a member of width bits of the object of handle
+    /// objh, now of the value 'value', through a non-rand class handle, resolved once the
+    /// solve is set up (see resolveObjectReads): the variable the solve has for its storage,
+    /// unless its rand_mode is off, whatever handle names it (IEEE 1800-2023 18.5.8); else, its
+    /// object being in the random set and the member active, a variable of its own, of the
+    /// values of the enum domain if not nullptr; else the value. readName names the read, at
+    /// filename:linenum, of a randc member if randc, for a warning where it stays its value.
+    template <typename T_Class, typename T>
+    std::string candidate(const VlClassRef<T_Class>& objh, T& var, int width,
+                          const std::string& value, bool active, const char* domain,
+                          const char* readName, bool randc, const char* filename,
+                          uint32_t linenum) {
+        const void* const objp = dynamic_cast<const void*>(objh.operator->());
+        std::string name = addCandidate(&var, width, value);
+        Candidate& candr = m_candidates.back();
+        candr.objp = objp;
+        candr.active = active;
+        candr.domain = domain;
+        candr.readName = readName;
+        candr.randc = randc;
+        candr.filename = filename;
+        candr.linenum = linenum;
+        return name;
+    }
+    /// Whether candidate() of the object of handle objh, of a member active or not, may read
+    /// a variable of this solve: its object is in the random set as recorded so far; or if own
+    /// whether its object is randomized by its own randomize() (see own_object)
+    template <typename T_Class>
+    bool alias_random(const VlClassRef<T_Class>& objh, bool active, bool own) const {
+        return active && inRandomSet(dynamic_cast<const void*>(objh.operator->()), own);
     }
     /// Make this randomize() fail without solving, for the reason 'msg' at filename:linenum,
     /// unless a reason is recorded already. 'warned' if the reason was reported already.
@@ -2959,6 +3024,11 @@ public:
     bool failed() const { return !m_failPending.empty(); }
     /// Warn of 'msg', a constraint this randomize() ignores, once for filename:linenum
     void warn_ignored(const std::string& msg, const char* filename, uint32_t linenum);
+    /// Warn (UNSATCONSTR), once for filename:linenum, that the read 'what' through a non-rand
+    /// class handle, of a member of an object this randomize() randomizes, is its value before
+    /// the call, as not read by its object for the reason 'why'
+    void state_constr(const std::string& what, const char* filename, uint32_t linenum,
+                      const char* why);
     /// Whether randomize() may give the array 'name' the 'size' elements its constraints
     /// solved for, see VerilatedContext::randArrayMax. If not, makes this randomize() fail,
     /// warning, unless it has already failed, of the array and of the constraint sizing it at
@@ -3590,6 +3660,7 @@ public:
         -> decltype(std::declval<VlRandomizerState&>().name(std::forward<T_Args>(args)...)) { \
         return state().name(std::forward<T_Args>(args)...); \
     }
+    VL_RANDOMIZER_FORWARD(alias_random)
     VL_RANDOMIZER_FORWARD(array_size_ok)
     VL_RANDOMIZER_FORWARD(candidate)
     VL_RANDOMIZER_FORWARD(clearAll)
@@ -3644,12 +3715,14 @@ public:
     VL_RANDOMIZER_FORWARD(next_check_only)
     VL_RANDOMIZER_FORWARD(next_size)
     VL_RANDOMIZER_FORWARD(null_read)
+    VL_RANDOMIZER_FORWARD(own_object)
     VL_RANDOMIZER_FORWARD(pin_frozen)
     VL_RANDOMIZER_FORWARD(pin_frozen_prefix)
     VL_RANDOMIZER_FORWARD(pin_var)
     VL_RANDOMIZER_FORWARD(process_key)
     VL_RANDOMIZER_FORWARD(quiet_unsat)
     VL_RANDOMIZER_FORWARD(rand_unique)
+    VL_RANDOMIZER_FORWARD(random_object)
     VL_RANDOMIZER_FORWARD(record_arr_table)
     VL_RANDOMIZER_FORWARD(record_struct_arr)
     VL_RANDOMIZER_FORWARD(release_inline)
@@ -3668,6 +3741,7 @@ public:
     VL_RANDOMIZER_FORWARD(spread_row_begin)
     VL_RANDOMIZER_FORWARD(spread_row_guard)
     VL_RANDOMIZER_FORWARD(spread_sum)
+    VL_RANDOMIZER_FORWARD(state_constr)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)

@@ -1242,7 +1242,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(WAIT_QUEUE_RELEASE,                 "release",                false,  CLEAN,  false,      "r") \
     macro(WAIT_QUEUE_TAKE,                    "take",                   false,  CLEAN,  false,      "r") \
     macro(WAIT_QUEUE_WAKE,                    "wake",                   false,  CLEAN,  false,      "r") \
-    macro(RANDOMIZER_CANDIDATE,               "candidate",              false,  CLEAN,  false,      "rrr") \
+    macro(RANDOMIZER_CANDIDATE,               "candidate",              false,  CLEAN,  false,      "rrrrrrrrrr") \
     macro(RANDOMIZER_CLEAR_NESTED,            "clear_nested",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_MERGE_NESTED,            "merge_nested",           false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_NESTED_BUSY,             "nested_busy",            false,  CLEAN,  false,      "") \
@@ -1269,7 +1269,11 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_ENUM_RANGE,              "enum_range",             false,  CLEAN,  false,      "rrr") \
     macro(ASSOC_AT_STATE,                     "atState",                PURE,   CLEAN,  false,      "r") \
     macro(FORCE_TOUCH,                        "touch",                  false,  CLEAN,  false,      "") \
-    macro(RANDOMIZER_FAST_WIDE_RANGE,         "fast_wide_range",        false,  CLEAN,  false,      "rr")
+    macro(RANDOMIZER_FAST_WIDE_RANGE,         "fast_wide_range",        false,  CLEAN,  false,      "rr") \
+    macro(RANDOMIZER_ALIAS_RANDOM,            "alias_random",           false,  CLEAN,  false,      "rrr") \
+    macro(RANDOMIZER_OWN_OBJECT,              "own_object",             false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_RANDOM_OBJECT,           "random_object",          false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_STATE_CONSTR,            "state_constr",           false,  CLEAN,  false,      "rrrr")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
 // listed last, not sorted, so the names generated for other waits, which hash the method

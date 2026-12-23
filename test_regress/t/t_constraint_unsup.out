@@ -20,4 +20,22 @@
 %Error-UNSUPPORTED: t/t_constraint_unsup.v:81:47: Unsupported: Conversion of a randomized unpacked array to the opposite range direction in a constraint.
    81 |   constraint c_cond { if ((sel ? down_row_t'(q[0]) : d[0]) == d[0]) x == 1; }
       |                                               ^
+%Error-UNSUPPORTED: t/t_constraint_unsup.v:95:34: Unsupported expression inside constraint
+   95 |   constraint c_real { x == 7'(int'(real'(elem.v) * 0.5)); }
+      |                                  ^
+%Error-UNSUPPORTED: t/t_constraint_unsup.v:96:25: Unsupported expression inside constraint
+   96 |   constraint c_dist { x dist { [0 : elem.v] := 1 }; }
+      |                         ^~~~
+%Error: t/t_constraint_unsup.v:97:36: Value too wide for 32-bits expected in this context 63'h100000001
+   97 |   constraint c_wide_base { wide == 63'h1_0000_0001 ** x; }
+      |                                    ^~~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-CONSTRAINTIGN: t/t_constraint_unsup.v:97:52: Unsupported: Power (**) expression with non-2 base in constraint
+   97 |   constraint c_wide_base { wide == 63'h1_0000_0001 ** x; }
+      |                                                    ^~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_constraint_unsup.v:98:37: Unsupported expression inside constraint
+   98 |   constraint c_element { x == 7'(int'(real'(rows.values[1]) * 0.5)); }
+      |                                     ^
 %Error: Exiting due to

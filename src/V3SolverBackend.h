@@ -161,6 +161,21 @@ public:
     // selects, selects through are rand, so the object it selects is randomized
     // (IEEE 1800-2023 18.4).
     static bool isRandPath(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether nodep reads a rand integral member of at most VL_QUADSIZE bits through a class
+    // handle reached through a non-rand class handle, so of an object the randomize() may
+    // randomize through rand class handles (IEEE 1800-2023 18.5.8), read by that object; only
+    // through class members, or elements of arrays of them at indices of class members and
+    // constants, as another path is read once, under the null guards of the read
+    static bool isObjectRead(const AstMemberRef* nodep) VL_MT_DISABLED;
+    // Whether nodep reads, as isObjectRead() but not integral or wider than VL_QUADSIZE bits, a
+    // member not read by its object, so warned of where its object is randomized (UNSATCONSTR)
+    static bool isSkippedObjectRead(const AstMemberRef* nodep) VL_MT_DISABLED;
+    // Whether any constraint of the netlist, also of a randomize() with, makes an
+    // isObjectRead() or isSkippedObjectRead() read
+    static bool readsByObject(AstNetlist* nodep) VL_MT_DISABLED;
+    // Whether the constraint items itemsp, and those after it, make an isObjectRead() or
+    // isSkippedObjectRead() read
+    static bool readsByObject(const AstNode* itemsp) VL_MT_DISABLED;
     // Return the class handle in an unpacked struct that exprp, a chain of member selects,
     // reads through, as 's.o' of 's.o.v', if rand struct member selects reach it from a rand
     // member of the object randomized, and its class neither holds rand class handles nor has
