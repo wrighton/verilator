@@ -1842,14 +1842,19 @@ VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignal
     assert(forceReadSignalVop->partselBits() == baseSignalVop->partselBits());
     // entSize can differ because the force enable signal can have a different vltyp than the base
     // signal (e.g. the base signal can be of type VLVT_REAL, while the force enable signal is
-    // still of type VLVT_UINT8), but for now entSize is only used for unpacked arrays, which
-    // cannot be forced through VPI yet
+    // still of type VLVT_UINT8), but entSize is only used for unpacked arrays, whose force enable
+    // has their type
     // assert(forceEnableSignalVop->entSize() == baseSignalVop->entSize());
     assert(forceValueSignalVop->entSize() == baseSignalVop->entSize());
     assert(forceReadSignalVop->entSize() == baseSignalVop->entSize());
-    assert(forceEnableSignalVop->readDatap() == forceEnableSignalVarp->datap());
-    assert(forceValueSignalVop->readDatap() == forceValueSignalVarp->datap());
-    assert(forceReadSignalVop->readDatap() == forceReadSignalVarp->datap());
+    // The same element of an unpacked array
+    const auto dataOffset = [](const VerilatedVpioVar* vop) {
+        return static_cast<const uint8_t*>(vop->readDatap())
+               - static_cast<const uint8_t*>(vop->varp()->datap());
+    };
+    assert(dataOffset(forceEnableSignalVop) == dataOffset(baseSignalVop));
+    assert(dataOffset(forceValueSignalVop) == dataOffset(baseSignalVop));
+    assert(dataOffset(forceReadSignalVop) == dataOffset(baseSignalVop));
 #endif  // VL_DEBUG
 
     // The VPI-forced bits have the layout of the force enable
