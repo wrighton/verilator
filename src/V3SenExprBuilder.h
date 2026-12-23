@@ -122,6 +122,8 @@ private:
     // through to the connections, as the instance would without the copy. Returns the given
     // expression when this does not end in a small expression reading a variable.
     AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Whether keptPortConnection reads through the variable 'senp'
+    bool hasKeptPortDriver(const AstNodeExpr* senp) const VL_MT_DISABLED;
     // The event an event control waits on, as an expression reading the event itself, not a copy
     // of it: a static trigger clearing its fired state must clear the event's, and a copy of an
     // event, unless the design assigns events, so they share their state, has its own (see

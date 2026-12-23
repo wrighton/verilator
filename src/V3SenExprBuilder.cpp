@@ -565,6 +565,11 @@ AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
     return exprp;
 }
 
+bool SenExprBuilder::hasKeptPortDriver(const AstNodeExpr* senp) const {
+    const AstVarRef* const refp = VN_CAST(senp, VarRef);
+    return refp && m_keptPortDriversp && m_keptPortDriversp->count(refp->varScopep());
+}
+
 AstNodeExpr* SenExprBuilder::getEvent(AstNodeExpr* senp) {
     if (isSimpleExpr(senp) || v3Global.assignsEvents() || !senp->isPure()) return getCurr(senp);
     ++m_inPlaceEvents;
@@ -840,8 +845,10 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
     case VEdgeType::ET_HYBRID: {
         // If a change sense folded to a constant, run it once at time 0 only
         if (VN_IS(senp, Const)) return {new AstConst{flp, AstConst::BitFalse{}}, true};
-        // Hybrid needs to run on startup
-        const bool fireAtInit = senItemp->edgeType() == VEdgeType::ET_HYBRID;
+        // Hybrid needs to run on startup. So does an update V3Force makes on a variable computed
+        // from kept ports, whose previous value starts from the connections, not its own value.
+        const bool fireAtInit = senItemp->edgeType() == VEdgeType::ET_HYBRID
+                                || (senItemp->forceUpdate() && hasKeptPortDriver(senp));
         if (VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType)) {
             // operand order reversed to avoid calling neq() method on non-VlUnpacked type, see
             // issue #5125
