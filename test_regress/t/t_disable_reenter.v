@@ -124,6 +124,68 @@ module t;
     end
     done = 1'b1;
   end
+  // By a disable in a block nested in the target, with many finished processes of it
+  int n_in_start = 0, n_in_inner = 0, n_in_end = 0, t_in = 0;
+  initial begin : main_in
+    repeat (4) begin : b_in
+      ++n_in_start;
+      repeat (24) begin
+        fork
+          #1;
+        join_none
+      end
+      begin : b_in_inner
+        #5;
+        if (n_in_start == 2) disable main_in.b_in;
+        #5 ++n_in_inner;
+        if (n_in_start == 3) disable main_in.b_in.b_in_inner;
+        #5;
+      end
+      ++n_in_end;
+    end
+    t_in = int'($time);
+  end
+
+  // By two processes in the same time step, which end one execution
+  int n_two_start = 0, n_two_end = 0, t_two = 0;
+  initial begin : main_two
+    repeat (3) begin
+      begin : b_two
+        ++n_two_start;
+        repeat (24) begin
+          fork
+            #1;
+          join_none
+        end
+        #13 ++n_two_end;
+      end
+      #1;
+    end
+    t_two = int'($time);
+  end
+  initial #20 disable main_two.b_two;
+  initial #20 disable main_two.b_two;
+
+  // The same, where the second one may or may not find the next execution
+  int n_race_start = 0, n_race_end = 0, n_race_disabled = 0, t_race = 0;
+  initial begin : main_race
+    repeat (5) begin
+      begin : b_race
+        ++n_race_start;
+        repeat (24) begin
+          fork
+            #1;
+          join_none
+        end
+        #13 ++n_race_end;
+      end
+      if ($time == 20) ++n_race_disabled;
+    end
+    t_race = int'($time);
+  end
+  initial #20 disable main_race.b_race;
+  initial #20 disable main_race.b_race;
+
   // The next iteration, over many: each ends at its own time or at that of a disable
   int n_many_end = 0, n_many_disabled = 0, n_many_bad = 0, n_many_child = 0;
   int many_start;
@@ -245,6 +307,17 @@ module t;
     `checkd(n_outer_end, 100);
     `checkd(n_inner_start, 500);
     `checkd(n_inner_end, 300);
+    `checkd(n_in_start, 4);
+    `checkd(n_in_inner, 3);
+    `checkd(n_in_end, 3);
+    `checkd(t_in, 45);
+    `checkd(n_two_start, 3);
+    `checkd(n_two_end, 2);
+    `checkd(t_two, 35);
+    `checkd(n_race_start, 5);
+    `checkd(n_race_end + n_race_disabled, 5);
+    `checkd(n_race_disabled inside {1, 2}, 1'b1);
+    `checkd(t_race, 20 + 13 * (n_race_end - 1));
     `checkd(n_many_end, 200);
     `checkd(n_many_disabled, 200);
     `checkd(n_many_bad, 0);
