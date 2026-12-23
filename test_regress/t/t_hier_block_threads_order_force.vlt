@@ -6,5 +6,5 @@
 
 `verilator_config
 
-// Also matches the variables of the wrapper of the block's library
-forceable -module "sub" -var "*"
+// The variable of the wrapper of the block's library that holds the handle of the instance
+forceable -module "sub" -var "handle__V"

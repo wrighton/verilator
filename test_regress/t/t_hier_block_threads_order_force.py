@@ -14,10 +14,17 @@ test.top_filename = "t/t_hier_block_threads_order.v"
 test.pli_filename = "t/t_hier_block_threads_order.cpp"
 
 test.compile(verilator_flags2=[
-    '--hierarchical', '-DTEST_FORCEABLE', test.pli_filename, test.t_dir + '/' + test.name + '.vlt',
-    '-CFLAGS -DVL_THREADS_SERIAL_COST=0'
+    '--hierarchical', '--stats', '-DTEST_ONE_BLOCK', test.pli_filename,
+    test.t_dir + '/' + test.name + '.vlt', '-CFLAGS -DVL_THREADS_SERIAL_COST=0'
 ],
              threads=2)
+
+# The two calls of the block are most of the work, and one runs after the other
+stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt"
+total = int(test.file_grep(stats, r"MTask graph, final, total graph cost\s+(\d+)")[0])
+critical = int(test.file_grep(stats, r"MTask graph, final, critical path cost\s+(\d+)")[0])
+if critical * 4 < total * 3:
+    test.error(f"Calls of one block not ordered: critical path cost {critical} of {total}")
 
 test.execute()
 
