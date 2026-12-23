@@ -5758,6 +5758,19 @@ public:
         }
         retargetRefDType(nodep);
     }
+    void visit(AstDot* nodep) override {
+        // A member named through the bare name of a class around it, not yet linked, is looked
+        // up in the current specialization (IEEE 1800-2023 8.25.1)
+        if (AstClassOrPackageRef* const classRefp = VN_CAST(nodep->lhsp(), ClassOrPackageRef)) {
+            AstClass* const qualp = VN_CAST(classRefp->classOrPackageNodep(), Class);
+            AstClass* const ownerClassp
+                = qualp && !classRefp->paramList() ? enclosingClassp(qualp) : nullptr;
+            if (ownerClassp && !ownerClassp->hasGParam() && ownerClassp != qualp) {
+                classRefp->classOrPackageNodep(ownerClassp);
+            }
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 };
 
