@@ -5669,11 +5669,22 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
         if (m_processor.isInheritedTypeRef(refp)) return;
         // Qualified with a parameter list, even '#()', or through a typedef, it names the
         // specialization its qualifier was resolved to (IEEE 1800-2023 8.25.1)
-        const AstClassOrPackageRef* const classRefp
+        AstClassOrPackageRef* const classRefp
             = VN_CAST(refp->classOrPackageOpp(), ClassOrPackageRef);
         if (classRefp
             && (classRefp->paramList() || VN_IS(classRefp->classOrPackageNodep(), Typedef)
                 || VN_IS(classRefp->classOrPackageNodep(), ParamTypeDType))) {
+            return;
+        }
+        // Not linked yet, as a nested class named through the bare class name: it is looked up
+        // in the current specialization (IEEE 1800-2023 8.25.1)
+        if (classRefp && !refp->typedefp() && !refp->refDTypep()) {
+            AstClass* const qualp = VN_CAST(classRefp->classOrPackageNodep(), Class);
+            AstClass* const ownerClassp = qualp ? enclosingClassp(qualp) : nullptr;
+            if (ownerClassp && !ownerClassp->hasGParam() && ownerClassp != qualp) {
+                classRefp->classOrPackageNodep(ownerClassp);
+                refp->classOrPackagep(ownerClassp);
+            }
             return;
         }
 
