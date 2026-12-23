@@ -11880,6 +11880,44 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         return modName;
     }
+    // Whether a path from each instance of the current module leads to that instance itself
+    bool isOwnInstancePath(AstNode* targetp, const string& path) {
+        const AstNodeModule* const modp = scopeModulep(m_curSymp);
+        if (!modp || scopeModulep(m_statep->getNodeSym(targetp)->parentp()) != modp) return false;
+        const string::size_type pos = path.find('.');
+        const string firstName = path.substr(0, pos);
+        const auto isInstance = [](const VSymEnt* symp) {
+            return VN_IS(symp->nodep(), Cell) || VN_IS(symp->nodep(), Module);
+        };
+        for (VSymEnt* symp = m_curSymp; symp; symp = symp->parentp()) {
+            if (symp->findIdFlat(firstName)) return false;  // Leads down
+            if (isInstance(symp)) break;
+        }
+        const std::vector<VSymEnt*>& instSymps = m_statep->moduleInstanceSyms(modp);
+        for (VSymEnt* const instSymp : instSymps) {
+            // Look up the first name (IEEE 1800-2023 23.8), then follow the others down
+            VSymEnt* symp = firstName == "$root" ? m_statep->rootEntp() : instSymp;
+            while (symp && firstName != "$root") {
+                // For a module above, its own name goes before those in it
+                const bool isNamed
+                    = isInstance(symp) && scopeModulep(symp)->origName() == firstName;
+                if (isNamed && symp != instSymp) break;
+                if (VSymEnt* const foundp = symp->findIdFlat(firstName)) {
+                    symp = foundp;
+                    break;
+                }
+                if (isNamed) break;
+                symp = symp->parentp();
+            }
+            for (string::size_type at = pos; symp && at != string::npos;) {
+                const string::size_type next = path.find('.', at + 1);
+                symp = symp->findIdFlat(path.substr(at + 1, next - at - 1));
+                at = next;
+            }
+            if (symp != instSymp) return false;
+        }
+        return !instSymps.empty();
+    }
     void visit(AstDisable* nodep) override {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
@@ -11920,7 +11958,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         = targetPath.find('.') == string::npos
                               ? upwardDisablePath(nodep, targetPath)
                               : targetInstancePath(m_lexicalPaths, nodep->targetp(), targetPath);
-                    if (!instancePath.empty()) {
+                    if (!instancePath.empty()
+                        && !isOwnInstancePath(nodep->targetp(), instancePath)) {
                         // Keep only the instance prefix so V3LinkJump can reference the selected
                         // instance's process queue without reparsing the disable target.
                         nodep->targetRefp(

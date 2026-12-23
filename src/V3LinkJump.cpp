@@ -129,6 +129,9 @@ class LinkJumpVisitor final : public VNVisitor {
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
     // Blocks whose disables need no count, found at their first disable
     std::unordered_set<const AstBegin*> m_uncountedBegins;
+    bool m_inCombo = false;  // In an always_comb or always_latch, which cannot suspend
+    bool m_inOtherInstance = false;  // Under a test that a disable is of another instance
+    std::unordered_map<const AstNodeModule*, AstVar*> m_instanceMarkers;  // Per-module variables
     // Whether each disable target may suspend, found at its first disable
     std::unordered_map<const AstNode*, bool> m_maySuspends;
     VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
@@ -238,17 +241,55 @@ class LinkJumpVisitor final : public VNVisitor {
     }
     // As maySuspend, once for each target: lowering its disables adds nothing that suspends
     bool targetMaySuspend(const AstNode* nodep) {
+        // The target is around the disable then. Without --timing nothing suspends, though a call
+        // of a task may look like it.
+        if (m_inOtherInstance && (m_inCombo || !v3Global.opt.timing().isSetTrue())) return false;
         const auto pair = m_maySuspends.emplace(nodep, false);
         if (pair.second) pair.first->second = maySuspend(nodep);
         return pair.first->second;
     }
     // Whether inside a user function
     bool inFunction() const { return m_ftaskp && m_ftaskp->verilogFunction(); }
-    bool existsBlockAbove(const std::string& name) const {
+    // Whether a disable is inside of its target
+    bool isInTarget(const AstNode* const targetp) const {
+        if (m_inOtherInstance) return false;
+        if (targetp == m_ftaskp) return true;
         for (const AstNode* const stackp : vlstd::reverse_view(m_blockStack)) {
-            if (stackp->name() == name) return true;
+            if (stackp == targetp) return true;
         }
         return false;
+    }
+    // Lower a disable inside of its target, but with a path that may be to another instance of the
+    // module, as all have the same target node: test at run time if it is to the own one
+    bool splitByInstance(AstDisable* const nodep) {
+        const std::string path = targetInstancePath(nodep);
+        if (path.empty() || !isInTarget(nodep->targetp())) return false;
+        FileLine* const fl = nodep->fileline();
+        // Never set, as only its address is used, which is another one in each instance
+        AstVar*& markerp = m_instanceMarkers[m_modp];
+        if (!markerp) {
+            FileLine* const varFl = new FileLine{fl};
+            varFl->modifyWarnOff(V3ErrorCode::UNDRIVEN, true);
+            markerp = new AstVar{varFl, VVarType::MODULETEMP, "__VdisableInstance",
+                                 m_modp->findBitDType()};
+            markerp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(markerp);
+        }
+        AstCExpr* const isOwnp = new AstCExpr{fl, AstCExpr::Pure{}, "(&", 1};
+        isOwnp->add(newQueueRefp(fl, markerp, VAccess::READ, path));
+        isOwnp->add(" == &");
+        isOwnp->add(newQueueRefp(fl, markerp, VAccess::READ));
+        isOwnp->add(")");
+        AstDisable* const ownp = nodep->cloneTree(false);
+        pushDeletep(ownp->targetRefp()->unlinkFrBack());
+        AstIf* const ifp = new AstIf{fl, isOwnp, ownp};
+        nodep->replaceWith(ifp);
+        ifp->addElsesp(nodep);
+        iterateAndNextNull(ifp->thensp());
+        VL_RESTORER(m_inOtherInstance);
+        m_inOtherInstance = true;
+        iterateAndNextNull(ifp->elsesp());
+        return true;
     }
     // The generate loop nodep is in, or else its module: what a variable for nodep goes under, as
     // V3Param copies the loop's items for each iteration. Walking up past the nodes before each
@@ -658,6 +699,7 @@ class LinkJumpVisitor final : public VNVisitor {
         // branch keeps the jump inside a single emitted coroutine even when the disable sits in a
         // nested sub-fork; targeting the outer target fork's branch would cross a coroutine
         // boundary once forks are split into separate functions.
+        if (!isInTarget(targetp)) return;
         if (AstNode* const endp = innerForkItemEndp(targetp)) addJumpAfterKill(killStmtp, endp);
     }
     // VISITORS
@@ -695,6 +737,12 @@ class LinkJumpVisitor final : public VNVisitor {
         m_blockStack.push_back(nodep);
         iterateChildren(nodep);
         m_blockStack.pop_back();
+    }
+    void visit(AstAlways* nodep) override {
+        VL_RESTORER(m_inCombo);
+        m_inCombo = nodep->keyword() == VAlwaysKwd::ALWAYS_COMB
+                    || nodep->keyword() == VAlwaysKwd::ALWAYS_LATCH;
+        iterateChildren(nodep);
     }
     void visit(AstForkItem* nodep) override {
         m_blockStack.push_back(nodep);
@@ -860,10 +908,11 @@ class LinkJumpVisitor final : public VNVisitor {
             nodep->targetp(nullptr);  // Leave it to report, as above
             return;
         }
+        if (splitByInstance(nodep)) return;
         if (AstTask* const taskp = VN_CAST(targetp, Task)) {
             // Drop it, unless the target can be executing it: the disable is in the target
             // itself, or in a function it calls (calling a task makes the target suspendable)
-            if (m_ftaskp != taskp && !inFunction() && !targetMaySuspend(taskp)) {
+            if (!isInTarget(taskp) && !inFunction() && !targetMaySuspend(taskp)) {
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
@@ -873,7 +922,7 @@ class LinkJumpVisitor final : public VNVisitor {
 
             // process::kill does not terminate the currently running process immediately.
             // If we disable the current task by name from inside itself, jump to its end.
-            if (m_ftaskp == taskp) addJumpAfterKill(killStmtp, taskp);
+            if (isInTarget(taskp)) addJumpAfterKill(killStmtp, taskp);
         } else if (VN_IS(targetp, Fork)) {
             if (stdProcessMissing(nodep)) return;
             handleDisableOnFork(nodep);
@@ -889,7 +938,7 @@ class LinkJumpVisitor final : public VNVisitor {
                 AstNodeStmt* const stmtsp = beginp->stmtsp()->unlinkFrBackWithNext(&relinker);
                 relinker.relink(new AstDisableTargetBody{beginp->fileline(), stmtsp});
             }
-            if (existsBlockAbove(beginp->name())) {
+            if (isInTarget(beginp)) {
                 if (!beginp->user3()) {
                     // Jump to the end of the named block
                     AstJumpBlock* const blockp = getJumpBlock(beginp, false);
