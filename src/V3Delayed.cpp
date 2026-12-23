@@ -103,7 +103,8 @@
 //
 // "Shadow variable masked" scheme. Similar to the "Shadow variable" scheme,
 // but allows for both blocking and non-blocking updates of packed target
-// variables:
+// variables. Also used for variables with NBAs under several sensitivities that
+// user C++ code run during the evaluation may write, e.g. through VPI:
 //   LHS[Index] <= RHS;
 //   When there is also LHS[SomeNonOverlappingIndex] = RHS2;
 // is converted to:
@@ -451,6 +452,8 @@ public:
     public:
         VNUser1Allocator<AstNode, TargetInfo> targetInfo;  // See TargetInfo
         std::vector<AstVarScope*> nbaVscps;  // Variables updated by NBAs
+        bool userCpp = false;  // Whether user C++ code may run during the evaluation
+        std::unordered_set<const AstVarScope*> userCppArgps;  // Variables passed to user '$c'
         std::vector<AstVar*> nbaVarps;  // Members updated by NBAs via a handle, in any instance
         // Variables of each member of an interface, in all instances
         std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
@@ -625,6 +628,17 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         iterateConst(nodep);
     }
 
+    void recordUserCpp(AstNode* nodep) {
+        // The methods of the std package only change their own state
+        if (nodep->fileline()->filename() != V3Options::getStdPackagePath()) {
+            m_state.userCpp = true;
+            nodep->foreach([&](const AstVarRef* const refp) {
+                m_state.userCppArgps.insert(refp->varScopep());
+            });
+        }
+        iterateChildrenConst(nodep);
+    }
+
     // VISITORS
     void visit(AstScope* nodep) override {
         UASSERT_OBJ(!m_scopep, nodep, "Should not nest");
@@ -652,6 +666,11 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_vtxp);
         FuncVertex* const vtxp = funcVtxp(nodep);
+        // The calls of a library's wrapper only evaluate the library
+        if (nodep->dpiImportWrapper() && !nodep->dpiPure()
+            && !nodep->scopep()->modp()->verilatorLib()) {
+            m_state.userCpp = true;
+        }
         // Context imports may call any export. Their wrappers invoke the import prototypes
         // indirectly through runtime helpers, so record the callback edge at the wrapper.
         if (nodep->dpiImportWrapper() && nodep->dpiContext()) addEdge(vtxp, m_dpiExportCallVtxp);
@@ -659,6 +678,8 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         m_vtxp = vtxp;
         iterateChildrenConst(nodep);
     }
+    void visit(AstCStmtUser* nodep) override { recordUserCpp(nodep); }
+    void visit(AstCExprUser* nodep) override { recordUserCpp(nodep); }
     void visit(AstFork* nodep) override {
         VL_RESTORER(m_vtxp);
         CodeVertex* const parentp = m_vtxp;
@@ -1094,6 +1115,18 @@ class DelayedAnalysis final : public DelayedBase {
         return !targetInfo.m_mixed && !targetInfo.m_initWritten && !varp->isSigPublic();
     }
 
+    // Whether user C++ code run during the evaluation may write the variable. The variables of a
+    // library's wrapper are only for V3ProtectLib.
+    bool userCppMayWrite(const AstVarScope* const vscp) const {
+        if (!m_state.userCpp || vscp->scopep()->modp()->verilatorLib()) return false;
+        return vscp->varp()->isSigPublic() || m_state.userCppArgps.count(vscp);
+    }
+    // Whether the NBAs to the variable are triggered by several events
+    static bool severalSenses(const TargetInfo& targetInfo) {
+        const AstSenTree* const senTreep = targetInfo.senTreep();
+        return senTreep && senTreep->sensesp() && senTreep->sensesp()->nextp();
+    }
+
     // Choose the NBA scheme used for the given variable.
     Scheme chooseScheme(const AstVarScope* vscp, const TargetInfo& targetInfo) {
         UASSERT_OBJ(targetInfo.m_scheme == Scheme::Undecided, vscp, "NBA scheme already decided");
@@ -1143,6 +1176,13 @@ class DelayedAnalysis final : public DelayedBase {
             return Scheme::GenericLocal;
         }
 
+        // User C++ code run during the evaluation may write public variables, like a blocking
+        // assignment. The shadow copy of a variable of several sensitivities is taken once for
+        // all of them, so would restore the value from before such a write.
+        if (severalSenses(targetInfo) && userCppMayWrite(vscp) && dtypep->isIntegralOrPacked()) {
+            return Scheme::ShadowVarMasked;
+        }
+
         // Variables only updated by non-blocking assignments use the simple
         // shadow variable scheme. This is by far the most common case.
         return Scheme::ShadowVar;
@@ -1189,11 +1229,14 @@ class DelayedAnalysis final : public DelayedBase {
             targetInfo.m_scheme = chooseScheme(vscp, targetInfo);
             // The updates of an array of several sensitivities commit in the order of the
             // statements, which holds for those made in one pass of the 'act' region, so its
-            // 'pre' logic runs in each pass one of them fires
-            AstSenTree* const senTreep = targetInfo.senTreep();
-            if (senTreep && senTreep->sensesp() && senTreep->sensesp()->nextp()
-                && VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType)) {
-                senTreep->preEachItem(true);
+            // 'pre' logic runs in each pass one of them fires. Likewise for a variable user C++
+            // code may write, if it is not packed, so its updates cannot be masked
+            if (severalSenses(targetInfo)) {
+                const AstNodeDType* const dtypep = vscp->dtypep()->skipRefp();
+                if (VN_IS(dtypep, UnpackArrayDType)
+                    || (userCppMayWrite(vscp) && !dtypep->isIntegralOrPacked())) {
+                    targetInfo.senTreep()->preEachItem(true);
+                }
             }
         }
     }
