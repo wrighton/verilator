@@ -13,10 +13,10 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=["--binary", "--stats"])
 
-# The drivers of A and C share one, and of A2, writing uo.in1 found through its port, and of B and
-# D, but A and B none, as both write u0; and that of N, whose path of two names through its port
-# is not followed, one
-test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)', 3)
+# The drivers of A and C share one, and of B and D, but A and B none, as both write u0; and that
+# of N, whose path of two names through its port is not followed, one. A2 writes uo.in1, inside
+# uo, which is found, so it shares none
+test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)', 2)
 
 test.execute()
 
