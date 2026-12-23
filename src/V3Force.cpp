@@ -83,6 +83,7 @@ public:
         AstVarScope* m_rhsVarVscp = nullptr;  // Scope of the var containing RHSID
         AstVarScope* m_activeVscp = nullptr;  // Enables evaluation of a live function RHS
         AstNodeExpr* m_rhsExprp = nullptr;  // Expression on RHS of this force assignment
+        AstNodeExpr* m_enablep = nullptr;  // Force enable in m_rhsExprp, if m_isExternal
         bool m_hasOpaquePath = false;  // Forces a member of a variable that is not bitwise
         // Owner index of the public force value bits this force keeps in sync with its RHS;
         // nonzero for a force in code of an externally forceable variable
@@ -855,6 +856,8 @@ public:
             helperVars.m_enVarp
                 = new AstVar{flp, enValType, varp->name() + "__VforceEn", enDtypep};
             helperVars.m_enVarp->sigUserRWPublic(true);
+            // Not cleared by initial code, as the VPI may force before the first evaluation
+            helperVars.m_enVarp->zeroReset(true);
             varp->forceEnVarp(helperVars.m_enVarp);
             helperVars.m_valVarp
                 = new AstVar{flp, enValType, varp->name() + "__VforceVal", varp->dtypep()};
@@ -1123,6 +1126,36 @@ public:
         return addrp;
     }
 
+    // forceVec.addForce(rangeLsb, rangeMsb, &forceRHS[id], rhsLsb) for the force 'finfo'
+    static AstCMethodHard* newAddForcep(FileLine* flp, const VarForceInfo& varInfo,
+                                        const ForceInfo& finfo, int rhsLsb) {
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, varInfo.m_forceVecVscp, VAccess::WRITE},
+                                 VCMethod::FORCE_ADD, makeConst32(flp, finfo.m_rangeLsb)};
+        callp->addPinsp(makeConst32(flp, finfo.m_rangeMsb));
+        callp->addPinsp(newRhsAddrp(flp, finfo));
+        callp->addPinsp(makeConst32(flp, rhsLsb));
+        callp->dtypeSetVoid();
+        return callp;
+    }
+
+    // Statement applying the synthetic force 'finfo' if the VPI forced before the first
+    // evaluation, whose triggers only see the later changes of the force enable
+    static AstNodeStmt* newEarlyExternalForcep(FileLine* flp, const VarForceInfo& varInfo,
+                                               const ForceInfo& finfo) {
+        AstIf* const ifp
+            = new AstIf{flp, new AstRedOr{flp, finfo.m_enablep->cloneTreePure(false)}};
+        if (!finfo.m_hasArraySel) {  // Else createForceRdUpdateStmt updates the RHS shadow
+            ifp->addThensp(new AstAssign{flp,
+                                         new AstVarRef{flp, finfo.m_rhsVarVscp, VAccess::WRITE},
+                                         finfo.m_rhsExprp->cloneTreePure(false)});
+        }
+        AstCMethodHard* const addForcep = newAddForcep(flp, varInfo, finfo, finfo.m_rangeLsb);
+        addForcep->addPinsp(makeConst32(flp, finfo.m_forceId));
+        ifp->addThensp(addForcep->makeStmt());
+        return ifp;
+    }
+
     // A variable of the scope of 'info', named after its variable
     AstVarScope* createHelperVar(const VarForceInfo& info, const string& suffix,
                                  AstNodeDType* dtypep) {
@@ -1159,12 +1192,14 @@ public:
         for (uint32_t ids = ownerId; ids; ids >>= 1) {
             info.m_ownerVscps.push_back(createHelperVar(
                 info, "__VforceOwner" + std::to_string(info.m_ownerVscps.size()), enDtypep));
+            info.m_ownerVscps.back()->varp()->zeroReset(true);
         }
         AstVar*& vpiVarp = m_forceHelperVarsByVar(varp).m_vpiVarp;
         if (!vpiVarp) {
             vpiVarp = new AstVar{varp->fileline(), VVarType::VAR, varp->name() + "__VforceVpi",
                                  enDtypep};
             vpiVarp->sigUserRWPublic(true);
+            vpiVarp->zeroReset(true);
             varp->forceVpiVarp(vpiVarp);
             varp->addNextHere(vpiVarp);
         }
@@ -1391,35 +1426,17 @@ public:
                     flp, "force-init",
                     new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Static{}}}};
                 activeInitp->senTreeStorep(activeInitp->sentreep());
-                AstNodeStmt* initStmtp = nullptr;
-                if (AstUnpackArrayDType* const arrDtypep
-                    = VN_CAST(varp->dtypeSkipRefp(), UnpackArrayDType)) {
-                    const std::vector<AstUnpackArrayDType*> dims = arrDtypep->unpackDimensions();
-                    const int innerWidth = dims.back()->subDTypep()->skipRefp()->width();
-                    initStmtp = foreachUnpackedLeaf(
-                        dims, [&](const std::vector<int>& idx, int /*flat*/) -> AstNodeStmt* {
-                            AstNodeExpr* const lhsp = buildNestedArraySel(
-                                flp, new AstVarRef{flp, info.m_forceEnVscp, VAccess::WRITE}, idx);
-                            return new AstAssign{flp, lhsp, makeZeroConst(varp, innerWidth)};
-                        });
-                } else {
-                    initStmtp = new AstAssign{
-                        flp, new AstVarRef{flp, info.m_forceEnVscp, VAccess::WRITE},
-                        makeZeroConst(varp, info.m_forceEnVscp->width())};
-                    std::vector<AstVarScope*> zeroVscps = info.m_ownerVscps;
-                    if (info.m_forceVpiVscp) zeroVscps.push_back(info.m_forceVpiVscp);
-                    for (AstVarScope* const vscp : zeroVscps) {
-                        initStmtp->addNext(new AstAssign{flp,
-                                                         new AstVarRef{flp, vscp, VAccess::WRITE},
-                                                         makeZeroConst(varp, vscp->width())});
-                    }
-                    if (info.m_forceValSyncedVscp) {
-                        initStmtp->addNext(new AstAssign{
-                            flp, new AstVarRef{flp, info.m_forceValSyncedVscp, VAccess::WRITE},
-                            new AstVarRef{flp, info.m_forceValVscp, VAccess::READ}});
+                AstNodeStmt* const initStmtp = createForceRdUpdateStmt(info);
+                for (const ForceInfo* const finfop : forceps) {
+                    if (finfop->m_isExternal) {
+                        initStmtp->addNext(newEarlyExternalForcep(flp, info, *finfop));
                     }
                 }
-                initStmtp->addNext(createForceRdUpdateStmt(info));
+                if (info.m_forceValSyncedVscp) {
+                    initStmtp->addNext(new AstAssign{
+                        flp, new AstVarRef{flp, info.m_forceValSyncedVscp, VAccess::WRITE},
+                        new AstVarRef{flp, info.m_forceValVscp, VAccess::READ}});
+                }
                 activeInitp->addProcsp(new AstInitial{flp, initStmtp});
                 scopep->addBlocksp(activeInitp);
 
@@ -1738,6 +1755,7 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
                 range.m_padMsb = innerWidth - 1;
                 m_state.addForceAssignment(varp, nodep, rhsClonep, forceAssignp, range,
                                            /*hasArraySel=*/true, /*skipRdRefresh=*/true);
+                info.m_forces.at(forceAssignp).m_enablep = enSelp->clonep();
                 return forceAssignp;
             });
         activep->addProcsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, alwaysBodyHeadp});
@@ -1868,6 +1886,7 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
                 nodep->v3fatalSrc("Forceable unpacked arrays should have been rejected earlier");
             }
             m_state.addForceAssignment(varp, nodep, rhsClonep, forceAssignp, range, false);
+            info.m_forces.at(forceAssignp).m_enablep = enRefp->clonep();
         }
         iterateChildrenConst(nodep);
     }
@@ -1969,13 +1988,8 @@ class ForceConvertVisitor final : public VNVisitor {
               || (info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
                   && ForceState::isBitwiseDType(selLhsp->fromp())
                   && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width());
-        AstCMethodHard* const addForceCallp = new AstCMethodHard{
-            flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE}, VCMethod::FORCE_ADD,
-            ForceState::makeConst32(flp, info.m_rangeLsb)};
-        addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_rangeMsb));
-        addForceCallp->addPinsp(ForceState::newRhsAddrp(flp, info));
-        addForceCallp->addPinsp(
-            ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
+        AstCMethodHard* const addForceCallp = ForceState::newAddForcep(
+            flp, *varInfop, info, arrayBitSel ? info.m_padLsb : info.m_rangeLsb);
         if (arrayBitSel) {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padLsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
@@ -1985,7 +1999,6 @@ class ForceConvertVisitor final : public VNVisitor {
                                                               : selLhsp->fromp()->width()));
         }
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_forceId));
-        addForceCallp->dtypeSetVoid();
         AstNodeStmt* const stmtp = addForceCallp->makeStmt();
 
         AstNode* tailp = rhsAssignp;
