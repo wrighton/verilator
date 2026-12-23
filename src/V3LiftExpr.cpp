@@ -281,12 +281,18 @@ class LiftExprVisitor final : public VNVisitor {
     }
     void visit(AstAlias* nodep) override {}
     void visit(AstArg* nodep) override {
-        // An output or inout actual to a string formal, which V3Width converts to a string,
-        // is still written by the call: lift only from within the actual
-        AstCvtPackString* const cvtp = VN_CAST(nodep->exprp(), CvtPackString);
-        if (m_lift && cvtp && cvtp->lhsp()->isLValue()) {
-            iterate(cvtp->lhsp());
-            return;
+        // An output or inout actual to a string or real formal, or a real actual to an
+        // integral formal, which V3Width converts, is still written by the call: lift only from
+        // within the actual
+        AstNodeExpr* const exprp = nodep->exprp();
+        if (m_lift
+            && (VN_IS(exprp, CvtPackString) || VN_IS(exprp, IToRD) || VN_IS(exprp, ISToRD)
+                || VN_IS(exprp, RToIRoundS) || VN_IS(exprp, RToIS))) {
+            AstNodeExpr* const actualp = VN_AS(exprp, NodeUniop)->lhsp();
+            if (actualp->isLValue()) {
+                iterate(actualp);
+                return;
+            }
         }
         // Likewise one of a reversed fixed-size array to a dynamic array or queue formal
         const AstCvtUnpackToQueue* const queuep = VN_CAST(nodep->exprp(), CvtUnpackToQueue);
@@ -307,7 +313,8 @@ class LiftExprVisitor final : public VNVisitor {
         AstNodeExpr* actualp = nodep->lhsp();
         if (AstSel* const selp = VN_CAST(actualp, Sel)) {
             actualp = selp->fromp();
-        } else if (VN_IS(actualp, Extend) || VN_IS(actualp, ExtendS)) {
+        } else if (VN_IS(actualp, Extend) || VN_IS(actualp, ExtendS) || VN_IS(actualp, RToIRoundS)
+                   || VN_IS(actualp, RToIS)) {
             actualp = VN_AS(actualp, NodeUniop)->lhsp();
         }
         while (AstReplicate* const replicatep = VN_CAST(actualp, Replicate)) {

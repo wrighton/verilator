@@ -1536,14 +1536,8 @@ class TaskVisitor final : public VNVisitor {
             }
         } else if (AstResizeLValue* soutPinp = VN_CAST(outPinp, ResizeLValue)) {
             outPinp = soutPinp->lhsp();
-            if (VN_IS(outPinp, RToIRoundS) || VN_IS(outPinp, RToIS)) {
-                outPinp = VN_AS(outPinp, NodeUniop)->lhsp();
-                if (postRhsp->isSigned()) {
-                    postRhsp = new AstISToRD{pinp->fileline(), postRhsp};
-                } else {
-                    postRhsp = new AstIToRD{pinp->fileline(), postRhsp};
-                }
-            } else {
+            // A real actual is converted below
+            if (!VN_IS(outPinp, RToIRoundS) && !VN_IS(outPinp, RToIS)) {
                 if (AstNodeUniop* aoutPinp = VN_CAST(outPinp, Extend)) {
                     outPinp = aoutPinp->lhsp();
                 } else if (AstNodeUniop* aoutPinp = VN_CAST(outPinp, ExtendS)) {
@@ -1563,6 +1557,16 @@ class TaskVisitor final : public VNVisitor {
                         postRhsp = new AstExtend{pinp->fileline(), postRhsp};
                     }
                 }
+                postRhsp->dtypeFrom(outPinp);
+            }
+        }
+        // An integral formal with a real actual
+        if (VN_IS(outPinp, RToIRoundS) || VN_IS(outPinp, RToIS)) {
+            outPinp = VN_AS(outPinp, NodeUniop)->lhsp();
+            if (postRhsp->isSigned()) {
+                postRhsp = new AstISToRD{pinp->fileline(), postRhsp};
+            } else {
+                postRhsp = new AstIToRD{pinp->fileline(), postRhsp};
             }
             postRhsp->dtypeFrom(outPinp);
         }
