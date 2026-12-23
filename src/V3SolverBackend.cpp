@@ -584,11 +584,10 @@ static bool isRandArraySize(const AstCMethodHard* methodp) {
             break;
         }
     }
-    if (const AstMemberRef* const memberp = VN_CAST(fromp, MemberRef)) {
-        return memberp->varp()->rand().isRandomizable();
-    }
-    const AstVarRef* const refp = VN_CAST(fromp, VarRef);
-    return !refp || refp->varp()->rand().isRandomizable();
+    // Only of a rand array read through rand members: read through a class handle not rand, or
+    // as a function's result, it is a state value (IEEE 1800-2023 18.4, 18.5.8)
+    return (VN_IS(fromp, VarRef) || VN_IS(fromp, MemberRef) || VN_IS(fromp, StructSel))
+           && RandomizeUtil::isRandPath(fromp);
 }
 
 const char* RandDispatch::unmergeableWhy(const AstClass* classp) {
