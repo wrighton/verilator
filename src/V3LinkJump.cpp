@@ -358,22 +358,24 @@ class LinkJumpVisitor final : public VNVisitor {
             new AstMethodCall{flp, queueRefp, "push_back",
                               new AstArg{flp, "", v3Global.rootp()->stdPackageProcessSelfp(flp)}}};
     }
-    static AstNodeVarRef* newQueueRefp(FileLine* const fl, AstVar* const processQueuep,
-                                       const VAccess& access, const std::string& dotted = "") {
+    AstNodeVarRef* newQueueRefp(FileLine* const fl, AstVar* const processQueuep,
+                                const VAccess& access, const std::string& dotted = "") {
         if (dotted != "") return new AstVarXRef{fl, processQueuep, dotted, access};
         if (!processQueuep->lifetime().isStatic() || processQueuep->isTemp()) {
             return new AstVarRef{fl, processQueuep, access};
         }
-        AstPackage* const topPkgp = v3Global.rootp()->dollarUnitPkgp();
-        return new AstVarRef{fl, topPkgp, processQueuep, access};
+        AstNodeModule* const ownerp = processQueuep->isClassMember()
+                                          ? VN_AS(findOwnerp(processQueuep), NodeModule)
+                                          : v3Global.rootp()->dollarUnitPkgp();
+        return new AstVarRef{fl, ownerp, processQueuep, access};
     }
-    static AstStmtExpr* getQueuePushProcessSelfp(FileLine* const fl, AstVar* const processQueuep) {
+    AstStmtExpr* getQueuePushProcessSelfp(FileLine* const fl, AstVar* const processQueuep) {
         AstVarRef* const queueWriteRefp
             = VN_AS(newQueueRefp(fl, processQueuep, VAccess::WRITE), VarRef);
         return getQueuePushProcessSelfp(queueWriteRefp);
     }
-    static AstStmtExpr* getQueueKillStmtp(FileLine* const fl, AstVar* const processQueuep,
-                                          const std::string& dotted = "") {
+    AstStmtExpr* getQueueKillStmtp(FileLine* const fl, AstVar* const processQueuep,
+                                   const std::string& dotted = "") {
         AstNodeVarRef* const queueRefp
             = newQueueRefp(fl, processQueuep, VAccess::READWRITE, dotted);
         AstTaskRef* killQueueCallp = nullptr;
@@ -472,7 +474,14 @@ class LinkJumpVisitor final : public VNVisitor {
     AstVar* getProcessQueuep(AstNode* const nodep, FileLine* const fl) {
         AstNode* const ownerp = findOwnerp(nodep);
 
-        if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
+        if (AstClass* const classp = VN_CAST(ownerp, Class)) {
+            // A static member, as V3Param copies the class for each specialization
+            AstVar* const processQueuep = newProcessQueuep(nodep, fl, VVarType::MEMBER);
+            processQueuep->lifetime(VLifetime::STATIC_EXPLICIT);
+            classp->addMembersp(processQueuep);
+            return processQueuep;
+        }
+        if (VN_IS(ownerp, Package)) {
             AstPackage* const topPkgp = v3Global.rootp()->dollarUnitPkgp();
             AstVar* const processQueuep = newProcessQueuep(nodep, fl, VVarType::VAR);
             processQueuep->lifetime(VLifetime::STATIC_EXPLICIT);
