@@ -1093,6 +1093,9 @@ class RandomSaves final {
         const AstClassRefDType* const objDTypep = VN_CAST(dtypep, ClassRefDType);
         const AstClassRefDType* const elemDTypep
             = arrDTypep ? VN_CAST(arrDTypep->subDTypep()->skipRefp(), ClassRefDType) : nullptr;
+        // Of an array of handles of any dimensions, the handles' type
+        const AstClassRefDType* const nestedElemDTypep
+            = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
         if (objDTypep) {
             // The objects of rand handles are kept too; randomize() does not change the
             // handles themselves
@@ -1104,17 +1107,21 @@ class RandomSaves final {
             AstVar* const copyp = addCopy(declClassp, varp, savep);
             addElements(declClassp, copyp, arrDTypep->elementsConst(), elemDTypep->classp(), savep,
                         restorep, discardp);
-        } else if (!RandomizeUtil::holdsClassHandles(dtypep) || isClearable(dtypep)) {
+        } else if (arrDTypep && fixedHandleArrayClassp(arrDTypep)) {
+            // Of a fixed-size array of fixed-size arrays of handles, each element's
+            AstVar* const copyp = addCopy(declClassp, varp, savep);
+            addNestedElements(new AstVarRef{fl, declClassp, copyp, VAccess::READ}, arrDTypep,
+                              savep, restorep, discardp);
+        } else if (!RandomizeUtil::holdsClassHandles(dtypep) || isClearable(dtypep)
+                   || nestedElemDTypep) {
             AstVar* const copyp = addValueCopy(declClassp, varp, savep, restorep);
-            // Of a dynamic array, queue or associative array of handles, the objects it holds
-            // are kept too, as are those of a fixed-size array: the ones of the copy, which the
-            // array holds again when restored. Kept at every call, also when their class cannot
-            // fail: the objects the solve may constrain are randomized before the holder's solve,
-            // which can still fail after them.
-            if (const AstClassRefDType* const copyElemDTypep
-                = isClearable(dtypep) ? VN_CAST(dtypep->subDTypep()->skipRefp(), ClassRefDType)
-                                      : nullptr) {
-                AstClass* const elemClassp = copyElemDTypep->classp();
+            // Of an array of handles with a dynamic, queue or associative dimension, the objects
+            // it holds are kept too, as are those of a fixed-size array: the ones of the copy,
+            // which the array holds again when restored. Kept at every call, also when their class
+            // cannot fail: the objects the solve may constrain are randomized before the holder's
+            // solve, which can still fail after them.
+            if (nestedElemDTypep) {
+                AstClass* const elemClassp = nestedElemDTypep->classp();
                 build(elemClassp);
                 savep->addStmtsp(
                     newCopyObjectsCallp(declClassp, copyp, elemClassp, SAVE_FUNC_NAME));
@@ -1127,13 +1134,8 @@ class RandomSaves final {
             // their objects alive, and through a cycle of handles back to the object, the object
             if (RandomizeUtil::holdsClassHandles(dtypep)) {
                 for (AstTask* const taskp : {restorep, discardp})
-                    taskp->addStmtsp(newClearp(declClassp, copyp, dtypep));
+                    taskp->addStmtsp(newClearp(declClassp, copyp));
             }
-        } else if (arrDTypep && fixedHandleArrayClassp(arrDTypep)) {
-            // Of a fixed-size array of fixed-size arrays of handles, each element's
-            AstVar* const copyp = addCopy(declClassp, varp, savep);
-            addNestedElements(new AstVarRef{fl, declClassp, copyp, VAccess::READ}, arrDTypep,
-                              savep, restorep, discardp);
         } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
             // Of an unpacked struct, its rand members, so as not to hold copies of the handles
             std::vector<AstMemberDType*> path;
@@ -1191,50 +1193,66 @@ class RandomSaves final {
         return VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)
                || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
     }
+    // One index per dimension of copyp, outermost first. With toClearable, stop before the first
+    // dynamic, queue or associative dimension.
+    static std::vector<AstVar*> newCopyIdxVarps(AstVar* copyp, bool toClearable) {
+        // Named apart for the two loops of a function, one calling the objects, one clearing
+        const std::string prefix = copyp->name() + (toClearable ? "__Vc" : "__Vi");
+        FileLine* const fl = copyp->fileline();
+        std::vector<AstVar*> idxVarps;
+        for (const AstNodeDType* dtypep = copyp->dtypep()->skipRefp();
+             dtypep->isNonPackedArray() && !(toClearable && isClearable(dtypep));
+             dtypep = dtypep->subDTypep()->skipRefp()) {
+            const AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
+            AstNodeDType* const idxDtp = assocDtp ? assocDtp->keyDTypep()
+                                         : VN_IS(dtypep, WildcardArrayDType)
+                                             ? copyp->findStringDType()
+                                             : copyp->findIntDType();
+            AstVar* const idxVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP,
+                prefix + (idxVarps.empty() ? "" : std::to_string(idxVarps.size())), idxDtp};
+            idxVarp->funcLocal(true);
+            idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            idxVarps.push_back(idxVarp);
+        }
+        return idxVarps;
+    }
+    // The statement stmtp, in a loop over copyp with idxVarps
+    static AstNodeStmt* newCopyForeachp(AstClass* declClassp, AstVar* copyp,
+                                        const std::vector<AstVar*>& idxVarps, AstNodeStmt* stmtp) {
+        if (idxVarps.empty()) return stmtp;
+        FileLine* const fl = copyp->fileline();
+        AstVar* idxVarsp = nullptr;
+        for (AstVar* const idxVarp : idxVarps) idxVarsp = AstNode::addNextNull(idxVarsp, idxVarp);
+        AstForeachHeader* const headerp = new AstForeachHeader{
+            fl, new AstVarRef{fl, declClassp, copyp, VAccess::READ}, idxVarsp};
+        return new AstForeach{fl, headerp, stmtp};
+    }
     // Call the method name of each object, of elemClassp or a derived class, that the copy
-    // copyp of a dynamic array, queue or associative array of handles holds
+    // copyp of an array of handles holds, of any dimensions
     AstNodeStmt* newCopyObjectsCallp(AstClass* declClassp, AstVar* copyp, AstClass* elemClassp,
                                      const char* name) {
         FileLine* const fl = copyp->fileline();
-        AstNodeDType* const dtypep = copyp->dtypep()->skipRefp();
-        AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
-        const bool wildcard = VN_IS(dtypep, WildcardArrayDType);
-        AstNodeDType* const idxDtp = assocDtp   ? assocDtp->keyDTypep()
-                                     : wildcard ? copyp->findStringDType()
-                                                : copyp->findIntDType();
-        AstVar* const idxVarp
-            = new AstVar{fl, VVarType::BLOCKTEMP, copyp->name() + "__Vi", idxDtp};
-        idxVarp->funcLocal(true);
-        idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        AstNodeExpr* const fromp = new AstVarRef{fl, declClassp, copyp, VAccess::READ};
-        AstNodeExpr* const idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
-        AstNodeExpr* elemp;
-        if (assocDtp) {
-            elemp = new AstAssocSel{fl, fromp, idxp};
-        } else if (wildcard) {
-            elemp = new AstWildcardSel{fl, fromp, idxp};
-        } else if (VN_IS(dtypep, QueueDType)) {
-            elemp = new AstQueueSel{fl, fromp, idxp};
-        } else {
-            elemp = new AstDynArraySel{fl, fromp, idxp};
-        }
-        elemp->dtypep(dtypep->subDTypep());
+        const std::vector<AstVar*> idxVarps = newCopyIdxVarps(copyp, false);
+        AstNodeExpr* const elemp = RandomizeUtil::newElemSelp(
+            fl, new AstVarRef{fl, declClassp, copyp, VAccess::READ}, idxVarps);
         AstNodeStmt* const callp = newObjectCallp(elemp, elemClassp, name, false);
         VL_DO_DANGLING(elemp->deleteTree(), elemp);
-        AstForeachHeader* const headerp = new AstForeachHeader{
-            fl, new AstVarRef{fl, declClassp, copyp, VAccess::READ}, idxVarp};
-        return new AstForeach{fl, headerp, callp};
+        return newCopyForeachp(declClassp, copyp, idxVarps, callp);
     }
-    // Empty the copy copyp of a value of dtypep
-    static AstNodeStmt* newClearp(AstClass* declClassp, AstVar* copyp,
-                                  const AstNodeDType* dtypep) {
+    // Empty the copy copyp, or, under its fixed-size dimensions, each of its elements that is a
+    // dynamic array, a queue or an associative array
+    static AstNodeStmt* newClearp(AstClass* declClassp, AstVar* copyp) {
         FileLine* const fl = copyp->fileline();
+        const std::vector<AstVar*> idxVarps = newCopyIdxVarps(copyp, true);
+        AstNodeExpr* const elemp = RandomizeUtil::newElemSelp(
+            fl, new AstVarRef{fl, declClassp, copyp, VAccess::WRITE}, idxVarps);
+        const AstNodeDType* const dtypep = elemp->dtypep()->skipRefp();
         const bool assoc = VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
         AstCMethodHard* const clearp
-            = new AstCMethodHard{fl, new AstVarRef{fl, declClassp, copyp, VAccess::WRITE},
-                                 assoc ? VCMethod::ASSOC_CLEAR : VCMethod::DYN_CLEAR};
+            = new AstCMethodHard{fl, elemp, assoc ? VCMethod::ASSOC_CLEAR : VCMethod::DYN_CLEAR};
         clearp->dtypeSetVoid();
-        return clearp->makeStmt();
+        return newCopyForeachp(declClassp, copyp, idxVarps, clearp->makeStmt());
     }
     // The class of the objects of dtypep, a fixed-size array of handles, also of fixed-size
     // arrays of them, or nullptr
