@@ -76,6 +76,19 @@ module t (
     #2 `checkh(w, 8'h3c);
   end
 
+  // A force from C++ of bits the design does not force yet stays, also as the value of a later
+  // force of other bits changes. The .cpp forces all bits to 1.
+  logic [3:0] usrc = 4'h5;
+  logic [39:0] udrv = 40'h40;
+  logic [39:0] u /* verilator forceable */;
+  assign u = udrv;
+  initial begin
+    #5 force u[3:0] = usrc;
+    #1 `checkh(u, 40'hff_ffff_fff5);
+    usrc = 4'h3;
+    #1 `checkh(u, 40'hff_ffff_fff3);
+  end
+
   initial begin
     #60;
     $write("*-* All Finished *-*\n");

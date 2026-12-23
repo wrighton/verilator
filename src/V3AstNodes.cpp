@@ -6040,6 +6040,7 @@ void AstVar::dump(std::ostream& str) const {
     if (noCReset()) str << " [!CRST]";
     if (eventsUnshared()) str << " [EVUNSH]";
     if (noReset()) str << " [!RST]";
+    if (zeroReset()) str << " [ZRST]";
     if (processQueue()) str << " [PROCQ]";
     if (sampled()) str << " [SAMPLED]";
     if (isAssertLocal()) str << " [ASSERTLOCAL]";
@@ -6103,6 +6104,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, noCReset);
     dumpJsonBoolFuncIf(str, eventsUnshared);
     dumpJsonBoolFuncIf(str, noReset);
+    dumpJsonBoolFuncIf(str, zeroReset);
     dumpJsonBoolFuncIf(str, processQueue);
     dumpJsonBoolFuncIf(str, sampled);
     dumpJsonBoolFuncIf(str, isAssertLocal);

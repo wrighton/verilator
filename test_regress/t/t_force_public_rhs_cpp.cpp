@@ -45,6 +45,9 @@ int main(int argc, char** argv) {
     cb_data.time = &t;
     cb_data.value = &val;
     cb_data.user_data = nullptr;
+    if (topp->rootp->t__DOT__u__VforceVpi) {
+        vl_fatal(__FILE__, __LINE__, "main", "Forced before any force");
+    }
     if (!s_risesp || !cb_data.obj) vl_fatal(__FILE__, __LINE__, "main", "Cannot find signals");
     vpi_register_cb(&cb_data);
 
@@ -60,6 +63,8 @@ int main(int argc, char** argv) {
             topp->rootp->t__DOT__w__VforceVal = 0x3c;
             topp->rootp->t__DOT__w__VforceEn = 0xff;
             topp->rootp->t__DOT__w__VforceVpi = 0xff;
+            topp->rootp->t__DOT__u__VforceVal = 0xffffffffffULL;
+            topp->rootp->t__DOT__u__VforceEn = 0xffffffffffULL;
             forced = true;
             topp->eval();
         }

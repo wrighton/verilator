@@ -2679,6 +2679,7 @@ class AstVar final : public AstNode {
     bool m_noCReset : 1;  // Do not do automated CReset creation
     bool m_eventsUnshared : 1;  // No other variable refers to its events, see V3CCtors
     bool m_noReset : 1;  // Do not do automated reset/randomization
+    bool m_zeroReset : 1;  // Reset to zero when constructed, never randomized
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_solverText : 1;  // Holds text a randomizer gives the solver, see V3Randomize
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
@@ -2768,6 +2769,7 @@ class AstVar final : public AstNode {
         m_noCReset = false;
         m_eventsUnshared = false;
         m_noReset = false;
+        m_zeroReset = false;
         m_noSubst = false;
         m_solverText = false;
         m_keepPort = false;
@@ -2983,6 +2985,8 @@ public:
     void eventsUnshared(bool flag) { m_eventsUnshared = flag; }
     bool noReset() const { return m_noReset; }
     void noReset(bool flag) { m_noReset = flag; }
+    bool zeroReset() const { return m_zeroReset; }
+    void zeroReset(bool flag) { m_zeroReset = flag; }
     bool noSubst() const { return m_noSubst; }
     void noSubst(bool flag) { m_noSubst = flag; }
     bool solverText() const { return m_solverText; }

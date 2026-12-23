@@ -738,6 +738,7 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
             = m_xAssignDefault && dtypep->mimicsFourstate() && !valuep && !varp->isFuncLocal();
         const bool zeroReset
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
+               || varp->zeroReset()  // Never randomized
                || varp->isFuncLocal()  // Randomization too slow
                || (basicp && basicp->isZeroInit())
                || (v3Global.opt.underlineZero() && !varp->name().empty() && varp->name()[0] == '_')

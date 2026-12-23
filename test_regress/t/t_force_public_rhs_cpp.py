@@ -15,6 +15,7 @@ test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=["--exe --timing --vpi", test.pli_filename])
 
-test.execute(check_finished=True)
+# A random reset value does not force any bit
+test.execute(check_finished=True, all_run_flags=['+verilator+rand+reset+2'])
 
 test.passes()
