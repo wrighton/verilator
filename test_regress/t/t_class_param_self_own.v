@@ -63,12 +63,15 @@ class R #(int W = 5);
     return W;
   endfunction
   class N #(type P = R#(9));
-    P::T x;
+    typedef P::T pt_t;
+    typedef P::E pe_t;
+    pt_t x;
     typedef type(P::T) U;
     U u;
-    P::E e;
+    pe_t e;
     class M #(type Q = P);
-      Q::T y;
+      typedef Q::T qt_t;
+      qt_t y;
     endclass
     M #() m;
     function new();
@@ -77,7 +80,7 @@ class R #(int W = 5);
     function int pw();
       return P::width();
     endfunction
-    static function P::T ones();
+    static function pt_t ones();
       return '1;
     endfunction
   endclass
