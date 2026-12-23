@@ -756,6 +756,19 @@ class UnknownVisitor final : public VNVisitor {
         m_ftaskp = nodep;
         iterateChildren(nodep);
     }
+    void visit(AstCase* nodep) override {
+        iterateChildren(nodep);
+        // A guard of a select in the expression may assign a temporary, as for a position
+        // costly to copy; V3Case needs the expression pure (V3LiftExpr), so it is assigned to a
+        // temporary before the statement
+        if (nodep->exprp()->isPure()) return;
+        FileLine* const fl = nodep->exprp()->fileline();
+        AstNodeExpr* const exprp = nodep->exprp()->unlinkFrBack();
+        AstVar* const varp = createAddTemp(exprp);
+        nodep->addHereThisAsNext(
+            new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp});
+        nodep->exprp(new AstVarRef{fl, varp, VAccess::READ});
+    }
     void visit(AstCaseItem* nodep) override {
         VL_RESTORER(m_constXCvt);
         VL_RESTORER(m_caseValue);
