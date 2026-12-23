@@ -361,6 +361,7 @@ class InlineCFuncsVisitor final : public VNVisitor {
         if (nodep->recursive()) vtxp->setNoInline("Recursive");
         if (nodep->argsp()) vtxp->setNoInline("Has arguments");
         if (nodep->isVirtual()) vtxp->setNoInline("Virtual method");
+        if (nodep->newVlProcess()) vtxp->setNoInline("Process of its own");
 
         // Check if the function should not be removed
         if (nodep->entryPoint()) vtxp->setKeep("Entry point");

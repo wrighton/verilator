@@ -658,6 +658,8 @@ class AstCFunc final : public AstNode {
     bool m_dpiImportPrototype : 1;  // This is the DPI import prototype (i.e.: provided by user)
     bool m_dpiImportWrapper : 1;  // Wrapper for invoking DPI import prototype from generated code
     bool m_needsVlProcess : 1;  // Needs access to VlProcess of the caller
+    bool m_newVlProcess : 1;  // Runs a process, for which each call makes a new VlProcess. It
+                              // draws from the random state of the caller's.
     bool m_recursive : 1;  // Recursive or part of recursion
     bool m_unlikely : 1;  // Unlikely to get called (though still optimize unlike slow())
     bool m_noLife : 1;  // Disable V3Life on this function - has multiple calls, and reads Syms
@@ -689,6 +691,7 @@ public:
         m_isLoose = false;
         m_isVirtual = false;
         m_needsVlProcess = false;
+        m_newVlProcess = false;
         m_entryPoint = false;
         m_dpiPure = false;
         m_dpiCache = false;
@@ -716,6 +719,7 @@ public:
         return ((rtnTypeVoid() == asamep->rtnTypeVoid()) && (argTypes() == asamep->argTypes())
                 && isLoose() == asamep->isLoose() && voidSelf() == asamep->voidSelf()
                 && needsVlProcess() == asamep->needsVlProcess()
+                && newVlProcess() == asamep->newVlProcess()
                 && isOutlinePart() == asamep->isOutlinePart()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
     }
@@ -768,6 +772,8 @@ public:
     void isVirtual(bool flag) { m_isVirtual = flag; }
     bool needsVlProcess() const { return m_needsVlProcess; }
     void setNeedsVlProcess() { m_needsVlProcess = true; }
+    bool newVlProcess() const { return m_newVlProcess; }
+    void setNewVlProcess() { m_newVlProcess = true; }
     bool entryPoint() const { return m_entryPoint; }
     void entryPoint(bool flag) { m_entryPoint = flag; }
     bool dpiPure() const { return m_dpiPure; }

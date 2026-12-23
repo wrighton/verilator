@@ -10,9 +10,9 @@
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// Procedures without timing run in one process here, which the first of them to end marks
-// finished. The later ones still run in it, so draw from it however their calls are made
-// (IEEE 1800-2023 18.14.1).
+// Procedures without timing run one after the other, each in a process of its own, also after
+// the first has finished. They draw from the random state of their process however their calls are
+// made (IEEE 1800-2023 9.2.1, 18.14.1).
 
 class Rand;
   rand int unsigned m_val;
@@ -40,12 +40,8 @@ module t;
     process p;
     Rand r;
     p = process::self();
-`ifdef VERILATOR
-    // Runs in the process that the first procedure finished. This pins a known limit, that
-    // these procedures run in one process, not a requirement of the standard
-    `checkh(p == first, 1'b1);
+    `checkh(p == first, 1'b0);
     `checkh(first.status(), process::FINISHED);
-`endif
     p.srandom(42);
     Forker::forkNone();
     r = new;

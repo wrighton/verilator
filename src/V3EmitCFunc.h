@@ -552,7 +552,12 @@ public:
             // Set current process so VlRNG() constructors in this function seed from it.
             // Statements moved out of a function keep the current process of where they were.
             AstCStmt* const setProcessp = new AstCStmt{nodep->fileline()};
-            setProcessp->add("VlProcess::currentp(vlProcess.get());");
+            if (nodep->newVlProcess()) {
+                setProcessp->add(
+                    "const VlProcessSameRngGuard __VprocessSameRngGuard{vlProcess.get()};");
+            } else {
+                setProcessp->add("VlProcess::currentp(vlProcess.get());");
+            }
             nodep->prependStmtsp(setProcessp);
         }
 

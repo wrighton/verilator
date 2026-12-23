@@ -334,7 +334,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
 
 void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
     // Create new subfunc for scope
-    const auto createNewSubFuncp = [&](AstScope* const scopep) {
+    const auto createNewSubFuncp = [&](AstScope* const scopep, AstCFunc* const callerp) {
         const string subName{funcp->name() + "__" + scopep->nameDotless()};
         AstCFunc* const subFuncp = new AstCFunc{scopep->fileline(), subName, scopep};
         subFuncp->isLoose(true);
@@ -342,8 +342,7 @@ void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
         subFuncp->declPrivate(true);
         subFuncp->slow(funcp->slow());
         scopep->addBlocksp(subFuncp);
-        // Call it from the top function
-        funcp->addStmtsp(util::callVoidFunc(subFuncp));
+        callerp->addStmtsp(util::callVoidFunc(subFuncp));
         return subFuncp;
     };
     const VNUser1InUse user1InUse;  // AstScope -> AstCFunc: the sub-function for the scope
@@ -352,7 +351,7 @@ void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
         AstScope* const scopep = process.m_scopep;
         AstNodeProcedure* const procp = process.m_procp;
         // Create a sub-function per scope so we can V3Combine them later
-        if (!scopep->user1p()) scopep->user1p(createNewSubFuncp(scopep));
+        if (!scopep->user1p()) scopep->user1p(createNewSubFuncp(scopep, funcp));
         // Add statements to sub-function
         auto* subFuncp = VN_AS(scopep->user1p(), CFunc);
         if (AstNodeStmt* const bodyp = procp->stmtsp()) {
@@ -360,14 +359,21 @@ void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
             // If the process is suspendable, we need a separate function (a coroutine)
             if (procp->isSuspendable()) {
                 funcp->slow(false);
-                subFuncp = createNewSubFuncp(scopep);
+                subFuncp = createNewSubFuncp(scopep, funcp);
                 subFuncp->name(subFuncp->name() + "__Vtiming__" + cvtToStr(scopep->user2Inc()));
                 subFuncp->rtnType("VlCoroutine");
+            } else if (procp->needsVlProcess() && VN_IS(procp, Initial)) {
+                // An initial block seen as a std::process gets its own function too, not to be
+                // one process with the others. Called from theirs, so all run in order.
+                subFuncp->setNeedsVlProcess();
+                subFuncp = createNewSubFuncp(scopep, subFuncp);
+                subFuncp->name(subFuncp->name() + "__Vprocess__" + cvtToStr(scopep->user2Inc()));
+                subFuncp->setNewVlProcess();
             }
             subFuncp->addStmtsp(bodyp);
             if (procp->needsVlProcess()) subFuncp->setNeedsVlProcess();
-            // A coroutine holds a single process, so it is complete here
-            if (procp->isSuspendable()) util::splitCheck(subFuncp);
+            // These hold a single process, so are complete here
+            if (subFuncp != scopep->user1p()) util::splitCheck(subFuncp);
         }
     }
     // Split sub-functions once complete

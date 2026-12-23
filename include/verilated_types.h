@@ -439,6 +439,10 @@ public:
         , m_parentp{parentp} {
         m_parentp->attach(this);
     }
+    // Construct independent process that goes on with a random state
+    explicit VlProcess(const VlRNG& rng)
+        : m_state{RUNNING}
+        , m_rng{rng} {}
 
     inline ~VlProcess();
 
@@ -547,6 +551,7 @@ public:
     bool isKilled() const { return state() == KILLED; }
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
+    const VlRNG& rng() const { return m_rng; }
     void srandom(uint64_t seed) VL_MT_UNSAFE { m_rng.srandom(seed); }
     std::string randstate() const VL_MT_UNSAFE;
     void randstate(const std::string& state) VL_MT_UNSAFE;
@@ -556,9 +561,7 @@ public:
     // the stack that made it current still holds it, so it does not own the saved process.
     static VlProcess* currentp() VL_MT_UNSAFE { return t_currentp; }
     // Set the current process. A killed process is never made current, as it should run no code
-    // that draws from it (IEEE 1800-2023 9.7). A finished process may be: procedures without
-    // timing that run in one function share one process, which the first of them to end
-    // finishes.
+    // that draws from it (IEEE 1800-2023 9.7).
     static void currentp(VlProcess* processp) VL_MT_UNSAFE {
         t_currentp = processp && processp->state() == KILLED ? nullptr : processp;
     }
@@ -687,6 +690,24 @@ public:
     }
     ~VlProcessCurrentGuard() VL_MT_UNSAFE { VlProcess::currentp(m_prevp); }
     VL_UNCOPYABLE(VlProcessCurrentGuard);
+};
+
+/// Runs code of a process of its own, until destroyed. The process was made with a copy of the
+/// random state in use, which then goes on with the one it left.
+class VlProcessSameRngGuard final {
+    VlProcess* const m_processp;  // Process of the code. Not owned, see VlProcess::currentp()
+    VlProcess* const m_prevp = VlProcess::currentp();  // Process current before, as above
+    VlRNG& m_rngr = VlProcess::currentRng();  // That of m_prevp, or if killed of the thread
+
+public:
+    explicit VlProcessSameRngGuard(VlProcess* processp) VL_MT_UNSAFE : m_processp{processp} {
+        VlProcess::currentp(processp);
+    }
+    ~VlProcessSameRngGuard() VL_MT_UNSAFE {
+        VlProcess::currentp(m_prevp);
+        m_rngr = m_processp->rng();
+    }
+    VL_UNCOPYABLE(VlProcessSameRngGuard);
 };
 
 //===================================================================
