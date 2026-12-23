@@ -1,4 +1,4 @@
-%Error: t/t_hier_block_threads_bad.v:21:8: Hierarchical blocks cannot be scheduled on more threads than in thread pool, threads = 4 hierarchical block threads = 8
+%Error: t/t_hier_block_threads_bad.v:21:8: Hierarchical blocks cannot be scheduled on more threads than --hierarchical-threads (by default --threads) = 4, hierarchical block threads = 8
                                          : ... note: In instance 't.genblk1[1].hierCore'
    21 | module Core (
       |        ^~~~

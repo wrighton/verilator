@@ -239,10 +239,10 @@ VStringList V3HierBlock::commandArgs(bool forMkJson) const {
         } else {
             const int poolThreads = v3Global.opt.hierThreads();
             if (poolThreads < blockThreads) {
-                m_modp->v3error("Hierarchical blocks cannot be scheduled on more threads than in "
-                                "thread pool, threads = "
+                m_modp->v3error("Hierarchical blocks cannot be scheduled on more threads than "
+                                "--hierarchical-threads (by default --threads) = "
                                 << poolThreads
-                                << " hierarchical block threads = " << blockThreads);
+                                << ", hierarchical block threads = " << blockThreads);
             }
 
             opts.push_back(" --threads " + std::to_string(blockThreads));
