@@ -17658,7 +17658,9 @@ class WidthVisitor final : public VNVisitor {
         } else if (!expDTypep->isDouble() && underp->isDouble()) {
             AstNode* const oldp
                 = underp;  // Need FINAL on children; otherwise splice would block it
-            spliceCvtS(VN_AS(underp, NodeExpr), true, expDTypep->width());  // Round RHS
+            // An actual only written takes the integral value converted to a real
+            spliceCvtS(VN_AS(underp, NodeExpr), !rhsAccess.isWriteOnly(),
+                       expDTypep->width());  // Round RHS
             underp = userIterateSubtreeReturnEdits(oldp, WidthVP{SELF, FINAL, childStreamUse}.p());
         } else if (readsString || writesString) {
             stringToIntegralError(underp, readsString ? expDTypep : underp->dtypep(), readsString);
