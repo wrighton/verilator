@@ -392,6 +392,25 @@ class OrderGraphBuilder final : public VNVisitorConst {
         }
     }
 
+    // The DPI calls of a library's wrapper (see V3ProtectLib) evaluate the model of their
+    // instance. V3OrderMTaskFixHazards exempts these calls, by their cost, from the order of DPI
+    // hazards, to run instances in parallel. Count each call as writing the handle of the
+    // instance, to order the calls of one instance.
+    void accountLibraryCall(AstNodeCCall* nodep) {
+        const AstCFunc* const funcp = nodep->funcp();
+        if (!funcp->dpiImportWrapper() || !funcp->scopep()->modp()->verilatorLib()) return;
+        // The first argument is the handle, or if that is forceable, an expression that reads the
+        // same variables in each call
+        AstVarScope* handlep = nullptr;
+        if (const AstNodeExpr* const argp = nodep->argsp()) {
+            argp->foreach([&](const AstVarRef* refp) {
+                if (!handlep) handlep = refp->varScopep();
+            });
+        }
+        if (!handlep) return;
+        recordRawAccess(handlep, VAccess::READWRITE, nodep);
+    }
+
     void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
@@ -399,6 +418,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
     void visit(AstCCall* nodep) override {
         iterateChildrenConst(nodep);
         accountEnqueuingCall(nodep);
+        accountLibraryCall(nodep);
         // A logic callee accesses its non-local variables at the call
         V3Sched::util::foreachCallAccess(nodep, [&](AstVarScope* vscp, VAccess access) {
             accountVarAccess(vscp, access, nodep);
