@@ -656,9 +656,10 @@ class ParamProcessor final {
         int index = varp->user3() / 256;
         const char ch = varp->user3() & 255;
         string st = cvtToStr(ch);
+        static constexpr int radix = 'Z' - 'A' + 1;  // The index's digits are letters
         while (index) {
-            st += cvtToStr(static_cast<char>((index % 25) + 'A'));
-            index /= 26;
+            st += cvtToStr(static_cast<char>((index % radix) + 'A'));
+            index /= radix;
         }
         return st;
     }
