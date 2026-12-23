@@ -4406,8 +4406,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             const std::unordered_map<string, const AstNode*>& pins = cellPins(instp->cellp);
             const auto pit = pins.find(portName);
             if (pit == pins.end()) return nullptr;
-            const AstVarRef* const refp = VN_CAST(pit->second, VarRef);
+            // A dotted name, as of an interface instance in a generate block, is a cross reference
+            const AstNodeVarRef* const refp = VN_CAST(pit->second, NodeVarRef);
             if (!refp || !refp->varp()) return nullptr;
+            // An upward name is resolved from an instance above, not the module above: not found
+            const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+            if (xrefp && xrefp->upward()) return nullptr;
             const IfaceInst* const parentp = instp->parentp;
             // An interface instance of the module above, else a port of it bound above
             const AstIfaceRefDType* const dtypep
@@ -4424,6 +4428,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                     return it->second;
                 }
             }
+            // Only a port of the module above is bound further up
+            if (!VN_IS(refp, VarRef)) return nullptr;
             instp = parentp;
             portName = refp->varp()->name();
         }
