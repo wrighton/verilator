@@ -11822,10 +11822,69 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         return nullptr;
     }
+    // The module a scope is in, nullptr if in a package; sets viaGenForp if in a generate loop
+    static const AstNodeModule* scopeModulep(const VSymEnt* symp, bool* viaGenForp = nullptr) {
+        for (; symp; symp = symp->parentp()) {
+            const AstGenBlock* const blockp = VN_CAST(symp->nodep(), GenBlock);
+            if (blockp && blockp->genforp() && viaGenForp) *viaGenForp = true;
+            if (const AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) return cellp->modp();
+            if (const AstModule* const modp = VN_CAST(symp->nodep(), Module)) return modp;
+        }
+        return nullptr;
+    }
+    // The path to the instance of a disable's target named without a path, if it is in a module
+    // above (IEEE 1800-2023 23.8, 23.9): the name of that module. V3Param may specialize it, so
+    // V3LinkJump must refer to its variables as to those of another instance. Marks
+    // the disable unsupported if that name does not lead there from all instances.
+    string upwardDisablePath(AstDisable* nodep, const string& name) {
+        bool viaGenFor = false;
+        const AstNodeModule* const fromModp = scopeModulep(m_curSymp);
+        const AstNodeModule* const targetModp
+            = scopeModulep(m_statep->getNodeSym(nodep->targetp())->parentp(), &viaGenFor);
+        if (!fromModp || !targetModp || fromModp == targetModp) return "";
+        const string target = nodep->targetp()->prettyNameQ();
+        if (viaGenFor) nodep->unsupported(target + " in a generate loop of a module above");
+        const string modName = targetModp->origName();
+        const auto checkScopes = [&](VSymEnt* symp) {
+            for (; symp; symp = symp->parentp()) {
+                const bool isInst = VN_IS(symp->nodep(), Cell) || VN_IS(symp->nodep(), Module);
+                const AstNodeModule* const modp = isInst ? scopeModulep(symp) : nullptr;
+                if (modp == targetModp) return;
+                if ((modp && modp->origName() == modName) || symp->findIdFallback(modName)) {
+                    nodep->unsupported(target + " in a module above, whose name "
+                                       + AstNode::prettyNameQ(modName)
+                                       + " is also declared in between");
+                }
+            }
+        };
+        checkScopes(m_curSymp);
+        std::unordered_set<const AstNode*> targetps{nodep->targetp()};
+        for (VSymEnt* const instSymp : m_statep->moduleInstanceSyms(fromModp)) {
+            const VSymEnt* foundp = nullptr;
+            for (VSymEnt* symp = instSymp; symp && !foundp; symp = symp->parentp()) {
+                foundp = symp->findIdFlat(name);
+            }
+            if (!foundp || foundp->nodep() != nodep->targetp()) {
+                nodep->unsupported(target + " in a module above, as another instance of "
+                                   + fromModp->prettyNameQ() + " finds another one");
+            }
+            if (nodep->unsupported().empty()) checkScopes(instSymp);
+            // V3LinkJump reports it only if it matters for a target, so let it see each
+            if (foundp && (VN_IS(foundp->nodep(), Task) || VN_IS(foundp->nodep(), NodeBlock))
+                && targetps.emplace(foundp->nodep()).second) {
+                AstDisable* const otherp = new AstDisable{nodep->fileline(), nullptr};
+                otherp->targetp(foundp->nodep());
+                otherp->unsupported(nodep->unsupported());
+                nodep->addNextHere(otherp);
+            }
+        }
+        return modName;
+    }
     void visit(AstDisable* nodep) override {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
-        if (!nodep->unsupported().empty()) {  // Left by V3LinkJump
+        if (!nodep->unsupported().empty()) {
+            if (nodep->targetp()) return;  // Added by upwardDisablePath, for V3LinkJump
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: disable of " << nodep->unsupported());
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
@@ -11858,7 +11917,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 nodep->targetPath(targetPath);  // For V3EmitV to emit it as written
                 if (!hasPartSelect) {
                     const string instancePath
-                        = targetInstancePath(m_lexicalPaths, nodep->targetp(), targetPath);
+                        = targetPath.find('.') == string::npos
+                              ? upwardDisablePath(nodep, targetPath)
+                              : targetInstancePath(m_lexicalPaths, nodep->targetp(), targetPath);
                     if (!instancePath.empty()) {
                         // Keep only the instance prefix so V3LinkJump can reference the selected
                         // instance's process queue without reparsing the disable target.

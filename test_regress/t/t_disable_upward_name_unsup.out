@@ -1,0 +1,18 @@
+%Error-UNSUPPORTED: t/t_disable_upward_name_unsup.v:14:14: Unsupported: disable of 'b_levels' in a module above, as another instance of 'child_levels' finds another one
+                                                         : ... note: In instance 't.u_level.u_child'
+   14 |   initial #1 disable b_levels;
+      |              ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_disable_upward_name_unsup.v:39:14: Unsupported: disable of 'b_mixed' in a module above, as another instance of 'child_mixed' finds another one
+                                                         : ... note: In instance 't.u_fast.u_child'
+   39 |   initial #1 disable b_mixed;
+      |              ^~~~~~~
+%Error-UNSUPPORTED: t/t_disable_upward_name_unsup.v:27:14: Unsupported: disable of 'b_hidden' in a module above, whose name 'hidden' is also declared in between
+                                                         : ... note: In instance 't.u_hidden.u_child'
+   27 |   initial #1 disable b_hidden;
+      |              ^~~~~~~
+%Error-UNSUPPORTED: t/t_disable_upward_name_unsup.v:9:14: Unsupported: disable of 'b_loop' in a generate loop of a module above
+                                                        : ... note: In instance 't.g[1].u_child'
+    9 |   initial #1 disable b_loop;
+      |              ^~~~~~~
+%Error: Exiting due to

@@ -2398,7 +2398,7 @@ void AstDelay::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
 }
 const char* AstDisable::broken() const {
-    BROKEN_RTN(!m_targetp && !targetRefp());
+    BROKEN_RTN(!m_targetp && !targetRefp() && m_unsupported.empty());
     return nullptr;
 }
 void AstDisable::dump(std::ostream& str) const {

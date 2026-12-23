@@ -568,6 +568,14 @@ class LinkJumpVisitor final : public VNVisitor {
         }
         return isDeferredAssertion(nodep);
     }
+    // Whether a disable target is a block with statements that may make deferred reports
+    bool mayMakeReports(const AstNode* const targetp) {
+        const AstBegin* const beginp = VN_CAST(targetp, Begin);
+        if (!beginp || m_uncountedBegins.count(beginp)) return false;
+        if (beginp->exists([](const AstNode* np) { return makesDeferredReport(np); })) return true;
+        m_uncountedBegins.emplace(beginp);
+        return false;
+    }
     // Count the disables of a block that may own deferred reports: the outermost scope of a
     // process, or the label of a deferred assertion. V3Assert drops the reports pending at a
     // disable of either (IEEE 1800-2023 16.4.4).
@@ -844,6 +852,12 @@ class LinkJumpVisitor final : public VNVisitor {
             // Linking errors on the disable target are already reported upstream.
             // Drop this node to avoid cascading into an internal assertion.
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
+        if (!nodep->unsupported().empty()
+            && (VN_IS(targetp, Fork) || inFunction() || targetMaySuspend(targetp)
+                || mayMakeReports(targetp))) {
+            nodep->targetp(nullptr);  // Leave it to report, as above
             return;
         }
         if (AstTask* const taskp = VN_CAST(targetp, Task)) {
