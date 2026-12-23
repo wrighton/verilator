@@ -4,8 +4,9 @@
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
 // SPDX-License-Identifier: CC0-1.0
 
-// Defparams of one parameter in modules at different depths, in two files, whose order IEEE
-// 1800-2023 23.10.1 leaves undefined, all of the same value
+// Defparams of one parameter in modules at different depths, in two files. Which of
+// defparams in different files wins is undefined (IEEE 1800-2023 23.10.1), so all set the
+// same value, and the check is that they compile and give it
 
 // verilog_format: off
 `define stop $stop
