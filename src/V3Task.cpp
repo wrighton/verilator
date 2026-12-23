@@ -1322,6 +1322,9 @@ class TaskVisitor final : public VNVisitor {
     AstTopScope* const m_topScopep = v3Global.rootp()->topScopep();  // The AstTopScope
     AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
+    AstNode* m_procp = nullptr;  // CFunc, procedure, or fork branch the statements run in
+    // Temporary holding a new object of a class in a process, before the outputs are passed back
+    std::map<std::pair<const AstNode*, const AstClass*>, AstVarScope*> m_newObjps;
     bool m_inSensesp = false;  // Are we under a senitem?
     // Variables created by createVarScope, shared by instances
     V3SharedTmps m_funcTmps{"__Vfunc", VVarType::BLOCKTEMP};  // For function calls
@@ -1905,6 +1908,14 @@ class TaskVisitor final : public VNVisitor {
         return false;
     }
 
+    static bool passesBack(const AstNodeFTask* nodep) {
+        // Whether a call copies values back to the caller's actuals
+        for (const AstNode* const declp : nodep->declspList()) {
+            const AstVar* const varp = VN_CAST(declp, Var);
+            if (varp && varp->isWritable() && !varp->isRef()) return true;
+        }
+        return false;
+    }
     bool hasRefArgument(AstNodeFTask* nodep) {
         for (AstNode* const declp : nodep->declspList()) {
             if (AstVar* const varp = VN_CAST(declp, Var)) {
@@ -1993,7 +2004,7 @@ class TaskVisitor final : public VNVisitor {
     }
 
     AstNodeStmt* createNonInlinedFTask(AstNodeFTaskRef* refp, AstVarScope* outvscp,
-                                       AstCNew*& cnewpr) {
+                                       AstNodeExpr*& newExprpr) {
         // outvscp is the variable for functions only, if nullptr, it's a task
         UASSERT_OBJ(refp->taskp(), refp, "Unlinked?");
         AstCFunc* const cfuncp = m_statep->ftaskCFuncp(refp->taskp());
@@ -2006,8 +2017,28 @@ class TaskVisitor final : public VNVisitor {
             AstCNew* const cnewp = new AstCNew{refp->fileline(), cfuncp};
             cnewp->dtypep(refp->dtypep());
             ccallp = cnewp;
-            // Parent AstNew will replace with this CNew
-            cnewpr = cnewp;
+            // The values of outputs are passed back on the return of the constructor, before the
+            // statement uses the object (IEEE 1800-2023 13.5)
+            if (!passesBack(refp->taskp())) {
+                // Parent AstNew will replace with this CNew
+                newExprpr = cnewp;
+            } else if (VN_IS(refp->backp(), StmtExpr)) {  // super.new()
+                beginp->addNext(cnewp->makeStmt());
+            } else {
+                // Call the constructor first, into a temporary shared by the calls in the process,
+                // as each uses it only up to its statement
+                FileLine* const flp = refp->fileline();
+                const AstClass* const classp
+                    = VN_AS(refp->dtypep()->skipRefp(), ClassRefDType)->classp();
+                AstVarScope*& newvscp = m_newObjps[{m_procp, classp}];
+                if (!newvscp) {
+                    newvscp = m_taskTmps.make(flp, m_scopep, refp->dtypep(),
+                                              refp->taskp()->shortName() + "__Vnew");
+                }
+                beginp->addNext(
+                    new AstAssign{flp, new AstVarRef{flp, newvscp, VAccess::WRITE}, cnewp});
+                newExprpr = new AstVarRef{flp, newvscp, VAccess::READ};
+            }
         } else if (const AstMethodCall* const mrefp = VN_CAST(refp, MethodCall)) {
             // Test before unlinking 'fromp', which it inspects
             const bool viaVif = TaskStateVisitor::isVirtualIfaceMethodCall(refp);
@@ -3585,13 +3616,13 @@ class TaskVisitor final : public VNVisitor {
             = resetResult || (newResult && holdsHandle(nodep->taskp()->fvarp()->dtypep()));
         // Create cloned statements
         AstNodeStmt* beginp;
-        AstCNew* cnewp = nullptr;
+        AstNodeExpr* newExprp = nullptr;
         if (m_statep->ftaskNoInline(nodep->taskp())
             || TaskStateVisitor::isVirtualIfaceMethodCall(nodep)
             || TaskStateVisitor::initCall(nodep)) {
             processArgs(nodep);
             // This may share VarScope's with a public task, if any.  Yuk.
-            beginp = createNonInlinedFTask(nodep, outvscp, cnewp /*ref*/);
+            beginp = createNonInlinedFTask(nodep, outvscp, newExprp /*ref*/);
         } else {
             beginp = createInlinedFTask(nodep, outvscp);
             if (nullResult && nullInlinedResult(beginp, outvscp)) nullResult = false;
@@ -3614,8 +3645,13 @@ class TaskVisitor final : public VNVisitor {
 
         if (VN_IS(nodep, New)) {  // New not legal as while() condition
             insertBeforeStmt(nodep, beginp);
-            UASSERT_OBJ(cnewp, nodep, "didn't create cnew for new");
-            nodep->replaceWith(cnewp);
+            if (newExprp) {
+                nodep->replaceWith(newExprp);
+            } else {  // A super.new() called by 'beginp'
+                UASSERT_OBJ(VN_IS(nodep->backp(), StmtExpr), nodep,
+                            "Constructor called before a statement other than super.new.");
+                nodep->unlinkFrBack();
+            }
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else if (VN_IS(nodep->backp(), NodeAssign)) {
             UASSERT_OBJ(nodep->taskp()->isFunction(), nodep,
@@ -3646,10 +3682,17 @@ class TaskVisitor final : public VNVisitor {
         }
         UINFO(4, "  FTask REF Done.");
     }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_procp);
+        m_procp = nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstCFunc* const nodep) override {
         VL_RESTORER(m_cfuncp);
+        VL_RESTORER(m_procp);
         VL_RESTORER(m_autoVarNum);
         m_cfuncp = nodep;
+        m_procp = nodep;
         m_autoVarNum = 0;
         iterateChildren(nodep);
     }
@@ -4045,7 +4088,9 @@ class TaskVisitor final : public VNVisitor {
     }
     void visit(AstForkItem* nodep) override {
         VL_RESTORER(m_forkItemp);
+        VL_RESTORER(m_procp);
         m_forkItemp = nodep;
+        m_procp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstForeach* nodep) override {  // LCOV_EXCL_LINE
