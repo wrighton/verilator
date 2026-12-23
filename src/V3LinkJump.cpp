@@ -129,6 +129,7 @@ class LinkJumpVisitor final : public VNVisitor {
     V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
     // Blocks whose disables need no count, found at their first disable
     std::unordered_set<const AstBegin*> m_uncountedBegins;
+    std::unordered_set<const AstTask*> m_forkTrackedTasks;  // Tasks whose queue has fork items
     bool m_inCombo = false;  // In an always_comb or always_latch, which cannot suspend
     bool m_inOtherInstance = false;  // Under a test that a disable is of another instance
     std::unordered_map<const AstNodeModule*, AstVar*> m_instanceMarkers;  // Per-module variables
@@ -374,9 +375,10 @@ class LinkJumpVisitor final : public VNVisitor {
                                    const AstVar* const processQueuep) {
         return processQueuep->isTemp() ? targetInstancePath(nodep) : "";
     }
-    // What to jump to the end of to end the process of the innermost fork item under 'targetp':
-    // the fork item, or the block that is its last statement, so the jump moves with the block's
-    // body if a disable by name of the block later puts that in a process of its own
+    // What to jump to the end of to end the process of the innermost fork item under 'targetp', or
+    // under the current task if nullptr: the fork item, or the block that is its last statement,
+    // so the jump moves with the block's body if a disable by name of the block later puts that in
+    // a process of its own
     AstNode* innerForkItemEndp(const AstNodeBlock* const targetp) const {
         AstNode* endp = nullptr;
         AstNode* innerp = nullptr;  // Entry inside the current one
@@ -389,7 +391,7 @@ class LinkJumpVisitor final : public VNVisitor {
             }
             innerp = blockp;
         }
-        return nullptr;
+        return targetp ? nullptr : endp;
     }
     static AstStmtExpr* getQueuePushProcessSelfp(AstVarRef* const queueRefp) {
         // Constructs queue.push_back(std::process::self()) statement
@@ -921,8 +923,17 @@ class LinkJumpVisitor final : public VNVisitor {
             AstStmtExpr* const killStmtp = insertKillStmtp(nodep, processQueuep);
 
             // process::kill does not terminate the currently running process immediately.
-            // If we disable the current task by name from inside itself, jump to its end.
-            if (isInTarget(taskp)) addJumpAfterKill(killStmtp, taskp);
+            // If we disable the current task by name from inside itself, jump to its end, or if in
+            // a fork in it, to the end of the fork item.
+            if (isInTarget(taskp)) {
+                AstNode* const branchEndp = innerForkItemEndp(nullptr);
+                // Track the fork items too, as some may not have started yet
+                if (branchEndp && m_forkTrackedTasks.emplace(taskp).second) {
+                    prependNestedForkBranchQueuePushes(taskp, processQueuep, nodep->fileline(),
+                                                       false);
+                }
+                addJumpAfterKill(killStmtp, branchEndp ? branchEndp : taskp);
+            }
         } else if (VN_IS(targetp, Fork)) {
             if (stdProcessMissing(nodep)) return;
             handleDisableOnFork(nodep);
