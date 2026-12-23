@@ -471,7 +471,166 @@ module t (
   end
   assign latch_a[0] = rand_a[0];
   `signal(LATCH, latch_b);
+
+  // Bits assigned on some paths only, and other bits later
+  logic [6:0] partial_latch_if;
+  always_comb begin  // nosynth
+    if (rand_b[0]) partial_latch_if[2:0] = rand_a[2:0];
+    partial_latch_if[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_IF, partial_latch_if);
+
+  logic [6:0] partial_latch_nested;
+  always_comb begin  // nosynth
+    if (rand_b[0]) begin
+      if (rand_b[1]) partial_latch_nested[2:0] = rand_a[2:0];
+    end
+    partial_latch_nested[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_NESTED, partial_latch_nested);
+
+  logic [6:0] partial_latch_whole;
+  always_comb begin  // nosynth
+    if (rand_b[0]) partial_latch_whole = rand_a[6:0];
+    partial_latch_whole[6:3] = rand_a[10:7];
+  end
+  `signal(PARTIAL_LATCH_WHOLE, partial_latch_whole);
+
+  logic [6:0] partial_latch_loop;
+  always_comb begin  // nosynth
+    for (int i = 0; i < 3; ++i) begin
+      if (rand_b[i]) begin
+        partial_latch_loop[i] = rand_a[i];
+        break;
+      end
+    end
+    partial_latch_loop[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_LOOP, partial_latch_loop);
+
+  logic [6:0] partial_latch_else;
+  logic [2:0] partial_latch_else_other;
+  always_comb begin  // nosynth
+    if (rand_b[0]) begin
+      partial_latch_else_other = rand_a[9:7];
+    end else begin
+      partial_latch_else[2:0] = rand_a[2:0];
+      partial_latch_else_other = rand_a[12:10];
+    end
+    partial_latch_else[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_ELSE, partial_latch_else);
+  `signal(PARTIAL_LATCH_ELSE_OTHER, partial_latch_else_other);
+
+  logic [6:0] partial_latch_case3;
+  always_comb begin  // nosynth
+    case (rand_b[1:0])
+      2'd0: partial_latch_case3[2:0] = rand_a[2:0];
+      2'd1: partial_latch_case3[2:0] = ~rand_a[2:0];
+      2'd2: partial_latch_case3[2:0] = rand_a[5:3];
+      default: ;
+    endcase
+    partial_latch_case3[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_CASE3, partial_latch_case3);
+
+  logic [6:0] partial_latch_do;
+  always_comb begin  // nosynth
+    int i;
+    i = 0;
+    do begin
+      if (rand_b[i]) begin
+        partial_latch_do[i] = rand_a[i];
+        break;
+      end
+      ++i;
+    end while (i < 3);
+    partial_latch_do[6:3] = rand_a[6:3];
+  end
+  `signal(PARTIAL_LATCH_DO, partial_latch_do);
+
+  logic [6:0] partial_latch_array [2];
+  always_comb begin  // nosynth
+    if (rand_b[0]) partial_latch_array[0] = rand_a[6:0];
+    partial_latch_array[1] = rand_a[13:7];
+  end
+  `signal(PARTIAL_LATCH_ARRAY, {partial_latch_array[1], partial_latch_array[0]});
+
+  logic [6:0] partial_latch_element [2];
+  always_comb begin  // nosynth
+    if (rand_b[0]) partial_latch_element[0] = rand_a[6:0];
+    partial_latch_element[0][2:0] = rand_a[9:7];
+  end
+  `signal(PARTIAL_LATCH_ELEMENT, partial_latch_element[0]);
   // verilator lint_on LATCH
+
+  // Bits assigned on some paths only, and all assigned again later
+  logic [6:0] partial_reassigned;
+  always_comb begin
+    if (rand_b[0]) partial_reassigned[6:3] = rand_a[6:3];
+    partial_reassigned[2:0] = rand_a[2:0];
+    partial_reassigned[6:3] = rand_a[10:7];
+  end
+  `signal(PARTIAL_REASSIGNED, partial_reassigned);
+
+  // A store overwritten later, with the variable read in another block
+  logic [6:0] partial_dead_a;
+  logic [2:0] partial_dead_b;
+  always_comb partial_dead_a[2:0] = rand_a[2:0];
+  always_comb begin
+    partial_dead_a[6:3] = rand_a[6:3];
+    if (rand_b[0]) partial_dead_b = rand_a[9:7];
+    partial_dead_b = partial_dead_a[2:0] ^ rand_a[12:10];
+  end
+  `signal(PARTIAL_DEAD_A, partial_dead_a);
+  `signal(PARTIAL_DEAD_B, partial_dead_b);
+
+  // Bits assigned on some paths only, all assigned again later, beside bits of another driver
+  logic [6:0] partial_foreign;
+  assign partial_foreign[6:3] = {1'b0, partial_foreign[2:0]};
+  always_comb begin
+    if (rand_b[0]) partial_foreign[2:0] = ~rand_a[2:0];
+    partial_foreign[2:0] = rand_a[2:0];
+  end
+  `signal(PARTIAL_FOREIGN, partial_foreign);
+
+  logic [6:0] partial_reassigned_element [2];
+  always_comb begin
+    if (rand_b[0]) partial_reassigned_element[0] = rand_a[6:0];
+    partial_reassigned_element[0] = rand_a[13:7];
+    partial_reassigned_element[1] = rand_a[20:14];
+  end
+  `signal(PARTIAL_REASSIGNED_ELEMENT,
+          {partial_reassigned_element[1], partial_reassigned_element[0]});
+
+  logic [6:0] partial_reassigned_array [2];
+  logic [6:0] partial_reassigned_array_src [2];
+  assign partial_reassigned_array_src[0] = rand_a[13:7];
+  assign partial_reassigned_array_src[1] = rand_a[20:14];
+  always_comb begin
+    if (rand_b[0]) partial_reassigned_array[0] = rand_a[6:0];
+    partial_reassigned_array = partial_reassigned_array_src;
+  end
+  `signal(PARTIAL_REASSIGNED_ARRAY, {partial_reassigned_array[1], partial_reassigned_array[0]});
+
+  logic [2:0] partial_element_foreign [2];
+  always_comb begin
+    if (rand_b[0]) partial_element_foreign[1][2:1] = ~rand_a[1:0];
+    partial_element_foreign[1][2:1] = rand_a[1:0];
+  end
+  assign partial_element_foreign[1][0] = partial_element_foreign[1][1];
+  assign partial_element_foreign[0] = rand_a[4:2];
+  `signal(PARTIAL_ELEMENT_FOREIGN, {partial_element_foreign[1], partial_element_foreign[0]});
+
+  // A temporary dropped at a join, then assigned in part, and only that part read
+  logic [6:0] dropped_temporary_tmp;
+  logic [2:0] dropped_temporary;
+  always_comb begin
+    if (rand_b[0]) dropped_temporary_tmp = rand_a[6:0];
+    dropped_temporary_tmp[2:0] = rand_a[9:7];
+    dropped_temporary = dropped_temporary_tmp[2:0] ^ rand_a[12:10];
+  end
+  `signal(DROPPED_TEMPORARY, dropped_temporary);
 
   // verilator lint_off MULTIDRIVEN
   logic static_temporary_a;
