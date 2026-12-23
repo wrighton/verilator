@@ -236,10 +236,11 @@ VStringList V3HierBlock::commandArgs(bool forMkJson) const {
             V3Control::getHierWorkersFileLine(m_modp->origName())
                 ->v3warn(E_UNSUPPORTED, "Specifying workers for nested hierarchical blocks");
         } else {
-            if (v3Global.opt.threads() < blockThreads) {
+            const int poolThreads = v3Global.opt.hierThreads();
+            if (poolThreads < blockThreads) {
                 m_modp->v3error("Hierarchical blocks cannot be scheduled on more threads than in "
                                 "thread pool, threads = "
-                                << v3Global.opt.threads()
+                                << poolThreads
                                 << " hierarchical block threads = " << blockThreads);
             }
 

@@ -244,13 +244,20 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add(m_lowProfilep);
 
         txtp->add("hier_workers -hier-dpi \"" + m_libName + s_comboUpdateSuffix
-                  + "\" -workers 16'd" + std::to_string(V3Control::getHierWorkers(m_libName))
-                  + "\n");
+                  + "\" -workers 16'd" + workers() + "\n");
         txtp->add("hier_workers -hier-dpi \"" + m_libName + s_seqUpdateSuffix + "\" -workers 16'd"
-                  + std::to_string(V3Control::getHierWorkers(m_libName)) + "\n");
+                  + workers() + "\n");
         // No workers for combo_ignore
         txtp->add("`verilog\n");
         txtp->add("`endif\n");
+    }
+
+    // Threads the parent is to count for a call evaluating the library. A hierarchical child has
+    // those of its module, which its library's name may differ from, as with parameters.
+    std::string workers() const {
+        const bool childThreads = v3Global.opt.hierChild() && v3Global.opt.threads() > 1;
+        return std::to_string(childThreads ? v3Global.opt.threads()
+                                           : V3Control::getHierWorkers(m_libName));
     }
 
     void hashComment(AstTextBlock* txtp, FileLine* fl) {
@@ -905,8 +912,8 @@ class ProtectVisitor final : public VNVisitor {
         // An evaluation of the library like the other updates, so likewise not a DPI hazard
         m_lowProfilep->add("profile_data -hier-dpi \"" + m_lowName + "\" -cost 64'd"
                            + std::to_string(v3Global.currentHierBlockCost()) + "\n");
-        m_lowProfilep->add("hier_workers -hier-dpi \"" + m_lowName + "\" -workers 16'd"
-                           + std::to_string(V3Control::getHierWorkers(m_libName)) + "\n");
+        m_lowProfilep->add("hier_workers -hier-dpi \"" + m_lowName + "\" -workers 16'd" + workers()
+                           + "\n");
     }
 
     // The update of the clocks calls that function in place of the full update when its events

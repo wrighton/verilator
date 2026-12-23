@@ -153,8 +153,9 @@ The grammar of control commands is as follows:
 .. option:: hier_workers -module "<module_name>" -workers <worker_count>
 
    Specifies how many threads need to be used for scheduling given module with
-   :option:`/*verilator&32;hier_block*/` metacomment. This number needs to be
-   smaller than :vlopt:`--threads` to fit in a thread schedule.
+   :option:`/*verilator&32;hier_block*/` metacomment. This number must not be
+   larger than :vlopt:`--hierarchical-threads`, which is :vlopt:`--threads` by
+   default, to fit in a thread schedule.
    See :ref:`Hierarchical Verilation`.
 
 .. option:: inline -module "<modulename>"
