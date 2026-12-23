@@ -625,6 +625,8 @@ class AstToDfgSynthesize final {
     CfgBlockMap<DfgVertexVar*> m_bbToCondp;  // Map from CfgBlock ->  terminating branch condition
     CfgEdgeMap<DfgVertexVar*> m_edgeToPredicatep;  // Map CfgGraphEdge -> path predicate to there
     CfgDominatorTree m_domTree;  // The dominator tree of the current CFG
+    // Variable -> its bits whose drivers were dropped at a join, see addDrivenBits
+    std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_dropped;
 
     // STATE - Some debug aid
     // We stop after synthesizing s_dfgSynthDebugLimit vertices (if non-zero).
@@ -711,6 +713,31 @@ class AstToDfgSynthesize final {
             next = driver.m_hi + 1;
         }
         return next == splicep->size();
+    }
+
+    // Add the bits the drivers of the splice drive to 'bits', each element of an array as a run
+    // of bits
+    static void addDrivenBits(VIntervalSet<uint64_t>& bits, DfgVertexSplice* splicep) {
+        // 64 bits, as the bits of a large array can outnumber 32 bits
+        const uint64_t width = splicep->isPacked() ? 1 : splicep->dtype().elemDtype().size();
+        for (const Driver& driver : gatherDrivers(splicep)) {
+            const DfgUnitArray* const unitp = driver.m_vtxp->cast<DfgUnitArray>();
+            DfgVertexSplice* const elemp
+                = unitp ? unitp->srcp()->cast<DfgVertexSplice>() : nullptr;
+            if (elemp) {
+                const uint64_t lsb = driver.m_lo * width;
+                for (const Driver& part : gatherDrivers(elemp)) {
+                    bits.add(VIntervalSet<uint64_t>{lsb + part.m_lo, lsb + part.m_hi + 1});
+                }
+                continue;
+            }
+            bits.add(VIntervalSet<uint64_t>{driver.m_lo * width, (driver.m_hi + 1) * width});
+        }
+    }
+
+    // Record the bits driven by the binding of a variable dropped at a join
+    void recordDropped(AstVarScope* vscp, DfgVertexVar* vtxp) {
+        addDrivenBits(m_dropped[vscp], vtxp->srcp()->as<DfgVertexSplice>());
     }
 
     // Returns true if the driver cone contains any variable introduced by
@@ -1138,6 +1165,7 @@ class AstToDfgSynthesize final {
             // Record for removal if not assigned on both paths
             if (it == thenSymTab.end()) {
                 toRemove.emplace_back(varp);
+                recordDropped(varp, pair.second);
                 continue;
             }
             // Join paths with the predicate
@@ -1150,6 +1178,9 @@ class AstToDfgSynthesize final {
 
         // Remove variables not assigned on both paths
         for (AstVarScope* const varp : toRemove) elseSymTab.erase(varp);
+        for (const auto& pair : thenSymTab) {
+            if (!elseSymTab.count(pair.first)) recordDropped(pair.first, pair.second);
+        }
 
         // Done
         return true;
@@ -1580,6 +1611,22 @@ class AstToDfgSynthesize final {
         }
     }
 
+    // Returns true if the bits of outputs dropped at a join are all driven in the given output
+    // symbol table. Otherwise they keep their value on a path, which is a latch. A temporary that
+    // removeUnobservable deleted is no output, and its bits not driven again are not read.
+    bool checkDroppedDriven(const SymTab& oSymTab) const {
+        return !m_logicp->foreachSink([&](const DfgVertex& sink) {
+            AstVarScope* const vscp
+                = sink.as<DfgUnresolved>()->singleSink()->as<DfgVertexVar>()->vscp();
+            const auto droppedIt = m_dropped.find(vscp);
+            const auto it = oSymTab.find(vscp);
+            if (droppedIt == m_dropped.end() || it == oSymTab.end()) return false;
+            VIntervalSet<uint64_t> driven;
+            addDrivenBits(driven, it->second->srcp()->as<DfgVertexSplice>());
+            return !droppedIt->second.minus(driven).empty();
+        });
+    }
+
     // Returns true if all external updates to volatile variables are observed correctly
     bool checkExtWrites() {
         for (const DfgVertex* const vtxp : m_logicp->synth()) {
@@ -1700,6 +1747,7 @@ class AstToDfgSynthesize final {
         m_bbToISymTab = cfg.makeBlockMap<SymTab>();
         m_bbToOSymTab = cfg.makeBlockMap<SymTab>();
         m_bbToCondp = cfg.makeBlockMap<DfgVertexVar*>();
+        m_dropped.clear();
 
         // Synthesize all blocks
         for (const V3GraphVertex& vtx : cfg.vertices()) {
@@ -1727,8 +1775,15 @@ class AstToDfgSynthesize final {
         // Check exernal writes are observed correctly
         if (!checkExtWrites()) return false;
 
+        SymTab& oSymTab = m_bbToOSymTab[cfg.exit()];
+        // Check bits dropped at a join are driven again
+        if (!checkDroppedDriven(oSymTab)) {
+            ++m_ctx.m_synt.nonSynLatch;
+            return false;
+        }
+
         // Add resolved output variable drivers
-        return addSynthesizedOutput(m_bbToOSymTab[cfg.exit()]);
+        return addSynthesizedOutput(oSymTab);
     }
 
     // Synthesize a DfgLogic into regular vertices. Returns ture on success.
