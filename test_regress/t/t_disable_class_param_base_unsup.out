@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_disable_class_param_base_unsup.v:19:5: Unsupported: disable of 'run', as it may be inherited: class 'Derived' extends a type parameter
+                                                             : ... Suggest call a task with the disable, declared where 'run' is
+   19 |     disable run;
+      |     ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

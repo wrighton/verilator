@@ -376,8 +376,11 @@ class LinkJumpVisitor final : public VNVisitor {
     }
     AstStmtExpr* getQueueKillStmtp(FileLine* const fl, AstVar* const processQueuep,
                                    const std::string& dotted = "") {
-        AstNodeVarRef* const queueRefp
-            = newQueueRefp(fl, processQueuep, VAccess::READWRITE, dotted);
+        // The queue of a super class is linked after V3Param, which may specialize that class
+        AstNodeExpr* const queueRefp
+            = processQueuep->isClassMember() && findOwnerp(processQueuep) != m_modp
+                  ? static_cast<AstNodeExpr*>(new AstParseRef{fl, processQueuep->name()})
+                  : newQueueRefp(fl, processQueuep, VAccess::READWRITE, dotted);
         AstTaskRef* killQueueCallp = nullptr;
         for (AstNode* const itemp : v3Global.rootp()->stdPackageProcessp()->memberspList()) {
             if (itemp->name() == "killQueue") {
@@ -836,6 +839,8 @@ class LinkJumpVisitor final : public VNVisitor {
         UINFO(8, "   DISABLE " << nodep);
         AstNode* const targetp = nodep->targetp();
         if (!targetp) {
+            // Leave one unsupported for V3LinkDot to report after V3Param, if still there then
+            if (!nodep->unsupported().empty()) return;
             // Linking errors on the disable target are already reported upstream.
             // Drop this node to avoid cascading into an internal assertion.
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);

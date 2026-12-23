@@ -795,6 +795,7 @@ class AstDisable final : public AstNodeStmt {
     // @astgen op1 := targetRefp : Optional[AstNodeExpr]  // Reference to link in V3LinkDot
     // @astgen ptr := m_targetp : Optional[AstNode]  // Task or block after V3LinkDot
     string m_targetPath;  // Dotted target as written but any index select, set by V3LinkDot
+    string m_unsupported;  // What of it is unsupported, to report after V3Param, or empty
 public:
     AstDisable(FileLine* fl, AstNodeExpr* targetRefp)
         : ASTGEN_SUPER_Disable(fl) {
@@ -808,6 +809,8 @@ public:
     AstNode* targetp() const { return m_targetp; }
     void targetPath(const string& path) { m_targetPath = path; }
     const string& targetPath() const { return m_targetPath; }
+    void unsupported(const string& reason) { m_unsupported = reason; }
+    const string& unsupported() const { return m_unsupported; }
     bool isBrancher() const override { V3ERROR_NA_RETURN(true); }  // Node removed early
 };
 class AstDisableFork final : public AstNodeStmt {

@@ -9560,12 +9560,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
             // parametric classes if referenced function can be linked in the first pass.
             if (!m_isParam || !taskp
                 || (taskp->classMethod() && taskModulep && taskModulep->hasParameterList())) {
-                if (m_insideClassExtParam) {
+                if (m_insideClassExtParam && !(m_ds.m_disablep && !nodep->dotted().empty())) {
                     // The reference may point to a method declared in a super class, which is
                     // proved by a parameter. In such a case, it can't be linked at the first
                     // stage. Must not do any linking, because e.g. might find an extends of an
                     // upper class because the current class (under parent) isn't yet importing
-                    // it's extended class symbols.
+                    // it's extended class symbols. A path of a disable names no such method.
                     return;
                 }
                 if (AstClass* const targetClassp
@@ -11773,9 +11773,63 @@ class LinkDotResolveVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(itemsp), itemsp);
         }
     }
+    // The target of a disable by a plain name in a class with a parameterized super class. Other
+    // names in such a class may be linked after V3Param, but V3LinkJump lowers disables before it,
+    // so find it in the super classes before their parameters are applied.
+    AstNode* findClassDisableTargetp(AstDisable* nodep, const string& name) {
+        VSymEnt* foundp = nullptr;
+        for (VSymEnt* symp = m_curSymp; symp && !foundp; symp = symp->fallbackp()) {
+            foundp = symp->findIdFlat(name);
+            // Members of super classes are found before what is around the class
+            std::unordered_set<const AstClass*> seenps;  // A class extending itself is an error
+            for (AstClass* classp = VN_CAST(symp->nodep(), Class);
+                 classp && !foundp && seenps.emplace(classp).second;) {
+                const AstClassExtends* extendsp = classp->extendsp();
+                while (extendsp && extendsp->isImplements()) {
+                    extendsp = VN_AS(extendsp->nextp(), ClassExtends);
+                }
+                if (!extendsp) break;
+                const AstClassRefDType* const refp
+                    = VN_CAST(extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep(),
+                              ClassRefDType);
+                if (!refp || !refp->classp()) {
+                    nodep->unsupported(
+                        AstNode::prettyNameQ(name) + ", as it may be inherited: class "
+                        + classp->prettyNameQ() + " extends a type parameter\n" + nodep->warnMore()
+                        + "... Suggest call a task with the disable, declared where "
+                        + AstNode::prettyNameQ(name) + " is");
+                    return nullptr;
+                }
+                classp = refp->classp();
+                foundp = m_statep->getNodeSym(classp)->findIdFlat(name);
+                // Local members are not visible here (IEEE 1800-2023 8.18)
+                const AstNodeFTask* const ftaskp
+                    = foundp ? VN_CAST(foundp->nodep(), NodeFTask) : nullptr;
+                if (ftaskp && ftaskp->isHideLocal()) foundp = nullptr;
+            }
+        }
+        // Then in the modules above that with the class
+        for (VSymEnt* symp = m_curSymp; symp && !foundp; symp = symp->parentp()) {
+            foundp = symp->findIdFlat(name);
+        }
+        AstNode* const targetp = foundp ? foundp->nodep() : nullptr;
+        if (VN_IS(targetp, Task) || VN_IS(targetp, NodeBlock)) return targetp;
+        if (VN_IS(targetp, GenBlock)) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Generate block referenced by disable");
+        } else {
+            nodep->targetRefp()->v3error(
+                "Can't find definition of block/task: " << AstNode::prettyNameQ(name));
+        }
+        return nullptr;
+    }
     void visit(AstDisable* nodep) override {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
+        if (!nodep->unsupported().empty()) {  // Left by V3LinkJump
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: disable of " << nodep->unsupported());
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
         bool hasPartSelect = false;
         const string targetPath
             = nodep->targetRefp() ? extractDottedPath(nodep->targetRefp(), hasPartSelect) : "";
@@ -11783,7 +11837,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
         m_ds.init(m_curSymp);
         m_ds.m_dotPos = DP_FIRST;
         m_ds.m_disablep = nodep;
-        iterateChildren(nodep);
+        if (m_insideClassExtParam && VN_IS(nodep->targetRefp(), ParseRef)) {
+            nodep->targetp(findClassDisableTargetp(nodep, targetPath));
+        } else {
+            iterateChildren(nodep);
+        }
         if (nodep->targetRefp()) {
             if (AstTaskRef* const taskRefp = VN_CAST(nodep->targetRefp(), TaskRef)) {
                 nodep->targetp(taskRefp->taskp());

@@ -2404,6 +2404,7 @@ const char* AstDisable::broken() const {
 void AstDisable::dump(std::ostream& str) const {
     Super::dump(str);
     if (!targetPath().empty()) str << " " << targetPath();
+    if (!unsupported().empty()) str << " [UNSUPPORTED " << unsupported() << "]";
     str << " -> ";
     if (targetp()) {
         targetp()->dump(str);
@@ -2413,6 +2414,7 @@ void AstDisable::dump(std::ostream& str) const {
 }
 void AstDisable::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, targetPath);
+    dumpJsonStrFunc(str, unsupported);
     dumpJsonGen(str);
 }
 void AstDisplay::dump(std::ostream& str) const {

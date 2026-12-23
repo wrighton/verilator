@@ -1,0 +1,8 @@
+%Error: t/t_disable_class_param_base_bad.v:15:13: Can't find definition of block/task: 'nosuch'
+   15 |     disable nosuch;
+      |             ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_disable_class_param_base_bad.v:16:13: Can't find definition of block/task: 'v'
+   16 |     disable v;
+      |             ^
+%Error: Exiting due to
