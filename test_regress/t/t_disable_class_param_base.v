@@ -150,6 +150,34 @@ class Plain extends Base #(9) implements Icls;
   endtask
 endclass
 
+// Of tasks of a class that is not parameterized, inherited through one that is
+class Bottom;
+  int n = 0;
+  static int n_static = 0;
+  task run_bottom(int count);
+    #10;
+    n += count;
+    #10;
+    n += count;
+  endtask
+  static task automatic run_bottom_static(int count);
+    #10;
+    n_static += count;
+    #10;
+    n_static += count;
+  endtask
+endclass
+class Between #(
+    int R = 1
+) extends Bottom;
+endclass
+class Top extends Between #(5);
+  task kill();
+    disable run_bottom;
+    disable run_bottom_static;
+  endtask
+endclass
+
 // Never used, so what its disable names is not needed
 class Unused #(
     type T = Base #(1)
@@ -258,6 +286,21 @@ module t;
       disable run_implements;
     endtask
   endclass
+
+  initial begin
+    automatic Top top = new;
+    automatic Bottom bottom = new;
+    fork
+      top.run_bottom(1);
+      bottom.run_bottom(1);
+      top.run_bottom_static(1);
+    join_none
+    #15 top.kill();
+    #10;
+    `checkd(top.n, 1);
+    `checkd(bottom.n, 1);
+    `checkd(Bottom::n_static, 1);
+  end
 
   initial begin
     automatic Implements impl = new;
