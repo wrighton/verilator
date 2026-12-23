@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_disable_class_genblock_unsup.v:19:7: Unsupported: Generate block referenced by disable
+   19 |       disable g_block;
+      |       ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

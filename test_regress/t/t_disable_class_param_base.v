@@ -26,6 +26,12 @@ interface class Icls;
   pure virtual task stop();
 endclass
 
+interface class IclsParam #(
+    int K = 0
+);
+  pure virtual task stop_param();
+endclass
+
 class Base #(
     int K = 0
 );
@@ -236,12 +242,31 @@ module t;
     endtask
   endclass
 
+  // Of a class that only implements interface classes
+  int n_implements = 0;
+  task run_implements();
+    #10;
+    ++n_implements;
+    #10;
+    ++n_implements;
+  endtask
+  class Implements implements IclsParam #(3), Icls;
+    virtual task stop_param();
+      disable run_implements;
+    endtask
+    virtual task stop();
+      disable run_implements;
+    endtask
+  endclass
+
   initial begin
+    automatic Implements impl = new;
     automatic Outside o = new;
     automatic Around a = new;
     automatic Around::Inner i = new;
     automatic Nest #(1)::Inner i_nest = new;
     fork
+      run_implements();
       Nest#(1)::run_nest();
       Nest#(5)::run_nest();
       run_module();
@@ -255,6 +280,7 @@ module t;
     o.kill();
     i.kill();
     i_nest.kill();
+    impl.stop_param();
     a.run_block();
     #10;
     `checkd(Base#(7)::n_same, 1);
@@ -265,6 +291,7 @@ module t;
     `checkd(Base#(8)::n_virt, 2);
     `checkd(Around::n_block, 1);
     `checkd(Nest#(1)::n, 2);
+    `checkd(n_implements, 1);
     `checkd(Nest#(5)::n, 1);
     `checkd(u_sub0.n, 2);
     `checkd(u_sub1.n, 1);
