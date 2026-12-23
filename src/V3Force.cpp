@@ -326,7 +326,6 @@ private:
     std::unordered_set<const AstVar*> m_memberReadVars;  // Variables read through an interface
     std::unordered_map<const AstVar*, ForcePaths> m_sharedPaths;  // Of m_memberReadVars
     std::unordered_map<const AstVarScope*, ForcePaths> m_scopePaths;  // Of other variables
-    std::unordered_set<AstVar*> m_clockedWrites;
     // Keys of the parts of variables continuously assigned (see partKey), ordered to find the
     // keys starting with a key
     std::unordered_map<const AstVarScope*, std::set<std::string>> m_contParts;
@@ -884,9 +883,6 @@ public:
         }
         return info;
     }
-
-    void markClockedWrite(AstVar* varp) { m_clockedWrites.insert(varp); }
-    bool hasClockedWrite(AstVar* varp) const { return m_clockedWrites.count(varp); }
 
     // The key of the part 'exprp' of the variable 'refp', of its selections of elements and
     // members, each ending with ';', so the key of a part within another starts with the other's
@@ -1696,7 +1692,6 @@ public:
 
 class ForceDiscoveryVisitor final : public VNVisitorConst {
     ForceState& m_state;  // Force state shared across passes
-    bool m_inClockedActive = false;  // Under a clocked always block
     const AstAssignW* m_contAssignp = nullptr;  // Continuous assignment whose LHS is iterated
 
     void buildForceableUnpackedArray(AstVarScope* const nodep,
@@ -1796,21 +1791,6 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
         if (m_contAssignp && nodep->access().isWriteOrRW()) {
             m_state.markContinuousWrite(m_contAssignp->lhsp(), nodep);
         }
-    }
-
-    void visit(AstAssign* nodep) override {
-        if (m_state.doingAssign() && m_inClockedActive) {
-            if (AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef)) {
-                m_state.markClockedWrite(lhsp->varp());
-            }
-        }
-        iterateChildrenConst(nodep);
-    }
-
-    void visit(AstActive* nodep) override {
-        VL_RESTORER(m_inClockedActive);
-        m_inClockedActive = nodep->hasClocked();
-        iterateChildrenConst(nodep);
     }
 
     void visit(AstVarScope* nodep) override {
@@ -2166,12 +2146,7 @@ class ForceConvertVisitor final : public VNVisitor {
         // an error, so the disjoint longest static prefixes of a variable are assigned apart:
         // the variable these rules mean is the released prefix, which keeps its value if no
         // continuous assignment drives any of it.
-        const bool fullBitwiseRelease
-            = ForceState::isBitwiseDType(releasedVarp) && !rangeInfo.m_hasArraySel && !selp
-              && rangeInfo.m_rangeLsb == 0 && rangeInfo.m_rangeMsb == releasedVarp->width() - 1;
-        if (m_state.releaseKeeps(lhsp, lhsVarRefp)
-            && !(m_state.doingAssign() && m_state.hasClockedWrite(releasedVarp)
-                 && fullBitwiseRelease)) {
+        if (m_state.releaseKeeps(lhsp, lhsVarRefp)) {
             // Member/struct paths on non-bitwise types do not lower to a plain VarRef/bit range,
             // so their current forced value is recovered via the same synthetic path index.
             // if (!continuously_driven) lhs = force_read_current(lhs_path);
