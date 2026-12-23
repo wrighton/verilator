@@ -1214,8 +1214,10 @@ void EmitCSyms::emitSymHdr() {
     if (v3Global.opt.mtasks()) {
         puts("\n// MULTI-THREADING\n");
         puts("VlThreadPool* __Vm_threadPoolp;\n");
-        puts("VlScheduleProgress<" + std::to_string(v3Global.opt.threads())
-             + "> __Vm_schedule_progress_nba;\n");
+        // Schedules of multithreaded hierarchical blocks can be wider than --threads
+        const uint32_t threads
+            = std::max<uint32_t>(v3Global.opt.threads(), v3Global.scheduleThreads());
+        puts("VlScheduleProgress<" + std::to_string(threads) + "> __Vm_schedule_progress_nba;\n");
     }
 
     if (v3Global.opt.profExec()) {

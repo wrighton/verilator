@@ -115,6 +115,7 @@ class V3Global final {
     // Number of each source line, by file and line number, warning at run time of a missing
     // associative array element passed to a const ref argument as a copy
     std::unordered_map<uint64_t, uint32_t> m_refCopySites;
+    uint32_t m_scheduleThreads = 0;  // Threads of the widest schedule of an exec graph
     bool m_usesReactiveTiming = false;  // Design has suspendable processes in the Reactive region
     bool m_usesStdPackage = false;  // Design uses the std package
     bool m_usesSuspendableExports = false;  // Design uses timing constructs in suspendable exports
@@ -228,6 +229,10 @@ public:
         return m_refCopySites.emplace(key, m_refCopySites.size() + 1).first->second;
     }
     size_t refCopySites() const { return m_refCopySites.size(); }
+    uint32_t scheduleThreads() const { return m_scheduleThreads; }
+    void addScheduleThreads(uint32_t threads) {
+        m_scheduleThreads = std::max(m_scheduleThreads, threads);
+    }
     bool hasSampled() const { return m_hasSampled; }
     void setHasSampled() { m_hasSampled = true; }
     bool hasAssertCtlReads() const { return m_hasAssertCtlReads; }

@@ -1302,6 +1302,7 @@ void implement(AstNetlist* netlistp) {
         processMTaskBodies(execGraphp);
 
         for (const ThreadSchedule& schedule : packed) {
+            v3Global.addScheduleThreads(schedule.m_threads.size());
             // Replace the graph body with its multi-threaded implementation.
             implementExecGraph(execGraphp, schedule);
         }
