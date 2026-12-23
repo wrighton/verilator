@@ -251,10 +251,11 @@ package std;
     static function void killQueue(ref process processQueue[$]);
 `ifdef VERILATOR_TIMING
       process current = process::self();
-      repeat (processQueue.size()) begin
-        process p = processQueue.pop_front();
-        if (p) p.disable_process();
-      end
+      // Taken out first, as one resumed by this may execute the target again, and is not to end
+      process ended[$] = processQueue;
+      processQueue.delete();
+      // As disable_process() of each, but none is resumed until all are ended
+      $c("VlProcess::disableAll(", ended, ");");
       // disable_process() only marks KILLED, so a caller that disabled itself keeps running.
       // kill() also stops a killed caller; call it last, once the whole queue is disabled.
       if (current.status() == KILLED) current.kill();

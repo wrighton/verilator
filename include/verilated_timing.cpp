@@ -1267,31 +1267,43 @@ void VlProcess::forkSyncOnKillClear(VlForkSyncState* forkSyncp) {
     m_forkSyncOnKillDone = false;
 }
 
-void VlProcess::disableNested(bool kill, int depth) {
+void VlProcess::completeKills(Kills& kills) {
+    for (VlForkSyncOnKillRef& ref : kills) {
+        ref->done();
+        ref = nullptr;
+    }
+}
+
+void VlProcess::kill(Kills& kills) {
+    state(KILLED);
+    if (m_forkSyncOnKillp && !m_forkSyncOnKillDone) {
+        m_forkSyncOnKillDone = true;
+        kills.push_back(std::move(m_forkSyncOnKillp));
+    }
+}
+
+void VlProcess::disableNested(Kills& kills, bool killThis, int depth) {
     // Shallow trees, the usual ones, are disabled recursively, the cheapest way; deeper levels
     // without recursing, as a chain of nested forks may be deeper than the stack allows
     // recursion. Recursing this deep needs well under the smallest default thread stack
     // (128 KiB), even unoptimized with sanitizers.
     static constexpr int MAX_DEPTH = 64;
     if (depth >= MAX_DEPTH) {
-        disableTree(kill);
+        disableTree(kills, killThis);
         return;
     }
-    if (kill) state(KILLED);
-    // childp->disableNested() may resume coroutines and mutate m_children
+    if (killThis) kill(kills);
+    // childp->disableNested() may detach it from m_children
     const std::set<VlProcess*> children = m_children;
     for (VlProcess* const childp : children) {
-        childp->disableNested(!childp->completed(), depth + 1);
+        childp->disableNested(kills, !childp->completed(), depth + 1);
     }
-    if (kill) m_forkSyncOnKillp = nullptr;
 }
 
-void VlProcess::disableTree(bool kill) {
+void VlProcess::disableTree(Kills& kills, bool killThis) {
     // A process disabling its children, which it took when it started disabling them, as
-    // disabling a child may resume coroutines that change them
+    // disabling a child may detach it
     struct Level final {
-        VlProcess* procp;  // The process
-        bool killed;  // If killed here, so its fork..join on-kill counter goes once done
         size_t begin;  // Index of its first child in 'children'
         size_t next;  // Index of the next child to disable
         size_t end;  // Index after its last child
@@ -1304,14 +1316,12 @@ void VlProcess::disableTree(bool kill) {
     VlProcess* procp = this;  // Process to disable next, if any
     while (true) {
         if (procp) {
-            if (kill) procp->state(KILLED);
+            if (killThis) procp->kill(kills);
             if (!procp->m_children.empty()) {
                 const size_t begin = children.size();
                 children.insert(children.end(), procp->m_children.begin(),
                                 procp->m_children.end());
-                levels.push_back(Level{procp, kill, begin, begin, children.size()});
-            } else if (kill) {
-                procp->m_forkSyncOnKillp = nullptr;
+                levels.push_back(Level{begin, begin, children.size()});
             }
             procp = nullptr;
         }
@@ -1319,10 +1329,9 @@ void VlProcess::disableTree(bool kill) {
         Level& level = levels.back();
         if (level.next < level.end) {
             procp = children[level.next++];
-            kill = !procp->completed();
+            killThis = !procp->completed();
             continue;
         }
-        if (level.killed) level.procp->m_forkSyncOnKillp = nullptr;
         children.resize(level.begin);
         levels.pop_back();
     }
@@ -1344,11 +1353,6 @@ void VlProcess::state(int s) {
     // back to waiting when it evaluates its trigger, at every trigger evaluation when polling
     if (VL_UNLIKELY(m_waitEvaluates) && s != KILLED && m_waitListp) {
         m_waitListp->noteStateChanged();
-    }
-    if (s == KILLED && m_forkSyncOnKillp && !m_forkSyncOnKillDone) {
-        m_forkSyncOnKillDone = true;
-        m_forkSyncOnKillp->done();
-        m_forkSyncOnKillp = nullptr;
     }
 }
 

@@ -600,13 +600,7 @@ bool AstNode::isDisableQueuePushSelfStmt() {
     AstStmtExpr* const stmtExprp = VN_CAST(this, StmtExpr);
     if (!stmtExprp) return false;
     AstCMethodHard* const methodp = VN_CAST(stmtExprp->exprp(), CMethodHard);
-    if (!methodp || methodp->name() != "push_back") return false;
-    AstNode* const basep = methodp->fromp()->baseFromp(false);
-    if (AstVarRef* const refp = VN_CAST(basep, VarRef)) return refp->varp()->processQueue();
-    if (AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
-        return memberRefp->varp() && memberRefp->varp()->processQueue();
-    }
-    return false;
+    return methodp && methodp->method() == VCMethod::ARRAY_PUSH_BACK_PROCESS;
 }
 
 // First reference in 'nodep' to the state of the instance declaring it, or nullptr

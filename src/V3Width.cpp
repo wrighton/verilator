@@ -8981,6 +8981,14 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name()),
                                       argp->exprp()->unlinkFrBack()};
+            // Only V3LinkJump adds to a process queue, and only at the back
+            const AstNode* const basep = newp->fromp()->baseFromp(false);
+            const AstNodeVarRef* const varRefp = VN_CAST(basep, NodeVarRef);
+            const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef);
+            const AstVar* const varp = varRefp      ? varRefp->varp()
+                                       : memberRefp ? memberRefp->varp()
+                                                    : nullptr;
+            if (varp && varp->processQueue()) newp->method(VCMethod::ARRAY_PUSH_BACK_PROCESS);
             newp->dtypeSetVoid();
         } else if (nodep->name() == "and" || nodep->name() == "or" || nodep->name() == "xor"
                    || nodep->name() == "sum" || nodep->name() == "product") {

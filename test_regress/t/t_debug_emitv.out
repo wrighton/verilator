@@ -2601,21 +2601,11 @@ package std;
         endtask
         static task killQueue(ref process processQueue[$]);
             process current;
+            process ended[$];
             current = self();
-            begin : unnamedblk1_1
-                int __Vrepeat0;
-                __Vrepeat0 = processQueue.size();
-                while ((__Vrepeat0 > 32'h0)) begin
-                    begin : unnamedblk1
-                        process p;
-                        p = processQueue.pop_front();
-                        if ((null != p)) begin
-                            p.disable_process();
-                        end
-                    end
-                    __Vrepeat0 = (__Vrepeat0 - 32'h1);
-                end
-            end
+            ended = processQueue;
+            processQueue.clear();
+            $c(VlProcess::disableAll(ended););
             if ((current.status() == process::KILLED)) begin
                 current.kill();
             end
@@ -2810,8 +2800,8 @@ package Pkg;
         begin : named
             fork
             begin
-                __VprocessQueue_named__0.push_back(
-                                                   self());
+                __VprocessQueue_named__0.push_back_process(
+                                                           self());
                 #1;
             end
             join

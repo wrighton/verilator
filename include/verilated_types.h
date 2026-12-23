@@ -370,6 +370,9 @@ public:
                         void (*releasep)(VlForkSyncState*))
         : m_statep{std::move(statep)}
         , m_releasep{releasep} {}
+    VlForkSyncOnKillRef(VlForkSyncOnKillRef&& other) noexcept
+        : m_statep{std::move(other.m_statep)}
+        , m_releasep{other.m_releasep} {}
     VL_UNCOPYABLE(VlForkSyncOnKillRef);
     VlForkSyncOnKillRef& operator=(VlForkSyncOnKillRef&& other) {
         reset();
@@ -440,12 +443,24 @@ public:
     inline ~VlProcess();
 
 private:
-    // Kills this process if 'kill', and its descendants that have not completed, recursing
+    // The fork..joins that the processes one statement kills complete. Completing one may resume
+    // a process at once, which is to see all of them killed (IEEE 1800-2023 9.6.2, 9.7), so they
+    // are completed only after all are killed.
+    using Kills = std::vector<VlForkSyncOnKillRef>;
+    static void completeKills(Kills& kills);
+    // Kills this process
+    void kill(Kills& kills);
+    // Kills this process if 'killThis', and its descendants that have not completed, recursing
     // while 'depth' is shallow
-    void disableNested(bool kill, int depth);
-    // Kills this process if 'kill', and its descendants that have not completed, without
+    void disableNested(Kills& kills, bool killThis, int depth);
+    // Kills this process if 'killThis', and its descendants that have not completed, without
     // recursing
-    void disableTree(bool kill);
+    void disableTree(Kills& kills, bool killThis);
+    void disableTogether(bool killThis) {
+        Kills kills;
+        disableNested(kills, killThis, 0);
+        completeKills(kills);
+    }
 
 public:
     void attach(VlProcess* childp) {
@@ -473,11 +488,29 @@ public:
     void state(int s);
     // IEEE 1800-2023 9.7: killing a completed process still terminates its live
     // descendants, but leaves the process state unchanged
-    void disable() { disableNested(!completed(), 0); }
-    void disableFork() { disableNested(false, 0); }
+    void disable() { disableTogether(!completed()); }
+    void disableFork() { disableTogether(false); }
+    // As disable() of each std::process in 'queue', but none runs on until all are killed
+    template <typename T_Queue>
+    static void disableAll(const T_Queue& queue) {
+        Kills kills;
+        for (int i = 0; i < queue.size(); ++i) {
+            const auto& ref = queue.at(i);
+            if (!ref) continue;  // A null in a queue of the design's own
+            VlProcess& process = *ref->m_process;
+            process.disableNested(kills, !process.completed(), 0);
+        }
+        completeKills(kills);
+    }
     void forkSyncOnKill(std::shared_ptr<VlForkSyncState> forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
+    // Whether completed as well as all its descendants, so nothing is left to disable
+    bool isDone() const { return completed() && m_children.empty(); }
+    // Whether to drop the done processes of a queue of 'size' ones before adding one: a few times
+    // in 'size' calls, so a call takes amortized constant time, and the queue has at most a small
+    // multiple of the processes not done
+    static bool dropsDone(size_t size) VL_MT_SAFE;
     bool completedFork() const {
         for (const VlProcess* const childp : m_children)
             if (!childp->completed()) return false;
@@ -2270,6 +2303,20 @@ public:
         m_deque.push_back(value);
         adoptElemDefault(m_deque.back());
         applyBound();
+    }
+    // Append a std::process to the processes a disable ends
+    void push_back_process(const T_Value& value) {
+        // Now and then drop the processes with nothing left to end
+        if (VL_UNLIKELY(VlProcess::dropsDone(m_deque.size()))) {
+            size_t kept = 0;
+            for (size_t i = 0; i < m_deque.size(); ++i) {
+                if (m_deque[i]->m_process->isDone()) continue;
+                if (kept != i) m_deque[kept] = m_deque[i];
+                ++kept;
+            }
+            m_deque.resize(kept);
+        }
+        push_back(value);
     }
     // An element given as a queue of another bound, converted to the element type
     template <typename T_Elem, size_t N_ElemMaxSize,

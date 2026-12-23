@@ -1273,7 +1273,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_ALIAS_RANDOM,            "alias_random",           false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_OWN_OBJECT,              "own_object",             false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDOM_OBJECT,           "random_object",          false,  CLEAN,  false,      "r") \
-    macro(RANDOMIZER_STATE_CONSTR,            "state_constr",           false,  CLEAN,  false,      "rrrr")
+    macro(RANDOMIZER_STATE_CONSTR,            "state_constr",           false,  CLEAN,  false,      "rrrr") \
+    macro(ARRAY_PUSH_BACK_PROCESS,            "push_back_process",      false,  CLEAN,  false,      "r")
 // clang-format on
 // The methods of the dynamic trigger scheduler for watched waits, and those added after them, are
 // listed last, not sorted, so the names generated for other waits, which hash the method

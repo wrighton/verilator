@@ -450,6 +450,14 @@ thread_local VlProcessRef* VlProcess::t_releasingp = nullptr;
 
 std::string VlProcess::randstate() const VL_MT_UNSAFE { return m_rng.get_randstate(); }
 void VlProcess::randstate(const std::string& state) VL_MT_UNSAFE { m_rng.set_randstate(state); }
+bool VlProcess::dropsDone(size_t size) VL_MT_SAFE {
+    static constexpr size_t MIN_SIZE = 16;  // Smaller queues are left as they are
+    static constexpr size_t DROPS = 8;  // In 'size' calls; several, so none is long in coming
+    static constexpr uint64_t SPREAD = 0x9e3779b97f4a7c15ULL;  // Spreads them for any sizes
+    if (size < MIN_SIZE) return false;
+    static thread_local uint64_t t_calls = 0;
+    return ((++t_calls * SPREAD) >> 32) % size < DROPS;
+}
 VlRNG& VlProcess::currentRng() VL_MT_SAFE {
     if (t_currentp) return t_currentp->m_rng;
     return VlRNG::vl_thread_rng();
