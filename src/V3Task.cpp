@@ -2908,7 +2908,8 @@ class TaskVisitor final : public VNVisitor {
         if (cfuncp->dpiExportImpl()) cfuncp->cname(nodep->cname());
 
         if (cfuncp->dpiImportWrapper()) {
-            cfuncp->cname(nodep->cname());
+            // As in C, and so as V3ProtectLib writes it to give its cost and workers
+            cfuncp->cname(AstNode::prettyName(nodep->cname()));
             // A profiled cost is counted at the import call by V3InstrCount
             if (dpiFuncp->cost()) cfuncp->cost(0);
         }

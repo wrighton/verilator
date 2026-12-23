@@ -230,11 +230,12 @@ VStringList V3HierBlock::commandArgs(bool forMkJson) const {
         opts.push_back(" --hierarchical-params-file " + typeParametersFilename());
     }
 
-    const int blockThreads = V3Control::getHierWorkers(m_modp->origName());
+    const string modName = m_modp->prettyDehashOrigOrName();  // As the user gives it
+    const int blockThreads = V3Control::getHierWorkers(modName);
     if (blockThreads > 1) {
         if (!inEmpty()) {
-            V3Control::getHierWorkersFileLine(m_modp->origName())
-                ->v3warn(E_UNSUPPORTED, "Specifying workers for nested hierarchical blocks");
+            V3Control::getHierWorkersFileLine(modName)->v3warn(
+                E_UNSUPPORTED, "Specifying workers for nested hierarchical blocks");
         } else {
             const int poolThreads = v3Global.opt.hierThreads();
             if (poolThreads < blockThreads) {
