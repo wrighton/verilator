@@ -7,16 +7,24 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0x exp=%0x (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
+
+`ifdef TEST_NAME_UNDERSCORES
+ `define PAR par__x
+ `define PAR_NAME "par__x"
+`else
+ `define PAR par
+ `define PAR_NAME "par"
+`endif
 // verilog_format: on
 
 `ifdef VERILATOR
 `verilator_config
-hier_workers -module "par" -workers 2
+hier_workers -module `PAR_NAME -workers 2
 `verilog
 `endif
 
 // Its library's name has the parameter's value
-module par #(
+module `PAR #(
     parameter int STEP = 1
 ) (
     input logic clk,
@@ -47,7 +55,7 @@ module t (
   logic [31:0] sum[PARS];
 
   for (genvar i = 0; i < PARS; ++i) begin : g
-    par #(
+    `PAR #(
         .STEP(i + 3)
     ) u_par (
         .clk(clk),

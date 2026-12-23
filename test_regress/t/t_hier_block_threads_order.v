@@ -7,10 +7,16 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0x exp=%0x (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
+
+`ifdef TEST_NAME_UNDERSCORES
+ `define SUB sub__x
+`else
+ `define SUB sub
+`endif
 // verilog_format: on
 
 // Reports from its processes to C++ code that finds two threads evaluating one instance
-module sub (
+module `SUB (
     input logic clk,
     input int id,
     input logic [31:0] a,
@@ -50,7 +56,7 @@ module t (
     logic [31:0] exp = 0;
     always @(negedge clk) a = a + i + 1;
     always @(posedge clk) b = b + i + 5;
-    sub u_sub (
+    `SUB u_sub (
         .clk(clk),
         .id(i),
         .a(a),
