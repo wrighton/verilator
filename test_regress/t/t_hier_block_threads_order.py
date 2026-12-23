@@ -11,9 +11,18 @@ import vltest_bootstrap
 
 test.scenarios('vltmt')
 
-test.compile(
-    verilator_flags2=['--hierarchical', test.pli_filename, '-CFLAGS -DVL_THREADS_SERIAL_COST=0'],
-    threads=2)
+test.compile(verilator_flags2=[
+    '--hierarchical', '--stats', test.pli_filename, '-CFLAGS -DVL_THREADS_SERIAL_COST=0'
+],
+             threads=2)
+
+# The calls of the blocks are most of the work. Those of different blocks may run at the same
+# time, so the critical path is far below the total.
+stats = test.obj_dir + "/V" + test.name + "__hier.dir/V" + test.name + "__stats.txt"
+total = int(test.file_grep(stats, r"MTask graph, final, total graph cost\s+(\d+)")[0])
+critical = int(test.file_grep(stats, r"MTask graph, final, critical path cost\s+(\d+)")[0])
+if critical * 4 > total * 3:
+    test.error(f"Calls of different blocks ordered: critical path cost {critical} of {total}")
 
 test.execute()
 

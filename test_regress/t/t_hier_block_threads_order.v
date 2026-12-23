@@ -41,7 +41,6 @@ module t (
     input clk
 );
   import "DPI-C" function int sub_collisions();
-  import "DPI-C" function int sub_most_at_once();
 
 `ifdef TEST_ONE_BLOCK
   localparam int SUBS = 1;
@@ -79,10 +78,6 @@ module t (
     cyc <= cyc + 1;
     if (cyc == 40) begin
       `checkh(sub_collisions(), 0);
-`ifndef TEST_ONE_BLOCK
-      // Different instances do run at the same time
-      `checkh(sub_most_at_once() > 1, 1'b1);
-`endif
       $write("*-* All Finished *-*\n");
       $finish;
     end
