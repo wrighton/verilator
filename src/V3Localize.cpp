@@ -405,7 +405,9 @@ class LocalizeScopeVisitor final : public VNVisitor {
         visitRegion(nullptr, nodep, false, nodep->thensp());
         visitRegion(nullptr, nodep, true, nodep->elsesp());
     }
+    void visit(AstRtmdVar*) override {}  // Not a reference in a function
     void visit(AstVarRef* nodep) override {
+        UASSERT_OBJ(m_regionp, nodep, "AstVarRef not under function");
         AstVar* const varp = nodep->varp();
         Region* const regionp = varp->user1u().to<Region*>();
         varp->user1p(regionp ? common(regionp) : m_regionp);
