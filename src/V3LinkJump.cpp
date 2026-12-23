@@ -110,13 +110,13 @@ class LinkJumpVisitor final : public VNVisitor {
     // Blocks directly under a procedure or a fork item that is not a disable wrapper, so
     // possibly the outermost scope of a process, see isOutermostBlock
     std::unordered_set<const AstBegin*> m_processBegins;
-    // Module of each node walked past finding the module of a node, see findOwnerModulep. Nodes
-    // freed by this visitor are freed only by pushDeletep, after it, so none here is freed and
-    // its address taken by another node in another module before it ends
-    std::unordered_map<const AstNode*, AstNodeModule*> m_ownerModps;
+    // Owner of each node walked past finding the owner of a node, see findOwnerp. Nodes freed by
+    // this visitor are freed only by pushDeletep, after it, so none here is freed and its address
+    // taken by another node with another owner before it ends
+    std::unordered_map<const AstNode*, AstNode*> m_ownerps;
     uint64_t m_aboveSteps = 0;  // Nodes walked past finding nodes above others
     uint64_t m_outermostSteps = 0;  // Nodes walked recording and looking up m_processBegins
-    uint64_t m_ownerCheckSteps = 0;  // Nodes walked checking findOwnerModulep results, see there
+    uint64_t m_ownerCheckSteps = 0;  // Nodes walked checking findOwnerp results, see there
     // Names for queues needed for 'disable' handling
     V3UniqueNames m_queueNames{"__VprocessQueue"};
     std::unordered_map<const AstTask*, AstVar*> m_taskDisableQueues;  // Per-task process queues
@@ -250,50 +250,60 @@ class LinkJumpVisitor final : public VNVisitor {
         }
         return false;
     }
-    // The module of nodep. Walking up past the nodes before each node in its list for each of
-    // many targets would take time quadratic in their number, so the module of each node walked
-    // past is recorded, which stays so as statements are moved only within their module.
-    AstNodeModule* findOwnerModulep(AstNode* nodep) {
+    // The generate loop nodep is in, or else its module: what a variable for nodep goes under, as
+    // V3Param copies the loop's items for each iteration. Walking up past the nodes before each
+    // node in its list for each of many targets would take time quadratic in their number, so the
+    // owner of each node walked past is recorded, which stays so as statements are moved only
+    // within their owner.
+    AstNode* findOwnerp(AstNode* nodep) {
         std::vector<const AstNode*> walkedps;
-        AstNodeModule* modp = nullptr;
+        AstNode* ownerp = nullptr;
         for (AstNode* curp = nodep; curp;) {
-            const auto it = m_ownerModps.find(curp);
-            if (it != m_ownerModps.end()) {
-                modp = it->second;
+            const auto it = m_ownerps.find(curp);
+            if (it != m_ownerps.end()) {
+                ownerp = it->second;
                 break;
             }
             walkedps.push_back(curp);
             AstNode* const backp = curp->backp();
             // Stop at the node above, not at one before in the list, as a class declared before
-            if (backp && backp->nextp() != curp) {
-                if (AstNodeModule* const backModp = VN_CAST(backp, NodeModule)) {
-                    modp = backModp;
-                    break;
-                }
+            if (backp && backp->nextp() != curp && isOwner(backp)) {
+                ownerp = backp;
+                break;
             }
             curp = backp;
             ++m_aboveSteps;
         }
-        UASSERT_OBJ(modp, nodep, "Disable target is not under a module");
-        for (const AstNode* const walkedp : walkedps) m_ownerModps.emplace(walkedp, modp);
-        // With --debug-check, results are checked against the module found walking up from
-        // nodep past every node before, a walk too slow for every result, while the nodes walked
-        // so stay within a bound linear in those walked finding the results
+        UASSERT_OBJ(ownerp, nodep, "Disable target is not under a module");
+        for (const AstNode* const walkedp : walkedps) m_ownerps.emplace(walkedp, ownerp);
+        // With --debug-check, results are checked against the owner found walking up from nodep
+        // past every node before, a walk too slow for every result, while the nodes walked so
+        // stay within a bound linear in those walked finding the results
         if (VL_UNLIKELY(v3Global.opt.debugCheck())
             && m_ownerCheckSteps <= 4 * m_aboveSteps + 4096) {
             AstNode* abovep = nullptr;
             for (AstNode* curp = nodep; curp;) {
                 ++m_ownerCheckSteps;
                 AstNode* const backp = curp->backp();
-                if (backp && backp->nextp() != curp && VN_IS(backp, NodeModule)) {
+                if (backp && backp->nextp() != curp && isOwner(backp)) {
                     abovep = backp;
                     break;
                 }
                 curp = backp;
             }
-            UASSERT_OBJ(abovep == modp, nodep, "Recorded module of a node is not its module");
+            UASSERT_OBJ(abovep == ownerp, nodep, "Recorded owner of a node is not its owner");
         }
-        return modp;
+        return ownerp;
+    }
+    static bool isOwner(const AstNode* nodep) {
+        return VN_IS(nodep, NodeModule) || VN_IS(nodep, GenFor);
+    }
+    static void addOwnerVarp(AstNode* ownerp, AstVar* varp) {
+        if (AstGenFor* const forp = VN_CAST(ownerp, GenFor)) {
+            forp->addItemsp(varp);
+        } else {
+            VN_AS(ownerp, NodeModule)->addStmtsp(varp);
+        }
     }
     // Whether beginp is directly under a procedure, or a fork item that is not a disable wrapper
     // (which runs part of the enclosing process), so may be a process's outermost scope. Found
@@ -460,7 +470,7 @@ class LinkJumpVisitor final : public VNVisitor {
         return processQueuep;
     }
     AstVar* getProcessQueuep(AstNode* const nodep, FileLine* const fl) {
-        AstNodeModule* const ownerp = findOwnerModulep(nodep);
+        AstNode* const ownerp = findOwnerp(nodep);
 
         if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
             AstPackage* const topPkgp = v3Global.rootp()->dollarUnitPkgp();
@@ -472,7 +482,7 @@ class LinkJumpVisitor final : public VNVisitor {
 
         AstVar* const processQueuep = newProcessQueuep(nodep, fl, VVarType::MODULETEMP);
         processQueuep->lifetime(VLifetime::STATIC_EXPLICIT);
-        ownerp->addStmtsp(processQueuep);
+        addOwnerVarp(ownerp, processQueuep);
         return processQueuep;
     }
     AstVar* getOrCreateTaskDisableQueuep(AstTask* const taskp, FileLine* const fl) {
@@ -561,7 +571,7 @@ class LinkJumpVisitor final : public VNVisitor {
                 return;
             }
             // Packages and classes have no process with such reports
-            AstNodeModule* const ownerp = findOwnerModulep(beginp);
+            AstNode* const ownerp = findOwnerp(beginp);
             if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) {
                 m_uncountedBegins.emplace(beginp);
                 return;
@@ -576,7 +586,7 @@ class LinkJumpVisitor final : public VNVisitor {
             countp->lifetime(VLifetime::STATIC_EXPLICIT);
             countp->setIgnoreSchedWrite();
             countp->setDisableCount();
-            ownerp->addStmtsp(countp);
+            addOwnerVarp(ownerp, countp);
             beginp->disableCountp(countp);
         }
         FileLine* const fl = nodep->fileline();
