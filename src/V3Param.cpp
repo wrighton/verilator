@@ -5692,6 +5692,9 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
                     refClassp = VN_CAST(classRefp->classOrPackageSkipp(), Class);
                 } else if (AstTypedef* const tdp = refp->typedefp()) {
                     refClassp = VN_CAST(V3LinkDotIfaceCapture::findOwnerModule(tdp), Class);
+                    // A specialization reached without a qualifier was named on purpose, as
+                    // through a type parameter's value in 'type(P::T)'
+                    if (refClassp && m_processor.templatep(refClassp) != refClassp) return;
                 }
                 // A specialization of the same class as the class or an enclosing one => bare
                 // self reference, also from a nested class

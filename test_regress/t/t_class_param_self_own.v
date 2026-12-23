@@ -64,6 +64,8 @@ class R #(int W = 5);
   endfunction
   class N #(type P = R#(9));
     P::T x;
+    typedef type(P::T) U;
+    U u;
     P::E e;
     class M #(type Q = P);
       Q::T y;
@@ -220,6 +222,8 @@ module t;
     `checkd(r.n.pw(), 9);
     `checkd(r.n.ones(), 511);
     `checkd($bits(r.n11.x), 11);
+    `checkd($bits(r.n.u), 9);
+    `checkd($bits(r.n11.u), 11);
     `checkd($bits(r.nw.x), 13);
     `checkd($bits(r.dflt), 5);
     `checkd($bits(dt.own_w), 25);
