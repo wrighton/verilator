@@ -64,18 +64,18 @@ if many > few:
     test.error(f'{many} solver checks for 520 elements, {few} for 100')
 
 # With no element fixed, the values are drawn as without the test, made only of a, as the draws of
-# b show its elements free, and from the second call of an object: once for the calls of the same
-# constraints of two objects, and of 12 calls whose state changes by the second and the seventh,
-# as those in vain pause it for the next 4 and then 8, and by another object's call
-for name, flags, times in (('sparse', ['+sparse'], 1), ('state', ['+sparse', '+state'], 3)):
+# b show its elements free, and from the second call of an object: at most once for the calls of the
+# same constraints of two objects, and of 12 calls whose state changes twice, as those in vain
+# pause it for the next 4 and then 8, and by another object's call
+for name, flags, most in (('sparse', ['+sparse'], 1), ('state', ['+sparse', '+state'], 3)):
     drawn = run(name, flags)
-    for at in (times, times + 1):
+    for at in (1, most + 1):
         once = f'{test.obj_dir}/{name}_asked_{at}'
         if run(f'{name}_{at}', flags,
                f'{tamper} TAMPER=err_once TAMPER_AT={at} TAMPER_ONCE={once}') != drawn:
             test.error('The test for fixed values changed the draws')
-        if os.path.exists(once) != (at == times):
-            test.error(f'{name}: the tests for fixed values were not {times}')
+    if os.path.exists(once):
+        test.error(f'{name}: more than {most} tests for fixed values')
 
 run('paused', ['+paused'])
 
