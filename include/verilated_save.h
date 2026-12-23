@@ -25,6 +25,7 @@
 #include "verilatedos.h"
 
 #include "verilated.h"
+#include "verilated_force.h"
 
 #include <string>
 
@@ -366,6 +367,45 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
     rhs.m_tickTablep = nullptr;
     return os;
 }
+
+// The RHS storage pointed to is in the same object, whose address is of the constructed model
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlForceVec& rhs) {
+    const uint32_t entries = static_cast<uint32_t>(rhs.m_entries.size());
+    os << entries;
+    for (const VlForceVec::Entry& entry : rhs.m_entries) {
+        for (const int value :
+             {entry.m_lsb, entry.m_msb, entry.m_rhsLsb, entry.m_rhsWidth, entry.m_bitLsb,
+              entry.m_bitMsb, entry.m_elemWidth, entry.m_forceId}) {
+            os << static_cast<uint32_t>(value);
+        }
+        const uint64_t offset
+            = reinterpret_cast<uintptr_t>(entry.m_rhsDatap) - reinterpret_cast<uintptr_t>(&rhs);
+        os << offset;
+    }
+    return os;
+}
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlForceVec& rhs) {
+    uint32_t entries = 0;
+    os >> entries;
+    rhs.m_entries.resize(entries);
+    for (VlForceVec::Entry& entry : rhs.m_entries) {
+        for (int* const valuep :
+             {&entry.m_lsb, &entry.m_msb, &entry.m_rhsLsb, &entry.m_rhsWidth, &entry.m_bitLsb,
+              &entry.m_bitMsb, &entry.m_elemWidth, &entry.m_forceId}) {
+            uint32_t value = 0;
+            os >> value;
+            *valuep = static_cast<int>(value);
+        }
+        uint64_t offset = 0;
+        os >> offset;
+        entry.m_rhsDatap
+            = reinterpret_cast<const void*>(reinterpret_cast<uintptr_t>(&rhs) + offset);
+    }
+    return os;
+}
+// Holds nothing
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlForceDeps&) { return os; }
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlForceDeps&) { return os; }
 
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);

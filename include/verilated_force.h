@@ -35,6 +35,9 @@
 #include <type_traits>
 #include <vector>
 
+class VerilatedDeserialize;
+class VerilatedSerialize;
+
 template <typename T>
 using VlForceBaseType = typename std::remove_cv<typename std::remove_reference<T>::type>::type;
 
@@ -108,6 +111,9 @@ public:
 };
 
 class VlForceVec final {
+    friend VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlForceVec& rhs);
+    friend VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlForceVec& rhs);
+
 private:
     struct Entry final {
         int m_lsb;  // Inclusive lower bit for scalar path or element index for unpacked
