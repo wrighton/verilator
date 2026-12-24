@@ -1,0 +1,5 @@
+%Error: t/t_randomize_local_later_bad.v:28:9: Illegal 'local::' outside 'randomize() with' (IEEE 1800-2023 18.7.1)
+   28 |     z = local::a;   
+      |         ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

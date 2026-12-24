@@ -8963,7 +8963,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         {
             m_ds.init(m_curSymp);
             if (nodep->name() == "randomize" && (nodep->argsp() || nodep->withp())) {
-                m_randMethodCallp = nodep;
                 const AstNodeDType* fromDtp = nodep->fromp()->dtypep();
                 if (!fromDtp) {
                     if (const AstNodeVarRef* const varRefp = VN_CAST(nodep->fromp(), NodeVarRef)) {
@@ -9011,6 +9010,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         }
                     }
                 }
+                // Not earlier, as the class linked above may hold a 'local::' or 'super.' itself
+                m_randMethodCallp = nodep;
             }
             iterateChildren(nodep);
         }
