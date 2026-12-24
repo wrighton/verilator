@@ -393,7 +393,12 @@ or "`ifdef`"'s may break other tools.
    one with an ``inout``, ``string`` or open array argument, and is an error
    on a task or an export. The wrappers :vlopt:`--lib-create` generates mark
    their combinational update with it where the library's outputs depend on
-   its inputs and clock updates alone.
+   its inputs and clock updates alone, as for a block of
+   :vlopt:`--hierarchical`. A write from C++ code into such a library, as a
+   force of a :option:`/*verilator&32;forceable*/` signal by its
+   ``__VforceEn`` and ``__VforceVal``, then takes effect at the next change
+   of its inputs or update of its clocks, while a write through the VPI,
+   also a force, takes effect at once.
 
 .. option:: /*verilator&32;fargs <arguments>*/
 
