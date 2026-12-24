@@ -2703,6 +2703,8 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statLiftedCaseExprs;  // Count of purified case expressions
     VDouble0 m_statLiftedUniqueConds;  // Count of conditions and case items evaluated once
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    std::unordered_set<const AstVar*> m_ftaskArgs;  // Declarations of m_ftaskp, see isOwnArg
+    bool m_ftaskArgsValid = false;  // Whether m_ftaskArgs is of m_ftaskp
     // The subroutines that, or a subroutine they call, make a nonblocking assignment or event
     // trigger, found for all of them once a final deferred assertion first asks
     std::unordered_set<const AstNodeFTask*> m_nonblockingFTasks;
@@ -2805,10 +2807,21 @@ class AssertVisitor final : public VNVisitor {
                 + cvtToStr(nodep->fileline()->lineno()) + ": %m" + ((message != "") ? ": " : "")
                 + message + "\n");
     }
+    // Whether varp is an argument of m_ftaskp
+    bool isOwnArg(const AstVar* varp) {
+        if (!m_ftaskp) return false;
+        if (!m_ftaskArgsValid) {
+            for (const AstNode* declp = m_ftaskp->declsp(); declp; declp = declp->nextp()) {
+                if (const AstVar* const argp = VN_CAST(declp, Var)) m_ftaskArgs.emplace(argp);
+            }
+            m_ftaskArgsValid = true;
+        }
+        return m_ftaskArgs.count(varp);
+    }
     // Report a display in the Postponed region of what its static process cannot read: a
     // non-static class property, method or 'this', or an automatic variable of a task or
     // function traced by $monitor, which ends before the display
-    void checkPostponedDisplay(const AstDisplay* nodep) const {
+    void checkPostponedDisplay(const AstDisplay* nodep) {
         nodep->fmtp()->foreach([&](const AstNodeExpr* exprp) {
             if (VN_IS(exprp, ThisRef)) {
                 exprp->v3warn(E_UNSUPPORTED,
@@ -2833,10 +2846,11 @@ class AssertVisitor final : public VNVisitor {
                                                             << " of non-static class property "
                                                             << refp->prettyNameQ() << ".");
             } else if (varp->isFuncLocal()) {
-                UASSERT_OBJ(m_ftaskp, refp, "Task or function variable outside of it");
-                // An argument has the lifetime of its task or function
-                const bool automatic = varp->isIO() ? m_ftaskp->lifetime().isAutomatic()
-                                                    : varp->lifetime().isAutomatic();
+                // An argument has the lifetime of its task or function. One of another, named
+                // by a hierarchical name, is of a static one (IEEE 1800-2023 13.3.1)
+                const bool automatic = varp->isIO()
+                                           ? isOwnArg(varp) && m_ftaskp->lifetime().isAutomatic()
+                                           : varp->lifetime().isAutomatic();
                 if (automatic && nodep->displayType() == VDisplayType::DT_MONITOR) {
                     refp->v3error("Automatic variable "
                                   << refp->prettyNameQ()
@@ -5556,8 +5570,8 @@ class AssertVisitor final : public VNVisitor {
             AstVar* const varp = refp->varp();
             if (!varp->isFuncLocal()) return;
             // Other static variables are read when shown (V3Begin moves them out of the
-            // subroutine)
-            if (!varp->isIO() && varp->lifetime().isStatic()) return;
+            // subroutine), as are the arguments of another subroutine, which is static
+            if (varp->isIO() ? !isOwnArg(varp) : varp->lifetime().isStatic()) return;
             AstVar*& shadowpr = shadowps[varp];
             if (!shadowpr) {
                 shadowpr = new AstVar{fl, VVarType::MODULETEMP, prefix + "_" + varp->name(),
@@ -6111,6 +6125,8 @@ class AssertVisitor final : public VNVisitor {
     }
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
+        VL_RESTORER_CLEAR(m_ftaskArgs);
+        VL_RESTORER(m_ftaskArgsValid);
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsDoneVarp);
         VL_RESTORER_CLEAR(m_obsWaitsp);
@@ -6118,6 +6134,7 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_actionReactivep);
         VL_RESTORER(m_taskRunner);
         m_ftaskp = nodep;
+        m_ftaskArgsValid = false;
         m_obsDoneVarp = nullptr;
         m_actionEventp = nullptr;
         m_actionReactivep = nullptr;

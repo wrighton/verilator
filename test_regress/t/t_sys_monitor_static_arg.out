@@ -1,0 +1,12 @@
+[0] ta a=5 b=10
+[1] ta a=6 b=12
+[3] fa a=3 fa=4
+[4] fa a=4 fa=5
+[5] ta a=6 tb a=7
+[6] ta a=6 tb a=8
+[7] watch ta a=6
+[8] watch ta a=9
+[9] class ta a=9 b=18
+[10] class ta a=10 b=20
+[11] strobe ta a=11 b=22
+*-* All Finished *-*
