@@ -447,14 +447,24 @@ void VL_DBG_MSGF(const char* formatp, ...) VL_MT_SAFE {
     VL_PRINTF("-V{t%u,%" PRIu64 "}%s", VL_THREAD_ID(), _vl_dbg_sequence_number(), result.c_str());
 }
 
+// Print a string, in an mtask in the order of the mtasks
+static void vl_print_mt(std::string& bufr) VL_MT_SAFE {
+    if (VL_LIKELY(!Verilated::mtaskId() && !Verilated::execGraphDepth())) {
+        std::string str;
+        str.swap(bufr);  // As a user's VL_PRINTF may print too, into the same buffer
+        VL_PRINTF("%s", str.c_str());
+        str.swap(bufr);
+    } else {
+        VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() { VL_PRINTF("%s", bufr.c_str()); }});
+    }
+}
+
 void VL_PRINTF_MT(const char* formatp, ...) VL_MT_SAFE {
     va_list ap;
     va_start(ap, formatp);
-    const std::string result = _vl_string_vprintf(formatp, ap);
+    std::string result = _vl_string_vprintf(formatp, ap);
     va_end(ap);
-    VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
-        VL_PRINTF("%s", result.c_str());
-    }});
+    vl_print_mt(result);
 }
 
 void VL_FFLUSH_MT() VL_MT_SAFE {
@@ -2172,7 +2182,7 @@ void VL_WRITEF_NX(const std::string& format, int argc, ...) VL_MT_SAFE {
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    VL_PRINTF_MT("%s", t_output.c_str());
+    vl_print_mt(t_output);
 }
 
 void VL_FWRITEF_NX(IData fpi, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2265,7 +2275,7 @@ void VL_WRITEF_NX(const char* formatp, int argc, ...) VL_MT_SAFE {
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    VL_PRINTF_MT("%s", t_output.c_str());
+    vl_print_mt(t_output);
 }
 
 void VL_FWRITEF_NX(IData fpi, const char* formatp, int argc, ...) VL_MT_SAFE {
