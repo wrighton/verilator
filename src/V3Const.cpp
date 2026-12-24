@@ -5889,9 +5889,8 @@ class ConstVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (stmtDisplayDisplay(nodep)) return;
     }
-    // Whether every node of the trees of 'nodep' and its nexts is pure. A node formatting values,
-    // like AstSFormatArg or AstSFormatF, is itself pure, so its operands are checked: its isPure()
-    // is left true, as an impure one gives a V3Broken internal error in passes that unwrap it.
+    // Whether every node of the trees of 'nodep' and its nexts is pure. An AstSFormatArg, and the
+    // AstSFormatF of a statement, is itself pure, so its operands are checked.
     static bool allPure(AstNode* nodep) {
         for (; nodep; nodep = nodep->nextp()) {
             if (nodep->exists([](AstNode* np) { return !np->isPure(); })) return false;

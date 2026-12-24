@@ -5157,14 +5157,28 @@ void AstSFormatF::dump(std::ostream& str) const {
     if (exprFormat()) str << " [EXPRFMT]";
     if (hidden()) str << " [HID]";
     if (optionalFormat()) str << " [OPTFMT]";
+    if (solverText()) str << " [SOLVERTEXT]";
 }
 void AstSFormatF::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
     dumpJsonBoolFuncIf(str, exprFormat);
     dumpJsonBoolFuncIf(str, hidden);
     dumpJsonBoolFuncIf(str, optionalFormat);
+    dumpJsonBoolFuncIf(str, solverText);
     if (missingArgChar() != 'd')
         dumpJsonStr(str, "missingArgChar", std::to_string(missingArgChar()));
+}
+bool AstSFormatF::getPurityRecurse() const {
+    for (AstNodeExpr* const exprp : exprspList()) {
+        const AstSFormatArg* const argp = VN_CAST(exprp, SFormatArg);
+        if (!(argp ? argp->exprp() : exprp)->isPure()) return false;
+    }
+    return true;
+}
+bool AstSFormatF::isPure() {
+    if (hidden() || solverText()) return true;  // Part of a statement, not a value by itself
+    if (!m_purity.isCached()) m_purity.set(getPurityRecurse());
+    return m_purity.get();
 }
 void AstSStrength::dump(std::ostream& str) const {
     Super::dump(str);

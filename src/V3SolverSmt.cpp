@@ -15250,6 +15250,7 @@ private:
         const VCMethod method = !nodep->isSoft()      ? VCMethod::RANDOMIZER_HARD
                                 : nodep->isDistPick() ? VCMethod::RANDOMIZER_SOFT_DIST
                                                       : VCMethod::RANDOMIZER_SOFT;
+        nodep->foreach([](AstSFormatF* const formatp) { formatp->solverText(true); });
         AstCMethodHard* const callp = new AstCMethodHard{
             nodep->fileline(),
             new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,

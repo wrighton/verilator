@@ -2843,6 +2843,8 @@ class AstSFormatF final : public AstNodeExpr {
         = false;  // With exprFormat, first argument is either format or format-implied
     const char m_missingArgChar;  // Format code when argument without format, 'h'/'o'/'b'
     VTimescale m_timeunit;  // Parent module time unit
+    bool m_solverText = false;  // Text of a constraint for the solver, not a value by itself
+    VIsCached m_purity;  // Pure state
 public:
     class ExprFormat {};
     AstSFormatF(FileLine* fl, const string& text, bool hidden, AstNodeExpr* exprsp,
@@ -2865,6 +2867,7 @@ public:
         addExprsp(exprsp);
     }
     ASTGEN_MEMBERS_AstSFormatF;
+    bool isPure() override;
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
     string name() const override VL_MT_STABLE { return m_text; }
@@ -2881,6 +2884,7 @@ public:
     void text(const string& text) { m_text = text; }
     const char* broken() const override {
         BROKEN_RTN(text() != "" && exprFormat());  // Expr format means no literal format
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
         return nullptr;
     }
     bool formatScopeTracking() const {  // Track scopeNamep();  Ok if false positive
@@ -2906,11 +2910,16 @@ public:
     char missingArgChar() const { return m_missingArgChar; }
     VTimescale timeunit() const { return m_timeunit; }
     void timeunit(const VTimescale& flag) { m_timeunit = flag; }
+    bool solverText() const { return m_solverText; }
+    void solverText(bool flag) { m_solverText = flag; }
 
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
     bool isSystemFunc() const override { return true; }
+
+private:
+    bool getPurityRecurse() const;
 };
 class AstSGotoRep final : public AstNodeExpr {
     // Goto repetition: expr [-> count] or [-> count : maxCount]

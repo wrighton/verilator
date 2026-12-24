@@ -16,8 +16,9 @@ test.compile(verilator_flags2=['--stats'])
 test.execute(expect_filename=test.golden_filename)
 
 # Only the displays of pure arguments are merged, whatever the order the C++ compiler evaluates
-# arguments in: of this test's displays, only the last two are
+# arguments in: of this test's displays, only the last two are, and the two after one whose
+# '$sformatf' with a call is evaluated before it
 if test.vlt_all:
-    test.file_grep(test.stats, r'Node count, DISPLAY \s+ 29 \s+ 29 \s+ 29 \s+ 28')
+    test.file_grep(test.stats, r'Node count, DISPLAY \s+ 29 \s+ 29 \s+ 29 \s+ 26')
 
 test.passes()

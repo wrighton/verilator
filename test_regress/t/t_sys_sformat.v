@@ -6,6 +6,7 @@
 
 // verilog_format: off
 `define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `ifdef verilator
  `define no_optimize(v) $c(v)
@@ -19,6 +20,12 @@ module t (
 );
 
   // Note $sscanf already tested elsewhere
+
+  int calls;
+  function automatic int count(input int value);
+    ++calls;
+    return value;
+  endfunction
 
   reg [3:0] n;
   reg [63:0] q;
@@ -151,6 +158,23 @@ module t (
 
     s = $sformatf("%p", structs[0]);
     `checks(s, "'{dummy:'h0}");
+
+    // A function in an argument is called once, also if its result is not needed
+    begin
+      bit result;
+      int entries[string];
+      result = $sformatf("%0d", count(7)) == $sformatf("%0d", count(7));
+      `checkd(calls, 2);
+      result = ($sformatf("%0d", count(7)) == "7") || 1;
+      `checkd(calls, 3);
+      result = ($sformatf("%0d", count(7)) == "7") && 0;
+      `checkd(calls, 4);
+      result = $sformatf("%0d", count(7)) inside {"5", "7", "9"};
+      `checkd(calls, 5);
+      entries[$sformatf("%0d", count(7))]++;
+      `checkd(calls, 6);
+      `checkd(entries["7"], 1);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
