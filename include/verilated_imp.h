@@ -63,11 +63,16 @@ public:
 private:
     // MEMBERS
     uint32_t m_mtaskId;  // MTask that did enqueue
+    // May end the simulation, so must run on the main thread, when no thread runs an mtask.
+    // Threads may be waiting for each other's mtasks, and exit callbacks may take locks that
+    // the caller of the eval holds.
+    bool m_ends;
     std::function<void()> m_cb;  // Lambda to execute when message received
 public:
     // CONSTRUCTORS
-    explicit VerilatedMsg(const std::function<void()>& cb)
+    explicit VerilatedMsg(const std::function<void()>& cb, bool ends = false)
         : m_mtaskId{Verilated::mtaskId()}
+        , m_ends{ends}
         , m_cb{cb} {}
     ~VerilatedMsg() = default;
     VerilatedMsg(const VerilatedMsg&) = default;
@@ -76,6 +81,7 @@ public:
     VerilatedMsg& operator=(VerilatedMsg&&) = default;
     // METHODS
     uint32_t mtaskId() const { return m_mtaskId; }
+    bool ends() const { return m_ends; }
     // Execute the lambda function
     void run() const { m_cb(); }
 };
@@ -109,8 +115,15 @@ public:
         m_queue.insert(msg);  // Pass by value to copy the message into queue
         ++m_depth;
     }
+    // Hand the messages to the mtask evaluating this model, which passes them on when it ends
+    inline void handToMTask() VL_MT_SAFE_EXCLUDES(m_mutex);
     // Service queue until completion (called by consumer)
     void process() VL_MT_SAFE_EXCLUDES(m_mutex) {
+        if (VL_UNLIKELY(m_depth)) processGuts();
+    }
+
+private:
+    void processGuts() VL_MT_SAFE_EXCLUDES(m_mutex) {
         // Tracking m_depth is redundant to e.g. getting the mutex and looking at queue size,
         // but on the reader side it's 4x faster to test an atomic then getting a mutex
         while (m_depth) {
@@ -122,6 +135,12 @@ public:
             // (Or have the message be a pointer, but then new/delete cost on each message)
             // We assume messages are small, so copy
             const auto it = m_queue.begin();
+            if (VL_UNLIKELY(it->ends() && Verilated::inExecGraph())) {
+                // This model is evaluated inside an mtask of another, as a hierarchical block is
+                m_mutex.unlock();
+                handToMTask();
+                return;
+            }
             const VerilatedMsg msg = *(it);
             m_queue.erase(it);
             m_mutex.unlock();
@@ -137,6 +156,10 @@ public:
 // Each thread has a local queue to build up messages until the end of the eval() call
 class VerilatedThreadMsgQueue final {
     std::queue<VerilatedMsg> m_queue;
+    // Messages of models evaluated in the current mtask, from the first that may end the
+    // simulation on, with the mtask's Verilated::execGraphDepth(). Separate, so other models
+    // evaluated in the mtask do not take them.
+    std::vector<std::pair<uint32_t, VerilatedMsg>> m_handedMsgs;
 
 public:
     // CONSTRUCTORS
@@ -158,7 +181,15 @@ public:
     static void post(const VerilatedMsg& msg) VL_MT_SAFE {
         // Handle calls to threaded routines outside
         // of any mtask -- if an initial block calls $finish, say.
-        if (Verilated::mtaskId() == 0) {
+        // The mtaskId() is also 0 in the mtask numbered 0, and in an mtask after a model
+        // evaluated there ran mtasks of its own. Queue a message that may end the simulation
+        // there, and those after it.
+        const bool queue
+            = Verilated::inExecGraph() && (msg.ends() || !threadton().m_queue.empty());
+        if (Verilated::mtaskId() == 0 && queue && msg.ends()) {
+            Verilated::threadContextp()->holdStop();
+        }
+        if (Verilated::mtaskId() == 0 && !queue) {
             // No queueing, just do the action immediately
             msg.run();
         } else {
@@ -174,7 +205,41 @@ public:
             Verilated::endOfEvalReqdDec();
         }
     }
+    // Run the messages of the current mtask that do not end the simulation, drop the others
+    static void runNotEnding() VL_MT_SAFE {
+        while (!threadton().m_queue.empty()) {
+            const VerilatedMsg msg = threadton().m_queue.front();
+            threadton().m_queue.pop();
+            Verilated::endOfEvalReqdDec();
+            if (!msg.ends()) msg.run();
+        }
+    }
+    // Add message of a model evaluated in the current mtask
+    static void handToMTask(const VerilatedMsg& msg) VL_MT_SAFE {
+        Verilated::endOfEvalReqdInc();
+        threadton().m_handedMsgs.emplace_back(Verilated::execGraphDepth(), msg);
+    }
+    // Push all messages handed to the mtask to the queue of its model's eval
+    static void flushHanded(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE {
+        auto& msgs = threadton().m_handedMsgs;
+        const auto beginIt = std::find_if(msgs.begin(), msgs.end(), [](const auto& pair) {
+            return pair.first == Verilated::execGraphDepth();
+        });
+        for (auto it = beginIt; it != msgs.end(); ++it) {
+            evalMsgQp->post(it->second);
+            Verilated::endOfEvalReqdDec();
+        }
+        msgs.erase(beginIt, msgs.end());
+    }
 };
+
+void VerilatedEvalMsgQueue::handToMTask() VL_MT_SAFE_EXCLUDES(m_mutex) {
+    Verilated::threadContextp()->holdStop();
+    const VerilatedLockGuard lock{m_mutex};
+    for (const VerilatedMsg& msg : m_queue) VerilatedThreadMsgQueue::handToMTask(msg);
+    m_queue.clear();
+    m_depth = 0;
+}
 
 // FILE* list constructed from a file-descriptor
 class VerilatedFpList final {

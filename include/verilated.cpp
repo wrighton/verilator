@@ -275,12 +275,19 @@ void VL_STOP_MT(const char* filename, int linenum, const char* hier, bool maybe)
     VerilatedContext* const contextp = Verilated::threadContextp();
     const bool stop = contextp->stopRequestReserve(maybe);
     if (stop) contextp->finishPendingInc();
-    VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
-        vl_stop_maybe(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
-                      hierStr.empty() ? nullptr : hierStr.c_str(), maybe);
-        contextp->stopRequestRelease();
-        if (stop) contextp->finishPendingDec();
-    }});
+    const bool ends = stop && contextp->fatalOnError();  // Otherwise only sets gotFinish
+    VerilatedThreadMsgQueue::post(VerilatedMsg{
+        [=]() {  //
+            // A $finish since a $stop was held must not cancel it
+            const bool finished = ends && contextp->takeHeldStop() && contextp->gotFinish();
+            if (finished) contextp->gotFinish(false);
+            vl_stop_maybe(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
+                          hierStr.empty() ? nullptr : hierStr.c_str(), maybe);
+            if (finished) contextp->gotFinish(true);
+            contextp->stopRequestRelease();
+            if (stop) contextp->finishPendingDec();
+        },
+        ends});
 }
 
 void VL_FATAL_MT(const char* filename, int linenum, const char* hier, const char* msg) VL_MT_SAFE {
@@ -290,12 +297,40 @@ void VL_FATAL_MT(const char* filename, int linenum, const char* hier, const char
     const std::string msgStr{msg ? msg : ""};
     VerilatedContext* const contextp = Verilated::threadContextp();
     contextp->finishPendingInc();
-    VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
-        vl_fatal(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
-                 hierStr.empty() ? nullptr : hierStr.c_str(),
-                 msgStr.empty() ? nullptr : msgStr.c_str());
-        contextp->finishPendingDec();
-    }});
+    VerilatedThreadMsgQueue::post(
+        VerilatedMsg{[=]() {  //
+                         contextp->takeHeldStop();
+                         vl_fatal(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
+                                  hierStr.empty() ? nullptr : hierStr.c_str(),
+                                  msgStr.empty() ? nullptr : msgStr.c_str());
+                         contextp->finishPendingDec();
+                     },
+                     true});
+}
+
+// Report an error after which the caller cannot go on, so VL_FATAL_MT, which returns in an mtask,
+// does not do
+[[noreturn]] static void vl_fatal_noreturn(const char* filename, int linenum, const char* hier,
+                                           const char* msg) VL_MT_SAFE {
+    if (Verilated::execGraphDepth()) {
+        // The threads may be waiting for each other, and exit callbacks for the caller of the
+        // eval, so exit without either
+#ifdef VL_USER_FATAL
+        vl_fatal(filename, linenum, hier, msg);  // On this thread, as it may throw
+#else
+        static VerilatedMutex s_mutex;
+        s_mutex.lock();  // Never unlocked, as only one thread is to report and exit
+        VerilatedThreadMsgQueue::runNotEnding();
+        vl_print_warn_error("%Error", filename, linenum, msg);
+        Verilated::runFlushCallbacks();
+        VL_PRINTF("Aborting...\n");
+#endif
+        std::fflush(nullptr);  // All files, as _Exit does not
+        std::_Exit(1);
+    }
+    VerilatedThreadMsgQueue::runNotEnding();
+    vl_fatal(filename, linenum, hier, msg);
+    VL_UNREACHABLE;
 }
 
 void VL_WARN_MT(const char* filename, int linenum, const char* hier, const char* msg) VL_MT_SAFE {
@@ -4093,6 +4128,16 @@ void VerilatedContext::stopRequestRelease() VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     --m_ns.m_stopReserved;
 }
+void VerilatedContext::holdStop() VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    if (!m_s.m_gotFinish) m_ns.m_stopHeld = true;
+}
+bool VerilatedContext::takeHeldStop() VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    const bool held = m_ns.m_stopHeld;
+    m_ns.m_stopHeld = false;
+    return held;
+}
 bool VerilatedContext::executingFinal() const VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     return m_ns.m_executingFinal;
@@ -4912,16 +4957,14 @@ const char* Verilated::productVersion() VL_PURE { return VERILATOR_VERSION; }
 
 void Verilated::nullPointerError(const char* filename, int linenum) VL_MT_SAFE {
     // Slowpath - Called only on error
-    VL_FATAL_MT(filename, linenum, "", "Null pointer dereferenced");
-    VL_UNREACHABLE;
+    vl_fatal_noreturn(filename, linenum, "", "Null pointer dereferenced");
 }
 
 void Verilated::overWidthError(const char* signame) VL_MT_SAFE {
     // Slowpath - Called only when signal sets too high of a bit
     const std::string msg = ("Testbench C set input '"s + signame
                              + "' to value that overflows what the signal's width can fit");
-    VL_FATAL_MT("unknown", 0, "", msg.c_str());
-    VL_UNREACHABLE;
+    vl_fatal_noreturn("unknown", 0, "", msg.c_str());
 }
 
 void Verilated::queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE {
@@ -5146,23 +5189,20 @@ void Verilated::scTimePrecisionError(int sc_prec, int vl_prec) VL_MT_SAFE {
         << ")', or Verilator '--timescale-override " << vl_time_str(sc_prec) << "/"
         << vl_time_str(sc_prec) << "'";
     const std::string msgs = msg.str();
-    VL_FATAL_MT("", 0, "", msgs.c_str());
-    VL_UNREACHABLE;
+    vl_fatal_noreturn("", 0, "", msgs.c_str());
 }
 
 void Verilated::scTraceBeforeElaborationError() VL_MT_SAFE {
     // Slowpath - Called only when trace file opened before SystemC elaboration
-    VL_FATAL_MT("unknown", 0, "",
-                "%Error: Verilated*Sc::open(...) was called before sc_core::sc_start(). "
-                "Run sc_core::sc_start(sc_core::SC_ZERO_TIME) before opening a wave file.");
-    VL_UNREACHABLE;
+    vl_fatal_noreturn("unknown", 0, "",
+                      "%Error: Verilated*Sc::open(...) was called before sc_core::sc_start(). "
+                      "Run sc_core::sc_start(sc_core::SC_ZERO_TIME) before opening a wave file.");
 }
 
 void Verilated::sizeMismatchError() VL_MT_SAFE {
-    VL_FATAL_MT("unknown", 0, "",
-                "Dynamic array or queue size does not match unpacked array size"
-                " (IEEE 1800-2023 7.6)");
-    VL_UNREACHABLE;
+    vl_fatal_noreturn("unknown", 0, "",
+                      "Dynamic array or queue size does not match unpacked array size"
+                      " (IEEE 1800-2023 7.6)");
 }
 
 // Describe how a slice of sliceSize elements and the srcSize elements of an array or a stream
@@ -5194,11 +5234,10 @@ void Verilated::sliceAssignIgnoredWarning(int64_t lsb, int64_t msb, size_t size,
 void Verilated::sliceSizeMismatchError(size_t sliceSize, size_t srcSize, bool stream) VL_MT_SAFE {
     // Slowpath - Called only when a slice does not fit what is assigned. The message is a
     // temporary, as a local would be destroyed at the closing brace, never reached.
-    VL_FATAL_MT("unknown", 0, "",
-                ("Slice "s + vl_slice_size_msg(sliceSize, srcSize, stream)
-                 + (stream ? " (IEEE 1800-2023 11.4.14)" : " (IEEE 1800-2023 7.6)"))
-                    .c_str());
-    VL_UNREACHABLE;
+    vl_fatal_noreturn("unknown", 0, "",
+                      ("Slice "s + vl_slice_size_msg(sliceSize, srcSize, stream)
+                       + (stream ? " (IEEE 1800-2023 11.4.14)" : " (IEEE 1800-2023 7.6)"))
+                          .c_str());
 }
 
 void Verilated::stackCheck(QData needSize) VL_MT_UNSAFE {
@@ -5252,6 +5291,7 @@ int Verilated::exportFuncNum(const char* namep) VL_MT_SAFE {
 void Verilated::endOfThreadMTaskGuts(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE {
     VL_DEBUG_IF(VL_DBG_MSGF("End of thread mtask\n"););
     VerilatedThreadMsgQueue::flush(evalMsgQp);
+    VerilatedThreadMsgQueue::flushHanded(evalMsgQp);
 }
 
 void Verilated::endOfEval(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE {
@@ -5300,8 +5340,7 @@ void VerilatedEvalLoop::didNotConverge(const char* namep,
     }
     msg += " the design is still making progress, raise the limit with '--converge-limit' or"
            " '+verilator+converge+limit+<value>'";
-    VL_FATAL_MT("", 0, "", msg.c_str());
-    VL_UNREACHABLE;  // VL_FATAL_MT does not return
+    vl_fatal_noreturn("", 0, "", msg.c_str());
 }
 
 void VerilatedEvalLoop::settle() {

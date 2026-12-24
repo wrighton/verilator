@@ -1032,6 +1032,8 @@ createThreadFunctions(const ThreadSchedule& schedule, const string& tag) {
         // Setup vlSelf and vlSyms
         funcp->addStmtsp(new AstCStmt{fl, EmitCUtil::voidSelfAssign(modp)});
         funcp->addStmtsp(new AstCStmt{fl, EmitCUtil::symClassAssign()});
+        funcp->addStmtsp(new AstCStmt{
+            fl, "const Verilated::ExecGraphGuard execGraphGuard{vlSymsp->_vm_contextp__};"});
 
         // Invoke each mtask scheduled to this thread from the thread function
         std::map<uint32_t, uint32_t> waited;  // Progress already waited for, per thread

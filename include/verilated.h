@@ -717,6 +717,7 @@ protected:
         std::atomic<uint64_t> m_finishPendingTime{TIME_UNSET};  // Time of the first callback
         std::atomic<bool> m_assertCtlsLocked{false};  // All assertion-control updates are ignored
         int m_stopReserved = 0;  // Posted $stop requests not yet executed
+        bool m_stopHeld = false;  // Held a $stop that came before any $finish, see holdStop
         bool m_executingFinal = false;  // Running generated final() code
         uint64_t m_profExecStart = 1;  // +prof+exec+start time
         uint32_t m_profExecWindow = 2;  // +prof+exec+window size
@@ -1054,6 +1055,10 @@ public:
     // Internal: Reserve a posted $stop, returning true if it reaches the termination limit
     bool stopRequestReserve(bool maybe) VL_MT_SAFE;
     void stopRequestRelease() VL_MT_SAFE;
+    // Internal: A $stop waits for the main thread, so a $finish until then must not cancel it
+    void holdStop() VL_MT_SAFE;
+    // Internal: Return whether a $stop was held, once
+    bool takeHeldStop() VL_MT_SAFE;
 
     // Internal: assertCtlGet() for generated code, with constant type and directive
     template <VerilatedAssertType_t T_Type, VerilatedAssertDirectiveType_t T_Directive>
@@ -1359,6 +1364,8 @@ class Verilated final {
         // Fast path
         VerilatedContext* t_contextp = nullptr;  // Thread's context
         uint32_t t_mtaskId = 0;  // mtask# executing on this thread
+        uint32_t t_execGraphDepth = 0;  // Mtask graphs, nested, that this thread runs a part of
+        VerilatedContext* t_execGraphContextp = nullptr;  // Context of the innermost of these
         // Messages maybe pending on thread, needs end-of-eval calls
         uint32_t t_endOfEvalReqd = 0;
         const VerilatedScope* t_dpiScopep = nullptr;  // DPI context scope
@@ -1597,6 +1604,31 @@ public:
     // Per thread, so no need to be in VerilatedContext
     static uint32_t mtaskId() VL_MT_SAFE { return t_s.t_mtaskId; }
     static void mtaskId(uint32_t id) VL_MT_SAFE { t_s.t_mtaskId = id; }
+    // Internal: Exists while a thread runs its part of an mtask graph
+    class ExecGraphGuard final {
+        ThreadLocal& m_tls;  // Of this thread, as each access may be a call
+        VerilatedContext* const m_outerContextp;  // Context of the enclosing graph, if any
+        VL_UNCOPYABLE(ExecGraphGuard);
+
+    public:
+        explicit ExecGraphGuard(VerilatedContext* contextp) VL_MT_SAFE
+            : m_tls(t_s)  // Need () or GCC 4.8 false warning
+            ,
+              m_outerContextp{m_tls.t_execGraphContextp} {
+            m_tls.t_execGraphContextp = contextp;
+            ++m_tls.t_execGraphDepth;
+        }
+        ~ExecGraphGuard() {
+            --m_tls.t_execGraphDepth;
+            m_tls.t_execGraphContextp = m_outerContextp;
+        }
+    };
+    static uint32_t execGraphDepth() VL_MT_SAFE { return t_s.t_execGraphDepth; }
+    // Whether in an mtask of a graph run by several threads, of a model of the current context.
+    // A model with another context, evaluated in such an mtask, ends only its own simulation.
+    static bool inExecGraph() VL_MT_SAFE {
+        return t_s.t_execGraphContextp && t_s.t_execGraphContextp == threadContextp();
+    }
     static void endOfEvalReqdInc() VL_MT_SAFE { ++t_s.t_endOfEvalReqd; }
     static void endOfEvalReqdDec() VL_MT_SAFE { --t_s.t_endOfEvalReqd; }
 
