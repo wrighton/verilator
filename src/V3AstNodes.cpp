@@ -2533,6 +2533,9 @@ AstNodeBiop* AstEqWild::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* r
         return new AstEqN{fl, lhsp, rhsp};
     } else if (lhsp->isDouble() && rhsp->isDouble()) {
         return new AstEqD{fl, lhsp, rhsp};
+    } else if (lhsp->isClassHandleValue() || rhsp->isClassHandleValue()) {
+        // Class handles compare by equality alone (IEEE 1800-2023 8.4)
+        return new AstEq{fl, lhsp, rhsp};
     } else {
         return new AstEqWild{fl, lhsp, rhsp};
     }

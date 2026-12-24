@@ -142,4 +142,36 @@ module t;
     $display("*-* All Finished *-*");
     $finish;
   end
+
+  // Class handles are compared by equality, also as a value assigned (IEEE 1800-2023 8.4)
+  class Handle;
+  endclass
+  class SubHandle extends Handle;
+  endclass
+  initial begin
+    automatic Handle a = new;
+    automatic Handle b = a;
+    automatic Handle c = new;
+    automatic Handle n = null;
+    automatic SubHandle d = new;
+    automatic Handle ad = d;
+    automatic bit r;
+    automatic int k = 0;
+    r = a inside {b};
+    if (r !== 1'b1) $stop;
+    r = a inside {c, b};
+    if (r !== 1'b1) $stop;
+    r = a inside {c};
+    if (r !== 1'b0) $stop;
+    r = n inside {null};
+    if (r !== 1'b1) $stop;
+    r = ad inside {d};
+    if (r !== 1'b1) $stop;
+    case (a) inside
+      c: k = 1;
+      b: k = 2;
+      default: k = 3;
+    endcase
+    if (k != 2) $stop;
+  end
 endmodule
