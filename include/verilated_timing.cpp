@@ -112,7 +112,7 @@ void VlCoroutineHandle::resume() {
     }
 }
 
-void VlCoroutineHandle::resumeOrDefer() {
+VL_ATTR_ALWINLINE void VlCoroutineHandle::resumeOrDefer() {
     if (!m_coro || m_reactivep == t_reactivep) {
         resume();
     } else if (m_reactivep) {
@@ -401,6 +401,7 @@ void VlTriggerScheduler::moveToResumeQueue(const char* eventDescription) {
                     });
     }
 #endif
+    if (m_fired.empty() && m_toResume.empty()) return;  // As in most evaluations
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_toResume.clear();
         m_fired.clear();
