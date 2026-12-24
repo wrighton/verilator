@@ -1,0 +1,4 @@
+[5] N 1
+[15] S before
+%Error: t/t_threads_msg_stop_edge.v:16: Verilog $stop
+Aborting...

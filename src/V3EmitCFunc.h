@@ -2279,6 +2279,9 @@ public:
         putns(nodep, "vl_invokeExecGraph(" + EmitCUtil::execGraphName(nodep) + ", vlSelf, ");
         iterateConst(nodep->triggerp());
         puts(".data());\n");
+        // Handle the messages of its mtasks now, in parallel or not, before code that runs later
+        // in the eval. A hierarchical block hands them to the mtask of its parent instead.
+        if (!v3Global.opt.hierChild()) puts("Verilated::endOfEval(vlSymsp->__Vm_evalMsgQp);\n");
     }
 
     // Default

@@ -1,0 +1,7 @@
+[5] E 0
+[5] N 1
+[15] E 1
+[15] N 2
+[15] S
+%Error: t/t_threads_msg_stop_serial.v:39: Verilog $stop
+Aborting...

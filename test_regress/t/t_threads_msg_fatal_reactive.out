@@ -1,0 +1,3 @@
+[15] %Fatal: t_threads_msg_fatal_reactive.v:21: Assertion failed in t: DUT
+%Error: t/t_threads_msg_fatal_reactive.v:21: Verilog $stop
+Aborting...

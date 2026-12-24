@@ -1644,7 +1644,7 @@ public:
         mtaskId(0);
         if (VL_UNLIKELY(t_s.t_endOfEvalReqd)) endOfThreadMTaskGuts(evalMsgQp);
     }
-    // Internal: Called at end of eval loop
+    // Internal: Called at end of each mtask graph and of the eval loop
     static void endOfEval(VerilatedEvalMsgQueue* evalMsgQp) VL_MT_SAFE;
 
 private:
