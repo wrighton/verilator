@@ -141,4 +141,13 @@ module t;
     // Rows of enums, in the other direction, whose elements are not equivalent
     target = {erows, erows};
   end
+
+  initial begin
+    int rows[$][0:1];
+    int row[0:1];
+    int target[2][$][1:0];
+    // An assignment pattern without a type, beside rows in the other direction
+    target = {rows, '{row}};
+    target = {'{row, row}, rows};
+  end
 endmodule

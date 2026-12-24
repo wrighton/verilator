@@ -1,9 +1,45 @@
+%Error: t/t_unpacked_concat_param_item_bad.v:23:37: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'byte$[0:1]$[$]'
+   23 |   localparam int P_BYTES[$][1:0] = {BYTES};
+      |                                     ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_unpacked_concat_param_item_bad.v:24:37: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'int$[0:1]$[$]'
+   24 |   localparam int P_ENUMS[$][1:0] = {ENUMS};
+      |                                     ^~~~~
+%Error: t/t_unpacked_concat_param_item_bad.v:27:38: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'int$[0:1]$[int]'
+   27 |   localparam int P_BY_KEY[$][1:0] = {BY_KEY};
+      |                                      ^~~~~~
+%Error: t/t_unpacked_concat_param_item_bad.v:28:37: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'int$[0:1]$[*]'
+   28 |   localparam int P_BY_ANY[][1:0] = {BY_ANY};
+      |                                     ^~~~~~
+%Error: t/t_unpacked_concat_param_item_bad.v:29:43: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'byte$[0:1]$[$]'
+   29 |   localparam int P_NESTED[2][$][1:0] = '{{BYTES}, {ENUMS}};
+      |                                           ^~~~~
+%Error: t/t_unpacked_concat_param_item_bad.v:29:52: Unpacked array concatenation item has elements that are not equivalent to those of its target (IEEE 1800-2023 6.22.2, 10.10)
+                                                  : ... note: In instance 't'
+                                                  : ... Element data type: 'int$[1:0]'
+                                                  : ... Item data type: 'int$[0:1]$[$]'
+   29 |   localparam int P_NESTED[2][$][1:0] = '{{BYTES}, {ENUMS}};
+      |                                                    ^~~~~
 %Error: t/t_unpacked_concat_param_item_bad.v:19:37: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                                   : ... Element data type: 'int$[1:0]$[]'
                                                   : ... Item data type: 'byte$[0:1]'
    19 |   localparam byte BYTES[$][0:1] = '{'{1, 2}};
       |                                     ^~
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_unpacked_concat_param_item_bad.v:20:37: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                                   : ... Element data type: 'int$[1:0]$[]'
                                                   : ... Item data type: 'int$[0:1]'

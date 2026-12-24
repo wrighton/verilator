@@ -20,4 +20,11 @@ module t;
   localparam en_t ENUMS[$][0:1] = '{'{ONE, TWO}};
   sub #(.P('{BYTES})) u_bytes ();
   sub #(.P('{ENUMS})) u_enums ();
+  localparam int P_BYTES[$][1:0] = {BYTES};
+  localparam int P_ENUMS[$][1:0] = {ENUMS};
+  localparam int unsigned BY_KEY[int][0:1] = '{5: '{1, 2}};
+  localparam int unsigned BY_ANY[*] [0:1] = '{5: '{1, 2}};
+  localparam int P_BY_KEY[$][1:0] = {BY_KEY};
+  localparam int P_BY_ANY[][1:0] = {BY_ANY};
+  localparam int P_NESTED[2][$][1:0] = '{{BYTES}, {ENUMS}};
 endmodule

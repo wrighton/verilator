@@ -200,4 +200,10 @@
                                              : ... Item data type: 'bit[2:0]$[0:1]$[int]'
   142 |     target = {erows, erows};
       |                      ^~~~~
+%Error: t/t_unpacked_concat_item_bad.v:150:21: Assignment pattern as an item of an unpacked array concatenation needs a type (IEEE 1800-2023 10.9, 10.10)
+  150 |     target = {rows, '{row}};
+      |                     ^~
+%Error: t/t_unpacked_concat_item_bad.v:151:15: Assignment pattern as an item of an unpacked array concatenation needs a type (IEEE 1800-2023 10.9, 10.10)
+  151 |     target = {'{row, row}, rows};
+      |               ^~
 %Error: Exiting due to

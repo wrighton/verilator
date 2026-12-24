@@ -6413,6 +6413,7 @@ class WidthVisitor final : public VNVisitor {
                                        nodep->dtypep());
                 }
             }
+            if (nodep->isParam()) checkParamConcats(nodep->valuep());
         }
         userIterateAndNext(nodep->delayp(), WidthVP{nodep->dtypep(), PRELIM}.p());
         UINFO(4, "varWidthed " << nodep);
@@ -10565,12 +10566,17 @@ class WidthVisitor final : public VNVisitor {
         std::vector<std::pair<AstNodeExpr*, const AstNodeDType*>> items;
         bool dynamic = false;  // An item is a queue or dynamic array of the elements
         std::vector<AstNodeExpr*> arrayElements;  // Items that are arrays, as elements
+        std::vector<FileLine*> untypedPatterns;  // Items that are patterns without a type
+        bool converted = false;  // An item is an element only as converted
         bool error = false;  // Reported an error, so the value is not complete
         for (AstPatternItem* const patp : nodep->itemspList()) {
             if (arrayBracesItems.count(patp)) {
                 // One element, not widthed, as it is reported below
                 items.emplace_back(patp->lhssp()->unlinkFrBack(), nullptr);
                 continue;
+            }
+            if (isUntypedPattern(patp->lhssp())) {
+                untypedPatterns.push_back(patp->lhssp()->fileline());
             }
             AstNodeExpr* const valuep
                 = elementTyped.count(patp) ? patternMemberValueIterate(patp, arrayDtp->subDTypep())
@@ -10593,6 +10599,7 @@ class WidthVisitor final : public VNVisitor {
             if (isReversedElement(elemDtp, valueDtp)
                 || (isEquivalentElemDType(valueDtp, elemDtp)
                     && enumAssignable(valueDtp, elemDtp))) {
+                converted = true;
                 continue;
             }
             if (isArrayElement(elemDtp, valueDtp)) {
@@ -10621,6 +10628,15 @@ class WidthVisitor final : public VNVisitor {
                                     << warnDTypes(valuep, arrayDtp->subDTypep(), valuep->dtypep(),
                                                   "Element", "Item"));
                 }
+                error = true;
+            }
+        }
+        // An item has no type from its context, so an assignment pattern needs one; allowed as an
+        // extension beside items that are not converted
+        if (converted) {
+            for (FileLine* const flp : untypedPatterns) {
+                flp->v3error("Assignment pattern as an item of an unpacked array concatenation"
+                             " needs a type (IEEE 1800-2023 10.9, 10.10)");
                 error = true;
             }
         }
@@ -11664,6 +11680,37 @@ class WidthVisitor final : public VNVisitor {
         } else {
             userIterateAndNext(convertUnpackedOrder(valuep, arrayDtp),
                                WidthVP{arrayDtp, FINAL}.p());
+        }
+    }
+    // Report the items of concatenations in 'valuep', the value of a parameter, that are arrays
+    // whose elements are converted for their order, but are of a type that is not equivalent.
+    // Elsewhere these are accepted as an extension.
+    void checkParamConcats(AstNode* valuep) {
+        valuep->foreach([this](AstConsDynArray* consp) { checkParamItems(consp); });
+        valuep->foreach([this](AstConsQueue* consp) { checkParamItems(consp); });
+    }
+    template <typename T_Cons>
+    void checkParamItems(T_Cons* consp) {
+        const AstNodeDType* const consDtp = consp->dtypep()->skipRefp();
+        if (!consDtp->isNonPackedArray()) return;  // Not if an error was reported
+        AstNodeDType* const elemDtp = consDtp->subDTypep();
+        for (AstNodeConsItem* const itemp : consp->itemspList()) {
+            // An item that is a constant might already be without its conversion
+            const AstNodeExpr* fromp = itemp->valuep();
+            if (const AstCvtUnpackToUnpack* const cvtp = VN_CAST(fromp, CvtUnpackToUnpack)) {
+                fromp = cvtp->fromp();
+            }
+            const AstNodeDType* const itemDtp = fromp->dtypep()->skipRefp();
+            if (!itemDtp->isNonPackedArray() || VN_IS(itemDtp, UnpackArrayDType)
+                || !elemDtp->isReverseOf(itemDtp->subDTypep())
+                || (enumAssignable(itemDtp, elemDtp)
+                    && isEquivalentElemDType(innermostDType(itemDtp), innermostDType(elemDtp)))) {
+                continue;
+            }
+            itemp->valuep()->v3error(
+                "Unpacked array concatenation item has elements that are not equivalent"
+                " to those of its target (IEEE 1800-2023 6.22.2, 10.10)"
+                << warnDTypes(itemp->valuep(), elemDtp, fromp->dtypep(), "Element", "Item"));
         }
     }
     // Return array 'valuep' with its elements converted to 'elemDtp'
