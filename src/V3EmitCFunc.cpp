@@ -671,6 +671,17 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
     } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
         const AstNodeUOrStructDType* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
         VarResetCode literal;
+        if (VN_IS(sdtypep, UnionDType)) {
+            // An unpacked union starts as the default of its first member (IEEE 1800-2023 7.3).
+            // Its members share its storage, so clear all of it, then reset only the first
+            // member, as resetting each would take time exponential in the nesting of unions.
+            const string name = varNameProtected + suffix;
+            const AstMemberDType* const firstp = sdtypep->membersp();
+            literal += "std::memset(&" + name + ", 0, sizeof(" + name + "));\n";
+            return literal
+                   + emitVarResetRecurse(varp, constructing, name + "." + firstp->nameProtect(),
+                                         firstp->dtypep(), depth + 1, "", firstp->valuep());
+        }
         for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
             literal += emitVarResetRecurse(varp, constructing,
                                            varNameProtected + suffix + "." + itemp->nameProtect(),
