@@ -738,16 +738,25 @@ static void process() {
     if (v3Global.opt.stats()) V3Stats::statsStage("emit");
 }
 
+static string timesFilename() {
+    return v3Global.opt.hierTopDataDir() + "/" + v3Global.opt.prefix() + "__verFiles.dat";
+}
+
+static void writeTimes(const string& argString) {
+    // Record what this run read and wrote, so an identical run may be skipped
+    if ((v3Global.opt.skipIdentical().isTrue() || v3Global.opt.makeDepend().isTrue())
+        && !V3Error::isErrorOrWarn()) {
+        V3File::writeTimes(timesFilename(), argString);
+    }
+}
+
 static bool verilate(const string& argString) {
     // Run verilation, and return false if skipped
     UINFO(1, "Option --verilate: Start Verilation");
 
     // Can we skip doing everything if times are ok?
     V3File::addSrcDepend(v3Global.opt.buildDepBin());
-    if (v3Global.opt.skipIdentical().isTrue()
-        && V3File::checkTimes(v3Global.opt.hierTopDataDir() + "/" + v3Global.opt.prefix()
-                                  + "__verFiles.dat",
-                              argString)) {
+    if (v3Global.opt.skipIdentical().isTrue() && V3File::checkTimes(timesFilename(), argString)) {
         UINFO(1, "--skip-identical: No change to any source files, exiting");
         return false;
     }
@@ -854,12 +863,8 @@ static bool verilate(const string& argString) {
                                  + "__idmap.xml");
     }
 
-    if ((v3Global.opt.skipIdentical().isTrue() || v3Global.opt.makeDepend().isTrue())
-        && !V3Error::isErrorOrWarn()) {
-        V3File::writeTimes(v3Global.opt.hierTopDataDir() + "/" + v3Global.opt.prefix()
-                               + "__verFiles.dat",
-                           argString);
-    }
+    // Else execHierVerilation() does, once the hierarchical blocks are Verilated too
+    if (!v3Global.hierGraphp() || !v3Global.opt.gmake()) writeTimes(argString);
 
     V3Os::filesystemFlushBuildDir(v3Global.opt.makeDir());
     if (v3Global.opt.hierTop()) V3Os::filesystemFlushBuildDir(v3Global.opt.hierTopDataDir());
@@ -918,7 +923,7 @@ static void execBuildJob() {
     }
 }
 
-static void execHierVerilation() {
+static void execHierVerilation(const string& argString) {
     UASSERT(v3Global.hierGraphp(), "must be called only when plan exists");
     releaseNetlistMemory();
     const string makefile = v3Global.opt.prefix() + "_hier.mk ";
@@ -930,6 +935,8 @@ static void execHierVerilation() {
         v3error(cmdStr << " exited with " << exit_code << std::endl);
         v3Global.vlExit(exit_code);
     }
+    // Only now, as a run after one failed or interrupted before here must not be skipped
+    writeTimes(argString);
 }
 
 //######################################################################
@@ -971,7 +978,7 @@ int main(int argc, char** argv) {
     }
 
     if (v3Global.hierGraphp() && v3Global.opt.gmake()) {
-        execHierVerilation();  // execHierVerilation() takes care of --build too
+        execHierVerilation(argString);  // execHierVerilation() takes care of --build too
     } else if (v3Global.opt.build()) {
         execBuildJob();
     }
