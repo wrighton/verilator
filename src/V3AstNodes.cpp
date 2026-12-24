@@ -3640,13 +3640,21 @@ AstNodeDType::CTypeRecursed AstNodeDType::cTypeRecurse(bool compound, bool packe
     return info;
 }
 bool AstNodeDType::containsString() const {
+    std::unordered_set<const AstNodeUOrStructDType*> visited;
+    return containsStringRecurse(visited);
+}
+bool AstNodeDType::containsStringRecurse(
+    std::unordered_set<const AstNodeUOrStructDType*>& visited) const {
     const AstNodeDType* const dtypep = skipRefp();
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
-        return adtypep->subDTypep()->containsString();
+        return adtypep->subDTypep()->containsStringRecurse(visited);
     }
     if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        // A structure met again, as members of nested ones of one type, holds no string, as
+        // the search ended at the first one found
+        if (!visited.insert(sdtypep).second) return false;
         for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
-            if (itemp->subDTypep()->containsString()) return true;
+            if (itemp->subDTypep()->containsStringRecurse(visited)) return true;
         }
         return false;
     }
@@ -3826,6 +3834,11 @@ bool AstNodeDType::isStreamableFixedAggregate() const {
     return dtypep->isIntegralOrPacked() || dtypep->isDouble();
 }
 bool AstNodeDType::isTriviallyConstructible() const VL_MT_STABLE {
+    std::unordered_set<const AstNodeUOrStructDType*> visited;
+    return isTriviallyConstructibleRecurse(visited);
+}
+bool AstNodeDType::isTriviallyConstructibleRecurse(
+    std::unordered_set<const AstNodeUOrStructDType*>& visited) const VL_MT_STABLE {
     // Mirrors the cases in cTypeRecurse
     const AstNodeDType* const dtypep = skipRefp();
     // Containers
@@ -3845,12 +3858,15 @@ bool AstNodeDType::isTriviallyConstructible() const VL_MT_STABLE {
         return adtypep->rawPointer();
     }
     if (const auto* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
-        return adtypep->subDTypep()->isTriviallyConstructible();
+        return adtypep->subDTypep()->isTriviallyConstructibleRecurse(visited);
     }
     if (const auto* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
         if (sdtypep->packed()) return true;
+        // A structure met again, as members of nested ones of one type, gives the same answer,
+        // which if false has ended the search
+        if (!visited.insert(sdtypep).second) return true;
         for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
-            if (!itemp->dtypep()->isTriviallyConstructible()) return false;
+            if (!itemp->dtypep()->isTriviallyConstructibleRecurse(visited)) return false;
         }
         return true;
     }

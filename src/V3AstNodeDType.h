@@ -225,6 +225,11 @@ public:
     bool isStreamableFixedAggregate() const;
     // Whether is a string, or an unpacked array or structure containing one
     bool containsString() const;
+
+private:
+    bool containsStringRecurse(std::unordered_set<const AstNodeUOrStructDType*>& visited) const;
+
+public:
     bool containsUnpackedStruct() const;
     int widthStream() const;
     string vlEnumType() const;  // Return VerilatedVarType: VLVT_UINT32, etc
@@ -238,6 +243,12 @@ public:
     bool isLiteralType() const VL_MT_STABLE;
     // C++ type (as emitted by cType) is trivially default constructible and destructible?
     bool isTriviallyConstructible() const VL_MT_STABLE;
+
+private:
+    bool isTriviallyConstructibleRecurse(
+        std::unordered_set<const AstNodeUOrStructDType*>& visited) const VL_MT_STABLE;
+
+public:
     virtual bool isDynamicallySized() const { return false; }
 
 private:
