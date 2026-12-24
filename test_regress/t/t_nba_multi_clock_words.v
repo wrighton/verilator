@@ -10,8 +10,8 @@
 // verilog_format: on
 
 // Nonblocking updates of variables written under two clocks, the second of which rises in a
-// later pass of the active region of the same time step (IEEE 1800-2023 4.4, 10.4.2), with so
-// many clocks that those of a variable are far apart in the trigger vector
+// later pass of the active region of the same time step (IEEE 1800-2023 4.4, 10.4.2), of many
+// clocks, each used by several variables together with different other ones
 
 module t;
   localparam int N = 100;
