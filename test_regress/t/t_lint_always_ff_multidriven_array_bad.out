@@ -104,12 +104,4 @@
                       t/t_lint_always_ff_multidriven_array_bad.v:119:14: ... Location of always_comb write
   119 |   ns_t n14 = '{default: 0};
       |              ^~
-%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:128:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n15'
-                                                                       : ... note: In instance 't'
-                      t/t_lint_always_ff_multidriven_array_bad.v:128:28: 
-  128 |   always_ff @(posedge clk) n15 <= '0;
-      |                            ^~~
-                      t/t_lint_always_ff_multidriven_array_bad.v:124:21: ... Location of always_comb write
-  124 |   logic [7:0] n15 = '0;
-      |                     ^~
 %Error: Exiting due to

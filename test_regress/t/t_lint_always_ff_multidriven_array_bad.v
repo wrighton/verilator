@@ -120,7 +120,7 @@ module t (
   always_comb force n14.s.a = 0;
   always_ff @(posedge clk) n14.s.a <= d;
 
-  // Also from an always_comb in a generate loop
+  // Not from an always_comb in a generate loop, which is not reported for plain writes either
   logic [7:0] n15 = '0;
   for (genvar g = 0; g < 2; g++) begin : gen_n15
     always_comb force n15 = '0;

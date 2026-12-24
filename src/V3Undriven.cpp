@@ -978,28 +978,27 @@ class UndrivenVisitor final : public VNVisitorConst {
         }
         return warned;
     }
-    // Track the process of a force or release as a driver, without a competing write
-    void recordOverrideProcess(UndrivenDriver& driver) const {
-        if (m_alwaysCombLatchp) driver.drivenAlwaysCombWhole(m_alwaysCombLatchp);
-        if (m_alwaysFFp) driver.drivenAlwaysFFWhole(m_alwaysFFp);
-        if (m_alwaysPlainp) driver.drivenAlwaysPlainWhole(m_alwaysPlainp);
-        if (m_clockingp) driver.drivenClockingWhole(m_clockingp);
-    }
     // Track the write by nodep as a driver
     void recordDriven(const AstNodeVarRef* const nodep, UndrivenDriver& driver, bool ftaskDef) {
-        if (!m_inInitialSetup || nodep->varp()->hasUserInit()) {
+        if (m_inUncheckedWrite) {
+            // An override or preload is not recorded as the other write of a later MULTIDRIVEN
+            driver.drivenWhole();
+        } else if (!m_inInitialSetup || nodep->varp()->hasUserInit()) {
             // Else don't count default initialization as a driver to a net/variable
             driver.drivenWhole(nodep, ftaskDef);
             if (!m_inSelLhs && !ftaskDef && !m_inBBox) driver.wholeWritep(nodep);
         }
-        if (m_alwaysCombLatchp && driver.isDrivenAlwaysCombWhole()
-            && m_alwaysCombLatchp != driver.getAlwCombp()
-            && m_alwaysCombLatchp->fileline() == driver.getAlwCombp()->fileline())
-            driver.underGenerate();
-        if (m_alwaysCombLatchp) driver.drivenAlwaysCombWhole(m_alwaysCombLatchp);
-        if (m_alwaysFFp) driver.drivenAlwaysFFWhole(m_alwaysFFp);
-        if (m_alwaysPlainp) driver.drivenAlwaysPlainWhole(m_alwaysPlainp);
-        if (m_clockingp) driver.drivenClockingWhole(m_clockingp);
+        // A memory preload is not a write of the process it is in (see visit(AstReadMem))
+        if (!m_inUncheckedWrite || m_inOverrideWrite) {
+            if (m_alwaysCombLatchp && driver.isDrivenAlwaysCombWhole()
+                && m_alwaysCombLatchp != driver.getAlwCombp()
+                && m_alwaysCombLatchp->fileline() == driver.getAlwCombp()->fileline())
+                driver.underGenerate();
+            if (m_alwaysCombLatchp) driver.drivenAlwaysCombWhole(m_alwaysCombLatchp);
+            if (m_alwaysFFp) driver.drivenAlwaysFFWhole(m_alwaysFFp);
+            if (m_alwaysPlainp) driver.drivenAlwaysPlainWhole(m_alwaysPlainp);
+            if (m_clockingp) driver.drivenClockingWhole(m_clockingp);
+        }
         if (nodep->access().isWriteOrRW() && !VN_IS(nodep, VarXRef)) {
             // Ignoring xrefs as the initial and assignment to track might refer to two
             // different instances.  Ideally all of V3Undriven would move after V3Scope,
@@ -1272,26 +1271,10 @@ class UndrivenVisitor final : public VNVisitorConst {
             UndrivenVarEntry* const entryp = getEntryp(nodep->varp(), usr);
             const bool fdrv = nodep->access().isWriteOrRW()
                               && nodep->varp()->attrFileDescr();  // FD's are also being read from
-            if (m_inUncheckedWrite && nodep->access().isWriteOrRW()) {
-                // An override or preload drives the variable but is not a competing writer.
-                entryp->drivenWhole(nodep);
-                valueWrite(entryp, usr);
-                // A force or release is still a write of the process it is in, which another
-                // writer of a variable with an initial value conflicts with, also of each leaf
-                // member of an unpacked struct it writes
-                if (m_inOverrideWrite) {
-                    if (usr == 1 && isUnpackedStruct(nodep->dtypep())) {
-                        const int leaves = this->leafCount(nodep->dtypep());
-                        const int beginLeaf = leafCount ? leafFirst : 0;
-                        const int endLeaf = leafCount ? leafFirst + leafCount : leaves;
-                        for (int leaf = beginLeaf; leaf < endLeaf; ++leaf) {
-                            recordOverrideProcess(entryp->leafDriver(leaf, leaves));
-                        }
-                    }
-                    recordOverrideProcess(entryp->driver());
+            if (m_inBBox || nodep->access().isWriteOrRW()) {
+                if (!m_inInitialSetup || nodep->varp()->hasUserInit() || m_inUncheckedWrite) {
+                    valueWrite(entryp, usr);
                 }
-            } else if (m_inBBox || nodep->access().isWriteOrRW()) {
-                if (!m_inInitialSetup || nodep->varp()->hasUserInit()) valueWrite(entryp, usr);
                 if (usr == 2 && m_alwaysCombp && entryp->isUsedNotDrivenAny()) {
                     UINFO(9, " Full bus.  Entryp=" << cvtToHex(entryp));
                     warnAlwCombOrder(nodep, entryp->firstUsedNotDrivenp());
@@ -1305,10 +1288,12 @@ class UndrivenVisitor final : public VNVisitorConst {
                     bool warned = false;
                     for (int leaf = beginLeaf; leaf < endLeaf; ++leaf) {
                         UndrivenDriver& driver = entryp->leafDriver(leaf, leaves);
-                        if (!warned) warned = warnMultidriven(nodep, driver, ftaskDef);
+                        if (!warned && !m_inUncheckedWrite) {
+                            warned = warnMultidriven(nodep, driver, ftaskDef);
+                        }
                         recordDriven(nodep, driver, ftaskDef);
                     }
-                } else {
+                } else if (!m_inUncheckedWrite) {
                     warnMultidriven(nodep, entryp->driver(), ftaskDef);
                 }
                 recordDriven(nodep, entryp->driver(), ftaskDef);

@@ -1,0 +1,38 @@
+%Warning-ALWCOMBORDER: t/t_lint_always_comb_order_force_bad.v:25:11: always_comb reads 'm1' before assigning it later in the same block; behavior may imply latch/state-like behavior and is not purely combinational
+                                                                   : ... note: In instance 't'
+                       t/t_lint_always_comb_order_force_bad.v:24:10: ... Location of earlier read
+   24 |     y1 = m1;
+      |          ^~
+   25 |     force m1 = d;
+      |           ^~
+                       ... For warning description see https://verilator.org/warn/ALWCOMBORDER?v=latest
+                       ... Use "/* verilator lint_off ALWCOMBORDER */" and lint_on around source to disable this message.
+%Warning-ALWCOMBORDER: t/t_lint_always_comb_order_force_bad.v:33:11: always_comb reads 'm2' before assigning it later in the same block; behavior may imply latch/state-like behavior and is not purely combinational
+                                                                   : ... note: In instance 't'
+                       t/t_lint_always_comb_order_force_bad.v:32:10: ... Location of earlier read
+   32 |     y2 = m2;
+      |          ^~
+   33 |     force m2 = d;
+      |           ^~
+%Warning-ALWCOMBORDER: t/t_lint_always_comb_order_force_bad.v:40:13: always_comb reads 'm3' before assigning it later in the same block; behavior may imply latch/state-like behavior and is not purely combinational
+                                                                   : ... note: In instance 't'
+                       t/t_lint_always_comb_order_force_bad.v:39:10: ... Location of earlier read
+   39 |     y3 = m3;
+      |          ^~
+   40 |     release m3;
+      |             ^~
+%Warning-ALWCOMBORDER: t/t_lint_always_comb_order_force_bad.v:63:11: always_comb reads 'm6' before assigning it later in the same block; behavior may imply latch/state-like behavior and is not purely combinational
+                                                                   : ... note: In instance 't'
+                       t/t_lint_always_comb_order_force_bad.v:61:10: ... Location of earlier read
+   61 |     y6 = m6;
+      |          ^~
+   63 |     force m6 = d;
+      |           ^~
+%Warning-ALWCOMBORDER: t/t_lint_always_comb_order_force_bad.v:70:57: always_comb reads 'mem' before assigning it later in the same block; behavior may imply latch/state-like behavior and is not purely combinational
+                                                                   : ... note: In instance 't'
+                       t/t_lint_always_comb_order_force_bad.v:69:10: ... Location of earlier read
+   69 |     y7 = mem[0];
+      |          ^~~
+   70 |     $readmemh("t_lint_always_comb_order_force_bad.mem", mem);
+      |                                                         ^~~
+%Error: Exiting due to
