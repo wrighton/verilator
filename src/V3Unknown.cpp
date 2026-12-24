@@ -2153,11 +2153,48 @@ class UnknownInoutVisitor final : public VNVisitor {
         lastp->addNextHere(assignp);
         lastp = assignp;
     }
+    // Evaluate each position of the selects in actual 'exprp' that is not repeatable, as a
+    // method call, into a temporary before statement 'stmtp', in the order the selects nest, so
+    // that the copy-in and copy-out read it once (IEEE 1800-2023 13.5)
+    void hoistNonRepeatablePositions(AstNodeExpr* exprp, AstNode* stmtp) {
+        if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            hoistNonRepeatablePositions(concatp->lhsp(), stmtp);
+            hoistNonRepeatablePositions(concatp->rhsp(), stmtp);
+            return;
+        }
+        std::vector<AstNodeExpr*> posps;  // Outermost first
+        while (exprp) {
+            if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+                posps.push_back(selp->lsbp());
+                exprp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                posps.push_back(selp->bitp());
+                exprp = selp->fromp();
+            } else if (AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+                exprp = selp->fromp();
+            } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else {
+                exprp = nullptr;
+            }
+        }
+        for (auto it = posps.rbegin(); it != posps.rend(); ++it) {
+            AstNodeExpr* const posp = *it;
+            if (posp->isRepeatable()) continue;
+            FileLine* const fl = posp->fileline();
+            AstVar* const varp = newTemp(fl, posp->dtypep());
+            VNRelinker relinker;
+            posp->unlinkFrBack(&relinker);
+            relinker.relink(new AstVarRef{fl, varp, VAccess::READ});
+            stmtp->addHereThisAsNext(
+                new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, posp});
+        }
+    }
     // Copy the inout arguments of call 'refp' of statement 'stmtp' whose actual is or
     // concatenates such a part-select, and the output arguments whose actual concatenates
     // one, which V3Task's copy-out would assign whole. An assignment 'assignp' of the call's
     // result takes it after the copy-out, made when the call returns (IEEE 1800-2023 13.5).
-    // Both copies read the position, which V3LiftExpr made repeatable.
+    // Both copies read the position, evaluated once before.
     void copyInoutSels(AstNodeFTaskRef* refp, AstNode* stmtp, AstAssign* assignp) {
         struct Copy final {
             AstNodeExpr* pinp;  // Argument expression
@@ -2201,6 +2238,7 @@ class UnknownInoutVisitor final : public VNVisitor {
             copies.push_back({pinp, actualp, convp, itr.first->isInout()});
         }
         if (!partial) return;
+        for (const Copy& copy : copies) hoistNonRepeatablePositions(copy.actualp, stmtp);
         FileLine* const fl = refp->fileline();
         AstNode* callStmtp = stmtp;  // Statement making the call
         if (assignp) {

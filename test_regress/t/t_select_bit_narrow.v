@@ -2446,4 +2446,69 @@ module t;
     #1;
     `checkh(self_v, {init[128:0], init[0]});
   end
+
+  // A bit or part of a vector at a position with a side effect, as an inout or output argument,
+  // takes the position once, at the call (IEEE 1800-2023 13.5)
+  bit pop_seen;
+  bit [1:0] pop_seen2;
+  function automatic bit pop_flip(inout bit b);
+    pop_seen = b;
+    b = !b;
+    return 1;
+  endfunction
+  function automatic bit pop_set(output bit b);
+    b = 1;
+    return 1;
+  endfunction
+  function automatic bit pop_inv2(inout bit [1:0] b);
+    pop_seen2 = b;
+    b = ~b;
+    return 1;
+  endfunction
+  task automatic pop_flip_task(inout bit b);
+    pop_seen = b;
+    b = !b;
+  endtask
+  initial begin
+    bit [7:0] v;
+    bit [7:0] w[3];
+    int q[$];
+    bit r;
+    v = 8'h04;
+    q = '{2, 1};
+    r = pop_flip(v[q.pop_front()]);
+    `checkh(pop_seen, 1'b1);
+    `checkh(v, 8'h00);
+    `checkh(q.size(), 1);
+    v = 8'h00;
+    q = '{2, 1};
+    r = pop_set(v[q.pop_front()]);
+    `checkh(v, 8'h04);
+    `checkh(q.size(), 1);
+    v = 8'h0c;
+    q = '{2, 1};
+    r = pop_inv2(v[q.pop_front()+:2]);
+    `checkh(pop_seen2, 2'b11);
+    `checkh(v, 8'h00);
+    `checkh(q.size(), 1);
+    v = 8'h04;
+    q = '{2, 1};
+    pop_flip_task(v[q.pop_front()]);
+    `checkh(v, 8'h00);
+    `checkh(q.size(), 1);
+    // The element's position first, then the bit's
+    w[1] = 8'h04;
+    q = '{1, 2, 0};
+    r = pop_flip(w[q.pop_front()][q.pop_front()]);
+    `checkh(pop_seen, 1'b1);
+    `checkh(w[1], 8'h00);
+    `checkh(q.size(), 1);
+    // Out of range: the default is read, and nothing is written
+    v = 8'h04;
+    q = '{9, 1};
+    r = pop_flip(v[q.pop_front()]);
+    `checkh(pop_seen, 1'b0);
+    `checkh(v, 8'h04);
+    `checkh(q.size(), 1);
+  end
 endmodule
