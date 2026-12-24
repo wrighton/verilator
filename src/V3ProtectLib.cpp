@@ -789,15 +789,25 @@ class ProtectVisitor final : public VNVisitor {
         return AstNode::verilogIdent(VName::dehash(varp->name()));
     }
 
-    static AstVar* newSvPortVar(AstVar* varp) {
+    // Declaration of a port alone, without the value V3Const gave an output driven by a constant
+    static AstVar* newPortVar(AstVar* varp) {
         AstVar* const newVarp = varp->cloneTree(false);
+        newVarp->isConst(false);
+        if (AstNode* const valuep = newVarp->valuep()) {
+            VL_DO_DANGLING(valuep->unlinkFrBackWithNext()->deleteTree(), valuep);
+        }
+        return newVarp;
+    }
+
+    static AstVar* newSvPortVar(AstVar* varp) {
+        AstVar* const newVarp = newPortVar(varp);
         newVarp->name(VName::dehash(varp->name()));
         return newVarp;
     }
 
     void handleClock(AstVar* varp) {
         handleInput(varp);
-        m_seqPortsp->add(varp->cloneTree(false));
+        m_seqPortsp->add(newPortVar(varp));
         if (m_hasSeqUpdate) {
             const std::string pname = svPortName(varp);
             m_seqParamsp->add(pname);
@@ -805,7 +815,7 @@ class ProtectVisitor final : public VNVisitor {
             m_clocks.push_back({varp, pname, localName(varp, "_last__V")});
             if (varp->isPrimaryPosedge()) {
                 if (!m_lowPortsp) newLow(varp->fileline());
-                m_lowPortsp->add(varp->cloneTree(false));
+                m_lowPortsp->add(newPortVar(varp));
                 m_lowParamsp->add(pname);
                 m_cLowParamsp->add(varp->dpiArgType(true, false));
                 m_cLowClksp->add(cInputConnection(varp));
@@ -817,9 +827,9 @@ class ProtectVisitor final : public VNVisitor {
 
     void handleDataInput(AstVar* varp) {
         handleInput(varp);
-        m_comboPortsp->add(varp->cloneTree(false));
+        m_comboPortsp->add(newPortVar(varp));
         m_comboParamsp->add(svPortName(varp));
-        m_comboIgnorePortsp->add(varp->cloneTree(false));
+        m_comboIgnorePortsp->add(newPortVar(varp));
         if (m_comboIgnoreParamsp) m_comboIgnoreParamsp->add(svPortName(varp));
         m_cComboParamsp->add(varp->dpiArgType(true, false));
         if (v3Global.libComboGuard()) {
@@ -833,7 +843,7 @@ class ProtectVisitor final : public VNVisitor {
         m_cIgnoreParamsp->add(varp->dpiArgType(true, false));
         if (v3Global.opt.vpi() && m_hasSeqUpdate) {
             // The update of the clocks updates all inputs, as it follows writes through the VPI
-            m_seqPortsp->add(varp->cloneTree(false));
+            m_seqPortsp->add(newPortVar(varp));
             m_seqParamsp->add(svPortName(varp));
             m_cSeqParamsp->add(varp->dpiArgType(true, false));
             if (dropsReuse()) {
@@ -1034,7 +1044,7 @@ class ProtectVisitor final : public VNVisitor {
         const std::string seqName = AstNode::verilogIdent(seqLocal);
         const std::string tmpName = AstNode::verilogIdent(tmpLocal);
         if (restoreInout(varp)) {
-            AstVar* const localp = varp->cloneTree(false);
+            AstVar* const localp = newPortVar(varp);
             localp->direction(VDirection::NONE);
             m_inoutDeclsp->add(localp);
         } else {
@@ -1063,7 +1073,7 @@ class ProtectVisitor final : public VNVisitor {
             if (!m_seqFirstp) newSettle(varp->fileline());
             const std::string firstLocal = localName(varp, "_first__V");
             addLocalVariable(m_seqDeclsp, varp, firstLocal);
-            m_settlePortsp->add(varp->cloneTree(false));
+            m_settlePortsp->add(newPortVar(varp));
             m_seqFirstp->add(AstNode::verilogIdent(firstLocal));
             m_cSettleParamsp->add(varp->dpiArgType(true, false));
             m_cSettleOutsp->add(V3Task::assignInternalToDpi(varp, true, "", "", "handlep__V->")
@@ -1072,7 +1082,7 @@ class ProtectVisitor final : public VNVisitor {
                         + portName + " = " + AstNode::verilogIdent(firstLocal) + ";\n";
         }
         if (combo) {
-            m_comboPortsp->add(varp->cloneTree(false));
+            m_comboPortsp->add(newPortVar(varp));
             m_comboParamsp->add(comboName);
             addLocalVariable(m_comboDeclsp, varp, comboLocal);
             m_cComboParamsp->add(varp->dpiArgType(true, false));
@@ -1080,7 +1090,7 @@ class ProtectVisitor final : public VNVisitor {
                                + "\n");
         }
         if (m_hasSeqUpdate) {
-            m_seqPortsp->add(varp->cloneTree(false));
+            m_seqPortsp->add(newPortVar(varp));
             m_seqParamsp->add(tmpName);
             addLocalVariable(m_tmpDeclsp, varp, tmpLocal);
             if (!inputsOnly) {
