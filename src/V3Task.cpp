@@ -1312,6 +1312,9 @@ class TaskVisitor final : public VNVisitor {
     int m_unconVarNum = 0;  // Unique bad connection variable
     size_t m_autoVarNum = 0;  // Unique automatic variable local to m_cfuncp
     size_t m_forkVarNum = 0;  // Unique variable of a fork item in m_modp
+    // Temporary events of the task being inlined that a nonblocking trigger fires, after the call,
+    // which V3Unknown makes for an out-of-range target
+    std::unordered_set<const AstVar*> m_nbaEventTempps;
     std::map<const AstIface*, VifDispatcher> m_vifDispatchers;  // Dispatchers of each interface
 
     // STATE - across all visitors
@@ -1366,9 +1369,10 @@ class TaskVisitor final : public VNVisitor {
     // Create variable of type 'dtypep' for the call 'refp', named after the called task and
     // 'suffix', of the process or call the call is in
     AstVarScope* createCallVarScope(const AstNodeFTaskRef* refp, FileLine* flp,
-                                    AstNodeDType* dtypep, const std::string& suffix) {
+                                    AstNodeDType* dtypep, const std::string& suffix,
+                                    bool outlivesCall = false) {
         const std::string name = refp->taskp()->shortName() + suffix;
-        if (m_forkItemp) {
+        if (m_forkItemp && !outlivesCall) {
             // Each process the fork item starts, such as in a loop, has its own automatic
             // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item
             AstVarScope* const newvscp = createLocalVarScope(
@@ -1377,7 +1381,7 @@ class TaskVisitor final : public VNVisitor {
             ++m_statForkItemVars;
             return newvscp;
         }
-        if (m_cfuncp) {
+        if (m_cfuncp && !outlivesCall) {
             // Each call has its own automatic variables (IEEE 1800-2023 6.21), and the variables
             // left in a task are automatic, as V3Begin moved the static ones out of it. So in a
             // function make them locals. A module or class variable would be shared by calls
@@ -1398,8 +1402,8 @@ class TaskVisitor final : public VNVisitor {
     // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
     AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
                                 const std::string& suffix) {
-        AstVarScope* const newvscp
-            = createCallVarScope(refp, invarp->fileline(), invarp->dtypep(), suffix);
+        AstVarScope* const newvscp = createCallVarScope(refp, invarp->fileline(), invarp->dtypep(),
+                                                        suffix, m_nbaEventTempps.count(invarp));
         AstVar* const newvarp = newvscp->varp();
         newvarp->propagateAttrFrom(invarp);
         newvarp->lifetime(invarp->lifetime());
@@ -1829,6 +1833,14 @@ class TaskVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(taskClonep), taskClonep);
         if (debug() >= 9) beginp->dumpTreeAndNext(cout, "-  newbegi: ");
         //
+        m_nbaEventTempps.clear();
+        beginp->foreachAndNext([this](const AstFireEvent* firep) {
+            const AstVarRef* const varrefp = VN_CAST(firep->operandp(), VarRef);
+            if (firep->isDelayed() && varrefp
+                && varrefp->varp()->varType() == VVarType::MODULETEMP) {
+                m_nbaEventTempps.emplace(varrefp->varp());
+            }
+        });
         // Create input variables
         AstNode::user2ClearTree();
         {
