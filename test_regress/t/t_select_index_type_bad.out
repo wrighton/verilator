@@ -1,0 +1,153 @@
+%Error: t/t_select_index_type_bad.v:30:23: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   30 |     @(posedge clk) neg[x] == 0;
+      |                       ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_select_index_type_bad.v:32:24: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   32 |   sequence seq(x); zero[x] == 0; endsequence
+      |                        ^
+%Warning-REALCVT: t/t_select_index_type_bad.v:38:10: Implicit conversion of real to integer; expected integral input to SELBIT
+                                                   : ... note: In instance 't'
+   38 |     zero[r] = 1;
+      |          ^
+                  ... For warning description see https://verilator.org/warn/REALCVT?v=latest
+                  ... Use "/* verilator lint_off REALCVT */" and lint_on around source to disable this message.
+%Warning-REALCVT: t/t_select_index_type_bad.v:39:15: Implicit conversion of real to integer; expected integral input to SELPLUS
+                                                   : ... note: In instance 't'
+   39 |     two = neg[r+:2];
+      |               ^
+%Warning-REALCVT: t/t_select_index_type_bad.v:40:15: Implicit conversion of real to integer; expected integral input to SELMINUS
+                                                   : ... note: In instance 't'
+   40 |     two = pos[r-:2];
+      |               ^
+%Error: t/t_select_index_type_bad.v:42:9: Expected a numeric index of an unpacked array, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   42 |     zero[obj] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:43:8: Expected a numeric index of an unpacked array, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   43 |     neg[obj] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:44:8: Expected a numeric index of an unpacked array, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   44 |     pos[obj] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:45:9: Expected a numeric index of an unpacked array, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   45 |     zero[que] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:46:8: Expected a numeric index of an unpacked array, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   46 |     neg[que] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:47:9: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   47 |     zero[str] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:48:8: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   48 |     neg[str] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:49:8: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   49 |     pos[str] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:50:9: Expected a numeric index of an unpacked array, but it has data type 'event' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   50 |     zero[ev] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:51:8: Expected a numeric index of an unpacked array, but it has data type 'event' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   51 |     neg[ev] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:52:8: Expected a numeric index of an unpacked array, but it has data type 'event' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   52 |     pos[ev] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:53:8: Expected a numeric index of an unpacked array, but it has data type 'null' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   53 |     neg[null] = 1;
+      |        ^
+%Error-UNSUPPORTED: t/t_select_index_type_bad.v:54:10: Unsupported/Illegal: empty queue ('{}') in this context
+                                                     : ... note: In instance 't'
+   54 |     zero[{}] = 1;
+      |          ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_select_index_type_bad.v:55:9: Unsupported/Illegal: empty queue ('{}') in this context
+                                                    : ... note: In instance 't'
+   55 |     neg[{}] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:56:9: Expected a numeric index of an unpacked array, but it has data type 'chandle' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   56 |     zero[handle] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:57:8: Expected a numeric index of an unpacked array, but it has data type 'chandle' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   57 |     neg[handle] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:58:9: Expected a numeric index of an unpacked array, but it has data type 'struct t.struct_t' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   58 |     zero[unp] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:59:8: Expected a numeric index of an unpacked array, but it has data type 'struct t.struct_t' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   59 |     neg[unp] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:60:9: Expected a numeric index of an unpacked array, but it has data type 'int$[]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   60 |     zero[dyn] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:61:8: Expected a numeric index of an unpacked array, but it has data type 'int$[]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   61 |     neg[dyn] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:62:9: Expected a numeric index of an unpacked array, but it has data type 'int$[int]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   62 |     zero[assoc] = 1;
+      |         ^
+%Error: t/t_select_index_type_bad.v:63:8: Expected a numeric index of an unpacked array, but it has data type 'int$[int]' (IEEE 1800-2023 11.3)
+                                        : ... note: In instance 't'
+   63 |     neg[assoc] = 1;
+      |        ^
+%Error: t/t_select_index_type_bad.v:64:15: Expected a numeric index of an unpacked array, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   64 |     two = zero[obj+:2];
+      |               ^
+%Error: t/t_select_index_type_bad.v:65:14: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   65 |     two = neg[str+:2];
+      |              ^
+%Error: t/t_select_index_type_bad.v:66:14: Expected a numeric index of an unpacked array, but it has data type 'event' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   66 |     two = pos[ev-:2];
+      |              ^
+%Error: t/t_select_index_type_bad.v:67:24: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   67 |     que = {>>{neg with [str]}};
+      |                        ^
+%Error: t/t_select_index_type_bad.v:68:18: Expected a numeric index of an unpacked array, but it has data type 'event' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   68 |     {>>{neg with [ev]}} = que;
+      |                  ^
+%Error: t/t_select_index_type_bad.v:69:24: Expected a numeric index of an unpacked array, but it has data type 'string' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   69 |     que = {>>{neg with [str:2]}};
+      |                        ^
+%Error: t/t_select_index_type_bad.v:70:14: Expected a numeric index of an unpacked array, but it has data type 'class Cls' (IEEE 1800-2023 11.3)
+                                         : ... note: In instance 't'
+   70 |     two = neg[obj:-1];
+      |              ^
+%Warning-REALCVT: t/t_select_index_type_bad.v:72:16: Implicit conversion of real to integer; expected integral input to SELEXTRACT
+                                                   : ... note: In instance 't'
+   72 |     two = zero[0.6:1.6];
+      |                ^~~
+%Warning-REALCVT: t/t_select_index_type_bad.v:72:20: Implicit conversion of real to integer; expected integral input to SELEXTRACT
+                                                   : ... note: In instance 't'
+   72 |     two = zero[0.6:1.6];
+      |                    ^~~
+%Warning-REALCVT: t/t_select_index_type_bad.v:73:28: Implicit conversion of real to integer; expected integral input to SELEXTRACT
+                                                   : ... note: In instance 't'
+   73 |     que = {>>{zero with [0:1.6]}};
+      |                            ^~~
+%Error: Exiting due to

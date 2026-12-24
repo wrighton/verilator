@@ -2453,6 +2453,27 @@ class WidthVisitor final : public VNVisitor {
         indexp->replaceWith(zerop);
         VL_DO_DANGLING(pushDeletep(indexp), indexp);
     }
+    // Convert a real index of an unpacked array of fixed size, or position, bound or width of its
+    // slice, to an integer (IEEE 1800-2023 6.12.1), so it is rounded before a low bound is
+    // subtracted from it. Report an index, position or left bound that is not a number, and use a
+    // bound of the array instead.
+    void checkFixedArrayIndex(AstNodePreSel* nodep) {
+        const AstUnpackArrayDType* const adtypep
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!adtypep) return;
+        AstNodeExpr* const indexp = checkCvtUS(nodep->rhsp(), false);
+        checkCvtUS(nodep->thsp(), false);  // The right bound, or the width
+        const AstNodeDType* const indexDtp = indexp->dtypep()->skipRefp();
+        if (!indexDtp->isIntegralOrPacked()) {
+            nodep->v3error("Expected a numeric index of an unpacked array, but it has data type "
+                           << indexDtp->prettyDTypeNameQ() << " (IEEE 1800-2023 11.3)");
+        } else if (!VN_IS(indexDtp, EmptyQueueDType)) {  // Which is already reported
+            return;
+        }
+        const int bound = VN_IS(nodep, SelMinus) ? adtypep->hi() : adtypep->lo();
+        indexp->replaceWith(new AstConst{indexp->fileline(), AstConst::Signed32{}, bound});
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+    }
     void visit(AstSelBit* nodep) override {
         if (replaceSplitIfaceArraySel(nodep)) return;
         // Just a quick check as after V3Param these nodes instead are AstSel's
@@ -2460,6 +2481,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->thsp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         checkConstraintIndex(nodep->bitp());
+        checkFixedArrayIndex(nodep);
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             VL_DANGLING(nodep);
@@ -2485,6 +2507,7 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(minusp->bitp(), WidthVP{SELF, BOTH}.p());
             userIterateAndNext(minusp->widthp(), WidthVP{SELF, BOTH}.p());
         }
+        checkFixedArrayIndex(selp);
         nodep->dtypep(queueDTypeIndexedBy(selp->fromp()->dtypep()->skipRefp()->subDTypep()));
         nodep->didWidth(true);
     }
@@ -2540,6 +2563,7 @@ class WidthVisitor final : public VNVisitor {
         }
         // A range past the end of the array streams the whole array, then the default value for
         // the items it lacks (IEEE 1800-2023 11.4.14.4), as a dynamic array slice reads them
+        checkFixedArrayIndex(selp);
         AstNode* const newp = V3Width::widthSelNoIterEdit(selp, true);
         userIterate(newp, m_vup);
     }
@@ -2551,6 +2575,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->rightp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         checkConstraintIndex(nodep->leftp());
         checkConstraintIndex(nodep->rightp());
+        checkFixedArrayIndex(nodep);
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -2565,6 +2590,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->widthp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         checkConstraintIndex(nodep->bitp());
+        checkFixedArrayIndex(nodep);
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -2579,6 +2605,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->widthp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         checkConstraintIndex(nodep->bitp());
+        checkFixedArrayIndex(nodep);
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -14319,10 +14346,7 @@ class WidthVisitor final : public VNVisitor {
                 if (refp->access().isWriteOrRW() && isUntypedFormal(refp->varp())) return true;
                 return typedOperandUntypedFormal(refp);
             }
-            if (const AstNodePreSel* const selp = VN_CAST(np, NodePreSel)) {
-                return refsUntypedFormal(selp->fromp());
-            }
-            if (VN_IS(np, SenItem)) return refsUntypedFormal(np);
+            if (VN_IS(np, NodePreSel) || VN_IS(np, SenItem)) return refsUntypedFormal(np);
             if (const AstSchemaRef* const refp = VN_CAST(np, SchemaRef)) {
                 return refsUntypedFormal(refp)
                        && (typedActualUntypedFormal(refp) || needsTypedFormals(refp->schemap()));
