@@ -230,6 +230,7 @@ class GateBuildVisitor final : public VNVisitorConst {
     AstActive* m_activep = nullptr;  // Current active
     bool m_inClockedActive = false;  // Underneath clocked active
     bool m_inEdgeActive = false;  // Underneath edge active
+    bool m_inMemberWrite = false;  // Under the handle of a written AstMemberRef
     bool m_inStaticActive = false;  // Underneath static active
     bool m_inInitialActive = false;  // Underneath initial active
     bool m_inSenItem = false;  // Underneath AstSenItem; any varrefs are clocks
@@ -363,6 +364,9 @@ class GateBuildVisitor final : public VNVisitorConst {
                 vVtxp->setClockedBlockingWrite();
             }
         }
+        // The object or interface written is visible elsewhere, so keep this logic, and what
+        // assigns the handle
+        if (m_inMemberWrite) vVtxp->setConsumed("MemberWrite");
         if (nodep->access().isReadOrRW()) {
             m_graphp->addEdge(vVtxp, m_logicVertexp, m_inLoop ? GATE_LOOP_READ_WEIGHT : 1);
         }
@@ -387,12 +391,8 @@ class GateBuildVisitor final : public VNVisitorConst {
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstMemberRef* nodep) override {
-        // A write through a class handle or a virtual interface, as of a member or by
-        // triggering an event member, is an effect others see, though it writes no variable here
-        if (nodep->access().isWriteOrRW()) {
-            UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
-            m_logicVertexp->setConsumed("ClassWrite");
-        }
+        VL_RESTORER(m_inMemberWrite);
+        if (nodep->access().isWriteOrRW()) m_inMemberWrite = true;
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstConcat* nodep) override {

@@ -64,6 +64,7 @@ class LocalizeVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current active function
     uint32_t m_nodeDepth = 0;  // Node depth under m_cfuncp
+    bool m_inMemberWrite = false;  // Under the handle of a written AstMemberRef
 
     // METHODS
     bool isOptimizable(AstVarScope* nodep) {
@@ -217,6 +218,12 @@ class LocalizeVisitor final : public VNVisitor {
         UINFO(4, "Not optimizable (rtmd): " << nodep);
         nodep->vscp()->user1(1);
     }
+    void visit(AstMemberRef* nodep) override {
+        VL_RESTORER(m_inMemberWrite);
+        // Writing a member reads the handle, though an lvalue marks its VarRef as write only
+        if (nodep->access().isWriteOrRW()) m_inMemberWrite = true;
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstVarRef* nodep) override {
         UASSERT_OBJ(m_cfuncp, nodep, "AstVarRef not under function");
 
@@ -230,7 +237,7 @@ class LocalizeVisitor final : public VNVisitor {
         if (!varScopep->user1()) {  // Check if already marked as not optimizable
             // Note: we only check read variables, as it's ok to localize (and in fact discard)
             // any variables that are only written but never read.
-            if (nodep->access().isReadOrRW() && !varScopep->user2()) {
+            if ((nodep->access().isReadOrRW() || m_inMemberWrite) && !varScopep->user2()) {
                 // Variable is read, but is not known to have been assigned in this function. Mark
                 // as not optimizable.
                 UINFO(4, "Not optimizable (not written): " << nodep);
