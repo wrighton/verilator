@@ -300,21 +300,6 @@ class SliceVisitor final : public VNVisitor {
         iterateChildren(assignp);
     }
 
-    // Whether 'rhsp' converts into the target a stream typed with zero width, left-justified in a
-    // fill of zeros and reordered for a target streamed right to left, as V3Width types some
-    // streams of fixed-size unpacked arrays: it writes zeros, not the values of the stream. Such
-    // an assignment keeps its earlier lowering, reading its indices for each element, until that
-    // typing is fixed.
-    static bool zeroFilledStream(const AstNodeExpr* rhsp) {
-        const AstCvtPackedToArray* const cvtp = VN_CAST(rhsp, CvtPackedToArray);
-        const AstNodeExpr* fromp = cvtp ? cvtp->fromp() : nullptr;
-        if (const AstStreamL* const streamp = VN_CAST(fromp, StreamL)) fromp = streamp->lhsp();
-        const AstConcat* const catp = VN_CAST(fromp, Concat);
-        const AstConst* const fillp = catp ? VN_CAST(catp->rhsp(), Const) : nullptr;
-        return fillp && fillp->isZero() && VN_IS(catp->lhsp(), NodeStream)
-               && VN_IS(catp->lhsp()->dtypep(), StreamDType);
-    }
-
     // Read once into a variable each index or position selecting the target of blocking assignment
     // 'nodep', which is about to be split, that may read storage the target writes. The target is
     // determined before any of it is written (IEEE 1800-2023 4.9.3, 10.4.1), but writing one
@@ -439,9 +424,8 @@ class SliceVisitor final : public VNVisitor {
 
         UINFO(4, "Slice optimizing " << nodep);
         ++m_statAssigns;
-        const bool zeroFilled = zeroFilledStream(nodep->rhsp());
         readRhsOnce(nodep);
-        if (!zeroFilled) readIndicesOnce(nodep, targetVars);
+        readIndicesOnce(nodep, targetVars);
 
         // Left and right could have different ascending/descending range,
         // but #elements is common and all variables are realigned to start at zero

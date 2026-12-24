@@ -5714,6 +5714,25 @@ class WidthVisitor final : public VNVisitor {
         streamp->dtypeSetBitOrLogicUnsized(width, bitsp->widthMin(), VSigning::UNSIGNED,
                                            bitsp->isFourstateOrNoDtype());
     }
+    // As packStreamOperand, but convert an array of packed values as a whole
+    void packFixedOperand(AstNodeStream* const streamp) {
+        const AstNodeDType* const dtypep = streamp->lhsp()->dtypep()->skipRefp();
+        if (VN_IS(dtypep, UnpackArrayDType) && !lowerAsFixedAggregate(dtypep)) {
+            packIfUnpacked(streamp->lhsp());
+            streamp->dtypeFrom(streamp->lhsp());
+        } else {
+            packStreamOperand(streamp);
+        }
+    }
+    // Return the leftmost 'width' bits of the source of a stream target
+    AstNodeExpr* newLeftmostBits(AstNodeExpr* srcp, int width) {
+        const bool stream = VN_IS(srcp, NodeStream);
+        // Finish a stream now, as the select would reject it as its operand when iterated
+        if (stream) userIterate(srcp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
+        AstSel* const selp = new AstSel{srcp->fileline(), srcp, srcp->width() - width, width};
+        selp->didWidth(stream);
+        return selp;
+    }
     // The expression if a stream of a queue or dynamic array of packed elements, else nullptr
     static AstNodeStream* isDynamicArrayStream(AstNodeExpr* const exprp) {
         AstNodeStream* const streamp = VN_CAST(exprp, NodeStream);
@@ -20782,6 +20801,10 @@ public:
             }
         }
         if (AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {
+            // A source stream of a fixed-size unpacked value has the width of its bits
+            if (AstNodeStream* const sourceStreamp = VN_CAST(nodep->rhsp(), NodeStream)) {
+                if (VN_IS(sourceStreamp->dtypep(), StreamDType)) packFixedOperand(sourceStreamp);
+            }
             const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
             AstNodeDType* const lhsStreamDTypep = streamp->lhsp()->dtypep()->skipRefp();
             if (badStreamTargetArray(nodep, lhsStreamDTypep)) return;
@@ -20834,8 +20857,7 @@ public:
                     // reordered (IEEE 1800-2023 11.4.14.3)
                     if (srcp->dtypep()->skipRefp()->isIntegralOrPacked()
                         && srcp->width() > lwidth) {
-                        srcp = new AstSel{streamp->fileline(), srcp, srcp->width() - lwidth,
-                                          lwidth};
+                        srcp = newLeftmostBits(srcp, lwidth);
                     }
                     streamp->lhsp(srcp);
                     streamp->dtypeSetBitOrLogicUnsized(
@@ -20843,10 +20865,7 @@ public:
                         AstNodeExpr::isFourstateOrNoDtype(streamExprp, srcp));
                     srcp = V3Const::unpackStreamL(VN_AS(streamExprp, StreamL));
                 } else {
-                    if (srcp->width() > lwidth) {
-                        srcp = new AstSel{streamp->fileline(), srcp, srcp->width() - lwidth,
-                                          lwidth};
-                    }
+                    if (srcp->width() > lwidth) srcp = newLeftmostBits(srcp, lwidth);
                     VL_DO_DANGLING(pushDeletep(streamExprp), streamExprp);
                 }
                 nodep->lhsp(dstp);
