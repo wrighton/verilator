@@ -262,6 +262,12 @@ class CombineVisitor final : VNVisitor, V3DupFinderUserSame {
                     enqueuep->funcp(newp);
                     UASSERT_OBJ(oldHash == m_hasher.rehash(enqueuep), enqueuep, "Hash changed");
                 }
+                // The replacement might get replaced later
+                newInfo.m_callSites.insert(newInfo.m_callSites.end(), oldInfo.m_callSites.begin(),
+                                           oldInfo.m_callSites.end());
+                newInfo.m_enqueueSites.insert(newInfo.m_enqueueSites.end(),
+                                              oldInfo.m_enqueueSites.begin(),
+                                              oldInfo.m_enqueueSites.end());
 
                 // Erase the replaced duplicate
                 UASSERT_OBJ(dupFinder.erase(oldp) == 1, oldp, "Replaced node not in dupFinder");
