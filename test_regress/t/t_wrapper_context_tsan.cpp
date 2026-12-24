@@ -27,10 +27,25 @@ static void sim() {
     topp->final();
 }
 
+// One thread reads the flags of a context while another sets them
+static void flags() {
+    VerilatedContext context;
+    std::thread reader{[&context] {
+        while (!context.errorCount() || !context.gotError() || !context.gotFinish()) {
+            std::this_thread::yield();
+        }
+    }};
+    context.errorCountInc();
+    context.gotError(true);
+    context.gotFinish(true);
+    reader.join();
+}
+
 int main() {
     std::thread t0{sim};
     std::thread t1{sim};
     t0.join();
     t1.join();
+    flags();
     return 0;
 }

@@ -678,13 +678,15 @@ protected:
         bool m_calcUnusedSigs = false;  // Waves file on, need all signals calculated
         bool m_fatalOnError = true;  // Fatal on $stop/non-fatal error
         bool m_fatalOnVpiError = true;  // Fatal on vpi error/unsupported
-        bool m_gotError = false;  // A $finish statement executed
-        bool m_gotFinish = false;  // A $finish or $stop statement executed
+        // Read by worker threads while another thread sets them. Not std::atomic<bool>, as g++ -Os
+        // calls its load(), but inlines that of the integers.
+        std::atomic<uint8_t> m_gotError{false};  // A $stop statement or error executed
+        std::atomic<uint8_t> m_gotFinish{false};  // A $finish or $stop statement executed
         bool m_quiet = false;  // Quiet, no summary report
         // Slow path
         int8_t m_timeunit;  // Time unit as 0..15
         int8_t m_timeprecision;  // Time precision as 0..15
-        int m_errorCount = 0;  // Number of errors
+        std::atomic<int> m_errorCount{0};  // Number of errors, read as m_gotError is
         int m_errorLimit = 1;  // Stop on error number
         // Most elements randomize() may give a dynamic array or queue; see randArrayMax()
         int m_randArrayMax = 1 << 20;
@@ -888,7 +890,7 @@ public:
     /// Debug is currently global, but for forward compatibility have a per-context method
     static inline void debug(int val) VL_MT_SAFE;
     /// Return current number of errors/assertions
-    int errorCount() const VL_MT_SAFE { return m_s.m_errorCount; }
+    int errorCount() const VL_MT_SAFE { return m_s.m_errorCount.load(std::memory_order_relaxed); }
     /// Set current number of errors/assertions
     void errorCount(int val) VL_MT_SAFE;
     /// Increment current number of errors/assertions
@@ -911,11 +913,14 @@ public:
     /// Set to throw fatal error on VPI errors
     void fatalOnVpiError(bool flag) VL_MT_SAFE;
     /// Return if got a $stop or non-fatal error
-    bool gotError() const VL_MT_SAFE { return m_s.m_gotError; }
+    bool gotError() const VL_MT_SAFE { return m_s.m_gotError.load(std::memory_order_relaxed); }
     /// Set if got a $stop or non-fatal error
     void gotError(bool flag) VL_MT_SAFE;
-    /// Return if got a $finish or $stop/error
-    bool gotFinish() const VL_MT_SAFE { return m_s.m_gotFinish; }
+    /// Return if got a $finish or $stop/error. Always inlined, as read several times each
+    /// evaluation.
+    VL_ATTR_ALWINLINE bool gotFinish() const VL_MT_SAFE {
+        return m_s.m_gotFinish.load(std::memory_order_relaxed);
+    }
     /// Set if got a $finish or $stop/error
     void gotFinish(bool flag) VL_MT_SAFE;
     /// Check if generated final() code is executing

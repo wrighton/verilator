@@ -10,8 +10,8 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-# Two threads each attach their own context, unordered between them, which ThreadSanitizer must
-# find free of races
+# Two threads each attach their own context, and one thread reads the flags another sets, both
+# unordered between the threads, which ThreadSanitizer must find free of races
 test.enable_tsan()
 
 test.compile(verilator_flags2=['--exe', test.pli_filename], make_main=False)
