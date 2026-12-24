@@ -460,6 +460,14 @@ string V3Options::allArgsStringForHierBlock(bool forTop) const {
                     if (numStrip == 3) stripArgIfNum = true;
                     continue;
                 }
+                if (opt == "binary") {
+                    // Without --build, stripped above, as the make running the child builds it.
+                    // A second make would build the hierarchical blocks at the same time.
+                    if (out != "") out += " ";
+                    out += "\"--exe\" \"--main\"";
+                    if (timing().isSetTrue()) out += " \"--timing\"";
+                    continue;
+                }
             } else {  // Not an option
                 if (vFiles.find(arg) != vFiles.end()  // Remove HDL
                     || m_cppFiles.find(arg) != m_cppFiles.end()) {  // Remove C++
