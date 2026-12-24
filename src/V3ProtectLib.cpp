@@ -274,6 +274,8 @@ class ProtectVisitor final : public VNVisitor {
     static void addEval(AstTextBlock* txtp) {
         const bool guard = v3Global.libComboGuard();
         if (guard && v3Global.opt.vpi()) txtp->add("handlep__V->__Vm_vpiDirty = false;\n");
+        // Stays so if a function of the user throws out of the evaluation
+        if (guard) txtp->add("handlep__V->__Vm_didEval = false;\n");
         txtp->add("handlep__V->eval();\n");
         if (guard) txtp->add("handlep__V->__Vm_didEval = true;\n");
     }
