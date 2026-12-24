@@ -566,14 +566,21 @@ private:
     // Evaluate a time step, recording --prof-exec sections iff 'Profiling'.
     template <bool Profiling>
     void evalImpl();
-    // Iterate the 'Settle' region until it converges
-    void settle();
-    // Check the iteration convergence
-    void checkConvergence(uint32_t iterCount, const char* namep,
+    // Evaluate the regions of the time step, or give up when one does not converge.
+    // Return the number of --prof-exec sections left open.
+    template <bool Profiling>
+    uint32_t evalRegions();
+    // Iterate the 'Settle' region until it converges, false if it does not
+    bool settle();
+    // Check the iteration convergence, false to give up evaluating
+    bool checkConvergence(uint32_t iterCount, const char* namep,
                           void (VerilatedModel::*dumpTriggersp)() = nullptr) {
-        if (VL_UNLIKELY(iterCount > m_convergeLimit)) didNotConverge(namep, dumpTriggersp);
+        if (VL_LIKELY(iterCount <= m_convergeLimit)) return true;
+        didNotConverge(namep, dumpTriggersp);
+        return false;
     }
-    // Dump the region's triggers, if it has any, then report non-convergence and abort
+    // Dump the region's triggers, if it has any, then report non-convergence and abort,
+    // or return if this thread cannot end the simulation
     void didNotConverge(const char* namep, void (VerilatedModel::*dumpTriggersp)());
 };
 

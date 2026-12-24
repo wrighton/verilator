@@ -5340,14 +5340,18 @@ void VerilatedEvalLoop::didNotConverge(const char* namep,
     }
     msg += " the design is still making progress, raise the limit with '--converge-limit' or"
            " '+verilator+converge+limit+<value>'";
-    vl_fatal_noreturn("", 0, "", msg.c_str());
+    VL_FATAL_MT("", 0, "", msg.c_str());
+    // Returns when an mtask of another model evaluates this one, as a hierarchical block, or if
+    // the user's vl_fatal does. The caller then gives up evaluating.
 }
 
-void VerilatedEvalLoop::settle() {
+bool VerilatedEvalLoop::settle() {
     uint32_t stlIterCount = 0;
     do {
-        checkConvergence(++stlIterCount, "Settle", &VerilatedModel::dumpTriggersStl);
+        if (!checkConvergence(++stlIterCount, "Settle", &VerilatedModel::dumpTriggersStl))
+            return false;
     } while (m_model.evalStl(stlIterCount == 1));
+    return true;
 }
 
 template <bool Profiling>
@@ -5375,6 +5379,19 @@ void VerilatedEvalLoop::evalImpl() {
         m_convergeLimit = contextLimit ? contextLimit : m_defaultConvergeLimit;
     }
 
+    // If it gives up, close the profiling sections it left open
+    const uint32_t openSections = evalRegions<Profiling>();
+    if VL_CONSTEXPR_CXX17 (Profiling) {
+        for (uint32_t n = 0; n < openSections; ++n) m_profilerp->sectionPop();
+    }
+
+    m_model.evalEnd();
+
+    if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // eval
+}
+
+template <bool Profiling>
+VL_ATTR_ALWINLINE uint32_t VerilatedEvalLoop::evalRegions() {
     // Initialization on first time step only, a restored model may have done it
     if (VL_UNLIKELY(!m_model.m_didInit)) {
         VL_DEBUG_IF(VL_DBG_MSGF("+ Initial\n"););
@@ -5385,8 +5402,9 @@ void VerilatedEvalLoop::evalImpl() {
         m_model.evalSample();
         // Initial blocks
         m_model.evalInitial();
-        settle();
+        const bool settled = settle();
         m_model.m_didInit = true;
+        if (!settled) return 0;
     } else {
         // Sampled values are collected before anything can read them
         m_model.evalSample();
@@ -5397,8 +5415,9 @@ void VerilatedEvalLoop::evalImpl() {
         if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop ico");
         uint32_t icoIterCount = 0;
         do {
-            checkConvergence(++icoIterCount, "Input combinational",
-                             &VerilatedModel::dumpTriggersIco);
+            if (!checkConvergence(++icoIterCount, "Input combinational",
+                                  &VerilatedModel::dumpTriggersIco))
+                return 1;
         } while (m_model.evalIco(icoIterCount == 1));
         if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // loop ico
     }
@@ -5411,24 +5430,28 @@ void VerilatedEvalLoop::evalImpl() {
     uint32_t reactIterCount = 0;
     bool reacted;
     do {
-        checkConvergence(++reactIterCount, "Reactive", &VerilatedModel::dumpTriggersReact);
+        if (!checkConvergence(++reactIterCount, "Reactive", &VerilatedModel::dumpTriggersReact))
+            return 1;
         if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop obs");
         uint32_t obsIterCount = 0;
         do {
-            checkConvergence(++obsIterCount, "Observed", &VerilatedModel::dumpTriggersObs);
+            if (!checkConvergence(++obsIterCount, "Observed", &VerilatedModel::dumpTriggersObs))
+                return 2;
             if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop nba");
             uint32_t nbaIterCount = 0;
             do {
-                checkConvergence(++nbaIterCount, "NBA", &VerilatedModel::dumpTriggersNba);
+                if (!checkConvergence(++nbaIterCount, "NBA", &VerilatedModel::dumpTriggersNba))
+                    return 3;
                 if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop inact");
                 uint32_t inactIterCount = 0;
                 do {
-                    checkConvergence(++inactIterCount, "Inactive");
+                    if (!checkConvergence(++inactIterCount, "Inactive")) return 4;
                     if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop act");
                     uint32_t actIterCount = 0;
                     do {
-                        checkConvergence(++actIterCount, "Active",
-                                         &VerilatedModel::dumpTriggersAct);
+                        if (!checkConvergence(++actIterCount, "Active",
+                                              &VerilatedModel::dumpTriggersAct))
+                            return 5;
                     } while (m_model.evalAct());
                     if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // loop act
                 } while (m_model.evalInact());
@@ -5440,7 +5463,8 @@ void VerilatedEvalLoop::evalImpl() {
         reacted = false;
         uint32_t passIterCount = 0;
         while (m_model.evalReact()) {
-            checkConvergence(++passIterCount, "Reactive", &VerilatedModel::dumpTriggersReact);
+            if (!checkConvergence(++passIterCount, "Reactive", &VerilatedModel::dumpTriggersReact))
+                return 1;
             reacted = true;
         }
     } while (reacted);
@@ -5448,10 +5472,7 @@ void VerilatedEvalLoop::evalImpl() {
 
     // The 'Postponed' region runs once, at the end of the time step
     m_model.evalPostponed();
-
-    m_model.evalEnd();
-
-    if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // eval
+    return 0;
 }
 
 // Template instantiations
