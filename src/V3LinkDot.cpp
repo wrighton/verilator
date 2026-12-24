@@ -5825,6 +5825,28 @@ class LinkDotResolveVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // For class 'classp' as the last name of a path through an interface instance or port, a type
+    // (IEEE 1800-2023 6.18), a typedef of it in the interface, so the reference is linked as one
+    // to a typedef is, to the interface's specialization. Else nullptr.
+    AstTypedef* ifaceClassTypedef(AstClass* classp) {
+        const AstCell* const cellp = m_ds.m_dotPos == DP_FINAL && m_ds.m_dotSymp
+                                         ? VN_CAST(m_ds.m_dotSymp->nodep(), Cell)
+                                         : nullptr;
+        AstIface* const ifacep = cellp ? VN_CAST(cellp->modp(), Iface) : nullptr;
+        if (!ifacep) return nullptr;
+        const string name = "__VclassType_" + classp->name();
+        VSymEnt* const ifaceSymp = m_statep->getNodeSym(ifacep);
+        if (const VSymEnt* const foundp = ifaceSymp->findIdFlat(name)) {
+            return VN_AS(foundp->nodep(), Typedef);
+        }
+        FileLine* const flp = classp->fileline();
+        AstTypedef* const defp = new AstTypedef{flp, name, nullptr, VFlagChildDType{},
+                                                new AstClassRefDType{flp, classp, nullptr}};
+        ifacep->addStmtsp(defp);
+        m_statep->insertSym(ifaceSymp, name, defp, nullptr);
+        return defp;
+    }
+
     // Capture a ParamTypeDType reference for interface typedef retargeting.
     // Called when a RefDType resolves to a ParamTypeDType owned by an interface.
     void captureIfaceParamType(AstRefDType* nodep, AstParamTypeDType* defp) {
@@ -7970,7 +7992,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     if (foundp) m_ds.m_dotSymp = enclosingClassSymp;
                 }
             }
-            // If not found in modport, check interface fallback for parameters, typedefs, and
+            // If not found in modport, check interface fallback for parameters, types, and
             // enum names. These are always visible through a modport (IEEE 1800-2023 25.5).
             // This mirrors the VarXRef modport parameter fallback in visit(AstVarXRef).
             if (!foundp && m_ds.m_dotConnModport) {
@@ -7986,7 +8008,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     } else if (VN_IS(ifaceFoundp->nodep(), EnumItem)) {
                         foundp = ifaceFoundp;
                     } else if (VN_IS(ifaceFoundp->nodep(), Typedef)
-                               || VN_IS(ifaceFoundp->nodep(), ParamTypeDType)) {
+                               || VN_IS(ifaceFoundp->nodep(), ParamTypeDType)
+                               || VN_IS(ifaceFoundp->nodep(), Class)) {
                         // Redirect dotSymp to the interface cell so that downstream
                         // typedef/ParamTypeDType handlers see the correct context
                         // (ifaceFinalSegmentAllowed checks for Cell->Iface).
@@ -8368,6 +8391,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         if (!m_ds.m_dotText.empty()) {
                             m_ds.m_dotText = VString::dot(m_ds.m_dotText, ".", nodep->name());
                         }
+                    } else if (AstTypedef* const typedefp = ifaceClassTypedef(defp)) {
+                        AstRefDType* const newp
+                            = new AstRefDType{nodep->fileline(), typedefp->name()};
+                        newp->typedefp(typedefp);
+                        V3LinkDotIfaceCapture::captureTypedefContext(
+                            newp, "class", static_cast<int>(m_ds.m_dotPos), m_ds.m_dotText,
+                            m_ds.m_unlinkedScopep, m_ds.m_dotSymp, m_modp,
+                            [this]() { return indent(); });
+                        replaceWithCheckBreak(nodep, newp);
+                        VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     } else {
                         AstRefDType* const newp
                             = new AstRefDType{nodep->fileline(), nodep->name()};
@@ -8376,8 +8409,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         m_ds.m_dotText = "";
                     }
                     ok = true;
-                } else {
-                    (void)defp;  // Prevent unused variable warning
                 }
             } else if (AstMemberDType* const defp = VN_CAST(foundp->nodep(), MemberDType)) {
                 if (allowVar) {
