@@ -64,4 +64,52 @@
                       t/t_lint_always_ff_multidriven_array_bad.v:52:28: ... Location of other write
    52 |   always_ff @(posedge clk) m8[a+:2] <= '{d, d};
       |                            ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:97:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n9'
+                                                                      : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:97:28: 
+   97 |   always_ff @(posedge clk) n9 <= '0;
+      |                            ^~
+                      t/t_lint_always_ff_multidriven_array_bad.v:95:20: ... Location of always_comb write
+   95 |   logic [7:0] n9 = '0;
+      |                    ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:109:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n11'
+                                                                       : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:109:28: 
+  109 |   always_ff @(posedge clk) n11.a <= d;
+      |                            ^~~
+                      t/t_lint_always_ff_multidriven_array_bad.v:107:14: ... Location of always_comb write
+  107 |   ps_t n11 = '{default: 0};
+      |              ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:113:11: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n12'
+                                                                       : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:113:11: 
+  113 |   initial n12.b = 0;
+      |           ^~~
+                      t/t_lint_always_ff_multidriven_array_bad.v:111:14: ... Location of always_comb write
+  111 |   ps_t n12 = '{default: 0};
+      |              ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:117:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n13'
+                                                                       : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:117:28: 
+  117 |   always_ff @(posedge clk) n13[0].a <= d;
+      |                            ^~~
+                      t/t_lint_always_ff_multidriven_array_bad.v:115:17: ... Location of always_comb write
+  115 |   ps_t n13[2] = '{default: '{default: 0}};
+      |                 ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:121:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n14'
+                                                                       : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:121:28: 
+  121 |   always_ff @(posedge clk) n14.s.a <= d;
+      |                            ^~~
+                      t/t_lint_always_ff_multidriven_array_bad.v:119:14: ... Location of always_comb write
+  119 |   ns_t n14 = '{default: 0};
+      |              ^~
+%Warning-MULTIDRIVEN: t/t_lint_always_ff_multidriven_array_bad.v:128:28: Variable also written to in always_comb (IEEE 1800-2023 9.2.2.2): 'n15'
+                                                                       : ... note: In instance 't'
+                      t/t_lint_always_ff_multidriven_array_bad.v:128:28: 
+  128 |   always_ff @(posedge clk) n15 <= '0;
+      |                            ^~~
+                      t/t_lint_always_ff_multidriven_array_bad.v:124:21: ... Location of always_comb write
+  124 |   logic [7:0] n15 = '0;
+      |                     ^~
 %Error: Exiting due to

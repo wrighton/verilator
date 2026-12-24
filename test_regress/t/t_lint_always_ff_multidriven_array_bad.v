@@ -89,4 +89,41 @@ module t (
   logic n8[4];
   initial $readmemh("t_lint_always_ff_multidriven_array_bad.mem", n8);
   always_ff @(posedge clk) n8[a] <= d;
+
+  // A force is a write of the process it is in, here beside another writer of a variable
+  // with an initial value
+  logic [7:0] n9 = '0;
+  always_comb force n9 = '0;
+  always_ff @(posedge clk) n9 <= '0;
+
+  // A $readmem in a process is not reported beside another writer either
+  logic n10[4] = '{default: 0};
+  always_ff @(posedge clk) $readmemh("t_lint_always_ff_multidriven_array_bad.mem", n10);
+  initial n10[0] = 0;
+
+  // A force or release writes the leaf members of an unpacked struct it selects
+  typedef struct {logic a; logic b;} ps_t;
+  typedef struct {ps_t s; logic c;} ns_t;
+  ps_t n11 = '{default: 0};
+  always_comb force n11.a = 0;
+  always_ff @(posedge clk) n11.a <= d;
+
+  ps_t n12 = '{default: 0};
+  always_comb release n12;
+  initial n12.b = 0;
+
+  ps_t n13[2] = '{default: '{default: 0}};
+  always_comb force n13[0].a = 0;
+  always_ff @(posedge clk) n13[0].a <= d;
+
+  ns_t n14 = '{default: 0};
+  always_comb force n14.s.a = 0;
+  always_ff @(posedge clk) n14.s.a <= d;
+
+  // Also from an always_comb in a generate loop
+  logic [7:0] n15 = '0;
+  for (genvar g = 0; g < 2; g++) begin : gen_n15
+    always_comb force n15 = '0;
+  end
+  always_ff @(posedge clk) n15 <= '0;
 endmodule
