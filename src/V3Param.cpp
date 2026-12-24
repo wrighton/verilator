@@ -8622,11 +8622,27 @@ void V3Param::param(AstNetlist* rootp) {
     V3Global::dumpCheckGlobalTree("param", 0, dumpTreeEitherLevel() >= 3);
 }
 
+// Constify deferred parameter 'varp', after the deferred ones its value reads. 'doner' has those
+// done, or, if circular, being done.
+static void finalizeDeferredParam(AstVar* varp, const std::unordered_set<AstVar*>& deferredps,
+                                  std::unordered_set<const AstVar*>& doner) {
+    if (!doner.insert(varp).second) return;
+    if (varp->valuep() && !VN_IS(varp->valuep(), Const)) {
+        std::vector<AstVar*> readps;
+        varp->foreach([&](const AstVarRef* refp) {
+            if (deferredps.count(refp->varp())) readps.push_back(refp->varp());
+        });
+        for (AstVar* const readp : readps) finalizeDeferredParam(readp, deferredps, doner);
+        V3Const::constifyParamsEdit(varp);
+    }
+    cleanTwoStateParamValue(varp);
+}
+
 void V3Param::finalizeDeferredParams(AstNetlist* rootp) {
     // Constify params whose Dot RHS was resolved by V3LinkDot::linkDotParamed.
-    for (AstVar* const varp : rootp->deferredParamVarps()) {
-        if (varp->valuep() && !VN_IS(varp->valuep(), Const)) V3Const::constifyParamsEdit(varp);
-        cleanTwoStateParamValue(varp);
+    std::unordered_set<const AstVar*> done;
+    for (AstVar* const varp : rootp->deferredParamVarpsOrder()) {
+        finalizeDeferredParam(varp, rootp->deferredParamVarps(), done);
     }
     rootp->clearDeferredParamVarps();
 }

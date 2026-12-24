@@ -1780,7 +1780,8 @@ class AstNetlist final : public AstNode {
     std::vector<std::string> m_l2Names;  // Pretty names of top module instances (l2 names)
     bool m_timescaleSpecified = false;  // Input HDL specified timescale
     // V3Param-deferred params awaiting V3LinkDot::linkDotParamed scope-resolution.
-    std::set<AstVar*> m_deferredParamVarps;
+    std::unordered_set<AstVar*> m_deferredParamVarps;
+    std::vector<AstVar*> m_deferredParamVarpsOrder;  // The same, in the order deferred
     // Sparse metadata for constants produced from named parameters/localparams. Keep this off
     // AstConst itself, as AstConst is a very common node and only a small fraction carry this
     // name.
@@ -1799,9 +1800,17 @@ public:
     AstNetlist();
     ASTGEN_MEMBERS_AstNetlist;
     const char* broken() const override;
-    void pushDeferredParamVarp(AstVar* varp) { m_deferredParamVarps.insert(varp); }
-    const std::set<AstVar*>& deferredParamVarps() const { return m_deferredParamVarps; }
-    void clearDeferredParamVarps() { m_deferredParamVarps.clear(); }
+    void pushDeferredParamVarp(AstVar* varp) {
+        if (m_deferredParamVarps.insert(varp).second) m_deferredParamVarpsOrder.push_back(varp);
+    }
+    const std::unordered_set<AstVar*>& deferredParamVarps() const { return m_deferredParamVarps; }
+    const std::vector<AstVar*>& deferredParamVarpsOrder() const {
+        return m_deferredParamVarpsOrder;
+    }
+    void clearDeferredParamVarps() {
+        m_deferredParamVarps.clear();
+        m_deferredParamVarpsOrder.clear();
+    }
     void deleteContents();
     void cloneRelink() override { V3ERROR_NA; }  // Not cloneable
     string name() const override VL_MT_STABLE { return "$root"; }
