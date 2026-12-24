@@ -2571,6 +2571,27 @@ class ConstVisitor final : public VNVisitor {
                || (!node1p->isLargerThan(SAME_TREE_MAX_NODES)
                    && AstNode::sameGateTree(node1p, node2p) && node1p->isPure());
     }
+    // Return whether a value of type 'dtypep' is a handle of an object, or contains one
+    static bool holdsHandle(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* const itemp : VNList<AstMemberDType>{structp->membersp()}) {
+                if (holdsHandle(itemp->subDTypep())) return true;
+            }
+            return false;
+        }
+        const AstAssocArrayDType* const assocp = VN_CAST(dtypep, AssocArrayDType);
+        if (assocp && holdsHandle(assocp->keyDTypep())) return true;
+        return dtypep->subDTypep() && holdsHandle(dtypep->subDTypep());
+    }
+    // Return whether the operands of an equality comparison are the same. A pure function may
+    // make the object it returns, so the same calls may return other ones.
+    static bool comparesSameTree(AstNode* node1p, const AstNode* node2p) {
+        return operandsSameTree(node1p, node2p)
+               && !node1p->exists(
+                   [](const AstNodeFTaskRef* refp) { return holdsHandle(refp->dtypep()); });
+    }
     bool ifSameAssign(const AstIf* nodep, const AstCond* lastCondp) {
         const AstNodeAssign* const thensp = VN_CAST(nodep->thensp(), NodeAssign);
         const AstNodeAssign* const elsesp = VN_CAST(nodep->elsesp(), NodeAssign);
@@ -6512,10 +6533,10 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstOr     {operandsSameTree($lhsp,,$rhsp), operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     TREEOP ("AstSub    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstXor    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
-    TREEOP ("AstEq     {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");  // We let X==X -> 1, although in a true 4-state sim it's X.
+    TREEOP ("AstEq     {comparesSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");  // We let X==X -> 1, although in a true 4-state sim it's X.
     TREEOP ("AstEqN    {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");  // We let X==X -> 1, although in a true 4-state sim it's X.
-    TREEOP ("AstEqCase {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
-    TREEOP ("AstEqWild {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
+    TREEOP ("AstEqCase {comparesSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
+    TREEOP ("AstEqWild {comparesSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
     TREEOP ("AstGt     {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstGtD    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstGtN    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
@@ -6530,10 +6551,10 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstLte    {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
     TREEOP ("AstLteN   {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
     TREEOP ("AstLteS   {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");
-    TREEOP ("AstNeq    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
+    TREEOP ("AstNeq    {comparesSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstNeqN   {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
-    TREEOP ("AstNeqCase{operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
-    TREEOP ("AstNeqWild{operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
+    TREEOP ("AstNeqCase{comparesSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
+    TREEOP ("AstNeqWild{comparesSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstLogAnd {operandsSameTree($lhsp,,$rhsp)}",   "replaceWLhsBool(nodep)");
     TREEOP ("AstLogOr  {operandsSameTree($lhsp,,$rhsp)}",   "replaceWLhsBool(nodep)");
     ///=== Verilog operators
