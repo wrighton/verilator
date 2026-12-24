@@ -1343,6 +1343,19 @@ public:
                 new AstConst{ref.refp->fileline(), AstConst::DTyped{}, ref.refp->dtypep()});
             VL_DO_DANGLING(pushDeletep(ref.refp), ref.refp);
         }
+        // The variables declared in what goes, as the temporaries of a function called by an
+        // action, go with their scopes' references
+        std::unordered_set<const AstVar*> varps;
+        for (AstNode* const nodep : dropps) {
+            if (nodep) nodep->foreach([&](const AstVar* varp) { varps.emplace(varp); });
+        }
+        if (!varps.empty()) {
+            netlistp->foreach([&](AstVarScope* vscp) {
+                if (varps.count(vscp->varp())) {
+                    VL_DO_DANGLING(pushDeletep(vscp->unlinkFrBack()), vscp);
+                }
+            });
+        }
         for (AstNode* const nodep : dropps) {
             if (nodep) VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
         }
