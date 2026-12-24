@@ -35,6 +35,18 @@ class Indirect #(
   localparam int r = p;
 endclass
 
+class Array #(
+    parameter int W = 1
+);
+  // Through an array, read first
+  localparam int list[3] = '{element, 1, 2};
+  localparam int element = list[0] + 1;
+  localparam int s = list[0];
+  // Of itself
+  localparam int own[3] = '{own[1], 1, 2};
+  localparam int u = own[0];
+endclass
+
 module Sub #(
     parameter int P = 0
 ) ();
@@ -44,8 +56,11 @@ module t;
   typedef Self#(4) SCFG;
   typedef Direct#(4) DCFG;
   typedef Indirect#(4) ICFG;
+  typedef Array#(4) ACFG;
 
   Sub #(SCFG::a) u_self ();
   Sub #(DCFG::a) u_direct ();
   Sub #(ICFG::p) u_indirect ();
+  Sub #(ACFG::s) u_array ();
+  Sub #(ACFG::u) u_array_own ();
 endmodule

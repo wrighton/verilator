@@ -8,4 +8,10 @@
 %Error: t/t_class_lparam_circular_bad.v:33:18: Variable's initial value is circular: 'p'
    33 |   localparam int p = q;
       |                  ^
+%Error: t/t_class_lparam_circular_bad.v:43:18: Variable's initial value is circular: 'element'
+   43 |   localparam int element = list[0] + 1;
+      |                  ^~~~~~~
+%Error: t/t_class_lparam_circular_bad.v:46:18: Variable's initial value is circular: 'own'
+   46 |   localparam int own[3] = '{own[1], 1, 2};
+      |                  ^~~
 %Error: Exiting due to

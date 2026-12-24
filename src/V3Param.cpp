@@ -1759,6 +1759,50 @@ private:
         }
     }
 
+    // Add to 'constantsr' the constants not evaluated yet that 'nodep' reads, and those that the
+    // values of these read
+    static void gatherConstants(const AstNode* nodep,
+                                std::unordered_set<const AstVar*>& constantsr) {
+        nodep->foreach([&](const AstVarRef* refp) {
+            const AstVar* const varp = refp->varp();
+            if (varp && varp->isParam() && varp->valuep() && !VN_IS(varp->valuep(), Const)
+                && constantsr.insert(varp).second) {
+                gatherConstants(varp->valuep(), constantsr);
+            }
+        });
+    }
+    // Append to 'orderr' those of 'constants' that 'nodep' reads, each after those it reads, also
+    // where only through the declaration of what it refers to, as the type of a variable, an enum
+    // item or a function, whose evaluation needs their values. 'seenr' has the declarations
+    // looked at.
+    static void orderConstants(const AstNode* nodep,
+                               const std::unordered_set<const AstVar*>& constants,
+                               std::unordered_set<const AstNode*>& seenr,
+                               std::vector<AstVar*>& orderr) {
+        nodep->foreach([&](const AstNode* np) {
+            const AstNode* declp = nullptr;
+            AstVar* varp = nullptr;
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                declp = varp = refp->varp();
+            } else if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                declp = refp->typedefp();
+                if (!declp) declp = refp->refDTypep();
+            } else if (const AstClassOrPackageRef* const refp = VN_CAST(np, ClassOrPackageRef)) {
+                declp = refp->classOrPackageNodep();
+                // The values in a class are its own, not those evaluated here
+                if (!VN_IS(declp, Typedef) && !VN_IS(declp, ParamTypeDType)) declp = nullptr;
+            } else if (const AstEnumItemRef* const refp = VN_CAST(np, EnumItemRef)) {
+                // Evaluating an item evaluates all items of its enum
+                declp = refp->itemp();
+                while (declp && !VN_IS(declp, EnumDType)) declp = declp->backp();
+            } else if (const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef)) {
+                declp = refp->taskp();
+            }
+            if (!declp || !seenr.insert(declp).second) return;
+            orderConstants(declp, constants, seenr, orderr);
+            if (constants.count(varp)) orderr.push_back(varp);
+        });
+    }
     // Fold a param/lparam member's value to a Const in place.  Resolves any
     // class::member Dots in the value first (including those buried behind
     // VarRefs to sibling lparams that are not yet const, e.g. `one = base`
@@ -1768,23 +1812,33 @@ private:
         if (!varp->valuep() || VN_IS(varp->valuep(), Const)) return;
         if (!inProgress.insert(varp).second) {
             // Re-entered while still resolving varp: its value transitively
-            // references itself.  Report and replace the value with a Const, as
+            // references itself.  Report and replace the value with zero, as
             // otherwise the unresolved Dot reaches V3Width as an untyped node.
             varp->v3error("Variable's initial value is circular: " << varp->prettyNameQ());
             varp->valuep()->unlinkFrBack()->deleteTree();
-            varp->valuep(new AstConst{varp->fileline(), AstConst::Signed32{}, 0});
+            AstNodeExpr* zerop = new AstConst{varp->fileline(), AstConst::Signed32{}, 0};
+            const AstNodeDType* dtypep = varp->subDTypep();
+            while (const AstRefDType* const refp = VN_CAST(dtypep, RefDType)) {
+                dtypep = refp->typedefp() ? refp->typedefp()->subDTypep() : refp->refDTypep();
+            }
+            const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType);
+            if (dtypep && (structp ? !structp->packed() : !VN_IS(dtypep, BasicDType))) {
+                // Not a scalar, so zero for each element
+                AstPatternItem* const itemp
+                    = new AstPatternItem{varp->fileline(), zerop, nullptr, nullptr};
+                itemp->isDefault(true);
+                zerop = new AstPattern{varp->fileline(), itemp};
+            }
+            varp->valuep(zerop);
             return;
         }
         // First resolve sibling lparams this value references, so their Dots
         // are folded before we inline them here.
-        std::set<AstVar*> siblings;
-        varp->valuep()->foreach([&](const AstVarRef* refp) {
-            AstVar* const refVarp = refp->varp();
-            if (refVarp && refVarp->isParam() && refVarp->valuep()
-                && !VN_IS(refVarp->valuep(), Const)) {
-                siblings.insert(refVarp);
-            }
-        });
+        std::unordered_set<const AstVar*> constants;
+        gatherConstants(varp->valuep(), constants);
+        std::unordered_set<const AstNode*> seen;
+        std::vector<AstVar*> siblings;
+        if (!constants.empty()) orderConstants(varp->valuep(), constants, seen, siblings);
         for (AstVar* const sibp : siblings) constifyMemberValue(sibp, inProgress);
         // Resolve class-scoped references and any member selections they expose.
         resolveDeferredDotsReachableFrom(varp->valuep(), m_modp);
