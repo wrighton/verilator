@@ -339,6 +339,7 @@ void OrderMTaskGraph::removeTransitiveEdges() {
 void OrderMTaskGraph::removeEmptyMTasks() {
     // This transform preserves the critical paths as it connects every predecessor of the
     // removed MTask to every successor, and the removed MTask itself has zero cost.
+    size_t kept = 0;
     for (V3GraphVertex* const vtxp : vertices().unlinkable()) {
         LogicMTask* const mtaskp = static_cast<LogicMTask*>(vtxp);
 
@@ -357,6 +358,16 @@ void OrderMTaskGraph::removeEmptyMTasks() {
 
         // The MTask holding no logic should have zero cost
         UASSERT_OBJ(!mtaskp->cost(), mtaskp, "MTask holding no logic should have 0 cost");
+
+        // Without coarsening, nothing merged the MTasks of variables and barriers with many
+        // predecessors and successors into others. Connecting each to each takes edges quadratic
+        // in their number, so keep these, as MTasks doing nothing.
+        constexpr size_t MAX_EDGES = 1000;
+        if (!v3Global.opt.threadsCoarsen()
+            && mtaskp->inEdges().size() * mtaskp->outEdges().size() > MAX_EDGES) {
+            ++kept;
+            continue;
+        }
 
         // Connect each predecessor directly to each successor.
         for (V3GraphEdge& inEdge : mtaskp->inEdges()) {
@@ -383,6 +394,7 @@ void OrderMTaskGraph::removeEmptyMTasks() {
         // Delete the empty MTask
         VL_DO_DANGLING(mtaskp->unlinkDelete(this), mtaskp);
     }
+    V3Stats::addStatSum("MTask graph, empty MTasks kept", kept);
     // Confirm the above left the maintained state consistent
     validate();
 }

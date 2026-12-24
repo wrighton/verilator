@@ -160,25 +160,30 @@ class OrderGraphBuilder final : public VNVisitorConst {
             return false;
         });
     }
-    // Whether only nonblocking assignments trigger the combinational logic 'logicp'
-    static bool onlyNbaTriggers(const OrderLogicVertex* logicp) {
-        std::unordered_set<const V3GraphVertex*> visited{logicp};
-        std::vector<const V3GraphVertex*> stack{logicp};
+    // The vertices of the variables written by the logic 'startsHere' holds for, and of the
+    // combinational logic these trigger and the variables that writes, transitively
+    template <typename T_Callable>
+    std::unordered_set<const V3GraphVertex*> triggeredBy(T_Callable&& startsHere) {
+        std::unordered_set<const V3GraphVertex*> triggered;
+        std::vector<const V3GraphVertex*> stack;
+        for (const V3GraphVertex& vtx : m_graphp->vertices()) {
+            const OrderLogicVertex* const logicp = vtx.cast<OrderLogicVertex>();
+            if (logicp && startsHere(logicp)) stack.push_back(logicp);
+        }
         while (!stack.empty()) {
             const V3GraphVertex* const vtxp = stack.back();
             stack.pop_back();
-            for (const V3GraphEdge& edge : vtxp->inEdges()) {
-                const V3GraphVertex* const fromp = edge.fromp();
-                const OrderLogicVertex* const writerp = fromp->cast<OrderLogicVertex>();
-                if (!writerp && !fromp->is<OrderVarStdVertex>()) continue;
-                if (writerp) {
-                    if (VN_IS(writerp->nodep(), AlwaysPost)) continue;
-                    if (!writerp->comb() || inLibrary(writerp->scopep())) return false;
-                }
-                if (visited.insert(fromp).second) stack.push_back(fromp);
+            for (const V3GraphEdge& edge : vtxp->outEdges()) {
+                const V3GraphVertex* const top = edge.top();
+                const OrderLogicVertex* const logicp = top->cast<OrderLogicVertex>();
+                if (logicp ? !logicp->comb() : !top->is<OrderVarStdVertex>()) continue;
+                if (triggered.insert(top).second) stack.push_back(top);
             }
         }
-        return true;
+        return triggered;
+    }
+    static bool isPost(const OrderLogicVertex* logicp) {
+        return VN_IS(logicp->nodep(), AlwaysPost);
     }
     // Order 'fromps' before 'tops' through one vertex, so with edges linear in their number, and
     // without ordering either among themselves
@@ -203,7 +208,8 @@ class OrderGraphBuilder final : public VNVisitorConst {
     //   does at the edge itself either order is allowed.
     // - Combinational logic only nonblocking assignments trigger runs after what the library does
     //   at the edge, so after its evaluation for the clocks. Against what the nonblocking
-    //   assignments of the library trigger either order is allowed.
+    //   assignments of the library trigger either order is allowed. Not if the library has later
+    //   effects, or its effects are not known, as those could need the other order.
     // The effects recorded for a library tell neither what it does at the edge from what it does
     // later, so libraries are not ordered against each other, nor files from other output, which
     // is not ordered.
@@ -236,13 +242,18 @@ class OrderGraphBuilder final : public VNVisitorConst {
         }
         if (libps.empty()) return;
         m_callTargetsp = V3CallTargets::build();
+        // Triggered by other than nonblocking assignments of the design
+        const std::unordered_set<const V3GraphVertex*> otherTriggered
+            = triggeredBy([](const OrderLogicVertex* logicp) {
+                  return !isPost(logicp) && (!logicp->comb() || inLibrary(logicp->scopep()));
+              });
         std::vector<OrderLogicVertex*> beforeps;
         std::vector<OrderLogicVertex*> afterps;
         for (OrderLogicVertex* const logicp : logicps) {
             if (logicp->hybridp() || !usesC(logicp->nodep())) continue;
             if (logicp->domainp()) {
                 beforeps.push_back(logicp);
-            } else if (onlyNbaTriggers(logicp)) {
+            } else if (!otherTriggered.count(logicp)) {
                 afterps.push_back(logicp);
             }
         }
