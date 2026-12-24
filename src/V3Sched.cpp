@@ -4493,9 +4493,11 @@ void schedule(AstNetlist* netlistp) {
     AstCFunc* const actFuncp = V3Order::order(
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),
         cgRefBindings, virtIfaceTriggers.m_clockedReads, "act", false, false, externalTriggers);
-    AstVarScope* const nbaTrigVscp
-        = trigKit.hasPreTreeTriggers() ? trigKit.newTrigVec("nba") : nullptr;
-    trigKit.lowerPreTreeTriggers(actFuncp, nbaTrigVscp);
+    AstVarScope* nbaTrigVscp = nullptr;
+    if (trigKit.hasPreTreeTriggers()) {
+        nbaTrigVscp = trigKit.newTrigVec("nba");
+        trigKit.lowerPreTreeTriggers(actFuncp, nbaTrigVscp);
+    }
     util::splitCheck(actFuncp);
     dispatchSkip(netlistp, actFuncp, "act", trigKit);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-act");

@@ -453,7 +453,7 @@ private:
     std::vector<const AstSenItem*> m_trigIdx2SenItem;
     // 'pre' SenTrees of several SenItems, the logic of which runs once before the 'nba' region.
     // Each has a trigger index past the end of the extended trigger vector, so without a bit
-    // there, which 'lowerPreTreeTriggers' replaces.
+    // there, which 'lowerPreTreeTriggers' replaces. 'm_trigIdx2SenItem' has a null entry for it.
     std::vector<const AstSenTree*> m_preTreeps;
     std::unordered_map<const AstSenTree*, uint32_t> m_preTree2TrigIdx;
     // Data type of a single trigger word

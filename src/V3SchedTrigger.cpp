@@ -501,7 +501,6 @@ std::set<uint32_t> TriggerKit::triggerIndices(const AstSenTree* senTreep, bool p
 }
 
 void TriggerKit::lowerPreTreeTriggers(AstCFunc* funcp, AstVarScope* latchedp) const {
-    if (m_preTreeps.empty()) return;
     FileLine* const flp = funcp->fileline();
     const uint32_t firstTreeIndex = (m_nVecWords + m_nPreWords) * WORD_SIZE;
     const auto wordp = [flp](AstVarScope* vscp, uint32_t word) {
@@ -509,9 +508,12 @@ void TriggerKit::lowerPreTreeTriggers(AstCFunc* funcp, AstVarScope* latchedp) co
                                static_cast<int>(word)};
     };
     std::vector<AstIf*> ifps;
-    funcp->foreach([&](AstIf* ifp) {
-        const AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered);
-        if (trigp && trigp->indices().back() >= firstTreeIndex) ifps.push_back(ifp);
+    funcp->foreach([&](AstTriggered* trigp) {
+        if (trigp->indices().back() < firstTreeIndex) return;
+        // None may remain, as there is no trigger at the index
+        AstIf* const ifp = VN_CAST(trigp->backp(), If);
+        UASSERT_OBJ(ifp && ifp->condp() == trigp, trigp, "Not the condition of 'pre' logic");
+        ifps.push_back(ifp);
     });
     for (AstIf* const ifp : ifps) {
         AstTriggered* const trigp = VN_AS(ifp->condp(), Triggered);
