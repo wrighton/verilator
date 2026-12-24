@@ -265,6 +265,13 @@ class WidthSelVisitor final : public VNVisitor {
         num.opAssign(constp->num());
         return new AstConst{constp->fileline(), num};
     }
+    // Return an index to subtract 'offset' from, which can't wrap to a valid element
+    AstNodeExpr* newOffsetIndex(AstNodeExpr* indexp, int32_t offset) {
+        if (offset < 0 && !indexp->isSigned() && indexp->width() >= VL_IDATASIZE) {
+            return newIndexExtendp(indexp);
+        }
+        return newSelfDeterminedIndex(indexp);
+    }
     AstNodeExpr* newSubNeg(int32_t lhs, AstNodeExpr* rhsp) {
         // Return lhs-rhs
         // We must make sure sub gets sign of original value
@@ -667,13 +674,8 @@ class WidthSelVisitor final : public VNVisitor {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
             AstNodeExpr* subp = rhsp;
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
-                if (fromRange.lo() < 0 && !subp->isSigned() && subp->width() >= 32) {
-                    subp = newIndexExtendp(subp);
-                } else {
-                    subp = newSelfDeterminedIndex(subp);
-                }
                 // Signed for a signed index, as V3Width keeps the index's full value
-                AstNodeExpr* const extp = subp;
+                AstNodeExpr* const extp = subp = newOffsetIndex(subp, fromRange.lo());
                 subp = newSubNeg(subp, fromRange.lo(), subp->isSigned());
                 // A constant is folded into a new one; the index itself is deleted below
                 if (extp != rhsp && extp != subp && !extp->backp()) {
@@ -1076,10 +1078,11 @@ class WidthSelVisitor final : public VNVisitor {
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             } else {  // Slice with a variable position (IEEE 1800-2023 7.4.6)
+                const int32_t offset = (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo();
                 // Signed for a signed position, so a negative one stays out of range
-                AstNodeExpr* const lsbp = newSubNeg(
-                    newSelfDeterminedIndex(rhsp),
-                    (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo(), rhsp->isSigned());
+                const bool isSigned = rhsp->isSigned();
+                AstNodeExpr* const lsbp
+                    = newSubNeg(newOffsetIndex(rhsp, offset), offset, isSigned);
                 AstSliceSel* const newp
                     = new AstSliceSel{nodep->fileline(), fromp,
                                       VNumRange{width - 1, 0, fromRange.ascending()}, lsbp};

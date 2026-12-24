@@ -175,6 +175,28 @@ module t (
     return s[0] + s[1];
   endfunction
 
+  // A large unsigned position must not select elements of an array with a negative bound
+  int nv[-2:5];
+  int unsigned upos;
+  longint unsigned uwide;
+  always @(posedge clk) begin
+    if (cyc == 1) begin
+      for (int i = -2; i <= 5; ++i) nv[i] = 10 + i;
+      upos = 32'hffff_ffff;
+      uwide = 64'hffff_ffff_ffff_ffff;
+    end
+    else if (cyc == 2) begin
+      `checkp(nv[upos+:2], "'{'h0, 'h0}");
+      `checkp(nv[upos-:2], "'{'h0, 'h0}");
+      `checkp(nv[uwide+:2], "'{'h0, 'h0}");
+      `checkp(nv[upos-32'hffff_fffe-:3], "'{'h9, 'ha, 'hb}");  // At 1
+      nv[upos+:2] = '{100, 101};
+      nv[upos-:2] = '{100, 101};
+      nv[uwide-:2] = '{100, 101};
+      `checkp(nv, "'{'h8, 'h9, 'ha, 'hb, 'hc, 'hd, 'he, 'hf}");
+    end
+  end
+
   // Narrow position, slice of a multi-dimensional array and of a structure member
   typedef struct {
     byte arr[2:7];
