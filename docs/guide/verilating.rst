@@ -372,8 +372,11 @@ must be constructed and called from the main thread.
 
 If using :vlopt:`--vpi`, since SystemVerilog VPI was not architected by
 IEEE to be multithreaded, Verilator requires all VPI calls are only made
-from the main thread. A model that VPI value change callbacks or delayed
-writes still refer to must also be deleted from the main thread.
+from the main thread. This includes calls by C++ code the model calls, such
+as a DPI import, which a multithreaded model may run on another thread.
+Only a model compiled with ``VL_DEBUG`` defined checks this. A model that
+VPI value change callbacks or delayed writes still refer to must also be
+deleted from the main thread.
 
 
 .. _gnu make:
