@@ -330,7 +330,9 @@ void VL_FATAL_MT(const char* filename, int linenum, const char* hier, const char
     }
     VerilatedThreadMsgQueue::runNotEnding();
     vl_fatal(filename, linenum, hier, msg);
-    VL_UNREACHABLE;
+    // Only a user's vl_fatal returns
+    std::fflush(nullptr);
+    std::_Exit(1);
 }
 
 void VL_WARN_MT(const char* filename, int linenum, const char* hier, const char* msg) VL_MT_SAFE {
