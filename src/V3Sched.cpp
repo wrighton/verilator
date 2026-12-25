@@ -3090,6 +3090,15 @@ bool libComboCacheable(const LogicClasses& logicClasses,
             }
         }
     }
+    // A process waiting only on events it reads resumes on a change of what it waits on: in the
+    // update that changes it, which is not reused, or in a clock update, whose results replace
+    // those of a reused call. Delays, waits on dynamic triggers and forks resume otherwise.
+    const AstNetlist* const netlistp = v3Global.rootp();
+    const bool hasDynamicWaits
+        = netlistp->delaySchedulerp() || netlistp->exists([](const AstVar* varp) {
+              const AstBasicDType* const basicp = varp->basicp();
+              return basicp && (basicp->isDynamicTriggerScheduler() || basicp->isForkSync());
+          });
     for (size_t index = 0; index < logics.size(); ++index) {
         if (!affects[index]) continue;
         const Logic& logic = logics[index];
@@ -3097,7 +3106,9 @@ bool libComboCacheable(const LogicClasses& logicClasses,
             || logic.m_listp == &logicClasses.m_reactive) {
             return notCacheable("observed, reactive or postponed logic");
         }
-        if (logic.m_procp->isSuspendable()) return notCacheable("suspendable logic");
+        if (logic.m_procp->isSuspendable() && hasDynamicWaits) {
+            return notCacheable("suspendable logic");
+        }
         if ((logic.m_listp == &logicClasses.m_comb || logic.m_listp == &logicClasses.m_hybrid)
             && LibUnrepeatableVisitor::found(logic.m_procp)) {
             return notCacheable("unrepeatable combinational logic");

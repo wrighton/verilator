@@ -14,10 +14,14 @@ test.scenarios('vlt_all')
 test.compile(verilator_flags2=['--hierarchical', '--timing', '--stats'],
              threads=(2 if test.vltmt else 1))
 
+# Processes waiting on the clock and inputs alone let the model using the library reuse the
+# results of the combinational update, which then needs no guard
 for mod in ("sub_tguard_edge", "sub_tguard_wait", "sub_tguard_change", "sub_tguard_task",
-            "sub_tguard_disable", "sub_tguard_comb", "sub_tguard_nba"):
+            "sub_tguard_disable", "sub_tguard_comb", "sub_tguard_nba", "sub_tnoguard_fork"):
+    test.file_grep_not(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt", r'results not reused')
+for mod in ("sub_tnoguard_forever", "sub_tnoguard_dynamic"):
     test.file_grep(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt",
-                   r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
+                   r'library combinational results not reused, suspendable logic\s+(\d+)', 1)
 for mod in ("sub_tnoguard_fork", "sub_tnoguard_forever", "sub_tnoguard_dynamic"):
     test.file_grep_not(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt",
                        r'Scheduling, library combo eval guard enabled')

@@ -16,8 +16,8 @@ test.compile(make_main=False,
                  '--exe', '--vpi', '--timing', '--hierarchical', '--stats', test.pli_filename
              ])
 
-test.file_grep(test.obj_dir + "/Vsub/Vsub__stats.txt",
-               r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
+# The model using the library reuses the combinational results instead of a guard
+test.file_grep_not(test.obj_dir + "/Vsub/Vsub__stats.txt", r'results not reused')
 
 test.execute()
 

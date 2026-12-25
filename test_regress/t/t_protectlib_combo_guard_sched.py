@@ -14,7 +14,10 @@ test.scenarios('vlt_all')
 test.compile(verilator_flags2=['--hierarchical', '--timing', '--assert', '--stats'],
              threads=(2 if test.vltmt else 1))
 
-for mod in ("sub_sguard_plain", "sub_sguard_pass", "sub_sguard_cover", "sub_sguard_nba"):
+# Without observed logic the model using the library reuses the combinational results instead
+for mod in ("sub_sguard_plain", "sub_sguard_nba"):
+    test.file_grep_not(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt", r'results not reused')
+for mod in ("sub_sguard_pass", "sub_sguard_cover"):
     test.file_grep(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt",
                    r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
 for mod in ("sub_snoguard_array", "sub_snoguard_struct", "sub_snoguard_iface",
