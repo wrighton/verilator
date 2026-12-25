@@ -63,6 +63,8 @@ public:
     virtual bool cleanOut() const = 0;  // True if output has extra upper bits zero
     // True for SVA multi-cycle sequence nodes (SExpr, SConsRep, etc.)
     virtual bool isMultiCycleSva() const { return false; }
+    // Add to 'targetps' the NodeVarRefs and MemberRefs of what an assignment to this writes
+    void addTargets(std::unordered_set<const AstNodeExpr*>& targetps) const;
     const AstNodeExpr* getVAccessTargetRecurse() const;
     AstNodeExpr* getVAccessTargetRecurse() {
         return const_cast<AstNodeExpr*>(  // casting constness away is safe since this function is

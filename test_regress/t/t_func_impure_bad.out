@@ -11,8 +11,14 @@
                t/t_func_impure_bad.v:25:5: ... Location of the external reference: 't.sig'
    25 |     sig = '1;
       |     ^~~
-%Error-IMPURE: t/t_func_impure_bad.v:42:8: Unsupported: External variable referenced by non-inlined function/task: 't.qux'
-   42 |   task qux(Cls h, output int o);
+%Error-IMPURE: t/t_func_impure_bad.v:36:8: Unsupported: External variable referenced by non-inlined function/task: 't.nba_index'
+   36 |   task nba_index;
+      |        ^~~~~~~~~
+               t/t_func_impure_bad.v:38:9: ... Location of the external reference: 't.idx'
+   38 |     arr[idx] <= 1;   
+      |         ^~~
+%Error-IMPURE: t/t_func_impure_bad.v:51:8: Unsupported: External variable referenced by non-inlined function/task: 't.qux'
+   51 |   task qux(Cls h, output int o);
       |        ^~~
                t/t_func_impure_bad.v:10:12: ... Location of the external reference: 'm'
    10 |     return m * 2;

@@ -4126,6 +4126,18 @@ int AstNodeDType::widthStream() const {
     }
     return dtypep->width();
 }
+void AstNodeExpr::addTargets(std::unordered_set<const AstNodeExpr*>& targetps) const {
+    if (const AstConcat* const concatp = VN_CAST(this, Concat)) {
+        concatp->lhsp()->addTargets(targetps);
+        concatp->rhsp()->addTargets(targetps);
+    } else if (const AstReplicate* const repp = VN_CAST(this, Replicate)) {
+        repp->srcp()->addTargets(targetps);  // '{a, b}' is parsed as '{1{a, b}}'
+    } else if (const AstNodeStream* const streamp = VN_CAST(this, NodeStream)) {
+        streamp->lhsp()->addTargets(targetps);
+    } else if (const AstNodeExpr* const targetp = getVAccessTargetRecurse()) {
+        targetps.insert(targetp);
+    }
+}
 // What is the base variable (or const) this dereferences?
 AstNode* AstNodeExpr::baseFromp(bool overMembers) {
     AstNode* nodep = this;

@@ -23,6 +23,48 @@ module sub;
     #1 `checkh(y, 1);
     pause();
   end
+
+  // An NBA to a variable of the module by a task not inlined is seen by other logic
+  bit [6:0] z;
+  bit [6:0] z_next;
+  bit [2:0] hi;
+  bit [3:0] lo;
+  bit [15:0] swapped;
+  always_comb z_next = z + 1;
+  task automatic set(input bit [6:0] value);
+    /*verilator no_inline_task*/
+    z <= value;
+    {hi, lo} <= value;
+    {<<8{swapped}} <= {9'h0, value};
+  endtask
+  initial begin
+    for (int i = 0; i < 3; ++i) begin
+      set(7'(5 + i * 60));
+      `checkh(z, i == 0 ? 0 : 7'(5 + (i - 1) * 60));
+      #1;
+      `checkh(z, 7'(5 + i * 60));
+      `checkh(z_next, 7'(6 + i * 60));
+      `checkh({hi, lo}, z);
+      `checkh(swapped, {1'b0, z, 8'h0});
+    end
+  end
+
+  // An NBA in a function called by combinational logic
+  bit [6:0] in;
+  bit [6:0] out;
+  function void set_out(input bit [6:0] value);
+    // verilator lint_off COMBDLY
+    out <= value;
+    // verilator lint_on COMBDLY
+  endfunction
+  always_comb set_out(~in);
+  initial begin
+    for (int i = 0; i < 3; ++i) begin
+      in = 7'(5 + i * 60);
+      #1;
+      `checkh(out, ~in);
+    end
+  end
 endmodule
 
 module t;

@@ -1301,7 +1301,9 @@ List Of Warnings
    Warns that a task or function that has been marked with a
    :option:`/*verilator&32;no_inline_task*/` metacomment, but it references
    variables that are not local to the task, and Verilator cannot schedule
-   these variables correctly.
+   these variables correctly. It may assign such a variable using a
+   nonblocking assignment, but not through a clocking block, nor through a
+   class handle or virtual interface that is not local.
 
    Ignoring this warning may make Verilator simulations differ from other
    simulators.

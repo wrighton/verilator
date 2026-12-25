@@ -21,7 +21,9 @@
 //
 // Every variable referenced in the RandSequence becomes an ARG passed
 // around. (Alternative would be make a VARXREF's but the needed variable may
-// be on the stack, subject to recursion, or otherwise.)
+// be on the stack, subject to recursion, or otherwise.) The target of a
+// nonblocking assignment is instead referenced directly, as the update may
+// come after the task returns, too late to write to an ARG.
 //
 // A production becomes a conditional execution of the PRODLIST below
 //   for a single production list
@@ -107,16 +109,26 @@ class RandSequenceVisitor final : public VNVisitor {
     // Variables to become function inouts, to the class or package a reference names, if any,
     // as for a member of a base class
     std::unordered_map<AstVar*, AstNodeModule*> m_localizes;
+    std::unordered_set<const AstNodeExpr*> m_nbaTargetps;  // Targets of NBAs in randsequence
     std::map<std::string, AstVar*> m_localizeNames;  // Ordered names of function inouts
     std::unordered_map<const AstVar*, AstVar*> m_localizeRemaps;  // New ports for old vars
 
     // METHODS
+    bool referencesDirectly(const AstVarRef* refp) const {
+        // An automatic argument of the enclosing task can only be reached through an ARG
+        const AstVar* const varp = refp->varp();
+        return m_nbaTargetps.count(refp)
+               && !(varp->isFuncLocal() && varp->lifetime().isAutomatic());
+    }
     void findLocalizes(AstRandSequence* nodep) {
         std::set<AstVar*> localVars;
         nodep->foreach([&](AstNode* const nodep) {
             if (const AstVarRef* const anodep = VN_CAST(nodep, VarRef)) {
+                if (referencesDirectly(anodep)) return;
                 AstNodeModule*& classOrPackagepr = m_localizes[anodep->varp()];
                 if (!classOrPackagepr) classOrPackagepr = anodep->classOrPackagep();
+            } else if (const AstAssignDly* const anodep = VN_CAST(nodep, AssignDly)) {
+                anodep->lhsp()->addTargets(m_nbaTargetps);  // Before visiting its VarRefs
             } else if (AstVar* const anodep = VN_CAST(nodep, Var)) {
                 localVars.emplace(anodep);
             }
@@ -529,6 +541,7 @@ class RandSequenceVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_localizes);
         VL_RESTORER_COPY(m_localizeNames);
         VL_RESTORER_COPY(m_localizeRemaps);
+        VL_RESTORER_CLEAR(m_nbaTargetps);
         findLocalizes(nodep);
 
         // Find first production
@@ -712,7 +725,12 @@ class RandSequenceVisitor final : public VNVisitor {
         nodep->replaceWith(new AstJumpGo{nodep->fileline(), m_jumpBlockp});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    void visit(AstAssignDly* nodep) override {
+        nodep->lhsp()->addTargets(m_nbaTargetps);  // A rand join might have cloned it
+        iterateChildren(nodep);
+    }
     void visit(AstVarRef* nodep) override {
+        if (referencesDirectly(nodep)) return;
         // Change references to variables inside randsequence to references to
         // ref variables on the new task
         const auto it = m_localizeRemaps.find(nodep->varp());

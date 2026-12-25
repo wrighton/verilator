@@ -30,12 +30,21 @@ module t;
     bar();
   endtask
 
+  int arr[4];
+  int idx;
+
+  task nba_index;
+    // verilator no_inline_task
+    arr[idx] <= 1;  // Only 'idx' is an error
+  endtask
+
   initial begin
     foo();
     baz();
     c = new;
     sig = c.twice();
     qux(c, sig);
+    nba_index();
   end
 
   // After the initial, so that Cls::twice is converted first

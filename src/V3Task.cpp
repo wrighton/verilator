@@ -61,6 +61,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 class TaskBaseVertex VL_NOT_FINAL : public V3GraphVertex {
     VL_RTTI_IMPL(TaskBaseVertex, V3GraphVertex);
     AstNode* m_impurep = nullptr;  // Node causing impure function w/ outside references
+    bool m_nbaOnly = false;  // Impure only by targets of nonblocking assignments
     bool m_noInline = false;  // Marked with pragma
 public:
     explicit TaskBaseVertex(V3Graph* graphp)
@@ -68,7 +69,14 @@ public:
     ~TaskBaseVertex() override = default;
     bool pure() const { return m_impurep == nullptr; }
     AstNode* impureNode() const { return m_impurep; }
-    void impure(AstNode* nodep) { m_impurep = nodep; }
+    bool nbaOnly() const { return m_nbaOnly; }
+    // Set the node causing impurity, preferring other than an NBA target. Returns if it was set.
+    bool impure(AstNode* nodep, bool nbaTarget) {
+        if (m_impurep && (nbaTarget || !m_nbaOnly)) return false;
+        m_impurep = nodep;
+        m_nbaOnly = nbaTarget;
+        return true;
+    }
     bool noInline() const { return m_noInline; }
     void noInline(bool flag) { m_noInline = flag; }
 };
@@ -255,6 +263,7 @@ class TaskStateVisitor final : public VNVisitor {
     VDouble0 m_statInitCalls;  // Statistic tracking
     bool m_underPortVar = false;  // Visiting under a port AstVar; any expression there
                                   // is a default value, evaluated at call sites only
+    std::unordered_set<const AstNodeExpr*> m_nbaTargetps;  // Targets of current NBA
     // Variables of the model the calls of each task bind to each of its arguments passed by
     // reference; nullptr stands for any variable (see refArgsMayAlias)
     std::unordered_map<const AstVar*, std::unordered_set<const AstVar*>> m_refBound;
@@ -513,8 +522,12 @@ public:
     void ftaskCFuncp(AstNodeFTask* nodep, AstCFunc* cfuncp) {
         getFTaskVertex(nodep)->cFuncp(cfuncp);
     }
-    // Returns pointer to node that makes the given FTask impure
-    AstNode* checkImpure(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->impureNode(); }
+    // Returns pointer to node that makes the given FTask impure, so it must be inlined. Not for
+    // a target of a nonblocking assignment, as V3Delayed moves the update out of the FTask.
+    AstNode* checkImpure(AstNodeFTask* nodep) {
+        const TaskFTaskVertex* const vtxp = getFTaskVertex(nodep);
+        return vtxp->nbaOnly() ? nullptr : vtxp->impureNode();
+    }
     static bool initCall(const AstNodeFTaskRef* nodep) { return nodep->user4(); }
 
 private:
@@ -531,16 +544,16 @@ private:
                 if (!ftVtxp->pure()) workList.emplace_back(ftVtxp);
             }
         }
-        // Mark every pure caller as impure and enqueue them - this propagates impureness
+        // Mark every caller as impure and enqueue it if that changed - propagates impureness
         while (!workList.empty()) {
             TaskFTaskVertex* const calleep = workList.back();
             workList.pop_back();
             UASSERT_OBJ(!calleep->pure(), calleep->nodep(), "Should not enqueue pure vertex");
             for (V3GraphEdge& edge : calleep->inEdges()) {
                 if (TaskFTaskVertex* const callerp = edge.fromp()->cast<TaskFTaskVertex>()) {
-                    if (!callerp->pure()) continue;  // Already processed or on workList
-                    callerp->impure(calleep->impureNode());
-                    workList.emplace_back(callerp);
+                    if (callerp->impure(calleep->impureNode(), calleep->nbaOnly())) {
+                        workList.emplace_back(callerp);
+                    }
                 }
             }
         }
@@ -947,6 +960,11 @@ private:
         iterateChildren(nodep);
         nodep->user4p(m_curVxp);  // Remember what task it's under
     }
+    void visit(AstAssignDly* nodep) override {
+        VL_RESTORER_CLEAR(m_nbaTargetps);
+        nodep->lhsp()->addTargets(m_nbaTargetps);
+        iterateChildren(nodep);
+    }
     void visit(AstVarRef* nodep) override {
         iterateChildren(nodep);
         if (m_underPortVar) return;
@@ -957,7 +975,9 @@ private:
         // a select
         if (varp->isClassMember() && !varp->lifetime().isStatic()) return;
         if (varp->user4u().toGraphVertex() != m_curVxp) {
-            if (m_curVxp->pure() && !varp->isXTemp() && !varp->isParam()) m_curVxp->impure(nodep);
+            if (!varp->isXTemp() && !varp->isParam()) {
+                m_curVxp->impure(nodep, m_nbaTargetps.count(nodep));
+            }
         }
     }
     void visit(AstClass* nodep) override {
