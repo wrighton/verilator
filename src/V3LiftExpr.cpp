@@ -205,13 +205,83 @@ class LiftExprVisitor final : public VNVisitor {
         return m_newStmtps;
     }
 
+    // Extract expression into a temporary variable
+    void liftToTemporary(AstNodeExpr* nodep) {
+        ++m_statLiftedExprs;
+        FileLine* const flp = nodep->fileline();
+        AstVar* const varp = newVar("Expr", nodep);
+        nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+        addStmtps(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, nodep});
+    }
+
+    // Lift each position with side effects of the selects 'nodep' is made of, the first one first
+    void liftSelectPositions(AstNodeExpr* nodep) {
+        AstNodeExpr* posp = nullptr;
+        if (AstSel* const selp = VN_CAST(nodep, Sel)) {
+            liftSelectPositions(selp->fromp());
+            posp = selp->lsbp();
+        } else if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            liftSelectPositions(selp->fromp());
+            posp = selp->bitp();
+        } else if (AstMemberRef* const selp = VN_CAST(nodep, MemberRef)) {
+            liftSelectPositions(selp->fromp());
+        } else if (AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
+            liftSelectPositions(selp->fromp());
+        }
+        if (posp && !posp->isPure()) liftToTemporary(posp);
+    }
+
+    // Lift from the operands of expression 'nodep'. The position of an element of a fixed-size
+    // array or of bits is only read, so lift it even if it is a method call, such as
+    // 'q.pop_front()', which is otherwise left in place. As the positions of the selects of an
+    // element are evaluated in order, lift those before it that were left in place first.
+    //
+    // Returns whether 'nodep' had side effects then. If it is only read it is to be lifted, so
+    // what is evaluated next does not change its value.
+    bool iterateOperands(AstNodeExpr* nodep) {
+        AstNodeExpr* fromp = nullptr;
+        AstNodeExpr* posp = nullptr;
+        if (AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+            fromp = selp->fromp();
+            posp = selp->bitp();
+        } else if (AstSel* const selp = VN_CAST(nodep, Sel)) {
+            fromp = selp->fromp();
+            posp = selp->lsbp();
+        } else {
+            iterateChildren(nodep);
+            return !nodep->isPure();
+        }
+        iterate(fromp);
+        AstNodeStmt* const posStmtps = lift(posp);
+        const bool impure = !nodep->isPure();
+        if (posStmtps) {
+            liftSelectPositions(VN_AS(nodep->op1p(), NodeExpr));
+            addStmtps(posStmtps);
+        }
+        if (nodep->isLValue()) liftSelectPositions(nodep);
+        return impure;
+    }
+
     template <class T>
     void visitScanf(T* nodep) {
         if (!m_lift) {
             nodep->v3error("Unsupported: $fscanf/$sscanf in this context");
             return;
         }
-        iterateChildren(nodep);
+        iterateNull(nodep->op2p());
+        if (AstNode* const inputp = nodep->op2p()) {
+            if (!inputp->isPure()) liftToTemporary(VN_AS(inputp, NodeExpr));
+        }
+        iterateNull(nodep->formatp());
+        if (AstNodeExpr* const formatp = nodep->formatp()) {
+            if (!formatp->isPure()) liftToTemporary(formatp);
+        }
+        // Positions with side effects in the destinations are evaluated before the call, so from
+        // left to right, and also if nothing is written
+        for (AstNodeExpr* const destp : nodep->exprspList()) {
+            iterate(destp);
+            addStmtps(liftPositions(destp));
+        }
         // Lift the call into a statement of its own, ignoring any
         // doNotLift, so the write-backs below can follow it
         ++m_statLiftedExprs;
@@ -230,21 +300,12 @@ class LiftExprVisitor final : public VNVisitor {
                     = new AstAssign{flp, destp, new AstVarRef{flp, tmp, VAccess::READ}};
                 ++m_statScanfDests;
                 ++numBefore;
-                if (dependsOnOrder(destp)) {
-                    addStmtps(assignp);
-                    continue;
-                }
                 AstIf* const ifp = new AstIf{
                     flp,
                     new AstGtS{flp, new AstVarRef{flp, varp, VAccess::READ},
                                new AstConst{flp, AstConst::WidthedValue{}, 32, numBefore - 1}},
                     assignp};
                 ifp->isBoundsCheck(true);  // To avoid LATCH warning
-                // Positions are evaluated also if nothing is written
-                foreachImpurePosition(destp, [ifp](AstNodeExpr* positionp) {
-                    ifp->addElsesp(
-                        new AstStmtExpr{positionp->fileline(), positionp->cloneTree(false)});
-                });
                 addStmtps(ifp);
             } else {
                 ++numBefore;
@@ -315,41 +376,6 @@ class LiftExprVisitor final : public VNVisitor {
         }
         if (fromp) foreachImpurePosition(fromp, f);
         if (positionp && !positionp->isPure()) f(positionp);
-    }
-    // Whether the order of the side effects in the positions of destination 'destp' might show
-    // even if it is not written. Not with one, nor if all only pop an element of some queue. Later
-    // passes decide on the order, by the kinds of the arrays, so it can't be repeated here.
-    bool dependsOnOrder(AstNodeExpr* destp) {
-        const auto isPop = [](const AstNodeExpr* nodep) {
-            const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard);
-            return callp
-                   && (callp->method() == VCMethod::ARRAY_POP_BACK
-                       || callp->method() == VCMethod::ARRAY_POP_FRONT);
-        };
-        const auto depends = [&](AstNodeExpr* nodep) {
-            if (nodep->isPure()) return false;
-            if (isPop(nodep)) {
-                // Which queue is popped might depend on another position
-                const AstNodeExpr* const fromp = VN_AS(nodep, CMethodHard)->fromp();
-                return fromp->exists([](const AstNodeExpr* exprp) {
-                    return !VN_IS(exprp, NodeVarRef) && !VN_IS(exprp, MemberRef)
-                           && !VN_IS(exprp, StructSel) && !VN_IS(exprp, ArraySel)
-                           && !VN_IS(exprp, Const);
-                }) || fromp->exists([](const AstArraySel* selp) {
-                    return !VN_IS(selp->bitp(), Const);
-                });
-            }
-            if (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf)) return true;
-            if (!VN_IS(nodep, NodeUniop) && !VN_IS(nodep, NodeBiop)) return true;
-            return !nodep->exists(isPop);
-        };
-        int impure = 0;
-        bool result = false;
-        foreachImpurePosition(destp, [&](AstNodeExpr* positionp) {
-            ++impure;
-            result |= positionp->exists(depends);
-        });
-        return impure > 1 && result;
     }
     // Whether 'destp' is a wide element of a queue or such, with several side effects in its
     // positions, one of them maybe in that of a fixed-size array. V3Unknown decides on their
@@ -607,10 +633,11 @@ class LiftExprVisitor final : public VNVisitor {
         if (!m_lift) return;
 
         bool consBelow;
+        bool impure;
         {
             VL_RESTORER(m_forceConsBelow);
             m_forceConsBelow = false;
-            iterateChildren(nodep);
+            impure = iterateOperands(nodep);
             consBelow
                 = m_forceConsBelow || (m_forceRhs && VN_IS(nodep, NodeCons) && !nodep->isPure());
         }
@@ -625,18 +652,11 @@ class LiftExprVisitor final : public VNVisitor {
         if (VN_IS(nodep->dtypep()->skipRefp(), VoidDType)) return;
         // A force RHS is copied for immediate and scheduled evaluation. Sample random
         // draws in the enclosing process even when their AST nodes are marked pure.
-        if (nodep->isPure() && !(m_forceRhs && (VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG)))) {
-            return;
-        }
+        if (!impure && !(m_forceRhs && (VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG)))) { return; }
         // Do not lift if LValue
         if (nodep->isLValue()) return;
 
-        // Extract expression into a temporary variable
-        ++m_statLiftedExprs;
-        FileLine* const flp = nodep->fileline();
-        AstVar* const varp = newVar("Expr", nodep);
-        nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
-        addStmtps(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, nodep});
+        liftToTemporary(nodep);
     }
     void visit(AstNodeFTaskRef* nodep) override {
         if (!m_lift) return;

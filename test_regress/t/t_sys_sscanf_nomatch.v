@@ -206,14 +206,14 @@ module t;
     `checkh(nested.num(), 1);
     `checkh(nested[2].num(), 1);
     nested.delete();
-    // The order of several is the same without a match, here the last first
+    // The order of several is the same without a match, the first one first
     queue = '{0, 2, 3};
     code = $sscanf("5", "%d", nested[queue.pop_front()][queue.size() == 2 ? queue.pop_front() : 1]);
-    `checkh(queue.size(), 2);
-    `checkh(nested[0][1], 5);
+    `checkh(queue.size(), 1);
+    `checkh(nested[0][2], 5);
     queue = '{0, 2, 3};
     code = $sscanf("qq", "%d", nested[queue.pop_front()][queue.size() == 2 ? queue.pop_front() : 1]);
-    `checkh(queue.size(), 2);
+    `checkh(queue.size(), 1);
     if (text != "abc") $stop;
 
     // From a file
