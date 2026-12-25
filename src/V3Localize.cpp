@@ -176,12 +176,7 @@ class LocalizeVisitor final : public VNVisitor {
         iterateChildrenConst(nodep);
     }
 
-    void visit(AstCNew* nodep) override {
-        m_cfuncp->user1(true);  // Mark caller as not a leaf function
-        iterateChildren(nodep);
-    }
-
-    void visit(AstCCall* nodep) override {
+    void visit(AstNodeCCall* nodep) override {
         m_cfuncp->user1(true);  // Mark caller as not a leaf function
         iterateChildrenConst(nodep);
     }
