@@ -269,6 +269,37 @@ module t;
     `checkd(counts[1], COUNT);
     `checkd(counts[2] > 1, 1'b1);
 
+    // recursion through other productions, in two cycles
+    for (int limit = 3; limit <= 7; limit += 4) begin
+      prep();
+      x = 0;
+      seq = 0;
+      randsequence(main)
+        main : step;
+        step : { ++x; } more;
+        more : if (x < limit) step else other;
+        other : { ++seq; } again;
+        again : if (seq < 2) step else last;
+        last : { ++counts[1]; };
+      endsequence
+      `checkd(x, limit + 1);
+      `checkd(seq, 2);
+      `checkd(counts[1], 1);
+    end
+
+    // recursion keeping the arguments of each call
+    for (int limit = 3; limit <= 5; limit += 2) begin
+      x = 0;
+      seq = 0;
+      randsequence(main)
+        main : { ++x; } outer(x);
+        outer(int n) : if (n < limit) inner(n);
+        inner(int n) : main last(n);
+        last(int n) : { seq = seq * 10 + n; };
+      endsequence
+      `checkd(seq, limit == 3 ? 21 : 4321);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

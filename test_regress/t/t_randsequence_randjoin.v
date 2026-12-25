@@ -204,6 +204,20 @@ module t;
     `checkd(counts[1] + counts[2], COUNT);
     `checkd(counts[1] > 0 && counts[2] > 0, 1'b1);
 
+    // recursion of a rand join, which executes the items of the production it joins
+    for (int limit = 3; limit <= 7; limit += 4) begin
+      x = 0;
+      seq = 0;
+      randsequence(items)
+        items : { ++x; } more;
+        more : if (x < limit) main;
+        main : rand join items second;
+        second : { ++seq; };
+      endsequence
+      `checkd(x, limit);
+      `checkd(seq, limit - 1);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
