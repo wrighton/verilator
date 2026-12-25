@@ -2830,8 +2830,16 @@ std::unordered_set<const AstVar*> regOutTaints(const LogicClasses& logicClasses,
 // calls into the called functions, but not into what a display or an assertion reports, which has
 // no effect on the outputs.
 class LibUnrepeatableVisitor final : public VNVisitorConst {
+    const std::unordered_set<const AstVarScope*>& m_affecting;  // Variables affecting outputs
     std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
     bool m_found = false;  // Found one
+    bool m_toReport = false;  // Under a value only reports take
+
+    // An operator not pure only through an operand, judged by its operands
+    static bool operatorOfOperands(const AstNodeExpr* nodep) {
+        return VN_IS(nodep, Cond) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeUniop)
+               || VN_IS(nodep, Sel) || VN_IS(nodep, ArraySel) || VN_IS(nodep, Concat);
+    }
 
     void visit(AstDisplay*) override {}
     void visit(AstStop*) override {}
@@ -2846,9 +2854,45 @@ class LibUnrepeatableVisitor final : public VNVisitorConst {
             iterateChildrenConst(funcp);
         }
     }
+    // A statement calling a method of a variable that affects no output, such as a queue of
+    // deferred assertion reports, changes nothing the outputs depend on, nor do the values it
+    // takes, unless taking them has an effect
+    void visit(AstStmtExpr* nodep) override {
+        if (m_found) return;
+        const AstCMethodHard* const methodp = VN_CAST(nodep->exprp(), CMethodHard);
+        const AstVarRef* const refp = methodp ? VN_CAST(methodp->fromp(), VarRef) : nullptr;
+        if (refp && !m_affecting.count(refp->varScopep())) {
+            VL_RESTORER(m_toReport);
+            m_toReport = true;
+            iterateAndNextConstNull(methodp->pinsp());
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+    // Statements in an expression that only assign compiler temporaries read after them
+    void visit(AstExprStmt* nodep) override {
+        if (m_found) return;
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+            const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+            if (!lhsp || lhsp->varp()->varType() != VVarType::XTEMP) {
+                m_found = true;
+                return;
+            }
+            iterateConst(assignp->rhsp());
+            if (m_found) return;
+        }
+        iterateConst(nodep->resultp());
+    }
     void visit(AstNodeExpr* nodep) override {
         if (m_found) return;
-        if (!nodep->isPure() || !nodep->isPredictOptimizable()) {
+        if (!nodep->isPure() && nodep->isPredictOptimizable() && operatorOfOperands(nodep)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        // Reports may take the time of the evaluation, which changes nothing
+        const bool reportTime = m_toReport && (VN_IS(nodep, Time) || VN_IS(nodep, TimeD));
+        if (!nodep->isPure() || (!reportTime && !nodep->isPredictOptimizable())) {
             m_found = true;
             return;
         }
@@ -2858,9 +2902,12 @@ class LibUnrepeatableVisitor final : public VNVisitorConst {
         if (!m_found) iterateChildrenConst(nodep);
     }
 
+    explicit LibUnrepeatableVisitor(const std::unordered_set<const AstVarScope*>& affecting)
+        : m_affecting{affecting} {}
+
 public:
-    static bool found(AstNode* nodep) {
-        LibUnrepeatableVisitor visitor;
+    static bool found(AstNode* nodep, const std::unordered_set<const AstVarScope*>& affecting) {
+        LibUnrepeatableVisitor visitor{affecting};
         visitor.iterateConst(nodep);
         return visitor.m_found;
     }
@@ -3058,7 +3105,9 @@ bool libComboCacheable(const LogicClasses& logicClasses,
                             writers[refp->varScopep()].push_back(index);
                             logic.m_writes.push_back(refp->varScopep());
                         }
-                        if (refp->access().isReadOrRW())
+                        // Compiler state, as the queue of deferred assertion reports, is no
+                        // data of the outputs
+                        if (refp->access().isReadOrRW() && !icoIsCompilerState(refp->varp()))
                             logic.m_reads.push_back(refp->varScopep());
                     } else if (const AstNodeCCall* const callp = VN_CAST(subp, NodeCCall)) {
                         if (followed.emplace(callp->funcp()).second) {
@@ -3110,7 +3159,7 @@ bool libComboCacheable(const LogicClasses& logicClasses,
             return notCacheable("suspendable logic");
         }
         if ((logic.m_listp == &logicClasses.m_comb || logic.m_listp == &logicClasses.m_hybrid)
-            && LibUnrepeatableVisitor::found(logic.m_procp)) {
+            && LibUnrepeatableVisitor::found(logic.m_procp, affecting)) {
             return notCacheable("unrepeatable combinational logic");
         }
     }

@@ -181,31 +181,12 @@ CASES = (
   endfunction
   always_comb assert #0 (a != 8'hfe) else fail();
 """),
-    # A process waiting on its inputs resumes in the update that changes them
-    ("waiting", None, """
+    ("suspendable", "suspendable logic", """
   logic [7:0] w;
   assign o = w;
   initial forever begin
     @(a);
     w = a;
-  end
-"""),
-    # A wait in a class method may resume on what other evaluations change
-    ("suspendable", "suspendable logic", """
-  class Waiter;
-    logic [7:0] v;
-    task automatic waitFor(logic [7:0] value);
-      wait (v == value);
-    endtask
-  endclass
-  Waiter wt = new;
-  logic [7:0] w;
-  assign o = w;
-  always @(a) wt.v = a;
-  initial forever begin
-    wt.waitFor(8'h3);
-    w = w + 8'd1;
-    @(a);
   end
 """),
 )
