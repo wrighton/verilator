@@ -1347,6 +1347,7 @@ public:
     // Return the whole-variable assignments before loop 'loopp' that it overwrites before any
     // read, with every bit, so are dead
     static std::vector<AstNode*> deadDefaults(AstLoop* loopp) {
+        return {};  // Off: a loop writing every bit leaves bits beyond the width in the storage
         ConstLoopCover cover;
         // The initialization of the loop variable
         AstNode* prevp = loopp->backp();
