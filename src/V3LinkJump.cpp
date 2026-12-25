@@ -26,6 +26,8 @@
 //                                    ... JUMPLABEL)
 //      WHILE(... CONTINUE) -> WHILE(JUMPBLOCK(... statements with CONTINUE changed to JUMPGO,
 //                                    ... JUMPPABEL))
+//      RANDSEQUENCE(... DISABLE(target around it)) ->
+//          BEGIN(VAR(flag), RANDSEQUENCE(... flag = 1, RSBREAK), IF(flag, DISABLE(target)))
 //
 //*************************************************************************
 
@@ -104,9 +106,13 @@ class LinkJumpVisitor final : public VNVisitor {
     AstRandSequence* m_randsequencep = nullptr;  // Current randsequence
     AstNode* m_randsequenceLoopp = nullptr;  // Loop around m_randsequencep
     bool m_randsequenceFork = false;  // In a fork in a production of m_randsequencep
+    size_t m_randsequenceDepth = 0;  // Size of m_blockStack at m_randsequencep
+    AstNodeStmt* m_randsequenceEndsp = nullptr;  // Statements to add after m_randsequencep
+    AstVar* m_randsequenceVarsp = nullptr;  // Variables these use
     bool m_loopInc = false;  // In loop increment
     bool m_inFork = false;  // Under fork
     int m_modRepeatNum = 0;  // Repeat counter
+    int m_modRsDisableNum = 0;  // Counter for names of __VrsDisable flags
     VOptionBool m_unrollFull;  // Pragma full, disable, or default unrolling
     std::vector<AstNode*> m_blockStack;  // All blocks and fork items above current node
     // Blocks directly under a procedure or a fork item that is not a disable wrapper, so
@@ -712,8 +718,10 @@ class LinkJumpVisitor final : public VNVisitor {
         if (nodep->dead()) return;
         VL_RESTORER(m_modp);
         VL_RESTORER(m_modRepeatNum);
+        VL_RESTORER(m_modRsDisableNum);
         m_modp = nodep;
         m_modRepeatNum = 0;
+        m_modRsDisableNum = 0;
         iterateChildren(nodep);
     }
     void visit(AstNodeFTask* nodep) override {
@@ -772,16 +780,68 @@ class LinkJumpVisitor final : public VNVisitor {
             iterateChildren(nodep);
         }
     }
+    // True if targetp encloses the randsequence, and no fork in the randsequence encloses the
+    // current node, as the 'disable' kills its process then and does not jump
+    bool isAroundRandSequence(const AstNode* const targetp) const {
+        if (!m_randsequencep || !isInTarget(targetp)) return false;
+        for (size_t i = m_blockStack.size(); i-- > 0;) {
+            if (i < m_randsequenceDepth) {
+                if (m_blockStack[i] == targetp) return true;
+            } else if (VN_IS(m_blockStack[i], ForkItem)) {
+                return false;
+            }
+        }
+        return m_ftaskp == targetp;
+    }
+    // Productions become functions, which cannot jump out to the end of a disabled block. So exit
+    // the randsequence as 'break' does, then do the 'disable' after it.
+    void disableAfterRandSequence(AstDisable* const nodep) {
+        FileLine* const flp = nodep->fileline();
+        AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                        "__VrsDisable" + std::to_string(m_modRsDisableNum++),
+                                        nodep->findBitDType()};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        m_randsequenceVarsp = AstNode::addNext(m_randsequenceVarsp, varp);
+        nodep->addHereThisAsNext(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                               new AstConst{flp, AstConst::BitTrue{}}});
+        nodep->replaceWith(new AstRSBreak{flp});
+        m_randsequenceEndsp = AstNode::addNext(
+            m_randsequenceEndsp, new AstIf{flp, new AstVarRef{flp, varp, VAccess::READ}, nodep});
+    }
     void visit(AstRandSequence* nodep) override {
-        VL_RESTORER(m_loopp);
-        VL_RESTORER(m_randsequencep);
-        VL_RESTORER(m_randsequenceLoopp);
-        VL_RESTORER(m_randsequenceFork);
-        m_randsequenceLoopp = m_loopp;
-        m_loopp = nullptr;  // Productions cannot jump in a loop around the randsequence
-        m_randsequenceFork = false;
-        m_randsequencep = nodep;
-        iterateChildren(nodep);
+        AstNodeStmt* endsp = nullptr;
+        AstVar* varsp = nullptr;
+        {
+            VL_RESTORER(m_loopp);
+            VL_RESTORER(m_randsequencep);
+            VL_RESTORER(m_randsequenceLoopp);
+            VL_RESTORER(m_randsequenceFork);
+            VL_RESTORER(m_randsequenceDepth);
+            VL_RESTORER(m_randsequenceEndsp);
+            VL_RESTORER(m_randsequenceVarsp);
+            m_randsequenceLoopp = m_loopp;
+            m_loopp = nullptr;  // Productions cannot jump in a loop around the randsequence
+            m_randsequenceFork = false;
+            m_randsequencep = nodep;
+            m_randsequenceDepth = m_blockStack.size();
+            m_randsequenceEndsp = nullptr;
+            m_randsequenceVarsp = nullptr;
+            iterateChildren(nodep);
+            endsp = m_randsequenceEndsp;
+            varsp = m_randsequenceVarsp;
+        }
+        if (!endsp) return;
+        FileLine* const flp = nodep->fileline();
+        AstBegin* const beginp = new AstBegin{flp, "", nullptr, true};
+        beginp->addDeclsp(varsp);
+        for (AstVar* const varp : VNList<AstVar>{varsp}) {
+            beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                            new AstConst{flp, AstConst::BitFalse{}}});
+        }
+        nodep->replaceWith(beginp);
+        beginp->addStmtsp(nodep);
+        beginp->addStmtsp(endsp);
+        iterateAndNextNull(endsp);
     }
     void visit(AstRepeat* nodep) override {
         // So later optimizations don't need to deal with them,
@@ -934,6 +994,10 @@ class LinkJumpVisitor final : public VNVisitor {
             return;
         }
         if (splitByInstance(nodep)) return;
+        if (isAroundRandSequence(targetp)) {
+            disableAfterRandSequence(nodep);
+            return;
+        }
         if (AstTask* const taskp = VN_CAST(targetp, Task)) {
             // Drop it, unless the target can be executing it: the disable is in the target
             // itself, or in a function it calls (calling a task makes the target suspendable)
