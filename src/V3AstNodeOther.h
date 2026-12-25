@@ -2231,6 +2231,11 @@ class AstSenItem final : public AstNode {
     // @astgen op2 := condp : Optional[AstNodeExpr] // Sensitivity condition
     VEdgeType m_edgeType;  // Edge type
     bool m_forceUpdate = false;  // Of an update V3Force makes for a forceable variable
+    // Of a condition not to be evaluated for another item as well, as it has side effects or
+    // random draws: a number of the item, which copies keep, as of an event control made into
+    // several blocks. Else 0.
+    uint32_t m_condControl = 0;
+
 public:
     class Combo {};  // for constructor type-overload selection
     class Static {};  // for constructor type-overload selection
@@ -2260,11 +2265,16 @@ public:
     const char* broken() const override;
     bool sameNode(const AstNode* samep) const override {
         const AstSenItem* const asamep = VN_DBG_AS(samep, SenItem);
-        return edgeType() == asamep->edgeType() && forceUpdate() == asamep->forceUpdate();
+        return edgeType() == asamep->edgeType() && forceUpdate() == asamep->forceUpdate()
+               && condControl() == asamep->condControl();
     }
+    // Whether written as the same event, also if the condition is to be evaluated for each
+    bool sameEvent(const AstSenItem* otherp) const;
     VEdgeType edgeType() const { return m_edgeType; }
     bool forceUpdate() const { return m_forceUpdate; }
     void forceUpdate(bool flag) { m_forceUpdate = flag; }
+    uint32_t condControl() const { return m_condControl; }
+    void condControl(uint32_t control) { m_condControl = control; }
     void edgeType(VEdgeType type) {
         m_edgeType = type;
         editCountInc();

@@ -380,7 +380,7 @@ private:
     bool isDefaultClock(const AstSenItem* senip) const {
         if (!m_defaultClockingp) return false;
         const AstSenItem* const defaultp = m_defaultClockingp->sentreep()->sensesp();
-        return !defaultp->nextp() && defaultp->sameTree(senip);
+        return !defaultp->nextp() && defaultp->sameEvent(senip);
     }
     AstSenTree* newSenTree(AstNode* nodep, AstSenTree* useTreep = nullptr,
                            AstNodeCoverOrAssert* cassertp = nullptr) {

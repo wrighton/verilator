@@ -5436,11 +5436,20 @@ void AstSenItem::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << edgeType().ascii() << "]";
     if (forceUpdate()) str << " [FORCEUPD]";
+    if (condControl()) str << " [CONDCTL " << condControl() << "]";
 }
 void AstSenItem::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "edgeType", edgeType().ascii());
     dumpJsonBoolFuncIf(str, forceUpdate);
+    if (condControl()) dumpJsonNum(str, "condControl", condControl());
     dumpJsonGen(str);
+}
+bool AstSenItem::sameEvent(const AstSenItem* otherp) const {
+    const auto same = [](const AstNodeExpr* ap, const AstNodeExpr* bp) {
+        return ap && bp ? ap->sameTree(bp) : ap == bp;
+    };
+    return edgeType() == otherp->edgeType() && same(sensp(), otherp->sensp())
+           && same(condp(), otherp->condp());
 }
 void AstSenTree::dump(std::ostream& str) const {
     Super::dump(str);

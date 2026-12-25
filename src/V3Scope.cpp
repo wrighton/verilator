@@ -83,6 +83,8 @@ class ScopeVisitor final : public VNVisitor {
     std::vector<std::pair<AstVarRef*, AstScope*>> m_varRefScopes;
     std::vector<AstScope*> m_scopes;  // Scopes awaiting attachment to their modules
     std::vector<AstRtmdHier*> m_classRtmdps;  // Descriptors of classes, to place at the root
+    // The event control in each scope, per event control of a module (see AstSenItem)
+    std::map<std::pair<uint32_t, AstScope*>, uint32_t> m_condControls;
     // Initial procedures of program instances, with the program instance's scope
     std::vector<std::pair<AstInitial*, const AstScope*>> m_programInitials;
 
@@ -766,6 +768,15 @@ class ScopeVisitor final : public VNVisitor {
             UASSERT_OBJ(m_scopep, nodep, "No scope for var");
             m_varScopes.emplace(std::make_pair(nodep, m_scopep), varscp);
             m_scopep->addVarsp(varscp);
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstSenItem* nodep) override {
+        // Each instance of an event control evaluates its condition
+        if (nodep->condControl()) {
+            const auto pair = m_condControls.emplace(
+                std::make_pair(nodep->condControl(), m_scopep), m_condControls.size() + 1);
+            nodep->condControl(pair.first->second);
         }
         iterateChildren(nodep);
     }

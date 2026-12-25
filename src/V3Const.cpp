@@ -5466,6 +5466,8 @@ class ConstVisitor final : public VNVisitor {
                 const AstNodeExpr* const lSenp = lItemp->sensp();
                 const AstNodeExpr* const rSenp = rItemp->sensp();
                 if (!lSenp || !rSenp) continue;
+                // Each evaluates its own condition
+                if (lItemp->condControl() != rItemp->condControl()) continue;
 
                 if (AstNode::sameGateTree(lSenp, rSenp)) {
                     if (!AstNode::sameGateTree(lItemp->condp(), rItemp->condp())) continue;

@@ -508,6 +508,7 @@ class HasherVisitor final : public VNVisitorConst {
     void visit(AstSenItem* nodep) override {
         m_hash += hashNodeAndIterate(nodep, HASH_DTYPE, HASH_CHILDREN, [this, nodep]() {  //
             m_hash += nodep->edgeType();
+            if (nodep->condControl()) m_hash += nodep->condControl();
         });
     }
     void visit(AstSenTree* nodep) override {

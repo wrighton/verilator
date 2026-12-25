@@ -186,6 +186,11 @@ class WidthCommitVisitor final : public VNVisitor {
     std::vector<std::pair<AstVar*, std::string>> m_portDefaultps;  // Defaulted ports, task names
     std::unordered_set<std::string> m_defaultedTaskNames;  // Tasks given defaults by dotted calls
     std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for calls that suspend
+    uint32_t m_condControls = 0;  // Last AstSenItem::condControl given
+    std::unordered_map<const AstVar*, uint32_t> m_clockingControls;  // Likewise, by clocking event
+    const AstVar* m_clockingEventp = nullptr;  // Event of the current clocking block, or trigger
+    std::unordered_set<const AstVar*> m_assertClockEventps;  // Of default and global clocking
+    bool m_isAssertClock = false;  // Under default or global clocking, or its trigger
 
 public:
     // METHODS
@@ -887,6 +892,50 @@ private:
         iterateChildren(nodep);
         editDType(nodep);
     }
+    // Identify the events with a condition to be evaluated for them alone (see AstSenItem).
+    // Generate blocks are expanded here, and assertions not lowered to blocks sharing their clock.
+    void setCondControls(AstSenTree* nodep) {
+        // Not the clocks of assertions, as sequences and properties have been copied to each use,
+        // so nor default and global clocking, and sampled value functions, which they also use
+        if (m_isAssertClock || VN_IS(nodep->backp(), NodeExpr)) return;
+        std::vector<AstSenItem*> itemps;
+        for (AstSenItem* const itemp : nodep->sensespList()) {
+            if (itemp->condp() && !SenExprBuilder::isRepeatableCond(itemp->condp())) {
+                itemps.push_back(itemp);
+            }
+        }
+        if (itemps.empty()) return;
+        uint32_t control = m_condControls + 1;
+        if (m_clockingEventp) {
+            // A clocking block and the block triggering its event have the same ones
+            const auto pair = m_clockingControls.emplace(m_clockingEventp, control);
+            control = pair.first->second;
+        }
+        for (AstSenItem* const itemp : itemps) itemp->condControl(control++);
+        m_condControls = std::max(m_condControls, control - 1);
+    }
+    void visit(AstClocking* nodep) override {
+        VL_RESTORER(m_clockingEventp);
+        VL_RESTORER(m_isAssertClock);
+        m_clockingEventp = nodep->eventp();
+        m_isAssertClock = nodep->isDefault() || nodep->isGlobal();
+        if (m_isAssertClock) m_assertClockEventps.emplace(m_clockingEventp);
+        iterateChildren(nodep);
+        editDType(nodep);
+    }
+    void visit(AstAlwaysObserved* nodep) override {
+        VL_RESTORER(m_clockingEventp);
+        VL_RESTORER(m_isAssertClock);
+        if (const AstFireEvent* const firep = VN_CAST(nodep->stmtsp(), FireEvent)) {
+            if (const AstVarRef* const refp = VN_CAST(firep->operandp(), VarRef)) {
+                // Follows its clocking block
+                m_clockingEventp = refp->varp();
+                m_isAssertClock = m_assertClockEventps.count(m_clockingEventp);
+            }
+        }
+        iterateChildren(nodep);
+        editDType(nodep);
+    }
     void visit(AstSenTree* nodep) override {
         if (nodep->sensesp() && nodep->sensesp()->isComboStar()) {
             UASSERT_OBJ(!nodep->sensesp()->nextp(), nodep, "Shouldn't be senitems after .*");
@@ -897,6 +946,7 @@ private:
         }
         iterateChildren(nodep);
         editDType(nodep);
+        setCondControls(nodep);
     }
     void visit(AstAttrOf* nodep) override {
         switch (nodep->attrType()) {
