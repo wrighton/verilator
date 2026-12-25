@@ -19,18 +19,16 @@ test.compile(make_top_shell=False,
              ],
              threads=(2 if test.vltmt else 1))
 
-# The combinational update of u_a reuses its results, with the readers of its variable only the
-# VPI writes run after a write; that of u_b, keeping state, does not
+# The combinational updates of u_a and u_b reuse their results, with the readers of their
+# variables only the VPI writes run after a write, also of u_b keeping state
 test.file_grep(test.obj_dir + '/V' + test.name + '__hier.dir/V' + test.name + '__stats.txt',
-               r'Optimizations, DPI import wrappers reusing results\s+(\d+)', 1)
+               r'Optimizations, DPI import wrappers reusing results\s+(\d+)', 2)
 test.file_grep_not(test.obj_dir + '/Vlib_a/Vlib_a__stats.txt',
                    r'library combinational results not reused')
 test.file_grep(test.obj_dir + '/Vlib_a/Vlib_a__stats.txt',
                r"Scheduling, 'ico' VPI write epoch variables\s+(\d+)", 1)
-test.file_grep(
-    test.obj_dir + '/Vlib_b/Vlib_b__stats.txt',
-    r'library combinational results not reused, logic run at every evaluation keeping state\s+(\d+)',
-    1)
+test.file_grep_not(test.obj_dir + '/Vlib_b/Vlib_b__stats.txt',
+                   r'library combinational results not reused')
 
 test.execute(expect_filename=test.golden_filename)
 

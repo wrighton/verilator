@@ -3167,7 +3167,10 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     // icoInputChangeDetectable), and that reading what it writes, may not have effects other than
     // writing variables (see LibEffectVisitor), nor affect the outputs if reading a sampled
     // variable, which may differ at the next evaluation. With -fico-public-change-detect, any
-    // top level input may feed logic reading hidden state, so has no change detection.
+    // top level input may feed logic reading hidden state, so has no change detection. Such logic
+    // may keep state: a reused call has the inputs of the previous one and the same data epoch,
+    // so the run it skips is one only the boundary of the library adds, as logic run directly
+    // runs when what it reads changes.
     std::unordered_map<const AstVarScope*, std::vector<size_t>> combReaders;
     std::unordered_map<const AstVarScope*, std::vector<size_t>> combWriters;
     for (size_t index = 0; index < logics.size(); ++index) {
@@ -3264,14 +3267,6 @@ bool libComboCacheable(const LogicClasses& logicClasses,
         }
         if (LibEffectVisitor::found(logics[index].m_procp)) {
             return notCacheable("logic run at every evaluation with effects");
-        }
-        std::unordered_set<const AstVarScope*> liveIn;
-        LibLiveInVisitor{logics[index].m_procp, liveIn};
-        for (const AstVarScope* const vscp : logics[index].m_writes) {
-            if (liveIn.count(vscp)) {
-                UINFO(4, "Library keeps state in " << vscp);
-                return notCacheable("logic run at every evaluation keeping state");
-            }
         }
     }
     return true;
