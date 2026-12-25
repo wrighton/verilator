@@ -625,6 +625,7 @@ class WidthVisitor final : public VNVisitor {
     bool m_inValueStream = false;  // Lowering a stream as the value of a variable
     const AstEnumItem* m_enumItemp = nullptr;  // Current enum item
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    AstNodeFTask* m_sampleFuncp = nullptr;  // sample() evaluating the visited expression, if any
     AstProperty* m_propertyp = nullptr;  // Current property
     bool m_underConcAssert = false;  // Visiting a concurrent assertion expression
     const AstNodeSchema* m_assertDeclp = nullptr;  // Property or sequence declaration widthed
@@ -3498,24 +3499,41 @@ class WidthVisitor final : public VNVisitor {
         }
         userIterateAndNext(nodep->valuep(), WidthVP{SELF, BOTH}.p());
     }
+    // Return the function that evaluates the expressions to sample of the covergroup of 'nodep'
+    AstNodeFTask* sampleFuncp(AstNode* nodep) {
+        const AstClass* const cgClassp = m_containingClassFinder.find(nodep);
+        return VN_AS(m_memberMap.findMember(cgClassp, "sample"), NodeFTask);
+    }
+    // Width the iff condition of a coverpoint, cross or bins, if any
+    template <typename T_Node>
+    void widthCoverIff(T_Node* nodep) {
+        if (!nodep->iffp()) return;
+        VL_RESTORER(m_sampleFuncp);
+        m_sampleFuncp = sampleFuncp(nodep);
+        iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+    }
     void visit(AstCoverCross* nodep) override {
         userIterateAndNext(nodep->itemsp(), nullptr);
-        if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+        widthCoverIff(nodep);
         userIterateAndNext(nodep->optionsp(), nullptr);
         userIterateAndNext(nodep->binsp(), nullptr);
     }
     void visit(AstCoverCrossBin* nodep) override {
         userIterateAndNext(nodep->selectp(), nullptr);
-        if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+        widthCoverIff(nodep);
     }
     void visit(AstCoverpoint* nodep) override {
         // The coverpoint expression is self-determined (IEEE 1800-2023 19.5).  Width it
         // with a context so a bit/part-select (AstSel) is sized here; otherwise it would
         // reach assertAtExpr() with m_vup==null and fail as an internal error.
-        userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        {
+            VL_RESTORER(m_sampleFuncp);
+            m_sampleFuncp = sampleFuncp(nodep);
+            userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        }
         // Bin values compare against the coverpoint expression
         userIterateAndNext(nodep->binsp(), WidthVP{nodep->exprp()->dtypep(), BOTH}.p());
-        if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+        widthCoverIff(nodep);
         userIterateAndNext(nodep->optionsp(), nullptr);
     }
     void widthCovergroupRanges(AstNode* rangesp, int fillWidth) {
@@ -3593,7 +3611,7 @@ class WidthVisitor final : public VNVisitor {
             // No m_vup for a bin directly in a covergroup body (unsupported, already warned).
             widthCovergroupRanges(nodep->rangesp(), m_vup ? m_vup->dtypep()->width() : 0);
         }
-        if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);
+        widthCoverIff(nodep);
         if (nodep->arraySizep()) {
             // The size of 'bins b[N]' or 'bins auto[N]' is a self-determined expression, which
             // V3Covergroup checks once folded
@@ -13895,6 +13913,8 @@ class WidthVisitor final : public VNVisitor {
         VL_RESTORER(m_underSvaExpr);
         VL_RESTORER(m_solverExpr);
         m_ftaskp = nodep;
+        VL_RESTORER(m_sampleFuncp);
+        m_sampleFuncp = nullptr;  // As visited where first called, maybe in a coverpoint
         m_solverExpr = false;  // Its body is executed, also when first reached from a constraint
         // The body is not in the context of the assertion that may be widthing it
         m_underSvaExpr = false;
@@ -15505,6 +15525,8 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER_COPY(m_streamWarnedNames);
             VL_RESTORER(m_modep);
             m_modep = nodep;
+            VL_RESTORER(m_sampleFuncp);
+            m_sampleFuncp = nullptr;
             // Collect local variables for ASSIGNIN hierarchical reference check
             m_curModVars.clear();
             nodep->foreach([this](const AstVar* varp) { m_curModVars.insert(varp); });
@@ -16486,11 +16508,14 @@ class WidthVisitor final : public VNVisitor {
     AstVar* makeTempVarp(const string& name, AstNodeExpr* const valuep,
                          AstNodeDType* const dtypep) {
         AstVar* const varp = new AstVar{valuep->fileline(), VVarType::XTEMP, name, dtypep};
-        if (m_ftaskp && m_ftaskp != m_valueOutsideFTaskp) {
+        AstNodeFTask* const ftaskp = m_sampleFuncp                      ? m_sampleFuncp
+                                     : m_ftaskp != m_valueOutsideFTaskp ? m_ftaskp
+                                                                        : nullptr;
+        if (ftaskp) {
             varp->funcLocal(true);
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             // Declare before use, including in non-inlined class methods.
-            m_ftaskp->prependDeclsp(varp);
+            ftaskp->prependDeclsp(varp);
         } else if (m_propertyp) {
             m_propertyp->prependDeclsp(varp);
         } else {

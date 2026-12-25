@@ -377,6 +377,8 @@ private:
         // References from the declaring subroutine are not detected, as V3LinkDot resolves
         // a 'task.var' reference there the same as a plain 'var'
         if (!ownerp || ownerp == m_ftaskp) return;
+        // V3Width puts temporaries of the expressions a covergroup samples in its sample()
+        if (varp->isTemp()) return;
         // V3LinkParse marks formals automatic, but they have their subroutine's lifetime
         const VLifetime lifetime = varp->isIO() ? ownerp->lifetime() : varp->lifetime();
         if (!lifetime.isAutomatic()) return;
