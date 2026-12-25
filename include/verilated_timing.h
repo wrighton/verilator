@@ -1712,7 +1712,13 @@ public:
             std::shared_ptr<VlForkSyncState> state;  // Join to await on
             VlFileLineDebug fileline;
 
-            bool await_ready() { return state->m_counter == 0; }  // Suspend if join still exists
+            // Suspend if join still exists
+            bool await_ready() {
+                if (state->m_counter) return false;
+                // init() made it waiting, and nothing resumes it
+                if (processp) processp->state(VlProcess::RUNNING);
+                return true;
+            }
             void await_suspend(std::coroutine_handle<VlPromise> coro) {
                 state->m_susp = VlCoroutineHandle{coro, processp, fileline};
                 // Destroying the state destroys this coroutine, which is not safe until it has
