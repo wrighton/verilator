@@ -18,6 +18,9 @@ class Obj;
   int q[$];
   event e;
   Obj next;
+  rand int r;
+  rand int ra[3];
+  constraint c_r {r > 5;}
 endclass
 
 interface Ifc (
@@ -262,6 +265,36 @@ module t;
     if (cyc == 5) begin
       `checkd(int'(clocking_a.driven), 4);
       `checkd(int'(clocking_b.driven), 3);
+    end
+  end
+
+  // Modes of a random variable, an array element, and a constraint
+  Obj mode_obj = new;
+  Obj mode_h, elem_mode_h, constraint_mode_h, comb_mode_h;
+  Obj comb_mode_obj = new;
+  initial begin
+    mode_h = mode_obj;
+    elem_mode_h = mode_obj;
+    constraint_mode_h = mode_obj;
+    comb_mode_h = comb_mode_obj;
+  end
+  always @(posedge clk) if (cyc == 2) mode_h.r.rand_mode(0);
+  always @(posedge clk) if (cyc == 2) elem_mode_h.ra[1].rand_mode(0);
+  always @(posedge clk) if (cyc == 2) constraint_mode_h.c_r.constraint_mode(0);
+  always @* if (cyc == 2) comb_mode_h.r.rand_mode(0);
+  always @(negedge clk) begin
+    if (cyc == 1) begin
+      `checkd(mode_obj.r.rand_mode(), 1);
+      `checkd(mode_obj.ra[1].rand_mode(), 1);
+      `checkd(mode_obj.c_r.constraint_mode(), 1);
+      `checkd(comb_mode_obj.r.rand_mode(), 1);
+    end
+    else if (cyc == 5) begin
+      `checkd(mode_obj.r.rand_mode(), 0);
+      `checkd(mode_obj.ra[0].rand_mode(), 1);
+      `checkd(mode_obj.ra[1].rand_mode(), 0);
+      `checkd(mode_obj.c_r.constraint_mode(), 0);
+      `checkd(comb_mode_obj.r.rand_mode(), 0);
     end
   end
 

@@ -392,7 +392,12 @@ class GateBuildVisitor final : public VNVisitorConst {
     }
     void visit(AstMemberRef* nodep) override {
         VL_RESTORER(m_inMemberWrite);
-        if (nodep->access().isWriteOrRW()) m_inMemberWrite = true;
+        if (nodep->access().isWriteOrRW()) {
+            m_inMemberWrite = true;
+            // Also if the handle is only read, as where rand_mode() writes an array of modes
+            UASSERT_OBJ(m_logicVertexp, nodep, "Member write outside logic");
+            m_logicVertexp->setConsumed("MemberWrite");
+        }
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstConcat* nodep) override {
