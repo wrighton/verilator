@@ -316,6 +316,7 @@ public:
         pos += size;
     }
     void validate() VL_MT_UNSAFE { m_valid = true; }
+    void invalidate() VL_MT_UNSAFE { m_valid = false; }
     void skipped() VL_MT_UNSAFE { ++m_skipped; }
     uint64_t skippedCount() const VL_MT_UNSAFE { return m_skipped; }
 };

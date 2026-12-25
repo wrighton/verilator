@@ -279,6 +279,13 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("handlep__V->eval();\n");
         if (guard) txtp->add("handlep__V->__Vm_didEval = true;\n");
     }
+    // Whether a clock update bringing a data input the instance did not hold drops the results
+    // the model using the library keeps for reuse. With the VPI the clock update passes the data
+    // inputs; it otherwise evaluates with those of the last combinational update, whose results
+    // its own newer results then replace.
+    bool dropsReuse() const {
+        return m_hasSeqUpdate && v3Global.opt.vpi() && v3Global.libComboCache();
+    }
 
     void comboComment(AstTextBlock* txtp, FileLine* fl) {
         addComment(txtp, fl, "Updates all non-clock inputs and retrieves the results");
@@ -520,7 +527,7 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("#include \"verilated_dpi.h\"\n\n");
         txtp->add("#include <cstdio>\n");
         txtp->add("#include <cstdlib>\n");
-        if (v3Global.libComboGuard()) txtp->add("#include <cstring>\n");
+        if (v3Global.libComboGuard() || dropsReuse()) txtp->add("#include <cstring>\n");
         txtp->add("\n");
         const AstCFunc* const assertCtlBindp = v3Global.rootp()->assertCtlExportFuncp();
         string assertCtlBindName;
@@ -544,6 +551,10 @@ class ProtectVisitor final : public VNVisitor {
         if (v3Global.opt.vpi()) {
             txtp->add("void (*m_vpiWriteCbp)(VerilatedSyms*) = nullptr;\n");
             txtp->add("VerilatedSyms* m_vpiWriteSymsp = nullptr;\n");
+        }
+        if (v3Global.libComboCache()) {
+            txtp->add("void (*__Vm_newDataCbp)(VerilatedSyms*) = nullptr;\n");
+            txtp->add("VerilatedSyms* __Vm_newDataSymsp = nullptr;\n");
         }
         txtp->add(m_topName + "_container(const char* scopep__V):\n");
         txtp->add(m_topName + "(Verilated::threadContextp(), scopep__V, false) {}\n");
@@ -632,6 +643,20 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add("}\n\n");
         }
 
+        if (v3Global.libComboCache()) {
+            addComment(txtp, fl,
+                       "Called by a Verilator model using the library with the function");
+            addComment(txtp, fl, "dropping the results of the instance it keeps for reuse");
+            txtp->add(
+                "void " + m_libName
+                + "_protectlib_on_new_data(void* vhandlep__V, void (*cbp__V)(VerilatedSyms*), "
+                  "VerilatedSyms* symsp__V) {\n");
+            castPtr(fl, txtp);
+            txtp->add(/**/ "handlep__V->__Vm_newDataCbp = cbp__V;\n");
+            txtp->add(/**/ "handlep__V->__Vm_newDataSymsp = symsp__V;\n");
+            txtp->add("}\n\n");
+        }
+
         // Updates
         comboComment(txtp, fl);
         m_cComboParamsp = new AstTextBlock{
@@ -671,7 +696,12 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add(m_cSeqParamsp);
             m_cSeqClksp = new AstTextBlock{fl};
             castPtr(fl, m_cSeqClksp);
+            if (dropsReuse()) m_cSeqClksp->add("bool __VdataChanged = false;\n");
             txtp->add(m_cSeqClksp);
+            if (dropsReuse()) {
+                txtp->add("if (__VdataChanged && handlep__V->__Vm_newDataCbp) "
+                          "handlep__V->__Vm_newDataCbp(handlep__V->__Vm_newDataSymsp);\n");
+            }
             addEval(txtp);
             m_cSeqOutsp = new AstTextBlock{fl};
             txtp->add(m_cSeqOutsp);
@@ -806,7 +836,14 @@ class ProtectVisitor final : public VNVisitor {
             m_seqPortsp->add(varp->cloneTree(false));
             m_seqParamsp->add(svPortName(varp));
             m_cSeqParamsp->add(varp->dpiArgType(true, false));
-            m_cSeqClksp->add(cInputConnection(varp));
+            if (dropsReuse()) {
+                const string field = "handlep__V->" + varp->name();
+                m_cSeqClksp->add("{\nconst auto __Vprev = " + field + ";\n"
+                                 + cInputConnection(varp) + "if (std::memcmp(&__Vprev, &" + field
+                                 + ", sizeof(__Vprev)) != 0) __VdataChanged = true;\n}\n");
+            } else {
+                m_cSeqClksp->add(cInputConnection(varp));
+            }
         }
     }
 

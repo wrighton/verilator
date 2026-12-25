@@ -133,6 +133,18 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     // The export of the wrapper of each library instance, which has it evaluated again after a
     // write through the VPI into the library
     std::unordered_map<const AstScope*, const AstCFunc*> m_libExportImpls;
+
+    // The variable of a Verilator library wrapper keeping the results of its combinational
+    // update for reuse (see V3Task), if it reuses them
+    static const AstVar* libReuseVarp(const AstNodeModule* modp) {
+        for (const AstNode* const nodep : modp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(nodep, Var);
+            if (!varp) continue;
+            const AstCDType* const dtypep = VN_CAST(varp->dtypep(), CDType);
+            if (dtypep && dtypep->name() == "VlDpiCache") return varp;
+        }
+        return nullptr;
+    }
     ScopeNames m_fmtScopeNames;  // Each unique AstScopeName for a format %m
     int m_scopeArraySize = 0;  // Number of scopes held in __Vscopesp
     ScopeNames m_vpiScopeCandidates;  // Scopes for VPI
@@ -1347,10 +1359,12 @@ void EmitCSyms::emitSymImpPreamble() {
     // Declarations of the Verilator library functions called at construction
     std::set<std::string> libNames;
     std::set<std::string> vpiLibNames;
+    std::set<std::string> reuseLibNames;
     for (const ScopeModPair& itpair : m_scopes) {
         if (!itpair.second->verilatorLib()) continue;
         libNames.emplace(itpair.second->origName());
         if (m_libExportImpls.count(itpair.first)) vpiLibNames.emplace(itpair.second->origName());
+        if (libReuseVarp(itpair.second)) reuseLibNames.emplace(itpair.second->origName());
     }
     for (const std::string& libName : libNames) {
         puts("extern \"C\" void " + libName + "_protectlib_check_hash(int protectlib_hash__V);\n");
@@ -1361,6 +1375,11 @@ void EmitCSyms::emitSymImpPreamble() {
         if (vpiLibNames.count(libName)) {
             puts("extern \"C\" void " + libName
                  + "_protectlib_on_vpi_write(void* vhandlep__V, void (*cbp__V)(VerilatedSyms*), "
+                   "VerilatedSyms* symsp__V);\n");
+        }
+        if (reuseLibNames.count(libName)) {
+            puts("extern \"C\" void " + libName
+                 + "_protectlib_on_new_data(void* vhandlep__V, void (*cbp__V)(VerilatedSyms*), "
                    "VerilatedSyms* symsp__V);\n");
         }
     }
@@ -1677,6 +1696,14 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                   + EmitCUtil::instNameExpr(scopep->prettyName(), false) + "}.c_str(), "
                   + (above.empty() ? "nullptr" : "vlSymsp->" + scopeMember(m_scopeNames.at(above)))
                   + "));");
+        // A clock update bringing new data drops the results of the instance kept for reuse
+        if (const AstVar* const reusep = libReuseVarp(modp)) {
+            stmts.add(modp->origName() + "_protectlib_on_new_data(VL_CVT_Q_VP(vlSymsp->"
+                      + instName(scopep) + "." + varName(handlep)
+                      + "), [](VerilatedSyms* symsp) { static_cast<" + symClassName()
+                      + "*>(symsp)->" + instName(scopep) + "." + varName(reusep)
+                      + ".invalidate(); }, vlSymsp);");
+        }
         // A write through the VPI into the library model has this instance evaluated again
         const auto it = m_libExportImpls.find(scopep);
         if (it != m_libExportImpls.end()) {
