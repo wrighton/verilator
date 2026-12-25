@@ -2996,6 +2996,11 @@ class LibEffectVisitor final : public VNVisitorConst {
         }
         iterateConst(nodep->resultp());
     }
+    // Reading the controls of assertions, which only reports depend on, outputs nothing
+    void visit(AstCExpr* nodep) override {
+        if (m_found) return;
+        if (!nodep->assertCtl()) visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstNode* nodep) override {
         if (m_found) return;
         const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
@@ -3122,9 +3127,41 @@ class LibReadAllowVisitor final : public VNVisitorConst {
     bool m_inFunc = false;  // In the body of a function followed
     bool m_inReport = false;  // Under a report, whose message may take the time
     bool m_inReportCond = false;  // Under the condition of a branch
+    bool m_assertCtlOk = false;  // Under the condition of a branch that only reports
 
     void refuse(const std::string& reason) {
         if (m_reason.empty()) m_reason = reason;
+    }
+    // Whether statements only report: displays, stops and finishes, and what the compiler keeps
+    // for reports, in branches of their own. A jump, a return or a call may decide more.
+    static bool reportsOnly(const AstNode* stmtsp) {
+        for (const AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (VN_IS(nodep, Display) || VN_IS(nodep, Stop) || VN_IS(nodep, Finish)
+                || VN_IS(nodep, Comment)) {
+                continue;
+            }
+            if (const AstIf* const ifp = VN_CAST(nodep, If)) {
+                if (reportsOnly(ifp->thensp()) && reportsOnly(ifp->elsesp())) continue;
+                return false;
+            }
+            if (const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+                if (refp && refp->varp()->ignoreSchedWrite()) continue;
+                return false;
+            }
+            if (const AstFireEvent* const firep = VN_CAST(nodep, FireEvent)) {
+                const AstVarRef* const refp = VN_CAST(firep->operandp(), VarRef);
+                if (refp && refp->varp()->isInternal()) continue;
+                return false;
+            }
+            const AstStmtExpr* const stmtp = VN_CAST(nodep, StmtExpr);
+            const AstCMethodHard* const callp
+                = stmtp ? VN_CAST(stmtp->exprp(), CMethodHard) : nullptr;
+            const AstVarRef* const fromp = callp ? VN_CAST(callp->fromp(), VarRef) : nullptr;
+            if (fromp && fromp->varp()->ignoreSchedWrite()) continue;
+            return false;
+        }
+        return true;
     }
     // A variable whose value the evaluation sees change
     bool namedVar(const AstVar* varp) const {
@@ -3207,7 +3244,11 @@ class LibReadAllowVisitor final : public VNVisitorConst {
         if (!m_reason.empty()) return;
         {
             VL_RESTORER(m_inReportCond);
+            VL_RESTORER(m_assertCtlOk);
             m_inReportCond = true;
+            // The controls of assertions may decide reports, and what the compiler keeps for
+            // them, which outputs do not depend on
+            m_assertCtlOk = reportsOnly(nodep->thensp()) && reportsOnly(nodep->elsesp());
             iterateConst(nodep->condp());
         }
         iterateAndNextConstNull(nodep->thensp());
@@ -3236,6 +3277,24 @@ class LibReadAllowVisitor final : public VNVisitorConst {
         VL_RESTORER(m_inReportCond);
         m_inReportCond = true;
         iterateChildrenConst(nodep);
+    }
+    // What the compiler keeps for reports may hold the controls of assertions too
+    void visit(AstNodeAssign* nodep) override {
+        if (!m_reason.empty()) return;
+        const AstVarRef* const refp = VN_CAST(nodep->lhsp(), VarRef);
+        VL_RESTORER(m_assertCtlOk);
+        if (refp && refp->varp()->ignoreSchedWrite()) m_assertCtlOk = true;
+        visit(static_cast<AstNode*>(nodep));
+    }
+    // The controls of assertions change outside the evaluation, by assertion control tasks of any
+    // model of the context, so logic affecting the outputs may read them only to decide reports
+    void visit(AstCExpr* nodep) override {
+        if (!m_reason.empty()) return;
+        if (nodep->assertCtl() && !m_assertCtlOk) {
+            refuse("reads the controls of assertions");
+            return;
+        }
+        visit(static_cast<AstNode*>(nodep));
     }
     // Reports may take the time
     void visit(AstDisplay* nodep) override {
