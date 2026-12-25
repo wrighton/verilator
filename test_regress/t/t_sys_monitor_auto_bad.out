@@ -1,30 +1,44 @@
-%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:38:5: Unsupported: argument passed by reference to a static task or function passed on to one that calls $strobe with it
+%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:49:5: Unsupported: argument passed by reference to a static task or function passed on to one that calls $strobe with it
                                                    : ... note: In instance 't'
-   38 |     tforward(e);   
+   49 |     tforward(e);   
       |     ^~~~~~~~
-                    t/t_sys_monitor_auto_bad.v:31:5: ... Location of the $strobe
-   31 |     $strobe("s=%0d", s);
+                    t/t_sys_monitor_auto_bad.v:42:5: ... Location of the $strobe
+   42 |     $strobe("s=%0d", s);
       |     ^~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: t/t_sys_monitor_auto_bad.v:9:23: Automatic variable 'z' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
-                                       : ... note: In instance 't'
+%Warning-NONSTD: t/t_sys_monitor_auto_bad.v:9:23: Automatic variable 'z' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+                                                : ... note: In instance 't'
     9 |     $monitor("z=%0d", z);   
       |                       ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_sys_monitor_auto_bad.v:13:23: Automatic variable 'y' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Error: t/t_sys_monitor_auto_bad.v:12:23: Automatic variable 'w' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
                                         : ... note: In instance 't'
-   13 |     $monitor("y=%0d", y);   
+   12 |     $monitor("w=%0d", w);   
       |                       ^
-%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:14:22: Unsupported: $strobe of argument passed by reference to a static task or function 'y'.
-                                                    : ... note: In instance 't'
-   14 |     $strobe("y=%0d", y);   
-      |                      ^
-%Error: t/t_sys_monitor_auto_bad.v:23:25: Automatic variable 'x' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sys_monitor_auto_bad.v:16:23: Automatic variable 'i' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
                                         : ... note: In instance 't'
-   23 |       $monitor("x=%0d", x);   
-      |                         ^
-%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:28:22: Unsupported: $strobe of argument passed by reference to a static task or function 'c'.
+   16 |     $monitor("i=%0d", i);   
+      |                       ^
+%Error: t/t_sys_monitor_auto_bad.v:21:23: Automatic variable 'y' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+                                        : ... note: In instance 't'
+   21 |     $monitor("y=%0d", y);   
+      |                       ^
+%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:22:22: Unsupported: $strobe of argument passed by reference to a static task or function 'y'.
                                                     : ... note: In instance 't'
-   28 |     $strobe("v=%0d", c.v);   
+   22 |     $strobe("y=%0d", y);   
+      |                      ^
+%Error: t/t_sys_monitor_auto_bad.v:31:25: Automatic variable 'x' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+                                        : ... note: In instance 't'
+   31 |       $monitor("x=%0d", x);   
+      |                         ^
+%Error: t/t_sys_monitor_auto_bad.v:35:23: Automatic variable 'h' traced by $monitor, but it is deallocated when its task or function returns (IEEE 1800-2023 13.3.2).
+                                        : ... note: In instance 't'
+   35 |     $monitor("v=%0d", h.v);   
+      |                       ^
+%Error-UNSUPPORTED: t/t_sys_monitor_auto_bad.v:39:22: Unsupported: $strobe of argument passed by reference to a static task or function 'c'.
+                                                    : ... note: In instance 't'
+   39 |     $strobe("v=%0d", c.v);   
       |                      ^
 %Error: Exiting due to

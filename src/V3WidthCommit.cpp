@@ -227,13 +227,15 @@ private:
         if (m_alwaysFfp && m_taskRefWarn) {
             if (VN_IS(nodep, Delay) || VN_IS(nodep, Wait)
                 || (VN_IS(nodep, Assign) && nodep->isTimingControl())) {
-                nodep->v3error("Blocking timing controls are not legal under always_ff"
-                               " (IEEE 1800-2023 9.2.2.4)\n"
-                               << nodep->warnMore() << "... Suggest use a normal 'always'");
+                nodep->v3warn(NONSTD, "Blocking timing controls are not legal under always_ff"
+                                      " (IEEE 1800-2023 9.2.2.4)\n"
+                                          << nodep->warnMore()
+                                          << "... Suggest use a normal 'always'");
             } else if (VN_IS(nodep, EventControl) && m_alwaysFfp->sentreep()) {
-                nodep->v3error("Only one event control is legal under always_ff"
-                               " (IEEE 1800-2023 9.2.2.4)\n"
-                               << nodep->warnMore() << "... Suggest use a normal 'always'");
+                nodep->v3warn(NONSTD, "Only one event control is legal under always_ff"
+                                      " (IEEE 1800-2023 9.2.2.4)\n"
+                                          << nodep->warnMore()
+                                          << "... Suggest use a normal 'always'");
             }
         }
     }

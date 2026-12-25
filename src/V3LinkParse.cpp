@@ -566,8 +566,8 @@ class LinkParseVisitor final : public VNVisitor {
         // so static, also in classes and automatic functions.
         if (nodep->isParam() || nodep->isGenVar()) nodep->lifetime(VLifetime::STATIC_IMPLICIT);
         if (m_ftaskp && m_ftaskp->dpiImport() && (nodep->isRef() || nodep->isConstRef())) {
-            nodep->v3error("DPI import argument cannot be 'ref' (IEEE 1800-2023 35.5.4): "
-                           << nodep->prettyNameQ());
+            nodep->v3warn(NONSTD, "DPI import argument cannot be 'ref' (IEEE 1800-2023 35.5.4): "
+                                      << nodep->prettyNameQ());
         }
         if (classp && !m_ftaskp && nodep->isConst() && nodep->lifetime().isStaticExplicit()
             && !nodep->valuep()) {

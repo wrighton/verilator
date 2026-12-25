@@ -1,10 +1,11 @@
-%Error: t/t_cast_real_string_bad.v:15:13: Incompatible types to static cast to 'real' from 'string'
-                                        : ... note: In instance 't'
+%Warning-NONSTD: t/t_cast_real_string_bad.v:15:13: Cast of a string to 'real', taken as the number its last 8 characters are as bits (IEEE 1800-2023 6.24.1)
+                                                 : ... note: In instance 't'
    15 |     r = real'(s);
       |             ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_cast_real_string_bad.v:16:15: Incompatible types to static cast to 'real' from 'string'
-                                        : ... note: In instance 't'
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_cast_real_string_bad.v:16:15: Cast of a string to 'real', taken as the number its last 8 characters are as bits (IEEE 1800-2023 6.24.1)
+                                                 : ... note: In instance 't'
    16 |     r = real_t'(s);
       |               ^
 %Error: t/t_cast_real_string_bad.v:18:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
@@ -12,6 +13,7 @@
                                         : ... Item data type: 'string'
    18 |     rq = {rq, s};
       |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_cast_real_string_bad.v:19:15: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
                                         : ... Element data type: 'string'
                                         : ... Item data type: 'real'

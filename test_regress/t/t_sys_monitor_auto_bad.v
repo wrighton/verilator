@@ -8,6 +8,14 @@ module t;
   task automatic tauto(input int z);
     $monitor("z=%0d", z);  // Bad
   endtask
+  task automatic twrite(input int w);
+    $monitor("w=%0d", w);  // Bad
+    w = w + 1;
+  endtask
+  task automatic tincrement(input int i);
+    $monitor("i=%0d", i);  // Bad
+    i++;
+  endtask
   // verilator lint_off STATICREF
   task static tref(const ref int y);
     $monitor("y=%0d", y);  // Bad
@@ -23,6 +31,9 @@ module t;
       $monitor("x=%0d", x);  // Bad
     endfunction
   endclass
+  task automatic thandle(input C h);
+    $monitor("v=%0d", h.v);  // Bad: the object may change
+  endtask
   // verilator lint_off STATICREF
   task static tmember(ref C c);
     $strobe("v=%0d", c.v);  // Bad: c may refer to another object at the end of the time step
@@ -43,9 +54,12 @@ module t;
     int local1;
     C object1;
     tauto(8);
+    twrite(8);
+    tincrement(8);
     tref(local1);
     tstatic(8);
     C::fmethod(9);
+    thandle(object1);
     tmember(object1);
     tcaller(local1);
   end

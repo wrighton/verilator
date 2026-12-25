@@ -2902,10 +2902,21 @@ class AssertVisitor final : public VNVisitor {
                           ? ownRef || (isOwnArg(varp) && m_ftaskp->lifetime().isAutomatic())
                           : varp->lifetime().isAutomatic();
                 if (automatic && nodep->displayType() == VDisplayType::DT_MONITOR) {
-                    refp->v3error("Automatic variable "
-                                  << refp->prettyNameQ()
-                                  << " traced by $monitor, but it is deallocated when its task"
-                                     " or function returns (IEEE 1800-2023 13.3.2).");
+                    const string msg
+                        = "Automatic variable " + refp->prettyNameQ()
+                          + " traced by $monitor, but it is deallocated when its task or function"
+                            " returns (IEEE 1800-2023 13.3.2).";
+                    // The value when called is displayed, so right only if it stays the same,
+                    // unlike a member of the object of a handle. Of a method, it is in no static
+                    // process.
+                    if (ownRef || m_ftaskp->classMethod() || !varp->basicp()
+                        || m_ftaskp->exists([&](const AstNodeVarRef* np) {
+                               return np->varp() == varp && np->access().isWriteOrRW();
+                           })) {
+                        refp->v3error(msg);
+                    } else {
+                        refp->v3warn(NONSTD, msg);
+                    }
                 } else if (ownRef && m_ftaskp->lifetime().isStatic()) {
                     // The value when called would be displayed
                     refp->v3warn(E_UNSUPPORTED,

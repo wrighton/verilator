@@ -1,37 +1,43 @@
-%Error: t/t_timing_ff_bad.v:14:5: Only one event control is legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:14:5: Only one event control is legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    14 |     @(posedge clk) q1 <= ~d;   
       |     ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_timing_ff_bad.v:17:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_timing_ff_bad.v:17:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    17 |     #1 q2 <= d;   
       |     ^
-%Error: t/t_timing_ff_bad.v:20:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:20:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    20 |     wait (d) q3 <= d;   
       |     ^~~~
-%Error: t/t_timing_ff_bad.v:23:8: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:23:8: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    23 |     q4 = #1 d;   
       |        ^
-%Error: t/t_timing_ff_bad.v:26:8: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:26:8: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    26 |     q5 = @(negedge clk) d;   
       |        ^
-%Error: t/t_timing_ff_bad.v:28:28: Only one event control is legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                 : ... note: In instance 't'
-                                 : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:28:28: Only one event control is legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                          : ... note: In instance 't'
+                                          : ... Suggest use a normal 'always'
    28 |   always_ff @(posedge clk) @(negedge clk) q6 <= d;   
       |                            ^
-%Error: t/t_timing_ff_bad.v:32:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
-                                : ... note: In instance 't'
-                                : ... Suggest use a normal 'always'
+%Warning-NONSTD: t/t_timing_ff_bad.v:32:5: Blocking timing controls are not legal under always_ff (IEEE 1800-2023 9.2.2.4)
+                                         : ... note: In instance 't'
+                                         : ... Suggest use a normal 'always'
    32 |     ##1;   
       |     ^~
+%Warning-WAITCONST: t/t_timing_ff_bad.v:9:13: Wait statement condition is constant
+    9 |   logic d = 0;
+      |             ^
+                    ... For warning description see https://verilator.org/warn/WAITCONST?v=latest
+                    ... Use "/* verilator lint_off WAITCONST */" and lint_on around source to disable this message.
 %Error: Exiting due to

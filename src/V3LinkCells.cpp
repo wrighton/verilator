@@ -760,8 +760,8 @@ class LinkCellsVisitor final : public VNVisitor {
             pinp->param(true);
             const bool ordered = pinp->name() == "";
             if (ordered != firstOrdered) {
-                pinp->v3error("Mixing ordered and named parameter value assignments"
-                              " (IEEE 1800-2023 23.10.2)");
+                pinp->v3warn(NONSTD, "Mixing ordered and named parameter value assignments"
+                                     " (IEEE 1800-2023 23.10.2)");
             }
             if (ordered) pinp->name("__paramNumber" + cvtToStr(pinp->pinNum()));
         }

@@ -1945,6 +1945,53 @@ List Of Warnings
    takes the port there as if the connection named no modport. Instead name the modport in the
    module header, or connect the interface without it.
 
+   Also warns when an instance or class mixes ordered and named parameter
+   value assignments, such as ``#(10, .B(15))``, which IEEE 1800-2023
+   23.10.2 does not allow. An ordered value is of the parameter at its
+   position among all the assignments. Instead name all of them.
+
+   Also warns when a timeunit or timeprecision declaration follows other
+   items of its module, interface, program, or package, which IEEE 1800-2023
+   3.14.2.2 does not allow. It applies to all of it. Instead move it to be
+   the first item.
+
+   Also warns when a procedural continuous assignment, ``assign`` inside a
+   procedure, is to a bit-select or part-select of a variable, which IEEE
+   1800-2023 10.6.1 does not allow. Verilator assigns only the selected bits.
+   A select with an index that is not constant is an error.
+
+   Also warns when an always_ff procedure has a blocking timing control, or
+   an event control other than its own, which IEEE 1800-2023 9.2.2.4 does
+   not allow. Verilator runs it as an always procedure. Instead use
+   ``always``.
+
+   Also warns when $monitor traces an automatic variable of a task or
+   function, which IEEE 1800-2023 13.3.2 does not allow, as it ends when the
+   task or function returns. Verilator displays the value it had when
+   $monitor was called. It is an error if the task or function writes the
+   variable, which includes initializing one it declares, if it is an
+   argument passed by reference, a class handle, a virtual interface, or an
+   unpacked structure, or in a class method. Instead declare the variable, or the task or function, static.
+
+   Also warns when a string is cast to a real, as in ``real'(s)``, which IEEE
+   1800-2023 6.24.1 does not allow. Verilator converts the number that the
+   last 8 characters are as bits. Instead cast to a packed type first, or use
+   ``s.atoreal()`` for the number the string spells.
+
+   Also warns when a DPI import has a ref argument, which IEEE 1800-2023
+   35.5.4 does not allow. Verilator passes a ``ref`` argument to the C
+   function as an inout, so by a pointer, and a ``const ref`` argument as an
+   input, so by value if of a type such as int. Instead declare it so.
+
+   Also warns when a DPI open array argument is passed a value with another
+   number of unpacked dimensions, such as an ``int`` for ``input int i []``,
+   which IEEE 1800-2023 35.5.6.1 does not allow. The C function gets the
+   dimensions of the value passed, see ``svDimensions``, so none for an
+   ``int``. It is an error if the C function would then also get no
+   pointer to the elements, as of strings or 4-state types, or read them as
+   another type: other than of the same type, or 2-state integral ones of the
+   same width. Instead declare the argument with the dimensions of the value.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 

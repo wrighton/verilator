@@ -4693,6 +4693,21 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             }
+            if (toDtp->isDouble() && fromDtp->isString()) {
+                // Neither assignment compatible nor both bit-stream types (IEEE 1800-2023 6.24.1,
+                // 6.24.3)
+                nodep->v3warn(NONSTD, "Cast of a string to "
+                                          << toDtp->prettyDTypeNameQ()
+                                          << ", taken as the number its last 8 characters are as "
+                                             "bits (IEEE 1800-2023 6.24.1)");
+                FileLine* const flp = nodep->fromp()->fileline();
+                AstCast* const bitsp
+                    = new AstCast{flp, nodep->fromp()->unlinkFrBack(), nodep->findUInt64DType()};
+                bitsp->dtypep(nodep->findUInt64DType());
+                nodep->fromp(bitsp);
+                userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+                fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
+            }
             VCastable castable = AstNode::computeCastable(toDtp, fromDtp, nodep->fromp());
             // A dynamic array or unbounded queue is assignment compatible with another unpacked
             // array kind of equivalent elements (IEEE 1800-2023 7.6), so the cast converts like
@@ -4710,8 +4725,7 @@ class WidthVisitor final : public VNVisitor {
             if (toDynamicAssignable) castable = VCastable::COMPATIBLE;
             // A string and a real are neither assignment compatible nor both bit-stream types
             // (IEEE 1800-2023 6.24.1, 6.24.3), and a class handle does not convert to a string
-            if ((toDtp->isString() && (fromDtp->isDouble() || VN_IS(fromDtp, ClassRefDType)))
-                || (toDtp->isDouble() && fromDtp->isString())) {
+            if (toDtp->isString() && (fromDtp->isDouble() || VN_IS(fromDtp, ClassRefDType))) {
                 castable = VCastable::INCOMPATIBLE;
             }
             // An equivalent array is assignment compatible, so cast as assigned
@@ -12655,7 +12669,16 @@ class WidthVisitor final : public VNVisitor {
             // in a function body widthed on its first call, from a static initializer.
             const AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef);
             if (lhsp && lhsp->varp()->isInput() && !lhsp->varp()->isFuncLocal()) {
-                V3Const::constifyParamsEdit(nodep->rhsp());  // Reports a non-constant
+                if (nodep->rhsp()->exists(
+                        [](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); })) {
+                    nodep->rhsp()->v3error(
+                        "Default value of input port "
+                        << lhsp->prettyNameQ()
+                        << " must be constant (IEEE 1800-2023 23.2.2.4), as that of a variable at"
+                           " the start depends on the order of evaluation");
+                } else {
+                    V3Const::constifyParamsEdit(nodep->rhsp());  // Reports a non-constant
+                }
             }
         }
         if (VN_IS(nodep, AssignForce)) checkForceReleaseLhs(nodep, nodep->lhsp());
@@ -18799,6 +18822,24 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    // Whether the C function can read the elements of an actual of a DPI open array of another
+    // number of dimensions, dims, as those of the formal: of its type, or both integral and of
+    // the same width, or of any for a packed open array, as 'bit []'; and through a pointer, so
+    // of their C layout, see svGetArrayPtr (IEEE 1800-2023 H.12.4)
+    static bool compatibleOpenArrayElement(const AstNodeDType* portElemp,
+                                           const AstNodeDType* elemp, int dims) {
+        const AstBasicDType* const portBasicp = portElemp->basicp();
+        const AstBasicDType* const elemBasicp = elemp->basicp();
+        if (!portBasicp || !elemBasicp || !elemBasicp->isDpiCLayout()) return false;
+        // Narrow bit vectors in an array are not stored in svBitVecVal words
+        if (dims && elemp->isDpiBitVec() && elemp->width() <= VL_SHORTSIZE) return false;
+        return portElemp->similarDType(elemp)
+               || (portBasicp->keyword().isIntNumeric() && elemBasicp->keyword().isIntNumeric()
+                   && portElemp->isFourstate() == elemp->isFourstate()
+                   && (VN_IS(portElemp, UnsizedArrayDType)
+                       || portElemp->width() == elemp->width()));
+    }
+
     // Check DPI open array argument 'portp' can be passed actual 'pinp' of a call, else report
     static void checkOpenArrayActual(const AstVar* portp, const AstNode* pinp) {
         const AstNodeDType* const pinDTypep = pinp->dtypep()->skipRefp();
@@ -18848,20 +18889,28 @@ class WidthVisitor final : public VNVisitor {
                                             << pinDTypep->prettyDTypeNameQ()
                                             << ", with a dynamic array or queue other than as"
                                                " its first dimension");
-        } else if (portDims != pinDims) {
-            pinp->v3error("DPI open array argument "
-                          << portp->prettyNameQ() << " with " << portDims
-                          << " unpacked dimension(s) passed " << pinDTypep->prettyDTypeNameQ()
-                          << " with " << pinDims << " (IEEE 1800-2023 35.5.6.1)");
-        } else if (!elemBasicp != !portBasicp
-                   || (elemBasicp && elemBasicp->isDouble() != portBasicp->isDouble())) {
-            // Element types DPI passes differently: of no basic type (e.g. class handles, or
-            // arrays), of a real type, or of another basic type
-            pinp->v3error("DPI open array argument "
-                          << portp->prettyNameQ() << " with elements of type "
-                          << portElemp->prettyDTypeNameQ() << " passed elements of type "
-                          << elemDTypep->prettyDTypeNameQ()
-                          << ", which is not equivalent (IEEE 1800-2023 7.6)");
+        } else {
+            if (!elemBasicp != !portBasicp
+                || (elemBasicp && elemBasicp->isDouble() != portBasicp->isDouble())) {
+                // Element types DPI passes differently: of no basic type (e.g. class handles, or
+                // arrays), of a real type, or of another basic type
+                pinp->v3error("DPI open array argument "
+                              << portp->prettyNameQ() << " with elements of type "
+                              << portElemp->prettyDTypeNameQ() << " passed elements of type "
+                              << elemDTypep->prettyDTypeNameQ()
+                              << ", which is not equivalent (IEEE 1800-2023 7.6)");
+            } else if (portDims != pinDims) {
+                const string msg = "DPI open array argument " + portp->prettyNameQ() + " with "
+                                   + std::to_string(portDims) + " unpacked dimension(s) passed "
+                                   + pinDTypep->prettyDTypeNameQ() + " with "
+                                   + std::to_string(pinDims) + " (IEEE 1800-2023 35.5.6.1)";
+                // The C function would get no data, or data of another layout
+                if (compatibleOpenArrayElement(portElemp, elemDTypep, pinDims)) {
+                    pinp->v3warn(NONSTD, msg);
+                } else {
+                    pinp->v3error(msg);
+                }
+            }
         }
     }
 
@@ -18979,8 +19028,8 @@ class WidthVisitor final : public VNVisitor {
     }
 
     // Error if a procedural continuous assignment writes a bit or part select
-    void checkAssignContLhs(const AstNodeExpr* lhsp) {
-        if (const AstConcat* const concatp = VN_CAST(lhsp, Concat)) {
+    void checkAssignContLhs(AstNodeExpr* lhsp) {
+        if (AstConcat* const concatp = VN_CAST(lhsp, Concat)) {
             checkAssignContLhs(concatp->lhsp());
             checkAssignContLhs(concatp->rhsp());
         } else if (const AstSel* const selp = VN_CAST(lhsp, Sel)) {
@@ -18989,8 +19038,13 @@ class WidthVisitor final : public VNVisitor {
             // 7.4.5)
             const AstNodeDType* const fromDtypep = selp->fromp()->dtypep()->skipRefp();
             if (VN_IS(fromDtypep, NodeUOrStructDType) || VN_IS(fromDtypep, PackArrayDType)) return;
-            lhsp->v3error("Procedural continuous assignment left-hand-side must not be a "
-                          "bit/part select (IEEE 1800-2023 10.6.1)");
+            if (V3Width::selectNonConstantRecurse(lhsp)) {  // V3Force needs the bits
+                lhsp->v3error("Procedural continuous assignment left-hand-side must not be a "
+                              "bit/part select (IEEE 1800-2023 10.6.1)");
+            } else {
+                lhsp->v3warn(NONSTD, "Procedural continuous assignment left-hand-side must not be"
+                                     " a bit/part select (IEEE 1800-2023 10.6.1)");
+            }
         }
     }
 

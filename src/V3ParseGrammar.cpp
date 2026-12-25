@@ -147,8 +147,8 @@ void V3ParseGrammar::checkTimeunits(const AstNodeModule* modp, const AstNode* it
             continue;
         }
         if (itemSeen) {
-            pragp->v3error(kwd << " declaration must precede other items in the "
-                               << modp->verilogKwd() << " (IEEE 1800-2023 3.14.2.2)");
+            pragp->v3warn(NONSTD, kwd << " declaration must precede other items in the "
+                                      << modp->verilogKwd() << " (IEEE 1800-2023 3.14.2.2)");
         }
         declared = pragp->timescale();
         if (!unit.isNone() && !prec.isNone() && unit < prec) {

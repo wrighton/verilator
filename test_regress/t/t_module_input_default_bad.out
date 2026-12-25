@@ -1,13 +1,13 @@
-%Error: t/t_module_input_default_bad.v:38:34: Expecting expression to be constant, but variable isn't const: 'x'
+%Error: t/t_module_input_default_bad.v:38:34: Default value of input port 'bad_pkg_var' must be constant (IEEE 1800-2023 23.2.2.4), as that of a variable at the start depends on the order of evaluation
                                             : ... note: In instance 't.u'
    38 |     input int bad_pkg_var = pkg::x,   
       |                                  ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_module_input_default_bad.v:39:30: Expecting expression to be constant, but variable isn't const: 'unit_var'
+%Error: t/t_module_input_default_bad.v:39:30: Default value of input port 'bad_unit_var' must be constant (IEEE 1800-2023 23.2.2.4), as that of a variable at the start depends on the order of evaluation
                                             : ... note: In instance 't.u'
    39 |     input int bad_unit_var = unit_var,   
       |                              ^~~~~~~~
-%Error: t/t_module_input_default_bad.v:40:26: Expecting expression to be constant, but variable isn't const: 'a'
+%Error: t/t_module_input_default_bad.v:40:26: Default value of input port 'bad_port' must be constant (IEEE 1800-2023 23.2.2.4), as that of a variable at the start depends on the order of evaluation
                                             : ... note: In instance 't.u'
    40 |     input int bad_port = a,   
       |                          ^

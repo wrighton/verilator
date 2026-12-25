@@ -104,4 +104,22 @@ module t;
     import_func10(ints32);
     import_func11(bits8_u);
   end
+
+  string text;
+  chandle handle;
+  logic [31:0] logic1;
+  string texts[2][2];
+  import "DPI-C" function void import_text(input string in[]);
+  longint long1[2][3];
+
+  initial begin
+    // verilator lint_off NONSTD
+    // Another number of dimensions, and elements of another type
+    import_func6(text);
+    import_func6(handle);
+    import_func6(logic1);
+    import_text(texts);
+    import_func6(long1);
+    // verilator lint_on NONSTD
+  end
 endmodule

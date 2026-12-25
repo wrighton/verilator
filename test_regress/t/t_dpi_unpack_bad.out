@@ -106,12 +106,34 @@
                                    : ... note: In instance 't'
   103 |     import_func10(bits8);
       |                   ^~~~~
-%Error: t/t_dpi_unpack_bad.v:104:19: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'int$[0:2][0:1]' with 2 (IEEE 1800-2023 35.5.6.1)
-                                   : ... note: In instance 't'
+%Warning-NONSTD: t/t_dpi_unpack_bad.v:104:19: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'int$[0:2][0:1]' with 2 (IEEE 1800-2023 35.5.6.1)
+                                            : ... note: In instance 't'
   104 |     import_func10(ints32);
       |                   ^~~~~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
 %Error: t/t_dpi_unpack_bad.v:105:19: DPI open array argument 'in' with 0 unpacked dimension(s) passed 'bit[7:0]$[0:1]' with 1 (IEEE 1800-2023 35.5.6.1)
                                    : ... note: In instance 't'
   105 |     import_func11(bits8_u);
       |                   ^~~~~~~
+%Error: t/t_dpi_unpack_bad.v:118:18: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'string' with 0 (IEEE 1800-2023 35.5.6.1)
+                                   : ... note: In instance 't'
+  118 |     import_func6(text);
+      |                  ^~~~
+%Error: t/t_dpi_unpack_bad.v:119:18: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'chandle' with 0 (IEEE 1800-2023 35.5.6.1)
+                                   : ... note: In instance 't'
+  119 |     import_func6(handle);
+      |                  ^~~~~~
+%Error: t/t_dpi_unpack_bad.v:120:18: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'logic[31:0]' with 0 (IEEE 1800-2023 35.5.6.1)
+                                   : ... note: In instance 't'
+  120 |     import_func6(logic1);
+      |                  ^~~~~~
+%Error: t/t_dpi_unpack_bad.v:121:17: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'string$[0:1][0:1]' with 2 (IEEE 1800-2023 35.5.6.1)
+                                   : ... note: In instance 't'
+  121 |     import_text(texts);
+      |                 ^~~~~
+%Error: t/t_dpi_unpack_bad.v:122:18: DPI open array argument 'in' with 1 unpacked dimension(s) passed 'longint$[0:1][0:2]' with 2 (IEEE 1800-2023 35.5.6.1)
+                                   : ... note: In instance 't'
+  122 |     import_func6(long1);
+      |                  ^~~~~
 %Error: Exiting due to
