@@ -150,7 +150,10 @@ module t;
   logic [6:0] once[3:0];
   logic [6:0] once_forceable[3:0]  /*verilator forceable*/;
   int queue[$] = '{1, 1, 2, 2, 1, 1};
-  struct {logic [6:0] array[3:0];} member;
+  struct {
+    logic [6:0] array[3:0];
+    logic [14:0] vec;
+  } member;
 
   initial begin
     addr = 4'h6;
@@ -314,6 +317,15 @@ module t;
     #1;
     `checkh(member.array[once[3][1:0]], 7'h14)
     release member.array[1];
+
+    // And of a bit-select and a part-select of a member
+    member.vec = 15'h2bcd;
+    force member.vec = 15'h2bcd;
+    force once[3] = 7'h6;
+    #1;
+    `checkh(member.vec[once[3][3:0]+:4], 4'hf)
+    `checkh(member.vec[once[3][3:0]], 1'h1)
+    release member.vec;
 
     $write("*-* All Finished *-*\n");
     $finish;

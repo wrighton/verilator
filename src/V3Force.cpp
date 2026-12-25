@@ -2791,7 +2791,11 @@ class ForceReplaceVisitor final : public VNVisitor {
         if (!varInfop) return false;
         ForceState::markNonReplaceable(baseRefp);
         for (AstNodeExpr* np = exprp; np != baseRefp; np = ForceState::selectFromp(np)) {
-            if (AstNodeSel* const selp = VN_CAST(np, NodeSel)) iterateAndNextNull(selp->bitp());
+            if (AstSel* const selp = VN_CAST(np, Sel)) {
+                iterateAndNextNull(selp->lsbp());
+            } else if (AstNodeSel* const selp = VN_CAST(np, NodeSel)) {
+                iterateAndNextNull(selp->bitp());
+            }
         }
         baseRefp->replaceWith(
             m_state.createForceComposedReadExpression(*varInfop, baseRefp, readDeps()));
