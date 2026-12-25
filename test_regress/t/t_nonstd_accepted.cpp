@@ -7,9 +7,8 @@
 //
 //*************************************************************************
 
-#include "svdpi.h"
-
 #include "Vt_nonstd_accepted__Dpi.h"
+#include "svdpi.h"
 
 void dpii_ref(int* x, int y) { *x = *x * 10 + y; }
 
