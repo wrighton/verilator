@@ -341,6 +341,15 @@ class LiftExprVisitor final : public VNVisitor {
         m_doNotLiftp = nullptr;
         if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
     }
+    void visit(AstFireEvent* nodep) override {
+        if (nodep->user1SetOnce()) return;
+        VL_RESTORER(m_doNotLiftp);
+        m_doNotLiftp = nullptr;
+        // Not from its timing control, which must stay one statement. V3Timing evaluates it.
+        if (AstNode* const newStmtps = lift(nodep->operandp())) {
+            nodep->addHereThisAsNext(newStmtps);
+        }
+    }
     void visit(AstNodeAssign* nodep) override {
         if (nodep->user1SetOnce()) return;
         VL_RESTORER(m_doNotLiftp);
