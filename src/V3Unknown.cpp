@@ -385,8 +385,10 @@ class UnknownVisitor final : public VNVisitor {
                 AstVar* const varp = new AstVar{fl, VVarType::MODULETEMP, m_lvboundNames.get(prep),
                                                 prep->dtypep()};
                 // A nonblocking assignment cannot write an automatic variable
-                // (IEEE 1800-2023 10.4.2). Static, so also a static method can write it.
-                if (VN_IS(origStmtp, AssignDly)) {
+                // (IEEE 1800-2023 10.4.2), nor a nonblocking trigger fire one (15.5.1), as they
+                // do so later. Static, so also a static method can use it.
+                const AstFireEvent* const firep = VN_CAST(origStmtp, FireEvent);
+                if (VN_IS(origStmtp, AssignDly) || (firep && firep->isDelayed())) {
                     varp->lifetime(VLifetime::STATIC_EXPLICIT);
                     m_modp->prependStmtsp(varp);
                 } else {
