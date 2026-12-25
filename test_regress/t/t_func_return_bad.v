@@ -17,6 +17,11 @@ module t;
     return;  // Not under function
     continue;  // Not under loop
     break;  // Not under loop
+    repeat (2) begin
+      randsequence(main)
+        main: { continue; };  // Not under loop of the production
+      endsequence
+    end
     begin : foo
     end
     disable foo;  // Disabling outside block

@@ -248,6 +248,51 @@ module t;
     endsequence
     `checkd(counts[1], 10);
 
+    // break ends the randsequence, and not a loop around it
+    prep();
+    repeat (3) begin
+      randsequence(main)
+        main: { ++counts[1]; break; ++counts[2]; } two;
+        two: { ++counts[2]; };
+      endsequence
+      ++counts[3];
+    end
+    `checkd(counts[1], 3);
+    `checkd(counts[2], 0);
+    `checkd(counts[3], 3);
+    for (int i = 0; i < 4; ++i) begin
+      randsequence(main)
+        main: { if (i == 0) break; else case (i) 1: break; default: ; endcase } add;
+        add: { ++counts[4]; };
+      endsequence
+      ++counts[5];
+    end
+    `checkd(counts[4], 2);
+    `checkd(counts[5], 4);
+
+    // break in a loop of a production, and in a production with a ref argument
+    prep();
+    x = 0;
+    while (counts[3] < 3) begin
+      randsequence(main)
+        main: { repeat (5) begin if (counts[1] % 3 == 2) break; ++counts[1]; end } add(x) add(x);
+        add(ref int r): { ++r; ++counts[1]; if (r >= 4) break; ++counts[2]; };
+      endsequence
+      ++counts[3];
+    end
+    `checkd(x, 5);
+    `checkd(counts[2], 3);
+    `checkd(counts[3], 3);
+
+    // break in a recursive production
+    for (int limit = 3; limit <= 5; limit += 2) begin
+      x = 0;
+      randsequence(main)
+        main: { ++x; if (x >= limit) break; } main;
+      endsequence
+      `checkd(x, limit);
+    end
+
     // return
     prep();
     for (int i = 0; i < COUNT; ++i) begin

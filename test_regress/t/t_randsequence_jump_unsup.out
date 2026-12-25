@@ -1,0 +1,17 @@
+%Error-UNSUPPORTED: t/t_randsequence_jump_unsup.v:13:17: Unsupported: $finish in a production of a randsequence in a loop, where the process cannot wait (in a function, a final block, an always_comb or without --timing)
+   13 |         main: { $finish; };
+      |                 ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randsequence_jump_unsup.v:22:44: Unsupported: $finish in a production of a randsequence in a loop, where the process cannot wait (in a function, a final block, an always_comb or without --timing)
+   22 |         main: { repeat (3) if (count == 5) $finish; };
+      |                                            ^~~~~~~
+%Error-UNSUPPORTED: t/t_randsequence_jump_unsup.v:31:33: Unsupported: $finish in a production of a randsequence in a loop, where the process cannot wait (in a function, a final block, an always_comb or without --timing)
+   31 |         main: { if (count == 5) $finish; };
+      |                                 ^~~~~~~
+%Error-UNSUPPORTED: t/t_randsequence_jump_unsup.v:40:29: Unsupported: break inside fork to end a randsequence outside the fork
+   40 |       main: { fork begin #1 break; end join };
+      |                             ^~~~~
+%Error-UNSUPPORTED: t/t_randsequence_jump_unsup.v:47:17: Unsupported: $finish in a production of a randsequence in a loop, where the process cannot wait (in a function, a final block, an always_comb or without --timing)
+   47 |         main: { $finish; };
+      |                 ^~~~~~~
+%Error: Exiting due to

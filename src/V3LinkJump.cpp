@@ -102,6 +102,8 @@ class LinkJumpVisitor final : public VNVisitor {
     AstNode* m_loopp = nullptr;  // Current loop
     AstNode* m_forkLoopp = nullptr;  // Loop enclosing the current fork
     AstRandSequence* m_randsequencep = nullptr;  // Current randsequence
+    AstNode* m_randsequenceLoopp = nullptr;  // Loop around m_randsequencep
+    bool m_randsequenceFork = false;  // In a fork in a production of m_randsequencep
     bool m_loopInc = false;  // In loop increment
     bool m_inFork = false;  // Under fork
     int m_modRepeatNum = 0;  // Repeat counter
@@ -131,6 +133,7 @@ class LinkJumpVisitor final : public VNVisitor {
     std::unordered_set<const AstBegin*> m_uncountedBegins;
     std::unordered_set<const AstTask*> m_forkTrackedTasks;  // Tasks whose queue has fork items
     bool m_inCombo = false;  // In an always_comb or always_latch, which cannot suspend
+    bool m_inFinal = false;  // In a final block, which cannot suspend
     bool m_inOtherInstance = false;  // Under a test that a disable is of another instance
     std::unordered_map<const AstNodeModule*, AstVar*> m_instanceMarkers;  // Per-module variables
     // Whether each disable target may suspend, found at its first disable
@@ -730,8 +733,10 @@ class LinkJumpVisitor final : public VNVisitor {
         VL_RESTORER(m_unrollFull);
         VL_RESTORER(m_inFork);
         VL_RESTORER(m_forkLoopp);
+        VL_RESTORER(m_randsequenceFork);
         m_inFork = true;
         m_forkLoopp = m_loopp;
+        m_randsequenceFork = true;
         // Mark all upper blocks, can stop once see one set to avoid O(n^2)
         for (AstNode* const blockp : vlstd::reverse_view(m_blockStack)) {
             if (blockp->user3SetOnce()) break;
@@ -739,6 +744,11 @@ class LinkJumpVisitor final : public VNVisitor {
         m_blockStack.push_back(nodep);
         iterateChildren(nodep);
         m_blockStack.pop_back();
+    }
+    void visit(AstFinal* nodep) override {
+        VL_RESTORER(m_inFinal);
+        m_inFinal = true;
+        iterateChildren(nodep);
     }
     void visit(AstAlways* nodep) override {
         VL_RESTORER(m_inCombo);
@@ -763,7 +773,13 @@ class LinkJumpVisitor final : public VNVisitor {
         }
     }
     void visit(AstRandSequence* nodep) override {
+        VL_RESTORER(m_loopp);
         VL_RESTORER(m_randsequencep);
+        VL_RESTORER(m_randsequenceLoopp);
+        VL_RESTORER(m_randsequenceFork);
+        m_randsequenceLoopp = m_loopp;
+        m_loopp = nullptr;  // Productions cannot jump in a loop around the randsequence
+        m_randsequenceFork = false;
         m_randsequencep = nodep;
         iterateChildren(nodep);
     }
@@ -861,6 +877,13 @@ class LinkJumpVisitor final : public VNVisitor {
     void visit(AstBreak* nodep) override {
         iterateChildren(nodep);
         if (!m_loopp && m_randsequencep) {
+            if (m_randsequenceFork) {
+                nodep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: break inside fork to end a randsequence outside the fork");
+                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                return;
+            }
             nodep->replaceWith(new AstRSBreak{nodep->fileline()});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
@@ -989,6 +1012,26 @@ class LinkJumpVisitor final : public VNVisitor {
         if (m_inFork) {
             nodep->replaceWith(new AstFinishFork{nodep->fileline()});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        } else if (m_randsequencep) {
+            // Productions will be tasks of their own, which cannot jump to the end of the process
+            // (post-finish), so the process waits there for ever. A task that does not wait
+            // otherwise may be called where nothing may wait, so it waits only in a loop around
+            // the randsequence, which would go on; elsewhere the randsequence ends.
+            FileLine* const flp = nodep->fileline();
+            if (v3Global.opt.timing().isSetTrue() && !inFunction() && !m_inCombo && !m_inFinal
+                && (!m_ftaskp || m_randsequenceLoopp || targetMaySuspend(m_ftaskp))) {
+                FileLine* const waitFlp = new FileLine{flp};
+                waitFlp->warnOff(V3ErrorCode::WAITCONST, true);
+                nodep->addNextHere(
+                    new AstWait{waitFlp, new AstConst{waitFlp, AstConst::BitFalse{}}, nullptr});
+            } else if (!m_randsequenceLoopp) {
+                nodep->addNextHere(new AstRSBreak{flp});
+            } else {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: $finish in a production of a"
+                                             " randsequence in a loop, where the process cannot"
+                                             " wait (in a function, a final block, an"
+                                             " always_comb or without --timing)");
+            }
         } else if (m_loopp) {
             // Jump to the end of the loop (post-finish)
             AstJumpBlock* const blockp = getJumpBlock(m_loopp, false);
