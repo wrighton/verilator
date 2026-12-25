@@ -27,8 +27,7 @@ module t (
   );
 
   //clear and preset signals are in inverted logic
-  //change them away from the clock edge that writes q
-  always @(negedge clk) begin
+  always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 0) begin
       clear = 1;

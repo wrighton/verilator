@@ -4598,12 +4598,14 @@ void AstNodeVarRef::dump(std::ostream& str) const {
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
     if (inAssertAction()) str << " [ASSERTACTION]";
     if (releaseWrite()) str << " [RELEASE]";
+    if (deassignWrite()) str << " [DEASSIGN]";
     str << " " << access().arrow() << " ";
 }
 void AstNodeVarRef::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "access", access().ascii());
     dumpJsonBoolFuncIf(str, inAssertAction);
     dumpJsonBoolFuncIf(str, releaseWrite);
+    dumpJsonBoolFuncIf(str, deassignWrite);
     dumpJsonGen(str);
 }
 const char* AstNot::widthMismatch() const VL_MT_STABLE {

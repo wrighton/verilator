@@ -461,9 +461,16 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 m_graphp->addHardEdge(m_logicVxp, varVxp, WEIGHT_NORMAL);
             } else {
                 // Sequential (clocked) logic
-                // Add edge from produced VarPordVertex -> to producing LogicVertex
                 OrderVarVertex* const ordVxp = getVarVertex(varscp, VarVertexType::PORD);
-                m_graphp->addHardEdge(ordVxp, m_logicVxp, WEIGHT_NORMAL);
+                const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+                if (refp && refp->deassignWrite()) {
+                    // IEEE does not order a deassign, as of an asynchronous clear, and a write at
+                    // the same clock edge. Deassign first, so the variable takes that write.
+                    m_graphp->addSoftEdge(m_logicVxp, ordVxp, WEIGHT_NORMAL);
+                } else {
+                    // Add edge from produced VarPordVertex -> to producing LogicVertex
+                    m_graphp->addHardEdge(ordVxp, m_logicVxp, WEIGHT_NORMAL);
+                }
                 // Add edge from producing LogicVertex-> to produced VarStdVertex
                 OrderVarVertex* const varVxp = getVarVertex(varscp, VarVertexType::STD);
                 m_graphp->addHardEdge(m_logicVxp, varVxp, WEIGHT_NORMAL);
