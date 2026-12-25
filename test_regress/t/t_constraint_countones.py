@@ -14,9 +14,10 @@ test.scenarios('simulator')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.timeout(20 if not test.have_dev_asan else 60)
-
 test.compile()
+
+# For the solve, not the compile: g++ alone can take over 20 seconds of CPU on a loaded machine
+test.timeout(20 if not test.have_dev_asan else 60)
 
 # A one-hot count is a few nodes rather than a sum over each bit of the operand
 cpp_bytes = sum(os.path.getsize(f) for f in test.glob_some(test.obj_dir + "/*.cpp"))
