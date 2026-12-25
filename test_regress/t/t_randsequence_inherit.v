@@ -11,10 +11,16 @@
 
 package pkg;
   int pkg_hits;
+  int same;
+endpackage
+
+package pkg2;
+  int same;
 endpackage
 
 class Other;
   static int other_hits;
+  static int same;
 endclass
 
 class Base;
@@ -65,7 +71,46 @@ class Derived extends Mid;
   endtask
 endclass
 
+// Different variables of one name, in a production that is called recursively
+class Same;
+  int same;
+
+  task body(int count);
+    int same;
+    same = count;
+    randsequence(MAIN)
+      MAIN: { same += 10; this.same += same; } if (this.same < 100) MAIN;
+    endsequence
+    `checkd(same, count + 40);
+  endtask
+endclass
+
 module t;
+  int same;
+
+  initial begin
+    Same o;
+    o = new;
+    same = 1;
+    pkg::same = 2;
+    pkg2::same = 3;
+    Other::same = 4;
+    randsequence(MAIN)
+      MAIN: {
+        same += 10;
+        pkg::same += 20;
+        pkg2::same += 30;
+        Other::same += 40;
+      } if (same < 30) MAIN;
+    endsequence
+    `checkd(same, 31);
+    `checkd(pkg::same, 62);
+    `checkd(pkg2::same, 93);
+    `checkd(Other::same, 124);
+    o.body(5);
+    `checkd(o.same, 120);
+  end
+
   initial begin
     Derived d;
     d = new;

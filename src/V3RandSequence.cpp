@@ -110,7 +110,7 @@ class RandSequenceVisitor final : public VNVisitor {
     // as for a member of a base class
     std::unordered_map<AstVar*, AstNodeModule*> m_localizes;
     std::unordered_set<const AstNodeExpr*> m_nbaTargetps;  // Targets of NBAs in randsequence
-    std::map<std::string, AstVar*> m_localizeNames;  // Ordered names of function inouts
+    std::map<std::string, AstVar*> m_localizeNames;  // Ordered unique names of function inouts
     std::unordered_map<const AstVar*, AstVar*> m_localizeRemaps;  // New ports for old vars
 
     // METHODS
@@ -122,23 +122,28 @@ class RandSequenceVisitor final : public VNVisitor {
     }
     void findLocalizes(AstRandSequence* nodep) {
         std::set<AstVar*> localVars;
+        VInsertionSet<AstVar*> localizes;  // In order of the first reference
         nodep->foreach([&](AstNode* const nodep) {
             if (const AstVarRef* const anodep = VN_CAST(nodep, VarRef)) {
                 if (referencesDirectly(anodep)) return;
                 AstNodeModule*& classOrPackagepr = m_localizes[anodep->varp()];
                 if (!classOrPackagepr) classOrPackagepr = anodep->classOrPackagep();
+                localizes.insert(anodep->varp());
             } else if (const AstAssignDly* const anodep = VN_CAST(nodep, AssignDly)) {
                 anodep->lhsp()->addTargets(m_nbaTargetps);  // Before visiting its VarRefs
             } else if (AstVar* const anodep = VN_CAST(nodep, Var)) {
                 localVars.emplace(anodep);
             }
         });
-        // Clear every variable allocated in the RandSequence
-        for (AstVar* varp : localVars) m_localizes.erase(varp);
         // Sort by name, so function arguments are stable
-        for (const auto& itr : m_localizes) {
-            UINFO(9, "localize " << itr.first);
-            m_localizeNames.emplace(itr.first->name(), itr.first);
+        for (AstVar* const varp : localizes) {
+            if (localVars.count(varp)) continue;  // Allocated in the RandSequence
+            UINFO(9, "localize " << varp);
+            // Number the later ones of one name, as of variables of two packages
+            std::string name = varp->name();
+            for (int i = 1; !m_localizeNames.emplace(name, varp).second; ++i) {
+                name = varp->name() + "__" + std::to_string(i);
+            }
         }
     }
 
@@ -154,8 +159,7 @@ class RandSequenceVisitor final : public VNVisitor {
 
         for (const auto& itr : m_localizeNames) {
             const AstVar* const lvarp = itr.second;
-            AstVar* const iovarp
-                = new AstVar{fl, VVarType::PORT, "__Vrsarg_" + lvarp->name(), lvarp};
+            AstVar* const iovarp = new AstVar{fl, VVarType::PORT, "__Vrsarg_" + itr.first, lvarp};
             iovarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             iovarp->funcLocal(true);
             iovarp->direction(VDirection::REF);
@@ -199,7 +203,7 @@ class RandSequenceVisitor final : public VNVisitor {
             UASSERT_OBJ(iovarp, nodep, "No new port variable for local variable" << lvarp);
             AstVarRef* const refp = new AstVarRef{fl, iovarp, VAccess::READWRITE};
             refp->dtypeFrom(iovarp);
-            argsp->addNext(new AstArg{nodep->fileline(), "__Vrsarg_" + lvarp->name(), refp});
+            argsp->addNext(new AstArg{nodep->fileline(), "__Vrsarg_" + itr.first, refp});
         }
         if (userArgsp) argsp->addNext(userArgsp);
         AstNodeStmt* const newp
@@ -589,8 +593,8 @@ class RandSequenceVisitor final : public VNVisitor {
             AstVar* const lvarp = itr.second;
             AstVarRef* const refp = new AstVarRef{nodep->fileline(), lvarp, VAccess::READWRITE};
             refp->classOrPackagep(m_localizes[lvarp]);
-            argsp = AstNode::addNext(
-                argsp, new AstArg{nodep->fileline(), "__Vrsarg_" + lvarp->name(), refp});
+            argsp = AstNode::addNext(argsp,
+                                     new AstArg{nodep->fileline(), "__Vrsarg_" + itr.first, refp});
         }
         AstTaskRef* const callStartp
             = new AstTaskRef{nodep->fileline(), startFuncp->name(), argsp};
