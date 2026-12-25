@@ -32,6 +32,7 @@
 #include "V3MemberMap.h"
 #include "V3SenExprBuilder.h"
 #include "V3Stats.h"
+#include "V3Task.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -139,7 +140,7 @@ class WidthCommitVisitor final : public VNVisitor {
     // NODE STATE
     //  AstVar::user1p           -> bool.  Processed
     //  AstVar::user2()          -> bool.  Port of an automatic subroutine, or of a production
-    //                                     within one
+    //                                     within one, or a reference argument
     //  AstNodeFTask::user2()    -> uint64_t. Non-zero if ever referenced (called)
     //  AstNew::user2()          -> uint64_t. Count of number of references, minus references in
     //  functions never called
@@ -385,8 +386,10 @@ private:
         if (!ownerp || ownerp == m_ftaskp) return;
         // V3Width puts temporaries of the expressions a covergroup samples in its sample()
         if (varp->isTemp()) return;
-        // V3LinkParse marks formals automatic, but they have their subroutine's lifetime
-        const VLifetime lifetime = varp->isIO() ? ownerp->lifetime() : varp->lifetime();
+        // V3LinkParse marks formals automatic, but, other than references, they have their
+        // subroutine's lifetime
+        const VLifetime lifetime
+            = varp->isIO() && !varp->isAnyRef() ? ownerp->lifetime() : varp->lifetime();
         if (!lifetime.isAutomatic()) return;
         nodep->v3error("Automatic variable " << varp->prettyNameQ()
                                              << " cannot be referenced hierarchically"
@@ -1235,9 +1238,58 @@ private:
         }
         iterateAndNextNull(nodep->operandp());
     }
+    // Whether nodep reads an argument taskp was passed by reference
+    static bool readsRefArg(const AstNode* nodep, const AstNodeFTask* taskp) {
+        return nodep->exists([&](const AstNodeVarRef* refp) {
+            if (!refp->varp()->isAnyRef()) return false;
+            for (const AstNode* declp = taskp->declsp(); declp; declp = declp->nextp()) {
+                if (declp == refp->varp()) return true;
+            }
+            return false;
+        });
+    }
+    // The first $strobe of an argument by reference in the subroutine nodep calls, or those it
+    // passes such an argument on to, if nodep passes one of callerp by reference; or nullptr
+    static const AstDisplay* strobedRefp(const AstNodeFTaskRef* nodep, const AstNodeFTask* callerp,
+                                         std::unordered_set<const AstNodeFTask*>& visited) {
+        AstNodeFTask* const taskp = nodep->taskp();
+        if (!taskp || !nodep->argsp() || !readsRefArg(nodep->argsp(), callerp)) return nullptr;
+        bool passes = false;
+        for (const auto& connect :
+             V3Task::taskConnects(const_cast<AstNodeFTaskRef*>(nodep), taskp->declsp(), nullptr,
+                                  /*makeChanges=*/false)) {
+            const AstNodeExpr* const pinp = connect.second ? connect.second->exprp() : nullptr;
+            if (pinp && connect.first->isAnyRef() && readsRefArg(pinp, callerp)) passes = true;
+        }
+        if (!passes || !visited.insert(taskp).second) return nullptr;
+        const AstDisplay* foundp = nullptr;
+        taskp->foreach([&](const AstDisplay* displayp) {
+            if (!foundp && displayp->displayType() == VDisplayType::DT_STROBE
+                && readsRefArg(displayp, taskp)) {
+                foundp = displayp;
+            }
+        });
+        taskp->foreach([&](const AstNodeFTaskRef* refp) {
+            if (!foundp) foundp = strobedRefp(refp, taskp, visited);
+        });
+        return foundp;
+    }
     void visit(AstNodeFTaskRef* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);
+        if (m_ftaskp && m_ftaskp->lifetime().isStatic()) {
+            std::unordered_set<const AstNodeFTask*> visited;
+            if (const AstDisplay* const strobep = strobedRefp(nodep, m_ftaskp, visited)) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: argument passed by reference to a static task or"
+                              " function passed on to one that calls "
+                                  << strobep->verilogKwd() << " with it\n"
+                                  << nodep->warnContextPrimary() << '\n'
+                                  << strobep->warnOther() << "... Location of the "
+                                  << strobep->verilogKwd() << '\n'
+                                  << strobep->warnContextSecondary());
+            }
+        }
         V3Class::checkMemberAccess(nodep, nodep->taskp(), VN_CAST(nodep->classOrPackagep(), Class),
                                    VN_CAST(m_modp, Class));
         if (nodep->taskp() && nodep->taskp()->verilogTask() && m_ftaskp
@@ -1334,7 +1386,10 @@ private:
         editDType(nodep);
         // Ports precede the subroutine's own statements; hierarchical references to automatic
         // variables are illegal anyway.
-        if (nodep->isIO() && m_ftaskp && m_ftaskp->lifetime().isAutomatic()) nodep->user2(true);
+        if (nodep->isIO() && m_ftaskp
+            && (m_ftaskp->lifetime().isAutomatic() || nodep->isAnyRef())) {
+            nodep->user2(true);
+        }
         if (nodep->isFuncLocal() && nodep->direction() == VDirection::INPUT && nodep->valuep()) {
             // It's the default value of optional argument.
             // Such values are added to function calls in V3Width so can be removed, see below

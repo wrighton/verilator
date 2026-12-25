@@ -174,6 +174,7 @@ public:
         SIMILARNAME,    // names differ only by case
         SPECIFYIGN,     // Specify construct ignored
         SPLITVAR,       // Cannot split the variable
+        STATICREF,      // Argument passed by reference to a static subroutine
         STATICVAR,      // Static variable declared in a loop with a declaration assignment
         STMTDLY,        // Delayed statement
         SUPERNFIRST,    // Super.new must be first statement
@@ -253,13 +254,13 @@ public:
             "PINMISSING", "PINNOCONNECT", "PINNOTFOUND", "PKGNODECL", "PREPROCZERO", "PROCASSINIT",
             "PROCASSWIRE", "PROFOUTOFDATE", "PROTECTED", "PROTOTYPEMIS", "RANDC", "REALCVT",
             "REDEFMACRO", "REFCOPY", "RISEFALLDLY", "SELRANGE", "SHORTREAL", "SIDEEFFECT",
-            "SIMILARNAME", "SPECIFYIGN", "SPLITVAR", "STATICVAR", "STMTDLY", "SUPERNFIRST",
-            "SYMRSVDWORD", "SYNCASYNCNET", "TICKCOUNT", "TIMEPRECTRUNC", "TIMESCALEMOD",
-            "UNDRIVEN", "UNOPT", "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS", "UNPACKED",
-            "UNSATCONSTR", "UNSIGNED", "UNUSED", "UNUSEDGENVAR", "UNUSEDLOOP", "UNUSEDPARAM",
-            "UNUSEDSIGNAL", "USEBEFOREDECL", "USERERROR", "USERFATAL", "USERINFO", "USERWARN",
-            "VARHIDDEN", "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS", "WIDTHEXPAND",
-            "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY", "ZEROREPL", " MAX"};
+            "SIMILARNAME", "SPECIFYIGN", "SPLITVAR", "STATICREF", "STATICVAR", "STMTDLY",
+            "SUPERNFIRST", "SYMRSVDWORD", "SYNCASYNCNET", "TICKCOUNT", "TIMEPRECTRUNC",
+            "TIMESCALEMOD", "UNDRIVEN", "UNOPT", "UNOPTFLAT", "UNOPTPUBLIC", "UNOPTTHREADS",
+            "UNPACKED", "UNSATCONSTR", "UNSIGNED", "UNUSED", "UNUSEDGENVAR", "UNUSEDLOOP",
+            "UNUSEDPARAM", "UNUSEDSIGNAL", "USEBEFOREDECL", "USERERROR", "USERFATAL", "USERINFO",
+            "USERWARN", "VARHIDDEN", "WAITCONST", "WIDTH", "WIDTHCONCAT", "WIDTHDIGITS",
+            "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND", "ZERODLY", "ZEROREPL", " MAX"};
         return names[m_e];
     }
     // Warnings that default to off
@@ -304,9 +305,9 @@ public:
                 || m_e == CASEOVERLAP || m_e == CASEWITHX || m_e == CASEX || m_e == CASTCONST
                 || m_e == CMPCONST || m_e == COLONPLUS || m_e == IMPLICIT || m_e == IMPLICITSTATIC
                 || m_e == LATCH || m_e == MISINDENT || m_e == NEWERSTD || m_e == PREPROCZERO
-                || m_e == PINMISSING || m_e == REALCVT || m_e == STATICVAR || m_e == TIMEPRECTRUNC
-                || m_e == UNSIGNED || m_e == WIDTH || m_e == WIDTHDIGITS || m_e == WIDTHEXPAND
-                || m_e == WIDTHTRUNC || m_e == WIDTHXZEXPAND);
+                || m_e == PINMISSING || m_e == REALCVT || m_e == STATICREF || m_e == STATICVAR
+                || m_e == TIMEPRECTRUNC || m_e == UNSIGNED || m_e == WIDTH || m_e == WIDTHDIGITS
+                || m_e == WIDTHEXPAND || m_e == WIDTHTRUNC || m_e == WIDTHXZEXPAND);
     }
     // Warnings that are style only
     bool styleError() const VL_MT_SAFE {

@@ -2,10 +2,28 @@
    12 |   task t1(ref int x);
       |                   ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_static_task_args_bad.v:16:35: It is illegal to use argument passing by reference for subroutines with a lifetime of static (IEEE 1800-2023 13.5.2)
-   16 |   task static untimed_ref(ref int x);
+%Warning-STATICREF: t/t_static_task_args_bad.v:16:35: Argument passed by reference to a subroutine with a lifetime of static (IEEE 1800-2023 13.5.2): 'x'
+                                                    : ... Suggest use 'task automatic'
+   16 |   task static untimed_ref(ref int x);   
       |                                   ^
-%Error: t/t_static_task_args_bad.v:20:46: It is illegal to use argument passing by reference for subroutines with a lifetime of static (IEEE 1800-2023 13.5.2)
+                    ... For warning description see https://verilator.org/warn/STATICREF?v=latest
+                    ... Use "/* verilator lint_off STATICREF */" and lint_on around source to disable this message.
+%Warning-STATICREF: t/t_static_task_args_bad.v:20:46: Argument passed by reference to a subroutine with a lifetime of static (IEEE 1800-2023 13.5.2): 'x'
+                                                    : ... Suggest use 'task automatic'
    20 |   task static untimed_constref(const ref int x);
       |                                              ^
+%Warning-STATICREF: t/t_static_task_args_bad.v:24:41: Argument passed by reference to a subroutine with a lifetime of static (IEEE 1800-2023 13.5.2): 'x'
+                                                    : ... Suggest use 'function automatic'
+   24 |   function int untimed_function(ref int x);
+      |                                         ^
+%Warning-STATICREF: t/t_static_task_args_bad.v:28:38: Argument passed by reference to a subroutine with a lifetime of static (IEEE 1800-2023 13.5.2): 'x'
+                                                    : ... Suggest use 'function automatic'
+   28 |   function void untimed_void(ref int x);
+      |                                      ^
+%Error: t/t_static_task_args_bad.v:32:35: It is illegal to use argument passing by reference for subroutines with a lifetime of static (IEEE 1800-2023 13.5.2)
+   32 |   task const_forked(const ref int x);
+      |                                   ^
+%Error: t/t_static_task_args_bad.v:38:24: It is illegal to use argument passing by reference for subroutines with a lifetime of static (IEEE 1800-2023 13.5.2)
+   38 |   task sampled(ref bit x, output bit y);
+      |                        ^
 %Error: Exiting due to

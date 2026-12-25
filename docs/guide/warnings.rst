@@ -2561,6 +2561,34 @@ List Of Warnings
    * The variable is tristate or bidirectional. (e.g., ``inout``).
 
 
+.. option:: STATICREF
+
+   Warns that a task or function with a lifetime of static has an argument
+   passed by reference, "ref" or "const ref", which IEEE 1800-2023 13.5.2
+   does not allow. Tasks and functions of modules, interfaces, programs, and
+   packages are static unless declared otherwise.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_STATICREF_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_STATICREF_msg.rst
+
+   To resolve this, declare it "task automatic" or "function automatic".
+   Note this makes also its variables automatic, so declare as "static" any
+   that is to keep its value between calls.
+
+   Ignoring this warning will only suppress the lint check; the argument
+   refers to the variable passed by each call, as in an automatic task or
+   function, and it will simulate correctly. It remains an error if the
+   static task or function itself has a timing control, a fork, or a sampled
+   value function, and to use the argument where it would be used after the
+   call, for example as the target of a nonblocking assignment, or in
+   $monitor.
+
+
 .. option:: STATICVAR
 
    Historical, never issued since version 5.046.

@@ -2896,14 +2896,23 @@ class AssertVisitor final : public VNVisitor {
             } else if (varp->isFuncLocal()) {
                 // An argument has the lifetime of its task or function. One of another, named
                 // by a hierarchical name, is of a static one (IEEE 1800-2023 13.3.1)
-                const bool automatic = varp->isIO()
-                                           ? isOwnArg(varp) && m_ftaskp->lifetime().isAutomatic()
-                                           : varp->lifetime().isAutomatic();
+                const bool ownRef = varp->isAnyRef() && isOwnArg(varp);
+                const bool automatic
+                    = varp->isIO()
+                          ? ownRef || (isOwnArg(varp) && m_ftaskp->lifetime().isAutomatic())
+                          : varp->lifetime().isAutomatic();
                 if (automatic && nodep->displayType() == VDisplayType::DT_MONITOR) {
                     refp->v3error("Automatic variable "
                                   << refp->prettyNameQ()
                                   << " traced by $monitor, but it is deallocated when its task"
                                      " or function returns (IEEE 1800-2023 13.3.2).");
+                } else if (ownRef && m_ftaskp->lifetime().isStatic()) {
+                    // The value when called would be displayed
+                    refp->v3warn(E_UNSUPPORTED,
+                                 "Unsupported: " << nodep->verilogKwd()
+                                                 << " of argument passed by reference to a static"
+                                                    " task or function "
+                                                 << refp->prettyNameQ() << ".");
                 }
             }
         });

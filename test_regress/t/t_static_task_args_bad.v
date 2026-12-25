@@ -13,12 +13,30 @@ module t;
     x = #1 1;
   endtask
 
-  task static untimed_ref(ref int x);
+  task static untimed_ref(ref int x);  // <--- Warning, should be automatic
     x = 1;
   endtask
 
   task static untimed_constref(const ref int x);
     if (x != 0) $stop;
+  endtask
+
+  function int untimed_function(ref int x);
+    return x;
+  endfunction
+
+  function void untimed_void(ref int x);
+    x = 2;
+  endfunction
+
+  task const_forked(const ref int x);
+    fork
+      $display("%0d", x);
+    join_none
+  endtask
+
+  task sampled(ref bit x, output bit y);
+    y = $rose(x, @(posedge x));
   endtask
 
   initial begin

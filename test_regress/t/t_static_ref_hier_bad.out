@@ -1,0 +1,8 @@
+%Error: t/t_static_ref_hier_bad.v:21:22: Hierarchical reference to automatic variable 'x' from outside its scope (IEEE 1800-2023 6.21).
+   21 |     value2 = t.named.x;
+      |                      ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_static_ref_hier_bad.v:22:13: Hierarchical reference to automatic variable 'x' from outside its scope (IEEE 1800-2023 6.21).
+   22 |     t.named.x = 2;
+      |             ^
+%Error: Exiting due to

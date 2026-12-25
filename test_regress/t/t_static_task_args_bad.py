@@ -13,4 +13,12 @@ test.scenarios('linter')
 
 test.lint(fails=True, expect_filename=test.golden_filename)
 
+test.extract(in_filename=test.top_filename,
+             out_filename=test.root + "/docs/gen/ex_STATICREF_faulty.rst",
+             lines="16-18")
+
+test.extract(in_filename=test.golden_filename,
+             out_filename=test.root + "/docs/gen/ex_STATICREF_msg.rst",
+             lines="5-6")
+
 test.passes()

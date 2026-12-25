@@ -2780,10 +2780,11 @@ Summary:
    ``-Wno-CASEINCOMPLETE`` ``-Wno-CASEOVERLAP`` ``-Wno-CASEX``
    ``-Wno-CASTCONST`` ``-Wno-CASEWITHX`` ``-Wno-CMPCONST``
    ``-Wno-COLONPLUS`` ``-Wno-IMPLICIT`` ``-Wno-IMPLICITSTATIC``
-   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-STATICVAR``
-   ``-Wno-SYNCASYNCNET`` ``-Wno-UNDRIVEN`` ``-Wno-UNSIGNED``
-   ``-Wno-UNUSEDGENVAR`` ``-Wno-UNUSEDPARAM`` ``-Wno-UNUSEDSIGNAL``
-   ``-Wno-WIDTH``, plus the list shown for :vlopt:`-Wno-style`.
+   ``-Wno-PINCONNECTEMPTY`` ``-Wno-PINMISSING`` ``-Wno-STATICREF``
+   ``-Wno-STATICVAR`` ``-Wno-SYNCASYNCNET`` ``-Wno-UNDRIVEN``
+   ``-Wno-UNSIGNED`` ``-Wno-UNUSEDGENVAR`` ``-Wno-UNUSEDPARAM``
+   ``-Wno-UNUSEDSIGNAL`` ``-Wno-WIDTH``, plus the list shown for
+   :vlopt:`-Wno-style`.
 
    It is strongly recommended that you clean up your code rather than using this
    option; it is only intended to be used when running test-cases of code

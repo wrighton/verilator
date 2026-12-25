@@ -88,6 +88,7 @@ class LinkParseVisitor final : public VNVisitor {
     std::vector<AstCell*> m_missingCellps;  // Instances of no module in the current module
     bool m_lifetimeAllowed = false;  // True to allow lifetime settings
     bool m_outlivesCall = false;  // If values of the current task can be used after it returns
+    bool m_refsOutliveCall = false;  // If the current task's reference arguments might be too
     bool m_readsResult = false;  // If the current function may read its result variable
     // Output arguments of the current task or function that it may read
     std::unordered_set<std::string> m_readsOutputs;
@@ -429,6 +430,7 @@ class LinkParseVisitor final : public VNVisitor {
         VL_RESTORER(m_lifetimeAllowed);
         m_lifetimeAllowed = true;
         VL_RESTORER(m_outlivesCall);
+        VL_RESTORER(m_refsOutliveCall);
         VL_RESTORER(m_readsResult);
         m_readsResult = readsResult(nodep);
         VL_RESTORER_CLEAR(m_readsOutputs);
@@ -445,6 +447,9 @@ class LinkParseVisitor final : public VNVisitor {
         m_outlivesCall = nodep->exists([](const AstNode* const nodep) {
             return nodep->isTimingControl() || VN_IS(nodep, AssignForce)
                    || isSampledValueFn(nodep);
+        });
+        m_refsOutliveCall = nodep->exists([](const AstNode* const nodep) {
+            return nodep->isTimingControl() || VN_IS(nodep, Fork) || isSampledValueFn(nodep);
         });
         if (!nodep->lifetime().isNone()) {
             m_lifetime = nodep->lifetime().makeImplicit();
@@ -613,16 +618,28 @@ class LinkParseVisitor final : public VNVisitor {
                 }
             }
         } else if (m_ftaskp) {
-            if (m_ftaskp->lifetime().isStatic() && (nodep->isRef() || nodep->isConstRef())) {
-                nodep->v3error(
-                    "It is illegal to use argument passing by reference for subroutines with "
-                    "a lifetime of static (IEEE 1800-2023 13.5.2)");
+            if (nodep->isAnyRef() && m_ftaskp->lifetime().isStatic()) {
+                if (m_refsOutliveCall) {
+                    // The reference, if static, would be to the variable of the latest call
+                    nodep->v3error(
+                        "It is illegal to use argument passing by reference for subroutines with "
+                        "a lifetime of static (IEEE 1800-2023 13.5.2)");
+                } else {
+                    nodep->v3warn(
+                        STATICREF,
+                        "Argument passed by reference to a subroutine with a lifetime of static"
+                        " (IEEE 1800-2023 13.5.2): "
+                            << nodep->prettyNameQ() << '\n'
+                            << nodep->warnMore() << "... Suggest use '"
+                            << (m_ftaskp->verilogFunction() ? "function" : "task")
+                            << " automatic'");
+                }
             }
             // Variables of a static task whose values can be used after it returns need to be
             // static, as IEEE 1800-2023 6.21 makes them, also a function's result variable
             // (IEEE 1800-2023 13.4.1), and so a result variable, or output argument, whose value
             // of the previous call may be read (IEEE 1800-2023 13.3.2)
-            if (m_ftaskp->lifetime().isStatic()
+            if (m_ftaskp->lifetime().isStatic() && !nodep->isAnyRef()
                 && (m_outlivesCall || (nodep->isFuncReturn() && m_readsResult)
                     || m_readsOutputs.count(nodep->name()))) {
                 nodep->lifetime(VLifetime::STATIC_IMPLICIT);
