@@ -8007,8 +8007,9 @@ rs_weight_specification<nodeExprp>:  // ==IEEE: rs_weight_specification
 rs_code_block<nodeStmtp>:  // ==IEEE: rs_code_block
                 '{' rs_code_blockDeclListE stmtListE '}'
                         { $$ = $3;
-                          // The data declarations are local to the code block
-                          if ($2) {
+                          // The data declarations are local to the code block, and
+                          // 'rand join' must not split it
+                          if ($2 || ($3 && $3->nextp())) {
                               AstBegin* const blockp = new AstBegin{$<fl>1, "", $3, true};
                               blockp->addDeclsp($2);
                               $$ = blockp;

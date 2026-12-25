@@ -9,6 +9,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 `define check_within_30_percent(gotv,val) `check_range((gotv), (val) * 70 / 100, (val) * 130 / 100)
 // verilog_format: on
@@ -20,6 +21,7 @@ module t;
   int x;
   int seq;
   int counts[8];
+  string order;
 
   task prep();
     for (int i = 0; i < COUNT; ++i) counts[i] = 0;
@@ -217,6 +219,64 @@ module t;
       `checkd(x, limit);
       `checkd(seq, limit - 1);
     end
+
+    // A code block is one item, so is not split
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      order = "";
+      randsequence(main)
+        main: rand join blocks other;
+        blocks: { order = {order, "a"}; order = {order, "b"}; } { order = {order, "c"}; };
+        other: { order = {order, "x"}; order = {order, "y"}; };
+      endsequence
+      case (order)
+        "abcxy": ++counts[0];
+        "abxyc": ++counts[1];
+        "xyabc": ++counts[2];
+        default: begin `checks(order, "abcxy"); end
+      endcase
+    end
+    for (int i = 0; i < 3; ++i) `check_range(counts[i], 1, COUNT);
+
+    // break ends the randsequence, also from a join in a production of another
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      order = "";
+      randsequence(main)
+        main: join_all { order = {order, "z"}; };
+        join_all: rand join breaks other;
+        breaks: { order = {order, "a"}; if (i[0]) break; order = {order, "b"}; } { order = {order, "c"}; };
+        other: { order = {order, "x"}; };
+      endsequence
+      case (order)
+        "a": ++counts[0];
+        "xa": ++counts[1];
+        "abcxz": ++counts[2];
+        "abxcz": ++counts[3];
+        "xabcz": ++counts[4];
+        default: begin `checks(order, "a"); end
+      endcase
+      `checkd(order.len() < 3, i[0]);
+    end
+    for (int i = 0; i < 5; ++i) `check_range(counts[i], 1, COUNT);
+
+    // return ends only its production, the others go on
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      order = "";
+      randsequence(main)
+        main: rand join returns other;
+        returns: { order = {order, "a"}; return; order = {order, "b"}; } { order = {order, "c"}; };
+        other: { order = {order, "x"}; } { order = {order, "y"}; };
+      endsequence
+      case (order)
+        "axy": ++counts[0];
+        "xay": ++counts[1];
+        "xya": ++counts[2];
+        default: begin `checks(order, "axy"); end
+      endcase
+    end
+    for (int i = 0; i < 3; ++i) `check_range(counts[i], 1, COUNT);
 
     $write("*-* All Finished *-*\n");
     $finish;

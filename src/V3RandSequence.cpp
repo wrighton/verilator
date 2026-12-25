@@ -274,19 +274,31 @@ class RandSequenceVisitor final : public VNVisitor {
         return newp;
     }
 
-    static void addJoinItems(FileLine* fl, AstIf* ifp, AstVar* nleftVarp,
-                             const std::deque<AstNodeStmt*>& stmts) {
+    void addJoinItems(FileLine* fl, AstIf* ifp, AstVar* nleftVarp,
+                      const std::deque<AstNodeStmt*>& stmts) {
         // "switch (number left in the list) {"
         //     "case 2 / * N(a)  * /: {statement}; break;"
         //     "case 1 / * N(a) - 1 * /: {statement}; break;"
+        AstJumpBlock* const itemsp = new AstJumpBlock{fl, nullptr};
+        ifp->addThensp(itemsp);
         uint32_t j = static_cast<uint32_t>(stmts.size());
         for (AstNodeStmt* iprodp : stmts) {
-            ifp->addThensp(
+            itemsp->addStmtsp(
                 new AstIf{fl,
                           new AstEq{fl, new AstConst{fl, AstConst::WidthedValue{}, 32, j},
                                     new AstVarRef{fl, nleftVarp, VAccess::READ}},
                           iprodp->cloneTree(false)});
             --j;
+        }
+        // A "return" ends only this list: "number left = 1; break;"
+        std::vector<AstRSReturn*> returnps;
+        itemsp->foreach([&](AstRSReturn* nodep) { returnps.push_back(nodep); });
+        for (AstRSReturn* const returnp : returnps) {
+            returnp->addHereThisAsNext(
+                new AstAssign{fl, new AstVarRef{fl, nleftVarp, VAccess::WRITE},
+                              new AstConst{fl, AstConst::WidthedValue{}, 32, 1}});
+            returnp->replaceWith(new AstJumpGo{returnp->fileline(), itemsp});
+            VL_DO_DANGLING(pushDeletep(returnp), returnp);
         }
     }
 
