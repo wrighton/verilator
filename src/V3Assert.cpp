@@ -2209,6 +2209,7 @@ static bool isSampledWhole(const AstVar* varp) {
 class DefaultSampledValueVisitor final : public VNVisitor {
     // STATE
     const AssertCheckerFormals* const m_formalsp;  // Defaults of checker formals
+    std::unordered_set<const AstNodeExpr*> m_guardedps;  // Expressions guardHandle did
 
     // METHODS
     static AstNodeExpr* newTypeDefault(FileLine* flp, AstNodeDType* dtypep) {
@@ -2250,6 +2251,33 @@ class DefaultSampledValueVisitor final : public VNVisitor {
     static bool hasDefaultValue(const AstVar* varp) {
         return !varp->isParam()
                && (varp->isNet() || !varp->lifetime().isStatic() || !varp->hasUserInit());
+    }
+    // A member of, or a method called on, a handle has the default value of its type if that
+    // handle is null, as it may be before any process runs
+    void guardHandle(AstNodeExpr* nodep, AstNodeExpr* fromp) {
+        const AstNodeDType* const fromDtp = fromp->dtypep()->skipRefp();
+        if (!VN_IS(fromDtp, ClassRefDType) && !VN_IS(fromDtp, IfaceRefDType)) return;
+        if (VN_IS(fromp, ThisRef)) return;
+        if (!m_guardedps.emplace(nodep).second) return;  // Visited again below its guard
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        FileLine* const flp = nodep->fileline();
+        AstNodeExpr* defaultp;
+        if (VN_IS(dtypep, ClassRefDType)) {
+            defaultp = new AstConst{flp, AstConst::Null{}};
+        } else if (dtypep->isString()) {
+            defaultp = new AstConst{flp, AstConst::String{}, ""};
+        } else if (hasConstant(dtypep)) {
+            defaultp = newTypeDefault(flp, nodep->dtypep());
+        } else {
+            return;
+        }
+        AstNodeExpr* const validp
+            = new AstNeq{flp, fromp->cloneTreePure(false), new AstConst{flp, AstConst::Null{}}};
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        AstCond* const condp = new AstCond{flp, validp, nodep, defaultp};
+        condp->dtypeFrom(nodep);
+        relinker.relink(condp);
     }
     static AstNodeExpr* selectFromp(AstNode* nodep) {
         if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) return selp->fromp();
@@ -2295,7 +2323,12 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else {
             iterateChildren(nodep);
+            guardHandle(nodep, nodep->fromp());
         }
+    }
+    void visit(AstMethodCall* nodep) override {
+        iterateChildren(nodep);
+        guardHandle(nodep, nodep->fromp());
     }
     void visit(AstNodeSel* nodep) override { visitSelect(nodep); }
     void visit(AstSel* nodep) override { visitSelect(nodep); }
@@ -2352,6 +2385,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else {
             iterateChildren(nodep);
+            guardHandle(nodep, nodep->fromp());
         }
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
