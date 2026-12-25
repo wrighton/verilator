@@ -147,6 +147,11 @@ module t;
       .rdwr(rdwr)
   );
 
+  logic [6:0] once[3:0];
+  logic [6:0] once_forceable[3:0]  /*verilator forceable*/;
+  int queue[$] = '{1, 1, 2, 2, 1, 1};
+  struct {logic [6:0] array[3:0];} member;
+
   initial begin
     addr = 4'h6;
     #1;
@@ -285,6 +290,30 @@ module t;
     `checkh(rdwr, 8'hee)  // the write now goes to wr[3]
     release u.pb[5][3:0];
     release u.fa[5];
+
+    // An index is evaluated once
+    once[2] = 7'h2;
+    once_forceable[2] = 7'h3;
+    force once[1] = 7'h11;
+    force once_forceable[1] = 7'h12;
+    #1;
+    `checkh(once[queue.pop_front()], 7'h11)
+    `checkh(queue.size(), 5)
+    `checkh(once_forceable[queue.pop_front()], 7'h12)
+    `checkh(queue.size(), 4)
+    `checkh(once[queue.pop_front()], 7'h2)
+    `checkh(once_forceable[queue.pop_front()], 7'h3)
+    `checkh(queue.size(), 2)
+
+    // The forced value of an index of an array member
+    member.array[1] = 7'h13;
+    member.array[2] = 7'h14;
+    once[3] = 7'h1;
+    force member.array[1] = 7'h15;
+    force once[3] = 7'h2;
+    #1;
+    `checkh(member.array[once[3][1:0]], 7'h14)
+    release member.array[1];
 
     $write("*-* All Finished *-*\n");
     $finish;

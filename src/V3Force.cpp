@@ -2457,13 +2457,46 @@ class ForceReplaceVisitor final : public VNVisitor {
         // so the fallback value and the flattened index use the same, force-aware index.
         // An index is an ordinary read, including when it reads the same array as in
         // 'mem[mem[0]]'.
-        for (AstArraySel* const selp : arrayInfo.m_sels) iterateAndNextNull(selp->bitp());
+        iterateIndices(nodep, arrayInfo);
         AstNodeExpr* const indexExprp
             = ForceState::buildFlattenIndexExpr(nodep->fileline(), arrayInfo);
         AstNodeExpr* const readExprp = m_state.createForceReadIndexExpression(
             *varInfop, nodep, indexExprp, indexDeps(indexExprp));
         nodep->replaceWith(readExprp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+
+    // Evaluate the index 'indexp' of a read once, before the read, if copying it would repeat a
+    // side effect or a large expression. Adds the statement doing so to 'stmtsp'.
+    void liftIndex(AstNodeExpr* indexp, AstNodeStmt*& stmtsp) {
+        constexpr int MAX_COPIED_NODES = 8;  // Larger ones cost more to repeat than to store
+        if (indexp->isPure() && indexp->nodeCount() <= MAX_COPIED_NODES) return;
+        FileLine* const flp = indexp->fileline();
+        AstVarScope* const tmpVscp = m_memberTmps.make(flp, m_scopep, indexp->dtypep(), "index");
+        indexp->replaceWith(new AstVarRef{flp, tmpVscp, VAccess::READ});
+        AstNodeStmt* const assignp
+            = new AstAssign{flp, new AstVarRef{flp, tmpVscp, VAccess::WRITE}, indexp};
+        stmtsp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(stmtsp, assignp);
+    }
+    // Replace the forced reads in the indices of the read 'readp' of an element, and evaluate the
+    // indices once before it (see liftIndex). Do so before copying any of it.
+    void iterateIndices(AstNodeExpr* readp, const ForceState::ArraySelInfo& arrayInfo) {
+        const bool pure = readp->isPure();
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstArraySel* const selp : arrayInfo.m_sels) {
+            iterateAndNextNull(selp->bitp());
+            liftIndex(selp->bitp(), stmtsp);
+        }
+        if (stmtsp) evaluateBefore(readp, stmtsp, pure);
+    }
+    // Evaluate the read 'readp', in the tree, after 'stmtsp' setting its indices. If 'pure', these
+    // have no side effect, so copying them is harmless.
+    static void evaluateBefore(AstNodeExpr* readp, AstNodeStmt* stmtsp, bool pure) {
+        VNRelinker relinker;
+        readp->unlinkFrBack(&relinker);
+        AstExprStmt* const newp = new AstExprStmt{readp->fileline(), stmtsp, readp};
+        newp->evaluatesOnce(pure);
+        relinker.relink(newp);
     }
 
     // Replace a read through a virtual interface of an element of a forced unpacked array by a
@@ -2479,7 +2512,7 @@ class ForceReplaceVisitor final : public VNVisitor {
         AstVar* const vecVarp = m_state.forceVecVarp(memberp->varp());
         if (!vecVarp) return false;
         const ForceState::ArraySelInfo arrayInfo = ForceState::getArraySelInfo(nodep);
-        for (AstArraySel* const selp : arrayInfo.m_sels) iterateAndNextNull(selp->bitp());
+        iterateIndices(nodep, arrayInfo);
         iterateAndNextNull(memberp->fromp());
         FileLine* const flp = nodep->fileline();
         AstNodeExpr* const indexp = ForceState::buildFlattenIndexExpr(flp, arrayInfo);
@@ -2755,6 +2788,9 @@ class ForceReplaceVisitor final : public VNVisitor {
         const ForceState::VarForceInfo* const varInfop = m_state.getVarInfo(baseRefp->varScopep());
         if (!varInfop) return false;
         ForceState::markNonReplaceable(baseRefp);
+        for (AstNodeExpr* np = exprp; np != baseRefp; np = ForceState::selectFromp(np)) {
+            if (AstNodeSel* const selp = VN_CAST(np, NodeSel)) iterateAndNextNull(selp->bitp());
+        }
         baseRefp->replaceWith(
             m_state.createForceComposedReadExpression(*varInfop, baseRefp, readDeps()));
         VL_DO_DANGLING(pushDeletep(baseRefp), baseRefp);
