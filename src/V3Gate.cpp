@@ -1136,31 +1136,47 @@ class GateDedupe final {
     uint32_t m_depth = 0;  // Iteration depth
     // Consumer logic -> its deduplicated input variable -> replacement reference
     std::unordered_map<AstNode*, std::unordered_map<const AstVarScope*, AstNodeVarRef*>> m_pending;
+    // Consumer logic -> its variable references, by variable, once it had a substitution
+    using ConsumerRefs = std::unordered_map<const AstVarScope*, std::vector<AstNodeVarRef*>>;
+    std::unordered_map<AstNode*, ConsumerRefs> m_consumerRefs;
 
     // Replace the references to deduplicated variables in one consumer logic block
     void commitSubstitutions(AstNode* consumerp) {
-        // Done once per consumer for all of its deduplicated inputs, as walking the consumer
-        // once per input is quadratic when many deduplicated signals feed one consumer
         const auto pendingIt = m_pending.find(consumerp);
         if (pendingIt == m_pending.end()) return;
         const auto& subs = pendingIt->second;
-        consumerp->foreach([&](AstNodeVarRef* refp) {
-            const auto it = subs.find(refp->varScopep());
-            if (it == subs.end()) return;
+        // The references in the consumer by variable, found once, as a consumer reading many
+        // deduplicated variables may have its substitutions committed once for each
+        const auto pair = m_consumerRefs.emplace(consumerp, ConsumerRefs{});
+        ConsumerRefs& refs = pair.first->second;
+        if (pair.second) {
+            consumerp->foreach(
+                [&](AstNodeVarRef* refp) { refs[refp->varScopep()].push_back(refp); });
+        }
+        // A reference made here is not substituted again in the same commit
+        std::vector<AstNodeVarRef*> newps;
+        for (const auto& sub : subs) {
+            const auto it = refs.find(sub.first);
+            if (it == refs.end()) continue;
+            const std::vector<AstNodeVarRef*> refps = std::move(it->second);
+            refs.erase(it);
+            for (AstNodeVarRef* const refp : refps) {
+                UASSERT_OBJ(refp->access().isReadOnly(), refp, "Can't replace a write ref");
 
-            UASSERT_OBJ(refp->access().isReadOnly(), refp, "Can't replace a write ref");
+                // The replacement
+                AstNodeVarRef* const newp = sub.second->cloneTreePure(false);
+                // A VARREF should point to the original as it's otherwise confusing to throw
+                // warnings that point to a PIN rather than where the pin is used.
+                newp->fileline(refp->fileline());
+                newp->access(VAccess::READ);
 
-            // The replacement
-            AstNodeVarRef* const newp = it->second->cloneTreePure(false);
-            // A VARREF should point to the original as it's otherwise confusing to throw
-            // warnings that point to a PIN rather than where the pin is used.
-            newp->fileline(refp->fileline());
-            newp->access(VAccess::READ);
-
-            // Replace the node
-            refp->replaceWith(newp);
-            VL_DO_DANGLING(refp->deleteTree(), refp);
-        });
+                // Replace the node
+                refp->replaceWith(newp);
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+                newps.push_back(newp);
+            }
+        }
+        for (AstNodeVarRef* const newp : newps) refs[newp->varScopep()].push_back(newp);
         m_pending.erase(pendingIt);
     }
 
