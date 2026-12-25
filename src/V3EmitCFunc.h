@@ -1056,7 +1056,11 @@ public:
                || VN_IS(fromp, QueueSel) || VN_IS(fromp, StructSel) || VN_IS(fromp, ArraySel))
                   ? selp
                   : nullptr;
+        // Parenthesize a constructed value, as its commas would split the argument of a macro
+        const bool constructed = VN_IS(fromp, NodeCons);
+        if (constructed) puts("(");
         iterateAndNextConstNull(fromp);
+        if (constructed) puts(")");
     }
     // Associative or wildcard array element; a pin of an element only read does not create it,
     // nor the elements it is selected from
