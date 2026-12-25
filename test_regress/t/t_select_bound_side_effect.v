@@ -58,7 +58,55 @@ module t;
     if (i < 5) `checkh(arr[i], 9);
   endtask
 
+  // Indices with side effects are evaluated once, from left to right, also if one of them is out
+  // of range
+  int rows[3][4];
+  int arr2[2][3][4];
+  bit [7:0] words[3];
+  task automatic set(output int value);
+    value = 9;
+  endtask
+  task automatic set_two(output bit [1:0] value);
+    value = 3;
+  endtask
+  task automatic index_order(input int i, input int j, input int k);
+    foreach (rows[a, b]) rows[a][b] = 1;
+    q = '{i, j, k};
+    rows[q.pop_front()][q.pop_front()] = 9;
+    foreach (rows[a, b]) `checkh(rows[a][b], a == i && b == j ? 9 : 1);
+    `checkh(q.size(), 1);
+    `checkh(q[0], k);
+    q = '{i, j, k};
+    rows[q.pop_front()][q.pop_front()] = q.pop_front();
+    `checkh(q.size(), 0);
+    foreach (rows[a, b]) rows[a][b] = 1;
+    q = '{i, j, k};
+    set(rows[q.pop_front()][q.pop_front()]);
+    foreach (rows[a, b]) `checkh(rows[a][b], a == i && b == j ? 9 : 1);
+    `checkh(q.size(), 1);
+    foreach (arr2[a, b, c]) arr2[a][b][c] = 1;
+    q = '{i, j, k};
+    arr2[q.pop_front()][q.pop_front()][q.pop_front()] = 9;
+    foreach (arr2[a, b, c]) `checkh(arr2[a][b][c], a == i && b == j && c == k ? 9 : 1);
+    `checkh(q.size(), 0);
+    foreach (words[a]) words[a] = 0;
+    q = '{i, j, k};
+    words[q.pop_front()][q.pop_front()+:2] = 3;
+    foreach (words[a]) `checkh(words[a], a == i && j < 7 ? 8'h3 << j : 8'h0);
+    foreach (words[a]) words[a] = 0;
+    q = '{i, j, k};
+    set_two(words[q.pop_front()][q.pop_front()+:2]);
+    foreach (words[a]) `checkh(words[a], a == i && j < 7 ? 8'h3 << j : 8'h0);
+    `checkh(q.size(), 1);
+  endtask
+
   initial begin
+    index_order(1, 2, 3);
+    index_order(0, 1, 2);
+    index_order(1, 2, 5);
+    index_order(2, 5, 1);
+    index_order(4, 2, 1);
+
     assign_side_effect_method(2);
     assign_side_effect_method(6);
 

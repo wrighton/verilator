@@ -210,16 +210,20 @@ class UnknownVisitor final : public VNVisitor {
     // Evaluate each position of the selects of target 'prep' that is not repeatable into a
     // temporary before statement 'stmtp', as a check skipping the assignment would skip it. If
     // 'dropped', as the check always skips it, evaluate it as a statement of its own instead, as
-    // a temporary not read would be removed with any random value it draws.
-    void hoistNonRepeatablePositions(AstNodeExpr* prep, AstNodeStmt* stmtp, bool dropped) {
+    // a temporary not read would be removed with any random value it draws. They are evaluated in
+    // the order the selects nest. The one of select 'checkedp', if any, is evaluated by its check
+    // 'condpp', so evaluate that before any later one.
+    void hoistNonRepeatablePositions(AstNodeExpr* prep, AstNodeStmt* stmtp, bool dropped,
+                                     const AstNodeExpr* checkedp = nullptr,
+                                     AstNodeExpr** condpp = nullptr) {
+        std::vector<std::pair<const AstNodeExpr*, AstNodeExpr*>> selects;  // Last one first
         AstNodeExpr* exprp = prep;
         while (exprp) {
-            AstNodeExpr* posp = nullptr;
             if (AstSel* const selp = VN_CAST(exprp, Sel)) {
-                posp = selp->lsbp();
+                selects.emplace_back(selp, selp->lsbp());
                 exprp = selp->fromp();
             } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
-                posp = selp->bitp();
+                selects.emplace_back(selp, selp->bitp());
                 exprp = selp->fromp();
             } else if (AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
                 exprp = selp->fromp();
@@ -228,8 +232,19 @@ class UnknownVisitor final : public VNVisitor {
             } else {
                 exprp = nullptr;
             }
-            if (!posp || posp->isRepeatable()) continue;
+        }
+        bool checked = false;
+        for (const auto& select : vlstd::reverse_view(selects)) {
+            if (select.first == checkedp) checked = true;
+            AstNodeExpr* const posp = select.second;
+            if (posp->isRepeatable()) continue;
             FileLine* const fl = posp->fileline();
+            if (checked && !(*condpp)->isRepeatable()) {
+                AstVar* const inRangep = createAddTemp(*condpp);
+                stmtp->addHereThisAsNext(
+                    new AstAssign{fl, new AstVarRef{fl, inRangep, VAccess::WRITE}, *condpp});
+                *condpp = new AstVarRef{fl, inRangep, VAccess::READ};
+            }
             if (dropped) {
                 AstConst* const zerop
                     = new AstConst{fl, AstConst::WidthedValue{}, posp->width(), 0};
@@ -291,6 +306,7 @@ class UnknownVisitor final : public VNVisitor {
     void replaceBoundLvalue(AstNodeExpr* nodep, AstNodeExpr* condp) {
         // Spec says a out-of-range LHS SEL results in a NOP.
         // We wrap the expression into IF
+        const AstNodeExpr* const checkedp = nodep;
         AstNodeExpr* prep = nodep;
 
         // Scan back to put the condlvalue above all selects (IE top of the lvalue)
@@ -372,7 +388,7 @@ class UnknownVisitor final : public VNVisitor {
                     factorOutTimingControl(assignp);
                 }
             }
-            hoistNonRepeatablePositions(prep, stmtp, condp->isZero());
+            hoistNonRepeatablePositions(prep, stmtp, condp->isZero(), checkedp, &condp);
             VNRelinker replaceHandle;
             AstNodeStmt* const origStmtp = stmtp->unlinkFrBack(&replaceHandle);
             AstNodeStmt* elseStmtp = nullptr;
