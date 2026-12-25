@@ -34,7 +34,8 @@ for i in range(N):
 to_recursive = []
 for i in range(N):
     body = "r(x) + 1" if i == N - 1 else f"g{i + 1}(x) + 1"
-    to_recursive.append(f"  function automatic int g{i}(int x);\n    return {body};\n  endfunction\n")
+    to_recursive.append(
+        f"  function automatic int g{i}(int x);\n    return {body};\n  endfunction\n")
 ring = []
 for i in range(N_RING):
     ring.append(f"  function automatic int h{i}(int x);\n    if (x <= 0) return 0;\n"
@@ -42,7 +43,8 @@ for i in range(N_RING):
 classes = []
 for i in range(N):
     if i == N - 1:
-        classes.append(f"class C{i};\n  function int f();\n    return 1;\n  endfunction\nendclass\n")
+        classes.append(
+            f"class C{i};\n  function int f();\n    return 1;\n  endfunction\nendclass\n")
     else:
         classes.append(f"class C{i};\n  C{i + 1} next = new;\n  function int f();\n"
                        f"    return next.f() + 1;\n  endfunction\nendclass\n")
