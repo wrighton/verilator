@@ -2980,9 +2980,32 @@ class LibEffectVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
         if (m_visited.emplace(funcp).second) iterateChildrenConst(funcp);
     }
+    // Statements in an expression that only assign compiler temporaries read after them, as an
+    // index computed once for its check and its use
+    void visit(AstExprStmt* nodep) override {
+        if (m_found) return;
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+            const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+            if (!lhsp || lhsp->varp()->varType() != VVarType::XTEMP) {
+                m_found = true;
+                return;
+            }
+            iterateConst(assignp->rhsp());
+            if (m_found) return;
+        }
+        iterateConst(nodep->resultp());
+    }
     void visit(AstNode* nodep) override {
         if (m_found) return;
         const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
+        // An operator not pure only through an operand is judged by its operands
+        if (exprp && !nodep->isPure() && exprp->isPredictOptimizable()
+            && (VN_IS(nodep, Cond) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeUniop)
+                || VN_IS(nodep, Sel) || VN_IS(nodep, ArraySel) || VN_IS(nodep, Concat))) {
+            iterateChildrenConst(nodep);
+            return;
+        }
         if (!nodep->isPure() || nodep->isOutputter() || (exprp && !exprp->isPredictOptimizable())
             || (VN_IS(nodep, NodeStmt) && !plainStmt(nodep)) || classWrite(nodep)) {
             m_found = true;
