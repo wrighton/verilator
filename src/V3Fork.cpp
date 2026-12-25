@@ -294,24 +294,22 @@ static bool isHandleValue(const AstNodeExpr* const nodep) {
     return dtypep && dtypep->isVirtual();
 }
 // Whether the target of an NBA uses a variable of a function or task, so the NBA needs a process
-// of its own to keep the variable. A member of an object or interface instance that a handle
-// designates uses none, as the variable only holds the handle, unless the NBA has an
-// intra-assignment delay: its process then keeps the handle until the update.
-static bool nbaUsesLocal(const AstNodeExpr* const nodep, const bool delayed) {
+// of its own to keep the variable. A static variable is kept anyway, and a member of an object or
+// interface instance that a handle designates uses none, as the variable only holds the handle.
+static bool nbaUsesLocal(const AstNodeExpr* const nodep) {
     if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-        return refp->varp()->isFuncLocal();
+        return refp->varp()->isFuncLocal() && refp->varp()->lifetime().isAutomatic();
     }
     if (const AstMemberRef* const selp = VN_CAST(nodep, MemberRef)) {
-        return (delayed || !isHandleValue(selp->fromp())) && nbaUsesLocal(selp->fromp(), delayed);
+        return !isHandleValue(selp->fromp()) && nbaUsesLocal(selp->fromp());
     }
-    if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
-        return nbaUsesLocal(selp->fromp(), delayed);
-    }
-    if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-        return nbaUsesLocal(selp->fromp(), delayed);
-    }
+    if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) return nbaUsesLocal(selp->fromp());
+    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return nbaUsesLocal(selp->fromp());
     if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
-        return nbaUsesLocal(selp->fromp(), delayed);
+        return nbaUsesLocal(selp->fromp());
+    }
+    if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {  // Not split if impure
+        return nbaUsesLocal(concatp->lhsp()) || nbaUsesLocal(concatp->rhsp());
     }
     return nodep->exists([](const AstVarRef* const refp) {
         return refp->access().isWriteOrRW() && refp->varp()->isFuncLocal();
@@ -654,7 +652,7 @@ class DynScopeVisitor final : public VNVisitor {
     }
     void visit(AstAssignDly* nodep) override {
         if (m_procp && !nodep->user2()  // Unhandled AssignDly in function/task
-            && nbaUsesLocal(nodep->lhsp(), nodep->timingControlp())) {
+            && nbaUsesLocal(nodep->lhsp())) {
             nodep->user2(true);
             // Put it in a fork to prevent lifetime issues with the local
             FileLine* const flp = nodep->fileline();
