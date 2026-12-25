@@ -3211,6 +3211,16 @@ public:
         if (fromp->attrFileDescr()) attrFileDescr(true);
         if (fromp->isContinuously()) isContinuously(true);
     }
+    void propagateReadAttrFrom(const AstVar* fromp) {
+        // This is getting read where fromp was; keep attributes
+        const bool continuously = isContinuously();
+        propagateAttrFrom(fromp);
+        // A variable is not driven as fromp is
+        const bool isVariable = varType() == VVarType::VAR
+                                || (varType() == VVarType::PORT && isDeclTyped()
+                                    && declDirection() == VDirection::OUTPUT);
+        if (isVariable) isContinuously(continuously);
+    }
     void propagateSplitAttrFrom(const AstVar* fromp) {
         // Splitting a variable (element/member/fragment); keep attributes
         propagateAttrFrom(fromp);

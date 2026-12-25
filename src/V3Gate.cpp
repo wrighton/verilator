@@ -116,14 +116,7 @@ public:
 
     // METHODS
     void propagateAttrFrom(GateVarVertex* fromp) {
-        AstVar* const varp = varScp()->varp();
-        const bool continuously = varp->isContinuously();
-        varp->propagateAttrFrom(fromp->varScp()->varp());
-        // A variable is only read where 'fromp' was, it is not driven as that is
-        const bool isVariable = varp->varType() == VVarType::VAR
-                                || (varp->varType() == VVarType::PORT && varp->isDeclTyped()
-                                    && varp->declDirection() == VDirection::OUTPUT);
-        if (isVariable) varp->isContinuously(continuously);
+        varScp()->varp()->propagateReadAttrFrom(fromp->varScp()->varp());
         if (fromp->isClock()) setIsClock();
     }
 

@@ -259,7 +259,7 @@ class CoalesceVisitor final : public VNVisitorConst {
                 continue;
             }
             // Redirect reference
-            rootp->varp()->propagateAttrFrom(vscp->varp());
+            rootp->varp()->propagateReadAttrFrom(vscp->varp());
             refp->varp(rootp->varp());
             refp->varScopep(rootp);
             ++m_nReplaced;

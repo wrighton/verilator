@@ -46,4 +46,20 @@ module t;
     $write("*-* All Finished *-*\n");
     $finish;
   end
+
+  // Keeps the assigned value, not the one written meanwhile, also if a wire copies it
+  reg [6:0] e;
+  reg [6:0] src = 7'h11;
+  wire [6:0] e_copy = e;
+  initial begin
+    #1 assign e = src;
+    e = 7'h22;
+    #1 deassign e;
+    `checkh(e, 7'h11)
+  end
+  initial begin
+    #5;
+    `checkh(e, 7'h11)
+    `checkh(e_copy, 7'h11)
+  end
 endmodule
