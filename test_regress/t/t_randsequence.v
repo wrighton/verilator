@@ -36,6 +36,18 @@ module t;
     return fv;
   endfunction
 
+  // In a loop generate construct
+  int gen_x[3];
+  for (genvar g = 0; g < 3; ++g) begin : gen
+    initial begin
+      randsequence(main)
+        main : { gen_x[g] = 5 * g; } add;
+        add : { gen_x[g] += 2; };
+      endsequence
+    end
+  end
+  final for (int i = 0; i < 3; ++i) `checkd(gen_x[i], 5 * i + 2);
+
   function void prep();
     for (int i = 0; i < COUNT; ++i) counts[i] = 0;
   endfunction

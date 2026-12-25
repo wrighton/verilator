@@ -101,6 +101,7 @@ class RandSequenceVisitor final : public VNVisitor {
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Current module
+    int m_randSequenceNum = 0;  // Randsequences named in current module
     AstRandSequence* m_rsp = nullptr;  // Current randsequence
     AstRSProd* m_startProdp = nullptr;  // Starting production
     AstNodeFTask* m_prodFuncp = nullptr;  // Production function being built
@@ -524,6 +525,8 @@ class RandSequenceVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         m_modp = nodep;
+        VL_RESTORER(m_randSequenceNum);
+        m_randSequenceNum = 0;
         iterateChildren(nodep);
     }
 
@@ -540,6 +543,8 @@ class RandSequenceVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "rsIn", "");
         VL_RESTORER(m_rsp);
         m_rsp = nodep;
+        // Name again, as a loop generate construct copies the name
+        nodep->name("__Vrs" + std::to_string(m_randSequenceNum++));
         VL_RESTORER(m_startProdp);
 
         VL_RESTORER_COPY(m_localizes);
