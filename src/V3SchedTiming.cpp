@@ -382,7 +382,7 @@ class TransformForksVisitor final : public VNVisitor {
         // If we're in a class, add a vlSymsp arg
         if (m_inClass) {
             newfuncp->addStmtsp(new AstCStmt{flp, "VL_KEEP_THIS;", VCStmtType::KEEP_THIS});
-            newfuncp->argTypes(EmitCUtil::symClassVar());
+            newfuncp->argTypes(EmitCUtil::symClassVarOf(m_funcp));
             callp->argTypes("vlSymsp");
         }
         // Put the fork item's local variables and statements in the function

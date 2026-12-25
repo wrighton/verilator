@@ -3060,9 +3060,15 @@ class TaskVisitor final : public VNVisitor {
         // Mark the fact that this function is std::process::kill()
         if (nodep->isProcessKill()) cfuncp->isProcessKill(true);
 
-        // An argument passed by reference may refer to the model's state the function also
-        // reaches through vlSymsp, which is then not declared __restrict
-        if (m_refAliased && cfuncp->argTypes() == EmitCUtil::symClassVar()) {
+        // An argument passed by reference, or a virtual interface, may refer to the model's state
+        // the function also reaches through vlSymsp, which is then not declared __restrict
+        const bool vifAliased = cfuncp->exists([](const AstNode* const subp) {
+            const AstNodeDType* const dtypep = subp->dtypep();
+            const AstIfaceRefDType* const ifacep
+                = dtypep ? VN_CAST(dtypep->skipRefp(), IfaceRefDType) : nullptr;
+            return ifacep && ifacep->isVirtual();
+        });
+        if ((m_refAliased || vifAliased) && cfuncp->argTypes() == EmitCUtil::symClassVar()) {
             cfuncp->argTypes(EmitCUtil::symClassVarAliased());
         }
 
