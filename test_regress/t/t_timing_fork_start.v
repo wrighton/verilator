@@ -93,8 +93,7 @@ module t (
   always @(posedge clk) y = x;
   always @(posedge clk) z = z + 1;
 
-  // Test: not yet a process forked by a combinational procedure, which starts after the NBA
-  // updates
+  // Test: one forked by an 'always @*', which waits for changes of what it reads
   logic go = 0;
   always @(posedge clk) go = !go;
   int comb_seen = -1;

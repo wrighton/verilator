@@ -795,16 +795,27 @@ private:
             }
         }
     }
+    // Return true if the node's subtree has a fork, or calls a task that does
+    static bool forks(AstNode* nodep, std::unordered_set<const AstNodeFTask*>& followedr) {
+        return nodep->exists([&](AstNode* np) {
+            if (VN_IS(np, Fork)) return true;
+            const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+            return refp && refp->taskp() && followedr.emplace(refp->taskp()).second
+                   && forks(refp->taskp(), followedr);
+        });
+    }
     // Whether an 'always @*' body without a timing control of its own should wait on what it
     // reads, now, as V3Const may later fold some reads away, e.g. in '$time + 64'(y) * 0': one
     // reading the time, which V3Active keeps clocked, so it runs when a variable of its event
-    // control changes; for another body a combinational process, which runs when what is left of
+    // control changes, or one that forks, as a combinational process would run again for each
+    // process it made; for another body a combinational process, which runs when what is left of
     // its reads changes, gives the same values. Not if it reads a value whose changes an event
     // control can't detect, e.g. a queue, which a combinational process reads (IEEE 1800-2023
     // 9.4.2.2)
     static bool waitsOnReads(AstAlways* nodep) {
+        std::unordered_set<const AstNodeFTask*> followed;
         if (!nodep->exists([](const AstTime*) { return true; })
-            && !nodep->exists([](const AstTimeD*) { return true; })) {
+            && !nodep->exists([](const AstTimeD*) { return true; }) && !forks(nodep, followed)) {
             return false;
         }
         for (const AstNodeExpr* const readp : WidthCommitReadsVisitor::apply(nodep->stmtsp())) {
