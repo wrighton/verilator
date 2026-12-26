@@ -3384,10 +3384,636 @@ public:
     }
 };
 
+// The values a position may have, from the widths of what it is computed from, its constants, and
+// the conditions it is evaluated under, as those V3Unknown makes for an index out of range
+class LibPositionRange final {
+public:
+    struct Range final {
+        uint64_t m_lo;  // The least value
+        uint64_t m_hi;  // The largest value
+    };
+
+private:
+    struct Limit final {
+        const AstNodeExpr* m_exprp;  // This expression
+        uint64_t m_max;  // is known to have at most this value
+    };
+    std::vector<Limit> m_limits;  // What is known where the position is evaluated
+
+    static uint64_t maxOf(int width) {
+        return width < 64 ? (uint64_t{1} << width) - 1 : std::numeric_limits<uint64_t>::max();
+    }
+    // Note what holds if 'condp' is true
+    void assume(const AstNodeExpr* condp) {
+        const AstGte* const gtep = VN_CAST(condp, Gte);
+        const AstConst* const constp = gtep ? VN_CAST(gtep->lhsp(), Const) : nullptr;
+        if (!constp || constp->isWide() || constp->num().isFourState()) return;
+        m_limits.push_back({gtep->rhsp(), constp->toUQuad()});
+    }
+    Range evaluate(const AstNodeExpr* nodep) {
+        const uint64_t max = maxOf(nodep->width());
+        uint64_t limit = max;
+        for (const Limit& known : m_limits) {
+            if (nodep->sameTree(known.m_exprp)) limit = std::min(limit, known.m_max);
+        }
+        const auto atMost = [&](Range range) -> Range {
+            return {std::min(range.m_lo, limit), std::min(range.m_hi, limit)};
+        };
+        if (nodep->isWide()) return {0, max};
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            if (constp->num().isFourState()) return atMost({0, max});
+            return {constp->toUQuad(), constp->toUQuad()};
+        }
+        if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+            return atMost(evaluate(extendp->lhsp()));
+        }
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+            // The low bits of a value that fits in them
+            if (!VN_IS(selp->lsbp(), Const) || !selp->lsbp()->isZero()) return atMost({0, max});
+            const Range range = evaluate(selp->fromp());
+            return atMost(range.m_hi <= max ? range : Range{0, max});
+        }
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            const size_t known = m_limits.size();
+            assume(condp->condp());
+            const Range thenRange = evaluate(condp->thenp());
+            m_limits.resize(known);
+            const Range elseRange = evaluate(condp->elsep());
+            // A branch giving more than the value is known to have was not taken
+            if (elseRange.m_lo > limit) return atMost(thenRange);
+            if (thenRange.m_lo > limit) return atMost(elseRange);
+            return atMost({std::min(thenRange.m_lo, elseRange.m_lo),
+                           std::max(thenRange.m_hi, elseRange.m_hi)});
+        }
+        if (VN_IS(nodep, Add) || VN_IS(nodep, Mul)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            const Range lhs = evaluate(biopp->lhsp());
+            const Range rhs = evaluate(biopp->rhsp());
+            // Not if it may wrap around
+            if (VN_IS(nodep, Add)) {
+                if (lhs.m_hi <= max && rhs.m_hi <= max - lhs.m_hi) {
+                    return atMost({lhs.m_lo + rhs.m_lo, lhs.m_hi + rhs.m_hi});
+                }
+            } else if (!lhs.m_hi || rhs.m_hi <= max / lhs.m_hi) {
+                return atMost({lhs.m_lo * rhs.m_lo, lhs.m_hi * rhs.m_hi});
+            }
+        }
+        return atMost({0, max});
+    }
+
+    // Note the conditions 'nodep' is evaluated under, whose variables nothing in between writes:
+    // those of expressions, and that of a statement alone. Returns whether it may be evaluated.
+    bool enter(const AstNode* nodep) {
+        std::vector<std::pair<const AstNodeExpr*, bool>> conditions;  // And whether each holds
+        for (const AstNode* abovep = nodep->backp(); abovep; abovep = nodep->backp()) {
+            if (abovep->nextp() == nodep) {  // An earlier statement or argument
+                if (VN_IS(nodep, NodeStmt)) break;
+            } else if (const AstCond* const condp = VN_CAST(abovep, Cond)) {
+                if (condp->condp() != nodep) {
+                    conditions.emplace_back(condp->condp(), condp->thenp() == nodep);
+                }
+            } else if (const AstIf* const ifp = VN_CAST(abovep, If)) {
+                if (ifp->thensp() == nodep && !nodep->nextp() && VN_IS(nodep, NodeAssign)) {
+                    conditions.emplace_back(ifp->condp(), true);
+                }
+                break;
+            } else if (VN_IS(nodep, NodeStmt)) {
+                break;
+            }
+            nodep = abovep;
+        }
+        for (auto it = conditions.rbegin(); it != conditions.rend(); ++it) {  // Outermost first
+            if (it->second) {
+                assume(it->first);
+                continue;
+            }
+            const AstGte* const gtep = VN_CAST(it->first, Gte);
+            const AstConst* const constp = gtep ? VN_CAST(gtep->lhsp(), Const) : nullptr;
+            if (!constp || constp->isWide() || constp->num().isFourState()) continue;
+            if (!gtep->rhsp()->isWide() && evaluate(gtep->rhsp()).m_hi <= constp->toUQuad()) {
+                return false;  // It always holds
+            }
+        }
+        return true;
+    }
+
+public:
+    // Whether an expression may be evaluated, that is, is not in a branch never taken
+    static bool reachable(const AstNodeExpr* nodep) { return LibPositionRange{}.enter(nodep); }
+    // The values of the position of a select
+    static Range of(const AstSel* selp) {
+        LibPositionRange self;
+        self.enter(selp);
+        return self.evaluate(selp->lsbp());
+    }
+};
+// The bits a reference may access, as util::accessedBits, but no more of a packed variable than
+// a select at a varying position can reach, as within a member that is an array
+static util::BitRange libAccessedBits(const AstVarRef* refp, bool* exactp = nullptr) {
+    bool exact = true;
+    const util::BitRange bits = util::accessedBits(refp, &exact);
+    // Not all of them if a further select takes some of what the first one does
+    int sels = 0;
+    for (const AstNode* nodep = refp;;) {
+        const AstNode* const abovep = nodep->backp();
+        const AstSel* const selp = VN_CAST(abovep, Sel);
+        const AstNodeSel* const nselp = VN_CAST(abovep, NodeSel);
+        const AstStructSel* const sselp = VN_CAST(abovep, StructSel);
+        if (!((selp && selp->fromp() == nodep) || (nselp && nselp->fromp() == nodep)
+              || (sselp && sselp->fromp() == nodep))) {
+            break;
+        }
+        if (sels) exact = false;
+        if (selp) ++sels;
+        nodep = abovep;
+    }
+    if (exactp) *exactp = exact;
+    const AstSel* const selp = VN_CAST(refp->backp(), Sel);
+    if (exact || !selp || selp->fromp() != refp) return bits;
+    if (!refp->varScopep()->dtypep()->skipRefp()->isIntegralOrPacked()) return bits;
+    const LibPositionRange::Range lsbs = LibPositionRange::of(selp);
+    const uint64_t end = static_cast<uint64_t>(bits.second);
+    if (lsbs.m_lo >= end) return bits;
+    const int lo = std::max(bits.first, static_cast<int>(lsbs.m_lo));
+    const int hi = static_cast<int>(
+        std::min(end, std::min(lsbs.m_hi, end) + static_cast<uint64_t>(selp->widthConst())));
+    return lo < hi ? util::BitRange{lo, hi} : bits;
+}
+
+// Why a process may wait for something the evaluation would not see change, or an empty string
+static std::string libWaitReason(AstNodeProcedure* procp,
+                                 const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    std::vector<AstSenTree*> senses;
+    LibWaitSensesVisitor{procp, senses};
+    for (AstSenTree* const sentreep : senses) {
+        const std::string reason = LibReadAllowVisitor::reason(sentreep, funcWrittenVarps);
+        if (!reason.empty()) return "a wait " + reason;
+    }
+    return "";
+}
+// The same for all processes: one waiting for that may only resume in the next evaluation
+static std::string libWaitReason(const LogicClasses& logicClasses,
+                                 const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    for (const ProcessList* const listp :
+         {&logicClasses.m_initial, &logicClasses.m_comb, &logicClasses.m_clocked,
+          &logicClasses.m_hybrid, &logicClasses.m_changed, &logicClasses.m_postponed,
+          &logicClasses.m_observed, &logicClasses.m_reactive}) {
+        for (const Process& process : *listp) {
+            const std::string reason = libWaitReason(process.m_procp, funcWrittenVarps);
+            if (!reason.empty()) return reason;
+        }
+    }
+    return "";
+}
+
+// Call back on each read of a process, in the order of its statements, that may be of a value it
+// did not write itself before in the same run, with the bits of these: a write counts for the
+// reads after it, but one in a branch or loop only for those there. A function called is seen
+// once, as if called first. Reads in assertion action blocks of an always_comb or always_latch
+// are left out, as these do not make it sensitive to what they read (IEEE 1800-2023 9.2.2.2.1).
+class LibOutsideReadVisitor final : public VNVisitorConst {
+public:
+    using ReadFunc = std::function<void(const AstVarScope* vscp, const util::BitRange& bits)>;
+
+private:
+    // STATE
+    const std::unordered_set<const AstVarScope*>& m_ignorer;  // Variables not of interest
+    const ReadFunc m_f;  // Called for each such read
+    std::unordered_map<const AstVarScope*, util::BitRanges> m_written;  // What it wrote so far
+    std::vector<std::pair<const AstVarScope*, util::BitRanges>> m_undo;  // Those before a write
+    std::unordered_set<const AstCFunc*> m_calledps;  // Functions seen
+    bool m_inCallee = false;  // Under a called function
+    bool m_inTarget = false;  // Under the target of a blocking assignment
+    const bool m_actionReads;  // Reads in assertion action blocks are the process's, too
+
+    // METHODS
+    // Iterate with what is written there not counting for later reads
+    template <typename T_Callable>
+    void scoped(T_Callable&& f) {
+        const size_t before = m_undo.size();
+        f();
+        while (m_undo.size() > before) {
+            m_written[m_undo.back().first] = std::move(m_undo.back().second);
+            m_undo.pop_back();
+        }
+    }
+
+    // VISITORS
+    void visit(AstVarRef* nodep) override {
+        const AstVarScope* const vscp = nodep->varScopep();
+        // Variables declared in a called function are not the process's (as foreachLogicAccess)
+        if (m_inCallee && nodep->varp()->isFuncLocal()) return;
+        if (nodep->varp()->ignoreSchedWrite() || m_ignorer.count(vscp)) return;
+        bool exact = true;
+        const util::BitRange bits = libAccessedBits(nodep, &exact);
+        if (nodep->access().isReadOrRW()) {
+            if (nodep->inAssertAction() && !m_actionReads) return;
+            // Nothing uses the value of one that only orders the process
+            if (VN_IS(nodep->backp(), StmtExpr)) return;
+            if (!LibPositionRange::reachable(nodep)) return;
+            const auto it = m_written.find(vscp);
+            if (it == m_written.end()) {
+                m_f(vscp, bits);
+            } else {
+                for (const util::BitRange& part : it->second.uncovered(bits)) m_f(vscp, part);
+            }
+        } else if (exact && m_inTarget) {
+            util::BitRanges& written = m_written[vscp];
+            m_undo.emplace_back(vscp, written);
+            written.add(bits);
+        }
+    }
+    void visit(AstNodeAssign* nodep) override {
+        // The value first, which may read what this writes
+        iterateConst(nodep->rhsp());
+        VL_RESTORER(m_inTarget);
+        m_inTarget = VN_IS(nodep, Assign);
+        iterateConst(nodep->lhsp());
+    }
+    void visit(AstIf* nodep) override {
+        iterateConst(nodep->condp());
+        scoped([&]() { iterateAndNextConstNull(nodep->thensp()); });
+        scoped([&]() { iterateAndNextConstNull(nodep->elsesp()); });
+    }
+    void visit(AstNodeCCall* nodep) override {
+        scoped([&]() { iterateChildrenConst(nodep); });
+        // Whatever it calls, also a task or method, whose reads do not run the process
+        AstCFunc* const funcp = nodep->funcp();
+        if (nodep->inAssertAction() && !m_actionReads) return;
+        if (!m_calledps.emplace(funcp).second) return;
+        VL_RESTORER(m_inCallee);
+        VL_RESTORER(m_inTarget);
+        m_inCallee = true;
+        m_inTarget = false;
+        std::unordered_map<const AstVarScope*, util::BitRanges> written;
+        written.swap(m_written);
+        scoped([&]() { iterateChildrenConst(funcp); });
+        written.swap(m_written);
+    }
+    void visit(AstSenTree*) override {}  // Sensitivities are not reads of the run
+    // What an expression writes may depend on its other operands, as may what is in any other
+    // statement holding statements
+    void visit(AstNodeExpr* nodep) override {
+        if (VN_IS(nodep, Sel) || VN_IS(nodep, NodeSel) || VN_IS(nodep, StructSel)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        VL_RESTORER(m_inTarget);
+        // The parts of a concatenation are targets, too
+        if (!VN_IS(nodep, Concat)) m_inTarget = false;
+        if (m_inTarget) {
+            iterateChildrenConst(nodep);
+        } else {
+            scoped([&]() { iterateChildrenConst(nodep); });
+        }
+    }
+    void visit(AstNode* nodep) override {
+        scoped([&]() { iterateChildrenConst(nodep); });
+    }
+
+public:
+    LibOutsideReadVisitor(const AstNodeProcedure* procp,
+                          const std::unordered_set<const AstVarScope*>& ignore, ReadFunc f)
+        : m_ignorer{ignore}
+        , m_f{std::move(f)}
+        , m_actionReads{!VN_IS(procp, Always) || !VN_AS(procp, Always)->userComb()} {
+        iterateAndNextConstNull(procp->stmtsp());
+    }
+};
+
+// What is known of the writes of variables, from before any logic moves out of its process: each
+// write in the netlist is noted first, and then what a process of a known kind does is claimed.
+// The rest is by something not known to run anything, as code calling a function from outside.
+class LibWriteFacts final {
+    // STATE
+    std::unordered_map<const AstVarRef*, const AstVarScope*> m_unclaimed;  // Writes not claimed
+    std::unordered_map<const AstVarScope*, util::BitRanges> m_unknown;  // Bits of these
+    std::unordered_map<const AstVarScope*, util::BitRanges> m_waiting;  // Bits processes write
+                                                                        // that wait
+    std::vector<const AstNodeProcedure*> m_procps;  // Processes with claims that must remain
+    std::vector<const AstNodeProcedure*> m_waitingps;  // Processes that wait
+
+    // METHODS
+    // Call 'f' with each node of 'rootp' and of all it calls, in no order
+    template <typename T_Callable>
+    static void foreachReached(const AstNode* rootp, T_Callable&& f) {
+        std::unordered_set<const AstCFunc*> followed;
+        std::vector<const AstNode*> todo{rootp};
+        while (!todo.empty()) {
+            const AstNode* const nodep = todo.back();
+            todo.pop_back();
+            nodep->foreach([&](const AstNode* subp) {
+                f(subp);
+                const AstNodeCCall* const callp = VN_CAST(subp, NodeCCall);
+                if (callp && followed.emplace(callp->funcp()).second) {
+                    todo.push_back(callp->funcp());
+                }
+            });
+        }
+    }
+    // Claim all writes of 'nodep', and of all it calls, as of a process that waits
+    void claimWaiting(const AstNode* nodep) {
+        foreachReached(nodep, [&](const AstNode* subp) {
+            const AstVarRef* const refp = VN_CAST(subp, VarRef);
+            if (!refp || !refp->access().isWriteOrRW()) return;
+            m_waiting[refp->varScopep()].add(libAccessedBits(refp));
+            m_unclaimed.erase(refp);
+        });
+    }
+    // Do not take the writes of a process to run what is sensitive to them if it has a 'wait' for
+    // what another process that waits writes: whatever any process resumes for, one in a 'wait'
+    // goes on once its condition holds, so also if that was just made so in the same resumption,
+    // without what it waits for having changed as far as the scheduler has seen
+    void distrustWaits() {
+        std::unordered_map<const AstVarScope*, std::unordered_set<const AstNodeProcedure*>>
+            writers;
+        for (const AstNodeProcedure* const procp : m_waitingps) {
+            foreachReached(procp, [&](const AstNode* nodep) {
+                const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+                if (refp && refp->access().isWriteOrRW()) {
+                    writers[refp->varScopep()].emplace(procp);
+                }
+            });
+        }
+        for (const AstNodeProcedure* const procp : m_waitingps) {
+            bool forks = false;  // So another process may be a part of this one
+            std::vector<const AstSenTree*> senses;  // Of its 'wait' statements
+            foreachReached(procp, [&](const AstNode* nodep) {
+                if (VN_IS(nodep, Fork)) forks = true;
+                const AstCAwait* const awaitp = VN_CAST(nodep, CAwait);
+                const AstCMethodHard* const callp
+                    = awaitp ? VN_CAST(awaitp->exprp(), CMethodHard) : nullptr;
+                if (!callp || !awaitp->sentreep()) return;
+                if (callp->method() != VCMethod::SCHED_TRIGGER) return;
+                // Resumed with any other (see VlTriggerScheduler::trigger())
+                const AstConst* const readyp = VN_CAST(callp->pinsp(), Const);
+                if (!readyp || !readyp->isZero()) senses.push_back(awaitp->sentreep());
+            });
+            const bool distrust
+                = std::any_of(senses.begin(), senses.end(), [&](const AstSenTree* sentreep) {
+                      return sentreep->exists([&](const AstVarRef* refp) {
+                          const auto it = writers.find(refp->varScopep());
+                          return it != writers.end()
+                                 && (forks || it->second.size() > 1 || !it->second.count(procp));
+                      });
+                  });
+            if (!distrust) continue;
+            foreachReached(procp, [&](const AstNode* nodep) {
+                const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+                if (refp && refp->access().isWriteOrRW()) {
+                    m_unknown[refp->varScopep()].add({0, std::numeric_limits<int>::max()});
+                }
+            });
+        }
+    }
+    void claim(const ProcessList& processes, bool once) {
+        for (const Process& process : processes) {
+            bool waits = process.m_procp->isSuspendable();
+            foreachReached(process.m_procp, [&](const AstNode* nodep) {
+                const AstCFunc* const funcp = VN_CAST(nodep, CFunc);
+                if (VN_IS(nodep, Fork) || VN_IS(nodep, CAwait) || (funcp && funcp->isCoroutine()))
+                    waits = true;
+            });
+            if (waits) {
+                claimWaiting(process.m_procp);
+                m_waitingps.push_back(process.m_procp);
+                continue;
+            }
+            util::foreachLogicRef(process.m_procp, [&](const AstVarRef* refp, VAccess access) {
+                if (access.isWriteOrRW()) m_unclaimed.erase(refp);
+            });
+            if (!once) m_procps.push_back(process.m_procp);
+        }
+    }
+
+public:
+    // Note all writes, while all logic is in the netlist
+    explicit LibWriteFacts(const AstNetlist* netlistp) {
+        netlistp->foreach([&](const AstVarRef* refp) {
+            if (!refp->access().isWriteOrRW()) return;
+            if (!refp->varScopep() || refp->varp()->ignoreSchedWrite()) return;
+            m_unclaimed.emplace(refp, refp->varScopep());
+        });
+        // The functions committing nonblocking assignments are called by the scheduler, which
+        // knows what they write, but not with other writes of the process
+        netlistp->foreach([&](const AstNbaEnqueue* enqueuep) { claimWaiting(enqueuep->funcp()); });
+    }
+    // Claim those of the processes, before any is taken apart
+    void claim(const LogicClasses& logicClasses) {
+        // What is set once, before any other process runs, does not change
+        claim(logicClasses.m_static, true);
+        claim(logicClasses.m_initial, true);
+        for (const ProcessList* const listp :
+             {&logicClasses.m_comb, &logicClasses.m_hybrid, &logicClasses.m_changed,
+              &logicClasses.m_clocked, &logicClasses.m_postponed, &logicClasses.m_observed,
+              &logicClasses.m_reactive}) {
+            claim(*listp, false);
+        }
+        for (const auto& pair : m_unclaimed) {
+            // The whole variable, as these need not be in a statement
+            m_unknown[pair.second].add({0, std::numeric_limits<int>::max()});
+        }
+        m_unclaimed.clear();
+        distrustWaits();
+    }
+    // Whether something not known may write the variable
+    bool unknown(const AstVarScope* vscp) const { return m_unknown.count(vscp); }
+    // Whether a process that waits may write any of the bits
+    bool waiting(const AstVarScope* vscp, const util::BitRanges& bits) const {
+        const auto it = m_waiting.find(vscp);
+        return it != m_waiting.end() && it->second.intersects(bits);
+    }
+    // Whether all processes with claims are among the given ones, so none was replaced
+    bool remain(const std::vector<const Process*>& processps) const {
+        std::unordered_set<const AstNodeProcedure*> procps;
+        for (const Process* const processp : processps) procps.emplace(processp->m_procp);
+        return std::all_of(m_procps.begin(), m_procps.end(),
+                           [&](const AstNodeProcedure* procp) { return procps.count(procp) > 0; });
+    }
+};
+
+// The bits whose changes run a process: those the items of its sensitivity list are of
+static std::unordered_map<const AstVarScope*, util::BitRanges>
+libChangeBits(const Process& process) {
+    std::unordered_map<const AstVarScope*, util::BitRanges> result;
+    for (const AstSenItem* itemp = process.m_senTreep->sensesp(); itemp;
+         itemp = VN_AS(itemp->nextp(), SenItem)) {
+        if (itemp->edgeType() != VEdgeType::ET_CHANGED
+            && itemp->edgeType() != VEdgeType::ET_HYBRID) {
+            continue;
+        }
+        const AstNodeExpr* basep = itemp->sensp();
+        while (true) {
+            if (const AstSel* const selp = VN_CAST(basep, Sel)) {
+                basep = selp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(basep, NodeSel)) {
+                basep = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        const AstVarRef* const refp = VN_CAST(basep, VarRef);
+        if (!refp) continue;
+        bool exact = true;
+        const util::BitRange bits = libAccessedBits(refp, &exact);
+        if (exact) result[refp->varScopep()].add(bits);
+    }
+    return result;
+}
+
+// Whether combinational logic may read what another process writes without being run by it, so
+// that only the runs of an evaluation reusing results, or skipping, would leave out give it the
+// new value, and why, or an empty string. Asks what runs each process, its implicit sensitivities
+// and, of hybrid logic, the changes of its sensitivities, rather than assuming that what it reads
+// does: it may read a part of a variable after writing another at a position not known, or only
+// be ordered after a writer (see util::computeImplicitSensitivities). A fact missing is a reason,
+// too. 'onlyps' has the processes to judge, or is nullptr for all.
+std::string libReadsNotRunBy(const LogicClasses& logicClasses, const LibWriteFacts& facts,
+                             const std::unordered_set<const AstNodeProcedure*>* onlyps) {
+    static const char* const REASON = "reads what does not run it";
+    static const char* const REASON_UNKNOWN = "reads what may be written unseen";
+    struct Read final {
+        size_t m_index;  // The process, in 'processps'
+        const AstVarScope* m_vscp;  // The variable
+        util::BitRanges m_bits;  // Those of its bits no change of which runs the process
+    };
+    std::vector<const Process*> processps;
+    std::vector<Read> reads;
+    std::unordered_set<const AstVarScope*> readVscps;  // Those of 'reads'
+    for (const ProcessList* const listp :
+         {&logicClasses.m_comb, &logicClasses.m_hybrid, &logicClasses.m_changed,
+          &logicClasses.m_clocked, &logicClasses.m_postponed, &logicClasses.m_observed,
+          &logicClasses.m_reactive}) {
+        const bool sensitive = listp == &logicClasses.m_comb || listp == &logicClasses.m_hybrid
+                               || listp == &logicClasses.m_changed;
+        for (const Process& process : *listp) {
+            const size_t index = processps.size();
+            processps.push_back(&process);
+            if (!sensitive || (onlyps && !onlyps->count(process.m_procp))) continue;
+            // The triggered state of an event ends with the time step, which runs nothing
+            bool endsByTime = false;
+            util::foreachLogicActionRef(
+                process.m_procp, [&](const AstVarRef* refp, VAccess, bool inAction) {
+                    const AstCMethodHard* const callp = VN_CAST(refp->backp(), CMethodHard);
+                    if (!inAction && callp && callp->method() == VCMethod::EVENT_IS_TRIGGERED) {
+                        endsByTime = true;
+                    }
+                });
+            if (endsByTime) return REASON;
+            const std::unordered_map<const AstVarScope*, util::BitRanges> changes
+                = libChangeBits(process);
+            std::vector<const AstVarScope*> order;
+            std::unordered_map<const AstVarScope*, util::BitRanges> readBits;
+            LibOutsideReadVisitor{process.m_procp, process.m_implicitSen,
+                                  [&](const AstVarScope* vscp, const util::BitRange& bits) {
+                                      util::BitRanges& ranges = readBits[vscp];
+                                      if (ranges.empty()) order.push_back(vscp);
+                                      ranges.add(bits);
+                                  }};
+            for (const AstVarScope* const vscp : process.m_implicitSen) {
+                if (facts.unknown(vscp)) return REASON_UNKNOWN;
+            }
+            for (const AstVarScope* const vscp : order) {
+                if (facts.unknown(vscp)) return REASON_UNKNOWN;
+                util::BitRanges bits = readBits[vscp];
+                const auto it = changes.find(vscp);
+                if (it != changes.end()) {
+                    util::BitRanges others;
+                    for (const util::BitRange& range : bits.ranges()) {
+                        for (const util::BitRange& part : it->second.uncovered(range)) {
+                            others.add(part);
+                        }
+                    }
+                    bits = std::move(others);
+                }
+                if (bits.empty()) continue;
+                readVscps.emplace(vscp);
+                reads.push_back({index, vscp, std::move(bits)});
+            }
+        }
+    }
+    if (!facts.remain(processps)) return REASON_UNKNOWN;
+    if (reads.empty()) return "";
+    // A process that waits may write this at another time than what else would run the reader
+    for (const Read& read : reads) {
+        if (facts.waiting(read.m_vscp, read.m_bits)) return REASON;
+    }
+    const auto soleWriter = [&](size_t index) {
+        const AstAlways* const alwaysp = VN_CAST(processps[index]->m_procp, Always);
+        return alwaysp
+               && (alwaysp->keyword() == VAlwaysKwd::ALWAYS_COMB
+                   || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH);
+    };
+    // The processes writing each of these variables, with the bits they may write
+    struct Write final {
+        size_t m_index;  // The process, in 'processps'
+        util::BitRange m_bits;  // The bits
+        bool m_exact;  // It writes all of these
+    };
+    std::unordered_map<const AstVarScope*, std::vector<Write>> writers;
+    for (size_t index = 0; index < processps.size(); ++index) {
+        util::foreachLogicRef(processps[index]->m_procp,
+                              [&](const AstVarRef* refp, VAccess access) {
+                                  if (!access.isWriteOrRW()) return;
+                                  const AstVarScope* const vscp = refp->varScopep();
+                                  if (!readVscps.count(vscp)) return;
+                                  bool exact = true;
+                                  const util::BitRange bits = libAccessedBits(refp, &exact);
+                                  writers[vscp].push_back({index, bits, exact});
+                              });
+    }
+    std::unordered_map<size_t, std::unordered_set<const AstVarScope*>> written;
+    for (const Read& read : reads) {
+        const auto it = writers.find(read.m_vscp);
+        if (it == writers.end()) continue;
+        const std::unordered_set<const AstVarScope*>& implicitSen
+            = processps[read.m_index]->m_implicitSen;
+        for (const Write& write : it->second) {
+            if (write.m_index == read.m_index) continue;
+            util::BitRanges bits;
+            bits.add(write.m_bits);
+            // What a process writes at a position not known is not what another writes, if either
+            // is an always_comb or always_latch (IEEE 1800-2023 9.2.2.2)
+            if (!write.m_exact) {
+                util::BitRanges others;
+                for (const Write& other : it->second) {
+                    if (other.m_index != write.m_index && other.m_exact
+                        && (soleWriter(write.m_index) || soleWriter(other.m_index))) {
+                        others.add(other.m_bits);
+                    }
+                }
+                bits = util::BitRanges{};
+                for (const util::BitRange& part : others.uncovered(write.m_bits)) bits.add(part);
+            }
+            if (!bits.intersects(read.m_bits)) continue;
+            // Combinational logic runs after each process writing anything it is sensitive to
+            const auto result
+                = written.emplace(write.m_index, std::unordered_set<const AstVarScope*>{});
+            if (result.second) {
+                util::foreachLogicAccess(processps[write.m_index]->m_procp,
+                                         [&](const AstVarScope* vscp, VAccess access) {
+                                             if (access.isWriteOrRW()
+                                                 && !vscp->varp()->ignoreSchedWrite()) {
+                                                 result.first->second.emplace(vscp);
+                                             }
+                                         });
+            }
+            const std::unordered_set<const AstVarScope*>& writes = result.first->second;
+            if (std::none_of(implicitSen.begin(), implicitSen.end(),
+                             [&](const AstVarScope* vscp) { return writes.count(vscp) > 0; })) {
+                return REASON;
+            }
+        }
+    }
+    return "";
+}
+
+// 'affectingpsr' is set to the processes that may affect an output
 bool libComboCacheable(const LogicClasses& logicClasses,
                        const VirtIfaceTriggers& virtIfaceTriggers,
                        const std::unordered_set<const AstVar*>& funcWrittenVarps,
-                       const std::unordered_set<const AstVar*>& libFuncWrittenVarps) {
+                       const std::unordered_set<const AstVar*>& libFuncWrittenVarps,
+                       std::unordered_set<const AstNodeProcedure*>& affectingpsr) {
     const auto notCacheable = [](const char* reasonp) {
         V3Stats::addStat(
             std::string{"Scheduling, library combinational results not reused, "} + reasonp, 1);
@@ -3423,8 +4049,8 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     std::unordered_map<const AstVarScope*, std::vector<size_t>> writers;
     for (const ProcessList* const listp :
          {&logicClasses.m_static, &logicClasses.m_initial, &logicClasses.m_comb,
-          &logicClasses.m_clocked, &logicClasses.m_hybrid, &logicClasses.m_postponed,
-          &logicClasses.m_observed, &logicClasses.m_reactive}) {
+          &logicClasses.m_clocked, &logicClasses.m_hybrid, &logicClasses.m_changed,
+          &logicClasses.m_postponed, &logicClasses.m_observed, &logicClasses.m_reactive}) {
         for (const Process& process : *listp) {
             const size_t index = logics.size();
             logics.push_back({process.m_procp, process.m_senTreep, listp, {}, {}});
@@ -3480,6 +4106,9 @@ bool libComboCacheable(const LogicClasses& logicClasses,
             }
         }
     }
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (affects[index]) affectingpsr.emplace(logics[index].m_procp);
+    }
     // A process waiting only on events it reads resumes on a change of what it waits on: in the
     // update that changes it, which is not reused, or in a clock update, whose results replace
     // those of a reused call. Delays, waits on dynamic triggers and forks resume otherwise.
@@ -3527,13 +4156,8 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     };
     for (size_t index = 0; index < logics.size(); ++index) {
         if (!affects[index] || !logics[index].m_procp->isSuspendable()) continue;
-        std::vector<AstSenTree*> senses;
-        LibWaitSensesVisitor{logics[index].m_procp, senses};
-        for (AstSenTree* const sentreep : senses) {
-            const std::string readReason
-                = LibReadAllowVisitor::reason(sentreep, libFuncWrittenVarps);
-            if (!readReason.empty()) return notCacheable(("a wait " + readReason).c_str());
-        }
+        const std::string waitReason = libWaitReason(logics[index].m_procp, libFuncWrittenVarps);
+        if (!waitReason.empty()) return notCacheable(waitReason.c_str());
     }
     for (size_t index = 0; index < logics.size(); ++index) {
         if (!affects[index] || !runsInCombo(logics[index])) continue;
@@ -4774,12 +5398,15 @@ void schedule(AstNetlist* netlistp) {
     const std::unordered_set<const AstVar*> libFuncWrittenVarps
         = v3Global.opt.libCreate().empty() ? std::unordered_set<const AstVar*>{}
                                            : collectFuncWrittenVarps(netlistp, true);
+    std::unique_ptr<LibWriteFacts> libWriteFactsp;
+    if (!v3Global.opt.libCreate().empty()) libWriteFactsp.reset(new LibWriteFacts{netlistp});
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
     std::unordered_set<const AstVar*> libRegOutTaints;
+    std::unordered_set<const AstNodeProcedure*> libAffectingps;  // Processes affecting an output
     if (!v3Global.opt.libCreate().empty()) {
         libRegOutTaints = regOutTaints(logicClasses, virtIfaceTriggers);
         v3Global.libComboCache(libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps,
-                                                 libFuncWrittenVarps));
+                                                 libFuncWrittenVarps, libAffectingps));
         v3Global.libEvalEffects(libEvalEffects(netlistp, logicClasses, timingKit));
     }
 
@@ -4788,6 +5415,13 @@ void schedule(AstNetlist* netlistp) {
         addSizeStat("size of class: static", logicClasses.m_static);
         addSizeStat("size of class: initial", logicClasses.m_initial);
         addSizeStat("size of class: final", logicClasses.m_final);
+    }
+
+    // Before any process is taken apart
+    std::string libWaits;  // Why the library may not skip evaluations with the same inputs
+    if (libWriteFactsp) {
+        libWriteFactsp->claim(logicClasses);
+        libWaits = libWaitReason(logicClasses, libFuncWrittenVarps);
     }
 
     // Step 4: Schedule static, initial and final logic classes in source order
@@ -4803,6 +5437,28 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 5: Break combinational cycles by introducing hybrid logic
     breakCycles(netlistp, logicClasses);
+    // Now what runs each process is final
+    bool libGuardable = true;  // Whether the library may skip evaluations with the same inputs
+    if (!v3Global.opt.libCreate().empty()) {
+        if (v3Global.libComboCache()) {
+            const std::string reason
+                = libReadsNotRunBy(logicClasses, *libWriteFactsp, &libAffectingps);
+            if (!reason.empty()) {
+                v3Global.libComboCache(false);
+                V3Stats::addStat("Scheduling, library combinational results not reused, " + reason,
+                                 1);
+            }
+        }
+        if (!v3Global.libComboCache()) {
+            const std::string reason
+                = libWaits.empty() ? libReadsNotRunBy(logicClasses, *libWriteFactsp, nullptr)
+                                   : libWaits;
+            if (!reason.empty()) {
+                libGuardable = false;
+                V3Stats::addStat("Scheduling, library combo eval guard refused, " + reason, 1);
+            }
+        }
+    }
     if (v3Global.opt.stats()) {
         addSizeStat("size of class: clocked", logicClasses.m_clocked);
         addSizeStat("size of class: combinational", logicClasses.m_comb);
@@ -4844,7 +5500,8 @@ void schedule(AstNetlist* netlistp) {
 
     if (!v3Global.opt.libCreate().empty()
         && libComboGuardable(netlistp, logicClasses, logicRegions, logicReplicas, timingKit,
-                             funcWrittenVarps, libFuncWrittenVarps)) {
+                             funcWrittenVarps, libFuncWrittenVarps)
+        && libGuardable) {
         v3Global.libComboGuard(true);
         V3Stats::addStat("Scheduling, library combo eval guard enabled", 1);
     }
