@@ -119,6 +119,33 @@ module t;
       `checkd(m.try_get(w70), 1);
       `checkh(w70, {70{1'b1}});
     end
+    begin : union_members
+      // A message is taken into the member itself, though the union is wider
+      union {
+        logic [66:0] m;
+        logic [199:0] all;
+      } wide;
+      union {
+        logic [6:0] m;
+        logic [63:0] all;
+      } narrow;
+      logic [66:0] w67;
+      logic [6:0] w7;
+      wide.all = '1;
+      narrow.all = '1;
+      w67 = 67'h12345;
+      w7 = 7'h12;
+      void'(m.try_put(w67));
+      void'(m.try_put(w7));
+      `checkd(m.try_get(narrow.m), -1);
+      `checkd(m.try_peek(wide.m), 1);
+      `checkh(wide.m, 67'h12345);
+      wide.all = '1;
+      `checkd(m.try_get(wide.m), 1);
+      `checkh(wide.m, 67'h12345);
+      `checkd(m.try_get(narrow.m), 1);
+      `checkh(narrow.m, 7'h12);
+    end
     begin : enums
       enum {A, B} e1;
       enum {C, D} e2;

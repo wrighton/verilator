@@ -270,6 +270,15 @@ class CleanVisitor final : public VNVisitor {
         }
         setClean(nodep, nodep->cleanOut());
     }
+    void visit(AstCExpr* nodep) override {
+        iterateChildren(nodep);
+        for (AstNode* const argp : VNList<AstNode>{nodep->nodesp()}) {
+            AstNodeExpr* const exprp = VN_CAST(argp, NodeExpr);
+            // One written, as by a mailbox get(), is the variable itself, not its value
+            if (exprp && !exprp->isLValue()) ensureClean(exprp);
+        }
+        setClean(nodep, true);
+    }
     void visit(AstCExprUser* nodep) override {
         iterateChildren(nodep);
         computeCppWidth(nodep);
