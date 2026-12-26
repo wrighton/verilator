@@ -92,9 +92,16 @@ static constexpr int modelWholeRead = 64;
 // outweighs what it saves on its elements
 static constexpr int modelByArraysTotal = 1024;
 static constexpr int modelByArraysEach = 4;
-// Terms of a solve-before layer, before the last, past which it is not spread (see
-// solvePhaseValues)
+// Terms of a solve-before layer, before the last, past which its spreading may not end, and past
+// which it is not spread (see solvePhaseValues)
 static constexpr int diversityLayerTerms = 8;
+static constexpr int diversityLayerTermsMax = 16;
+// Of a layer whose spreading may not end, the solver work (see solverWork) all its checks may
+// take, that one of them may, and their number: one that can be spread takes less, while one
+// with few solutions far apart takes many times the solve itself
+static constexpr uint64_t diversityLayerWork = 1000000;
+static constexpr uint64_t diversityLayerCheckWork = 150000;
+static constexpr int diversityLayerChecks = 256;
 // Bits past which a product by a literal solves many times slower bit-blasted, with QF_BV,
 // than with QF_ABV (see smtBitBlastCostly)
 static constexpr size_t bitBlastWidthMax = 64;
@@ -3792,7 +3799,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         m_phaseSampleStats.clear();
     }
     if (rngr.saved() || distPauses().rngReseeds != rngr.reseeds()) {
-        distPauses() = DistPauses{rngr.reseeds(), {}};
+        distPauses() = DistPauses{rngr.reseeds(), {}, {}};
     }
 
     // Fix the function arguments solved in earlier rounds (IEEE 1800-2023 18.5.11); a solve
@@ -6256,7 +6263,7 @@ void VlRandomizerState::markRowTerms(std::vector<PinTerm>& termsr, const RowTies
 }
 
 bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
-                                    const std::vector<std::string>* uniqueExprsp)
+                                    const std::vector<std::string>* uniqueExprsp, SpreadEnd* endp)
     VL_REQUIRES(sess.m_mutex) {
     // Tie each term, a variable, array element or part of one, to a random value via an
     // assumption literal and drop the literals that conflict with the constraints. Dropped
@@ -6305,14 +6312,15 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     // Checks spreading more terms (variables and array elements, not bits) take more work,
     // about the square of their number, of the terms sampled and of the groups of sums
     const uint64_t nterms = std::min<uint64_t>(terms.size() + sumTerms, diversityMaxTerms);
-    const uint64_t checkLimit = spreadCheckLimit(nterms);
+    const uint64_t checkLimit = endp ? diversityLayerCheckWork : spreadCheckLimit(nterms);
     const VlSolverLimit limit{sess, checkLimit};
+    const uint64_t workBefore = endp ? solverWork(sess) : 0;
     std::string keep;  // Surviving literals
     int lits = 0;  // Literals declared so far
     // A solve leaving uniqueness groups to be checked lazily keeps its values when the first
     // check fails, which then has the groups' elements mostly equal, and take their whole
     // 'distinct' rather than spread values they discard (see refineUnique)
-    int checksLeft = m_uniqueLazy ? 1 : diversityMaxChecks;
+    int checksLeft = m_uniqueLazy ? 1 : endp ? diversityLayerChecks : diversityMaxChecks;
     // Satisfied checks are the slow ones on large problems; past their limit, no further
     // check is made and the literals kept so far are the result
     int satisfiedLeft = diversityMaxSatisfied;
@@ -6359,7 +6367,7 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         }
         if (!m_rowGuards.empty()) drawRowGuards(rngr, terms, unguarded, rowTies);
     } else {
-        fastTargets(targets, large, nullptr);
+        fastTargets(targets, large || endp, nullptr);
     }
     // A size a solve keeping sizes leaves free, to a value of its range, see boundSizes
     for (const auto& sizeRange : m_sizeRanges) {
@@ -6417,10 +6425,16 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
             emitTerm(term);
             os << " #b";
             // The elements of an array share its targets
-            const auto targetIt = term.lsb ? targets.end()
-                                  : term.varp->dimension()
-                                      ? targets.find(term.varp->VlRandomVar::datap(0))
-                                      : targets.find(term.varp->datap(0));
+            const void* basep
+                = term.varp->dimension() ? term.varp->VlRandomVar::datap(0) : term.varp->datap(0);
+            if (endp && !basep) {
+                // An element ordered, a term of its own
+                const auto arrayIt = m_solveBeforeArrays.find(term.varp->name());
+                if (arrayIt != m_solveBeforeArrays.end()) {
+                    basep = arrayIt->second->VlRandomVar::datap(0);
+                }
+            }
+            const auto targetIt = term.lsb ? targets.end() : targets.find(basep);
             const auto tiedIt = term.lsb || term.varp->dimension()
                                     ? tiedGuards.end()
                                     : tiedGuards.find(term.varp->datap(0));
@@ -6531,6 +6545,7 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
                 conflicted.push_back(members[diversitySample(i, members.size())]);
             }
         }
+        if (endp && solverWork(sess) - workBefore > diversityLayerWork) checksLeft = 0;
         // Out of checks, the last model, which satisfies keep, is the result
         if (checksLeft <= 0) break;
         if (conflicted.empty()) {
@@ -6626,6 +6641,11 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
             if (!any) continue;
             for (const PinTerm& term : slots[sloti]) split(term);
         }
+    }
+    if (endp) {
+        *endp = checksLeft <= 0 || sess.cut() ? SpreadEnd::RAN_OUT
+                : settled                     ? SpreadEnd::ENDED
+                                              : SpreadEnd::UNSETTLED;
     }
     if (!settled) {
         // Out of checks, or a check failed or was cut short. With none kept, that is solving
@@ -7908,7 +7928,7 @@ static constexpr size_t distFixedFirst = 512;
 static constexpr size_t distFixedBytesMax = 4 * 1024 * 1024;
 // Solves the first of an object's tests in vain in a row pauses those of the array for, each
 // further one twice as many, up to the most, as state in the constraints that changes from call
-// to call makes each test another
+// to call makes each test another; likewise the spreading of a layer that ran out
 static constexpr uint32_t distPauseMin = 4;
 static constexpr uint32_t distPauseMax = 64;
 
@@ -11273,6 +11293,7 @@ const VlRandomVar* VlRandomizerState::solveBeforeVarp(const std::string& name) {
             term = "(select " + term + " #x" + indices[i].substr(8 - width / 4) + ")";
         }
         m_solveBeforeArrays[name] = arrIt->second.get();
+        m_solveBeforeArrays[term] = arrIt->second.get();  // As its variable is named
         return (m_solveBeforeElems[name]
                 = std::make_shared<const VlRandomVar>(term, arrIt->second->width(), nullptr, 0,
                                                       std::numeric_limits<std::uint32_t>::max()))
@@ -12053,10 +12074,11 @@ bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
     // final phase spreads its variables, rather than leave its values to the solver. A tie
     // that conflicts is split down to bits, so a range that is not a power of two still leans
     // to the solver's choice (a residual), unless the variable's range constraints give its
-    // first tie (fastTargets). A larger layer keeps one random parity over its bits:
-    // spreading it would cost a check or more per term, many times the solve itself on a slow
-    // solver, and the solver's choice within the parity remains (a residual too). The values
-    // are then read again, with the elements up to the sizes.
+    // first tie (fastTargets). A layer of more terms first takes values satisfying one random
+    // parity over its bits, which stand if its checks run out before it is spread. One of still
+    // more keeps them: spreading it would cost a check or more per term, many times the solve
+    // itself on a slow solver, and the solver's choice within the parity remains (a residual
+    // too). The values are then read again, with the elements up to the sizes.
     if (spreads()) {
         // The baseline values read, the call can do without these checks
         const VlSolverOptional optional{sess};
@@ -12082,28 +12104,9 @@ bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
             if (std::find(sized.begin(), sized.end(), varp) == sized.end()) add(varp);
         }
         for (const VlRandomVar* const varp : sized) add(sizeVarp(*varp));
-        bool diverse = false;  // Whether the model is to be read again
-        bool unanswered = false;  // Whether a command may be unanswered
-        if (spread.size() <= static_cast<size_t>(diversityLayerTerms)) {
-            diverse = spreadTerms(rngr, sess, std::move(spread), nullptr);
-            unanswered = !diverse;
-        } else {
-            // Scoped to this layer's own vars -- see randomConstraint's comment -- and the
-            // sizes of its sized arrays
-            std::vector<std::string> hashVars = layerVars;
-            for (const VlRandomVar* const varp : sized) {
-                hashVars.push_back(sizeVarp(*varp)->name());
-            }
-            os << "(assert ";
-            randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN, &hashVars);
-            os << ")\n";
-            os << "(check-sat)\n";
-            const VlSolverStatus status = sess.readStatus();
-            diverse = status == VlSolverStatus::SAT;
-            unanswered = status == VlSolverStatus::FAIL;
-        }
-        if (diverse) {
-            // An unusable reply leaves the baseline values
+        // The values of the current model
+        const auto readAgain = [&]() VL_REQUIRES(sess.m_mutex) {
+            // An unusable reply leaves the values read before
             std::map<std::string, std::string> rechecked;
             bool read = false;
             if (fixedTerms.empty()) {
@@ -12117,9 +12120,58 @@ bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
             } else {
                 m_spreadFailed = true;
             }
-        } else if (unanswered) {
+        };
+        // Whether the spreading may not end, or not be made
+        const bool large = spread.size() > static_cast<size_t>(diversityLayerTerms);
+        bool spreadable = spread.size() <= static_cast<size_t>(diversityLayerTermsMax);
+        // Not of a round of refineUnique, which takes one check
+        DistPause* const pausep = large && spreadable && !m_uniqueLazy
+                                      ? &distPauses().layers[layerVars.front()]
+                                      : nullptr;
+        if (pausep && pausep->skips) {
+            --pausep->skips;
+            spreadable = false;
+        }
+        bool unanswered = false;  // Whether a command may be unanswered
+        bool cut = false;  // A check was cut short, or failed, so no other is made
+        if (large) {
+            // Scoped to this layer's own vars -- see randomConstraint's comment -- and the
+            // sizes of its sized arrays
+            std::vector<std::string> hashVars = layerVars;
+            for (const VlRandomVar* const varp : sized) {
+                hashVars.push_back(sizeVarp(*varp)->name());
+            }
+            // In a scope if the layer is then spread, which it does not constrain
+            if (spreadable) sess.push();
+            os << "(assert ";
+            randomConstraint(os, rngr, _VL_SOLVER_HASH_LEN, &hashVars);
+            os << ")\n(check-sat)\n";
+            const VlSolverStatus status = sess.readStatus();
+            if (status == VlSolverStatus::SAT) readAgain();
+            if (spreadable) sess.pop();
+            unanswered = status == VlSolverStatus::FAIL;
+            cut = status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT;
+        }
+        if (spreadable && !cut) {
+            SpreadEnd end = SpreadEnd::ENDED;
+            const bool diverse
+                = spreadTerms(rngr, sess, std::move(spread), nullptr, large ? &end : nullptr);
+            // If it did not end, it may have spread little, so less than the parity
+            if (diverse && end == SpreadEnd::ENDED) readAgain();
+            // Twice in a row, as one call can have other constraints than those after it
+            if (pausep) {
+                const bool again = pausep->vain;
+                pausep->vain = end == SpreadEnd::RAN_OUT;
+                pausep->length = !again || !pausep->vain ? 0
+                                 : pausep->length ? std::min(2 * pausep->length, distPauseMax)
+                                                  : distPauseMin;
+                pausep->skips = pausep->length;
+            }
+            unanswered = !diverse;
+        }
+        if (unanswered) {
             // Only the diversity commands can be unanswered, and the next phase starts afresh
-            // or out of their scope, so get back in step here and keep the baseline values
+            // or out of their scope, so get back in step here and keep the values read
             m_spreadFailed |= sess.failed();
             sess.resync();
         }

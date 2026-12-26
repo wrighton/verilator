@@ -1716,10 +1716,15 @@ class VlRandomizerState VL_NOT_FINAL {
     struct DistPause final {
         uint32_t skips = 0;  // Later solves that do not test them
         uint32_t length = 0;  // Solves the last test, in vain, paused them for
+        bool vain = false;  // Of a layer, its last spreading ran out
     };
     struct DistPauses final {
         uint64_t rngReseeds = 0;  // rngr.reseeds() they are of
         std::unordered_map<std::string, DistPause> arrays;  // By name
+        // The solve-before layers whose spreading ran out of checks or of work twice in a row, by
+        // their first variable, with the pause of it: it would likely do so again (see
+        // solvePhaseValues)
+        std::unordered_map<std::string, DistPause> layers;
     };
     DistPauses m_distPauses;
     DistPauses* m_distPausesSharedp = nullptr;  // As m_ug2Sharedp, those of its object
@@ -1862,9 +1867,11 @@ class VlRandomizerState VL_NOT_FINAL {
                                      const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
                                      std::vector<std::string>& assertedr, DistPick& keptr);
     // Moves the current model's values of terms towards random ones (see solveDiversity);
-    // true if the model current after it holds them, still to be read
+    // true if the model current after it holds them, still to be read. Into *endp if set, how it
+    // ended, its work then bounded by diversityLayerWork.
+    enum class SpreadEnd : uint8_t { ENDED, UNSETTLED, RAN_OUT };
     bool spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
-                     const std::vector<std::string>* uniqueExprsp);
+                     const std::vector<std::string>* uniqueExprsp, SpreadEnd* endp = nullptr);
     // A variable, and its element by its first index, or -1 for all of it
     using VarRowKey = std::pair<const VlRandomVar*, int64_t>;
     struct VarRowKeyHash final {
