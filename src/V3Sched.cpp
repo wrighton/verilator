@@ -1091,17 +1091,26 @@ bool icoInputDetectForPublic() {
 // scheduler orders. Visits each node once. Called before scheduling creates its own functions.
 class SchedFuncWrittenVisitor final : public VNVisitorConst {
     std::unordered_set<const AstVar*>& m_varpsr;  // The variables written
+    // Functions committing nonblocking assignments the scheduler orders, if not counted
+    std::unordered_set<const AstCFunc*> m_commits;
+    const bool m_withoutCommits;  // Not counting those, nor processes that suspend
     bool m_collect = false;  // Under a function, or the arguments of a call to one
 
+    void visit(AstNbaEnqueue* nodep) override {
+        if (!m_withoutCommits) iterateChildrenConst(nodep);
+    }
     void visit(AstCFunc* nodep) override {
+        // A process that suspends runs as a coroutine, which the scheduler resumes
+        if (m_commits.count(nodep) || (m_withoutCommits && nodep->isCoroutine())) return;
         VL_RESTORER(m_collect);
         m_collect = true;
         iterateChildrenConst(nodep);
     }
     void visit(AstNodeCCall* nodep) override {
         VL_RESTORER(m_collect);
-        // The outputs of a DPI import are results its caller assigns
-        if (!nodep->funcp()->dpiImportWrapper()) m_collect = true;
+        // The outputs of a DPI import are results its caller assigns, as are all for the reuse
+        // of a library, which follows the calls
+        if (!nodep->funcp()->dpiImportWrapper() && !m_withoutCommits) m_collect = true;
         iterateChildrenConst(nodep);
     }
     void visit(AstVarRef* nodep) override {
@@ -1110,14 +1119,22 @@ class SchedFuncWrittenVisitor final : public VNVisitorConst {
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
-    SchedFuncWrittenVisitor(AstNetlist* netlistp, std::unordered_set<const AstVar*>& varps)
-        : m_varpsr{varps} {
+    SchedFuncWrittenVisitor(AstNetlist* netlistp, std::unordered_set<const AstVar*>& varps,
+                            bool withoutCommits)
+        : m_varpsr{varps}
+        , m_withoutCommits{withoutCommits} {
+        if (withoutCommits) {
+            netlistp->foreach(
+                [&](const AstNbaEnqueue* enqp) { m_commits.emplace(enqp->funcp()); });
+        }
         iterateConst(netlistp);
     }
 };
-std::unordered_set<const AstVar*> collectFuncWrittenVarps(AstNetlist* netlistp) {
+// With 'withoutCommits', not counting the commits of nonblocking assignments the scheduler orders
+std::unordered_set<const AstVar*> collectFuncWrittenVarps(AstNetlist* netlistp,
+                                                          bool withoutCommits = false) {
     std::unordered_set<const AstVar*> varps;
-    SchedFuncWrittenVisitor{netlistp, varps};
+    SchedFuncWrittenVisitor{netlistp, varps, withoutCommits};
     return varps;
 }
 
@@ -2922,6 +2939,7 @@ public:
 // wait, process control), or a write into a class object, whose state outlives the evaluation
 // outside the variables of the library
 class LibEffectVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
     bool m_found = false;  // Found one
 
     static bool plainStmt(const AstNode* nodep) {
@@ -2938,6 +2956,29 @@ class LibEffectVisitor final : public VNVisitorConst {
         return assignp && assignp->lhsp()->exists([](const AstMemberRef* selp) {
             return VN_IS(selp->fromp()->dtypep()->skipRefp(), ClassRefDType);
         });
+    }
+    // A statement calling a function is judged by the call
+    void visit(AstStmtExpr* nodep) override {
+        if (m_found) return;
+        if (VN_IS(nodep->exprp(), NodeCCall)) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        visit(static_cast<AstNode*>(nodep));
+    }
+    // A call of a function is an effect only through what the function does, unless the function
+    // is foreign, may suspend, or is a method of a class object
+    void visit(AstNodeCCall* nodep) override {
+        if (m_found) return;
+        AstCFunc* const funcp = nodep->funcp();
+        if (funcp->dpiImportWrapper() || funcp->dpiExportDispatcher() || funcp->dpiExportImpl()
+            || funcp->isCoroutine() || VN_IS(nodep, CMethodCall)
+            || (funcp->scopep() && VN_IS(funcp->scopep()->modp(), Class))) {
+            m_found = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+        if (m_visited.emplace(funcp).second) iterateChildrenConst(funcp);
     }
     void visit(AstNode* nodep) override {
         if (m_found) return;
@@ -3045,9 +3086,220 @@ bool icoVpiHidden(AstNode* logicp, const std::unordered_set<const AstVar*>& func
 // it runs without a change of its inputs, if it computes something differently each time, like
 // a random number or a file read, or through functions called through DPI. A write through the
 // VPI runs the update of the clocks, whose newer results the wrapper then selects.
+// Whether everything logic affecting a library's outputs reads, the functions it calls included,
+// is something the evaluation reusing its results would see change: a port, or a variable of the
+// block every writer of which the scheduler sees, compiler state, constants, the arguments and
+// automatic locals of a function called, through nodes named here. Anything else, as a member of
+// a class object, a variable written in a function or through the VPI, a forced variable, the
+// time, a random number, user C code or a foreign function, refuses the reuse.
+class LibReadAllowVisitor final : public VNVisitorConst {
+    const std::unordered_set<const AstVar*>& m_funcWrittenVarps;  // Written in functions
+    std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
+    std::string m_reason;  // Why not, if not
+    bool m_inFunc = false;  // In the body of a function followed
+    bool m_inReport = false;  // Under a report, whose message may take the time
+    bool m_inReportCond = false;  // Under the condition of a branch
+
+    void refuse(const std::string& reason) {
+        if (m_reason.empty()) m_reason = reason;
+    }
+    // A variable whose value the evaluation sees change
+    bool namedVar(const AstVar* varp) const {
+        // An automatic variable of a function, as its arguments and result
+        if (varp->isFuncLocal()) return !varp->lifetime().isStatic();
+        if (icoIsCompilerState(varp) || varp->varType() == VVarType::XTEMP) return true;
+        if (varp->isClassMember()) return false;
+        // Under --vpi, a write through the VPI drops the results kept for reuse (see
+        // V3ProtectLib), so a variable written from outside, deposited or forced, is named. A
+        // write of C++ code through the model's members between two evaluations is not seen.
+        if ((varp->isSigUserRWPublic() || varp->isSigCppPublic() || varp->isForceable())
+            && (!v3Global.opt.vpi() || varp->isWrittenByDpi())) {
+            return false;
+        }
+        if (m_funcWrittenVarps.count(varp)) return false;
+        const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+        while (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = adtypep->subDTypep()->skipRefp();
+        }
+        return dtypep->isIntegralOrPacked() && !dtypep->isEvent();
+    }
+
+    void visit(AstVarRef* nodep) override {
+        if (!m_reason.empty()) return;
+        if (nodep->access().isReadOrRW() && !namedVar(nodep->varp())) {
+            refuse(nodep->varp()->isClassMember() ? "reads a member of a class object"
+                   : nodep->varp()->isSigUserRWPublic() || nodep->varp()->isSigCppPublic()
+                           || nodep->varp()->isForceable()
+                       ? "reads a variable C code may write"
+                   : m_funcWrittenVarps.count(nodep->varp())
+                       ? "reads a variable written in a function"
+                       : "reads a variable of a type not named");
+        }
+    }
+    // A function called is followed, unless foreign, suspending or a method of a class object
+    void visit(AstNodeCCall* nodep) override {
+        if (!m_reason.empty()) return;
+        AstCFunc* const funcp = nodep->funcp();
+        if (funcp->dpiImportWrapper() || funcp->dpiExportDispatcher() || funcp->dpiExportImpl()) {
+            refuse("calls a foreign function");
+            return;
+        }
+        if (funcp->isCoroutine()) {
+            refuse("calls a function that may suspend");
+            return;
+        }
+        if (VN_IS(nodep, CMethodCall)
+            || (funcp->scopep() && VN_IS(funcp->scopep()->modp(), Class))) {
+            refuse("calls a method of a class object");
+            return;
+        }
+        iterateChildrenConst(nodep);
+        if (m_visited.emplace(funcp).second) {
+            VL_RESTORER(m_inFunc);
+            m_inFunc = true;
+            iterateChildrenConst(funcp);
+        }
+    }
+    // A method of compiler state, as the queue of deferred reports or what a process waits on
+    void visit(AstCMethodHard* nodep) override {
+        if (!m_reason.empty()) return;
+        const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
+        const AstBasicDType* const basicp = refp ? refp->varp()->basicp() : nullptr;
+        if (!refp
+            || !(refp->varp()->isInternal() || refp->varp()->ignoreSchedWrite()
+                 || refp->varp()->isTemp() || (basicp && basicp->isTriggerScheduler()))) {
+            refuse("calls a method not of compiler state");
+            return;
+        }
+        // Its arguments may hold C code the compiler made, as names, or a report
+        VL_RESTORER(m_inReportCond);
+        VL_RESTORER(m_inReport);
+        m_inReportCond = true;
+        m_inReport = true;
+        iterateAndNextConstNull(nodep->pinsp());
+    }
+    // The condition of a branch may read what the compiler checks in C code, as the assertion
+    // controls, which decide only whether reports run
+    void visit(AstIf* nodep) override {
+        if (!m_reason.empty()) return;
+        {
+            VL_RESTORER(m_inReportCond);
+            m_inReportCond = true;
+            iterateConst(nodep->condp());
+        }
+        iterateAndNextConstNull(nodep->thensp());
+        iterateAndNextConstNull(nodep->elsesp());
+    }
+    // The commit of nonblocking assignments the compiler queued writes what they wrote
+    void visit(AstNbaCommit*) override {}
+    // An event of the compiler that only starts reports (see findIcoReportEvents)
+    void visit(AstFireEvent* nodep) override {
+        if (!m_reason.empty()) return;
+        const AstVarRef* const refp = VN_CAST(nodep->operandp(), VarRef);
+        if (!refp || !refp->varp()->isInternal()) refuse("triggers an event");
+    }
+    // A nonblocking assignment the queue of the compiler commits: its values are read now
+    void visit(AstNbaEnqueue* nodep) override {
+        if (!m_reason.empty()) return;
+        if (nodep->delayp()) {
+            refuse("delays a nonblocking assignment");
+            return;
+        }
+        iterateAndNextConstNull(nodep->argsp());
+    }
+    // The test of a loop may read C code the compiler made, as whether the simulation ends
+    void visit(AstLoopTest* nodep) override {
+        if (!m_reason.empty()) return;
+        VL_RESTORER(m_inReportCond);
+        m_inReportCond = true;
+        iterateChildrenConst(nodep);
+    }
+    // Reports may take the time
+    void visit(AstDisplay* nodep) override {
+        if (!m_reason.empty()) return;
+        VL_RESTORER(m_inReport);
+        m_inReport = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (!m_reason.empty()) return;
+        // Named statements and expressions, pure and predictable from what they read
+        const bool named
+            = VN_IS(nodep, NodeProcedure) || VN_IS(nodep, NodeAssign) || VN_IS(nodep, If)
+              || VN_IS(nodep, Loop) || VN_IS(nodep, LoopTest) || VN_IS(nodep, StmtExpr)
+              || VN_IS(nodep, CReturn) || VN_IS(nodep, JumpBlock) || VN_IS(nodep, JumpGo)
+              || VN_IS(nodep, CLocalScope) || VN_IS(nodep, Comment) || VN_IS(nodep, Stop)
+              || VN_IS(nodep, Finish) || VN_IS(nodep, CFunc) || VN_IS(nodep, Var)
+              || VN_IS(nodep, SenTree) || VN_IS(nodep, SenItem) || VN_IS(nodep, CAwait)
+              || VN_IS(nodep, ExprStmt) || VN_IS(nodep, Const) || VN_IS(nodep, NodeBiop)
+              || VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeTriop) || VN_IS(nodep, Cond)
+              || VN_IS(nodep, ArraySel) || VN_IS(nodep, Concat) || VN_IS(nodep, Replicate)
+              || VN_IS(nodep, CCast) || VN_IS(nodep, MatchMasked) || VN_IS(nodep, ConsArray)
+              || VN_IS(nodep, ConsArrayItem)
+              // The arguments do not change during a run
+              || VN_IS(nodep, TestPlusArgs)
+              // The initial value of a variable; one random at each evaluation, as with
+              // --x-initial unique, is one of the values an unknown may take
+              || VN_IS(nodep, CReset)
+              || (m_inReport
+                  && (VN_IS(nodep, SFormatF) || VN_IS(nodep, SFormatArg) || VN_IS(nodep, ScopeName)
+                      || VN_IS(nodep, Time) || VN_IS(nodep, TimeD)))
+              || (VN_IS(nodep, CExpr) && (m_inReportCond || nodep->isPure()))
+              || VN_IS(nodep, Text);
+        if (const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr)) {
+            if (!m_inReport && !(m_inReportCond && VN_IS(nodep, CExpr))
+                && !exprp->isPredictOptimizable() && !VN_IS(nodep, ExprStmt)
+                && !VN_IS(nodep, TestPlusArgs)) {
+                refuse("reads a value not predictable from its operands");
+                return;
+            }
+        }
+        if (!named) {
+            refuse(std::string{"reads through a node not named: "} + nodep->typeName());
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+    LibReadAllowVisitor(AstNode* nodep, const std::unordered_set<const AstVar*>& funcWrittenVarps)
+        : m_funcWrittenVarps{funcWrittenVarps} {
+        iterateConst(nodep);
+    }
+
+public:
+    // Why logic reads something not named, if it does
+    static std::string reason(AstNode* nodep,
+                              const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+        return LibReadAllowVisitor{nodep, funcWrittenVarps}.m_reason;
+    }
+};
+
+// The sensitivities a process that suspends waits on, through the tasks it calls too
+class LibWaitSensesVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
+    std::vector<AstSenTree*>& m_sensesr;  // Sensitivities found
+
+    void visit(AstCAwait* nodep) override {
+        if (AstSenTree* const sentreep = nodep->sentreep()) m_sensesr.push_back(sentreep);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        iterateChildrenConst(nodep);
+        if (m_visited.emplace(nodep->funcp()).second) iterateChildrenConst(nodep->funcp());
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    LibWaitSensesVisitor(AstNode* nodep, std::vector<AstSenTree*>& sensesr)
+        : m_sensesr{sensesr} {
+        iterateConst(nodep);
+    }
+};
+
 bool libComboCacheable(const LogicClasses& logicClasses,
                        const VirtIfaceTriggers& virtIfaceTriggers,
-                       const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+                       const std::unordered_set<const AstVar*>& funcWrittenVarps,
+                       const std::unordered_set<const AstVar*>& libFuncWrittenVarps) {
     const auto notCacheable = [](const char* reasonp) {
         V3Stats::addStat(
             std::string{"Scheduling, library combinational results not reused, "} + reasonp, 1);
@@ -3074,6 +3326,7 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     // The variables that may affect an output, through the logic writing them
     struct Logic final {
         AstNodeProcedure* m_procp;  // The process
+        AstSenTree* m_senTreep;  // Its sensitivities
         const ProcessList* m_listp;  // Its class
         std::vector<const AstVarScope*> m_reads;  // What it reads, its sensitivities included
         std::vector<const AstVarScope*> m_writes;  // What it writes
@@ -3086,7 +3339,7 @@ bool libComboCacheable(const LogicClasses& logicClasses,
           &logicClasses.m_observed, &logicClasses.m_reactive}) {
         for (const Process& process : *listp) {
             const size_t index = logics.size();
-            logics.push_back({process.m_procp, listp, {}, {}});
+            logics.push_back({process.m_procp, process.m_senTreep, listp, {}, {}});
             Logic& logic = logics.back();
             process.m_senTreep->foreach(
                 [&](const AstVarRef* refp) { logic.m_reads.push_back(refp->varScopep()); });
@@ -3161,6 +3414,45 @@ bool libComboCacheable(const LogicClasses& logicClasses,
         if ((logic.m_listp == &logicClasses.m_comb || logic.m_listp == &logicClasses.m_hybrid)
             && LibUnrepeatableVisitor::found(logic.m_procp, affecting)) {
             return notCacheable("unrepeatable combinational logic");
+        }
+    }
+    // Only logic a combinational update may run reads values a reused call would not see: not
+    // what runs once at the start, nor what only edges of top level inputs wake, which are the
+    // clocks only the clock updates pass, and which no call is reused for. Nor a process that
+    // suspends without delays: it resumes only on a change of what it waits on, which a reused
+    // call, with the inputs of the previous one, does not bring, unless what it waits on changes
+    // without the evaluation seeing it, so that is judged.
+    const auto runsInCombo = [&](const Logic& logic) {
+        if (logic.m_procp->isSuspendable()) return false;
+        if (logic.m_listp == &logicClasses.m_initial || logic.m_listp == &logicClasses.m_static) {
+            return false;
+        }
+        if (!logic.m_senTreep || !logic.m_senTreep->sensesp()) return true;
+        for (const AstSenItem* itemp = logic.m_senTreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            const AstVarRef* const refp = VN_CAST(itemp->sensp(), VarRef);
+            if (!itemp->edgeType().anEdge() || !refp || !refp->varp()->isPrimaryInish()) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (!affects[index] || !logics[index].m_procp->isSuspendable()) continue;
+        std::vector<AstSenTree*> senses;
+        LibWaitSensesVisitor{logics[index].m_procp, senses};
+        for (AstSenTree* const sentreep : senses) {
+            const std::string readReason
+                = LibReadAllowVisitor::reason(sentreep, libFuncWrittenVarps);
+            if (!readReason.empty()) return notCacheable(("a wait " + readReason).c_str());
+        }
+    }
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (!affects[index] || !runsInCombo(logics[index])) continue;
+        for (AstNode* const nodep : {static_cast<AstNode*>(logics[index].m_procp),
+                                     static_cast<AstNode*>(logics[index].m_senTreep)}) {
+            const std::string readReason = LibReadAllowVisitor::reason(nodep, libFuncWrittenVarps);
+            if (!readReason.empty()) return notCacheable(readReason.c_str());
         }
     }
     // Combinational logic the 'ico' region runs at every evaluation (see icoFirstIterationRead and
@@ -4376,12 +4668,17 @@ void schedule(AstNetlist* netlistp) {
     const std::unordered_set<const AstVar*> funcWrittenVarps
         = v3Global.opt.vpiWriteInvalidation() ? collectFuncWrittenVarps(netlistp)
                                               : std::unordered_set<const AstVar*>{};
+    // Every variable written in a function, whatever the options, for what a library's reuse
+    // may read; before gathering unlinks the processes, which enqueue the commits it skips
+    const std::unordered_set<const AstVar*> libFuncWrittenVarps
+        = v3Global.opt.libCreate().empty() ? std::unordered_set<const AstVar*>{}
+                                           : collectFuncWrittenVarps(netlistp, true);
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
     std::unordered_set<const AstVar*> libRegOutTaints;
     if (!v3Global.opt.libCreate().empty()) {
         libRegOutTaints = regOutTaints(logicClasses, virtIfaceTriggers);
-        v3Global.libComboCache(
-            libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps));
+        v3Global.libComboCache(libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps,
+                                                 libFuncWrittenVarps));
         v3Global.libEvalEffects(libEvalEffects(netlistp, logicClasses, timingKit));
     }
 

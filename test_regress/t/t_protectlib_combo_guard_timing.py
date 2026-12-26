@@ -17,8 +17,11 @@ test.compile(verilator_flags2=['--hierarchical', '--timing', '--stats'],
 # Processes waiting on the clock and inputs alone let the model using the library reuse the
 # results of the combinational update, which then needs no guard
 for mod in ("sub_tguard_edge", "sub_tguard_wait", "sub_tguard_change", "sub_tguard_task",
-            "sub_tguard_disable", "sub_tguard_comb", "sub_tguard_nba", "sub_tnoguard_fork"):
+            "sub_tguard_disable", "sub_tguard_comb", "sub_tguard_nba"):
     test.file_grep_not(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt", r'results not reused')
+# Nor one with a fork the runtime synchronizes
+test.file_grep_not(f"{test.obj_dir}/Vsub_tnoguard_fork/Vsub_tnoguard_fork__stats.txt",
+                   r'not reused')
 for mod in ("sub_tnoguard_forever", "sub_tnoguard_dynamic"):
     test.file_grep(f"{test.obj_dir}/V{mod}/V{mod}__stats.txt",
                    r'library combinational results not reused, suspendable logic\s+(\d+)', 1)

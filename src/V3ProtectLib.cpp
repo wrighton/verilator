@@ -616,6 +616,11 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add("static void " + m_libName + "_protectlib_vpi_write(void* vhandlep__V) {\n");
             castPtr(fl, txtp);
             if (v3Global.libComboGuard()) txtp->add(/**/ "handlep__V->__Vm_vpiDirty = true;\n");
+            // A write through the VPI drops the results kept for reuse, as new data does
+            if (v3Global.libComboCache()) {
+                txtp->add(/**/ "if (handlep__V->__Vm_newDataCbp) "
+                               "handlep__V->__Vm_newDataCbp(handlep__V->__Vm_newDataSymsp);\n");
+            }
             txtp->add(/**/ "handlep__V->m_vpiWriteCbp(handlep__V->m_vpiWriteSymsp);\n");
             addComment(txtp, fl, "That model may itself be an instance of a library");
             txtp->add(/**/ "const VerilatedSyms* const symsp__V = handlep__V->m_vpiWriteSymsp;\n");
