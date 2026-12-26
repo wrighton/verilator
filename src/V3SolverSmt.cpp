@@ -1947,12 +1947,18 @@ class FastConstraintBuilder final {
 public:
     // State expressions may contain pure native functions, but never hidden
     // randomized reads, virtual/DPI dispatch, recursion, or side effects.
+    // Whether a read through a class handle may find it null. Not that of the object calling
+    // randomize(), captured as a variable of the 'with'.
     static bool checkedReceiver(AstNode* nodep) {
-        return nodep->exists([](const AstNode* partp) {
+        const auto checked = [](const AstNodeExpr* const fromp) {
+            const AstVarRef* const refp = VN_CAST(fromp, VarRef);
+            return fromp->isClassHandleValue() && !(refp && refp->varp()->name() == "__Vthis");
+        };
+        return nodep->exists([&](const AstNode* partp) {
             if (const AstMemberRef* const refp = VN_CAST(partp, MemberRef))
-                return refp->fromp()->isClassHandleValue();
+                return checked(refp->fromp());
             if (const AstMethodCall* const callp = VN_CAST(partp, MethodCall))
-                return callp->fromp()->isClassHandleValue();
+                return checked(callp->fromp());
             return false;
         });
     }
@@ -2091,11 +2097,13 @@ private:
     }
     // Pure state leaves can supply runtime bounds/weights without evaluating an
     // arbitrary constraint function or depending on another solve round.
-    bool isStateLeaf(const AstNodeExpr* exprp) const {
+    static bool isStateRef(const AstVarRef* refp) {
+        return !refp->user1() && !refp->varp()->rand().isRandomizable()
+               && !refp->varp()->isStdRandomizeArg();
+    }
+    static bool isStateLeaf(const AstNodeExpr* exprp) {
         const AstVarRef* const refp = VN_CAST(exprp, VarRef);
-        return refp && !refp->user1() && !refp->varp()->rand().isRandomizable()
-               && !refp->varp()->isStdRandomizeArg()
-               && exprp->dtypep()->skipRefp()->isIntegralOrPacked();
+        return refp && isStateRef(refp) && exprp->dtypep()->skipRefp()->isIntegralOrPacked();
     }
     AstNodeExpr* newBoundKeyp(AstNodeExpr* boundp) const {
         FileLine* const fl = boundp->fileline();
@@ -2366,7 +2374,7 @@ private:
     }
     AstNodeStmt* newStateRangep(AstConstraintExpr* exprp) {
         if (!m_wideTarget
-            && !exprp->exprp()->exists([&](const AstVarRef* refp) { return isStateLeaf(refp); })) {
+            && !exprp->exprp()->exists([&](const AstVarRef* refp) { return isStateRef(refp); })) {
             return nullptr;
         }
         FileLine* const fl = exprp->fileline();
@@ -2472,7 +2480,7 @@ private:
         if (!isTarget(distp->exprp())) return nullptr;
         const bool needsNative
             = distp->exprp()->width() != m_viewWidth
-              || distp->exists([&](const AstVarRef* refp) { return isStateLeaf(refp); })
+              || distp->exists([&](const AstVarRef* refp) { return isStateRef(refp); })
               || distp->exists([](const AstNodeFTaskRef*) { return true; });
         if (!needsNative) return nullptr;
         const int operandWidth = distp->exprp()->width();
