@@ -5826,7 +5826,8 @@ VlRandomizerState::rowDomain(const std::unordered_map<const void*, FastTarget>& 
 }
 
 // Of a row chain whose selector no dist draws, its guards chainBegin to end, the branch
-// taken into branchr, each by its share of the solutions; false if none has any
+// taken into branchr, or end - chainBegin if none, each by its share of the solutions; false if
+// none has any
 bool VlRandomizerState::pickRowShare(VlRNG& rngr, const std::vector<FastRanges>& branchValues,
                                      size_t chainBegin, size_t end,
                                      const std::vector<std::vector<size_t>>& guardTargets,
@@ -5858,8 +5859,8 @@ bool VlRandomizerState::pickRowShare(VlRNG& rngr, const std::vector<FastRanges>&
                        && row.firstp->count == target.count;
             });
             if (rowIt == rows.end()) {
-                rows.push_back({&target, std::vector<FastRanges>(end - chainBegin),
-                                std::vector<bool>(end - chainBegin, false)});
+                rows.push_back({&target, std::vector<FastRanges>(logs.size()),
+                                std::vector<bool>(logs.size(), false)});
                 rowIt = std::prev(rows.end());
             }
             Row& row = *rowIt;
@@ -5978,6 +5979,10 @@ void VlRandomizerState::drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& t
                 ++branch;
             }
         } else {
+            // No branch, if the chain has no 'else'
+            if (!m_rowGuards[end - 1].otherwise) {
+                branchValues.push_back(fastSubtract(domain, before));
+            }
             if (!pickRowShare(rngr, branchValues, chainBegin, end, guardTargets, unguarded,
                               branch)) {
                 continue;
@@ -5991,7 +5996,7 @@ void VlRandomizerState::drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& t
         // drops that chain's targets only, while those of the others still fit the value
         tiesr.selectors[selKey] = RowTie{value, chain};
         // The elements of the rows the branch taken targets, each to its range there
-        if (branch >= branchValues.size()) continue;
+        if (branch >= end - chainBegin) continue;
         for (const size_t t : guardTargets[chainBegin + branch]) {
             const FastConstraint& target = m_rowTargets[t];
             const FastRanges ranges
@@ -6142,6 +6147,14 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
                                  : -std::numeric_limits<double>::infinity());
             branchValues.push_back(std::move(taking));
         }
+        // No branch, if the chain has no 'else'
+        if (!m_spreadGuards[end - 1].otherwise) {
+            FastRanges taking = fastSubtract(domain, before);
+            const QData count = fastCount(taking);
+            logs.push_back(count ? std::log2(static_cast<double>(count))
+                                 : -std::numeric_limits<double>::infinity());
+            branchValues.push_back(std::move(taking));
+        }
         // The variables the branches target, with their values in each
         struct Targeted final {
             int width;
@@ -6167,8 +6180,8 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
             if (pair.second) {
                 order.push_back(constraint.datap);
                 target.width = constraint.width;
-                target.ranges.resize(end - begin);
-                target.targeted.resize(end - begin, false);
+                target.ranges.resize(logs.size());
+                target.targeted.resize(logs.size(), false);
             }
             if (target.width != constraint.width) continue;
             const FastRanges ranges = fastUnion(constraint.ranges);
