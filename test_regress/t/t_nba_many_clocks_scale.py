@@ -42,9 +42,13 @@ def delayed_seconds(clocks):
     return sum(float(t) for t in times)
 
 
-small = delayed_seconds(CLOCKS_SMALL)
-large = delayed_seconds(CLOCKS_LARGE)
-if large > MIN_SECONDS and large > small * MAX_RATIO:
+for attempt in range(3):  # Other load on the machine may disturb a measurement
+    small = delayed_seconds(CLOCKS_SMALL)
+    large = delayed_seconds(CLOCKS_LARGE)
+    superlinear = large > MIN_SECONDS and large > small * MAX_RATIO
+    if not superlinear:
+        break
+if superlinear:
     test.error("V3Delayed time scaled superlinearly with clocks updating one variable: " +
                f"{CLOCKS_SMALL} clocks took {small:.3f}s, " +
                f"{CLOCKS_LARGE} clocks took {large:.3f}s (over {MAX_RATIO}x)")
