@@ -7005,11 +7005,80 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    // Type of the comparison of a dist expression with one of its values or bounds
+    // (IEEE 1800-2023 11.6.1, 11.8.1)
+    static AstNodeDType* distCompareDTypep(const AstNodeExpr* exprp, const AstNode* valuep) {
+        return exprp->findBitOrLogicDType(
+            std::max(exprp->width(), valuep->width()),
+            std::max(exprp->widthMin(), valuep->widthMin()),
+            VSigning::fromBool(exprp->isSigned() && valuep->isSigned()),
+            exprp->dtypep()->isFourstate() || valuep->dtypep()->isFourstate());
+    }
+    // Whether the value of an operand of a dist may depend on the width and sign of its context
+    // (IEEE 1800-2023 Table 11-21).
+    // That of a bitwise or conditional operation does only by its operands, as long as it
+    // extends none by their sign.
+    static bool distUsesContext(const AstNode* nodep) {
+        const auto operandUses = [nodep](const AstNodeExpr* operandp) {
+            return distUsesContext(operandp)
+                   || (operandp->isSigned() && operandp->width() != nodep->width());
+        };
+        if (VN_IS(nodep, And) || VN_IS(nodep, Or) || VN_IS(nodep, Xor)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return operandUses(biopp->lhsp()) || operandUses(biopp->rhsp());
+        }
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            return operandUses(condp->thenp()) || operandUses(condp->elsep());
+        }
+        // A fill literal as '1 takes its width from there, too (IEEE 1800-2023 5.7.1)
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            return constp->num().autoExtend();
+        }
+        return VN_IS(nodep, Add) || VN_IS(nodep, Sub) || VN_IS(nodep, Mul) || VN_IS(nodep, Div)
+               || VN_IS(nodep, ModDiv) || VN_IS(nodep, Pow) || VN_IS(nodep, Negate)
+               || VN_IS(nodep, Not) || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR)
+               || VN_IS(nodep, ShiftRS);
+    }
+    // Type an operand of a dist by dtypep if its value may depend on it. The comparison extends
+    // any other operand itself.
+    void widthDistOperand(AstDist* nodep, const char* side, AstNode* operandp,
+                          AstNodeDType* dtypep) {
+        if (distUsesContext(operandp) && !operandp->isDouble()
+            && !operandp->dtypep()->skipRefp()->similarDType(dtypep)) {
+            iterateCheck(nodep, side, operandp, CONTEXT_DET, FINAL, dtypep, EXTEND_EXP);
+        } else {
+            iterateCheckSelf(nodep, side, operandp, SELF, FINAL);
+        }
+    }
+    // Type of every comparison of a dist expression, or nullptr if they differ
+    static AstNodeDType* distExprDTypep(const AstDist* nodep) {
+        AstNodeDType* dtypep = nullptr;
+        for (const AstDistItem* const ditemp : nodep->itemspList()) {
+            // Of no value, whatever its type
+            const AstConst* const weightp = VN_CAST(ditemp->weightp(), Const);
+            if (weightp && weightp->isZero()) continue;
+            const AstInsideRange* const rangep = VN_CAST(ditemp->rangep(), InsideRange);
+            for (int side = 0; side < (rangep ? 2 : 1); ++side) {
+                const AstNode* const valuep = !rangep ? ditemp->rangep()
+                                              : side  ? rangep->rhsp()
+                                                      : rangep->lhsp();
+                if (VN_IS(valuep, Unbounded) || valuep->isDouble()) continue;
+                AstNodeDType* const comparep = distCompareDTypep(nodep->exprp(), valuep);
+                if (!dtypep) dtypep = comparep;
+                if (!dtypep->similarDType(comparep)) return nullptr;
+            }
+        }
+        return dtypep ? dtypep : nodep->exprp()->dtypep();
+    }
     // Type the operands of a dist that V3Randomize lowers. The expression is compared with each
     // value or bound as by its own '==', '>=' or '<=' (IEEE 1800-2023 18.5.3, 11.4.13), so each
-    // keeps its own type.
+    // has the type of its comparison. If those differ, each item has the expression so typed.
     void widthDistOperands(AstDist* nodep) {
-        iterateCheckSelf(nodep, "Dist expression", nodep->exprp(), SELF, FINAL);
+        AstNodeExpr* const typedExprp = nodep->exprp()->cloneTree(false);  // As before typing
+        AstNodeDType* const exprDTypep = distExprDTypep(nodep);
+        const bool perItem = !exprDTypep && distUsesContext(typedExprp);
+        widthDistOperand(nodep, "Dist expression", nodep->exprp(),
+                         exprDTypep ? exprDTypep : typedExprp->dtypep());
         for (AstDistItem* const ditemp : nodep->itemspList()) {
             AstInsideRange* const rangep = VN_CAST(ditemp->rangep(), InsideRange);
             for (int side = 0; side < (rangep ? 2 : 1); ++side) {
@@ -7018,8 +7087,17 @@ class WidthVisitor final : public VNVisitor {
                 const auto placedp = [&]() -> AstNode* {
                     return !rangep ? ditemp->rangep() : side ? rangep->rhsp() : rangep->lhsp();
                 };
-                if (VN_IS(placedp(), Unbounded)) continue;
-                iterateCheckSelf(nodep, "Dist Item", placedp(), SELF, FINAL);
+                const bool unbounded = VN_IS(placedp(), Unbounded);
+                AstNodeDType* const dtypep = unbounded || placedp()->isDouble()
+                                                 ? typedExprp->dtypep()
+                                                 : distCompareDTypep(typedExprp, placedp());
+                if (perItem) {
+                    AstNodeExpr* const exprp = typedExprp->cloneTree(false);
+                    ditemp->addExprsp(exprp);
+                    widthDistOperand(nodep, "Dist expression", exprp, dtypep);
+                }
+                if (unbounded) continue;
+                widthDistOperand(nodep, "Dist Item", placedp(), dtypep);
                 AstNodeExpr* const valuep = VN_AS(placedp(), NodeExpr);
                 // Weights and picks of constant ranges are computed at compile time. Any other
                 // bound, including one with x or z bits, stays as written for later checks.
@@ -7033,6 +7111,7 @@ class WidthVisitor final : public VNVisitor {
                 }
             }
         }
+        VL_DO_DANGLING(typedExprp->deleteTree(), typedExprp);
     }
 
     void visit(AstInside* nodep) override {

@@ -149,10 +149,88 @@ endclass
 // verilator lint_on REALCVT
 // verilator lint_on WIDTH
 
+// Each value and bound compared with the expression in the larger width of the two
+// verilator lint_off WIDTH
+class WideValues;
+  bit [7:0] a = 200;
+  bit [7:0] b = 100;
+  rand bit [15:0] x;
+  rand bit [15:0] y;
+  rand bit [15:0] z;
+  constraint c {
+    x dist {a + b := 1};
+    y dist {8'd200 + 8'd100 := 1};
+    z dist {'1 := 1};
+  }
+endclass
+
+class LeftOps;
+  rand bit [7:0] p;
+  rand bit [7:0] q;
+  rand bit [7:0] m;
+  constraint c_pq {(p + q) dist {300 := 1, [400 : 410] := 1};}
+  // 8 bits of m + 10 would accept m from 247 up
+  constraint c_m {(m + 8'd10) dist {[1 : 15] := 1};}
+endclass
+
+class PartRange;
+  bit [7:0] a = 200;
+  rand bit [7:0] u;
+  // [250 : 260]
+  constraint c {u dist {[250 : a + 60] := 1, 5 := 4};}
+endclass
+
+class Unreached;
+  bit [7:0] a = 200;
+  bit [15:0] b = 100;
+  rand bit [7:0] k;
+  // 300 := 2
+  constraint c {k dist {a + b := 2, 7 := 1, 9 := 3};}
+endclass
+
+class Shifts;
+  bit [7:0] a = 200;
+  bit [7:0] b = 100;
+  bit [7:0] f = 5;
+  rand bit [15:0] s1;
+  rand bit [15:0] s2;
+  rand bit [7:0] n1;
+  rand bit [7:0] n2;
+  constraint c {
+    s1 dist {(a + b) >> 1 := 1};
+    s2 dist {(a * f) >> 2 := 1};
+    n1 dist {(a + b) >> 1 := 1};
+    n2 dist {(a * f) >> 2 := 1};
+  }
+endclass
+// verilator lint_on WIDTH
+
 module t;
   // Quotient rounded down, unlike '/', to compare with '>>>'
   function automatic int floor_div(int a, int b);
     return a >= 0 ? a / b : -((b - 1 - a) / b);
+  endfunction
+
+  // What each dist allows, computed in 32 bits
+  function automatic bit left_ok(int p, int q);
+    return p + q == 300 || (p + q >= 400 && p + q <= 410);
+  endfunction
+  function automatic bit m_ok(int m);
+    return m + 10 >= 1 && m + 10 <= 15;
+  endfunction
+  function automatic bit part_ok(int u);
+    return u == 5 || (u >= 250 && u <= 260);
+  endfunction
+  function automatic bit unreached_ok(int k);
+    return k == 300 || k == 7 || k == 9;
+  endfunction
+
+  // Chi-square of two counts against shares w0 : w1, 1 degree of freedom;
+  // a correct draw exceeds 24.0 with probability about 1e-6
+  function automatic real chi2(int c0, int c1, real w0, real w1);
+    real e0 = (c0 + c1) * w0 / (w0 + w1);
+    real e1 = (c0 + c1) * w1 / (w0 + w1);
+    return (c0 - e0) * (c0 - e0) / e0 + (c1 - e1) * (c1 - e1) / e1;
   endfunction
 
   initial begin
@@ -170,6 +248,11 @@ module t;
     PowEach pe;
     ParamOps po;
     ConstOps co;
+    WideValues wide;
+    LeftOps left;
+    PartRange part;
+    Unreached unreached;
+    Shifts shifts;
 
     pv = new;
     repeat (4) begin
@@ -291,7 +374,7 @@ module t;
 
     macro_items = new;
     seen = '{0, 0, 0};
-    repeat (100) begin
+    repeat (400) begin
       randomize_result = macro_items.randomize();
       `checkd(randomize_result, 1);
       got = int'(macro_items.span);
@@ -300,6 +383,60 @@ module t;
       ++seen[got == 11 ? 0 : got < 0 ? 1 : 2];
     end
     foreach (seen[i]) `checkd(seen[i] > 0, 1);
+
+    // A value that is an operation, wider in the comparison than in itself; a fill literal
+    wide = new;
+    randomize_result = wide.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(wide.x, 300);
+    `checkd(wide.y, 300);
+    `checkd(wide.z, 16'hffff);
+
+    // An operation on the left side, against wider values
+    left = new;
+    repeat (32) begin
+      randomize_result = left.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(left_ok(int'(left.p), int'(left.q)), 1'b1);
+      `checkd(m_ok(int'(left.m)), 1'b1);
+    end
+
+    // A := range reached only in part: 6 of its 11 values; all 11 weigh, 11 : 4
+    part = new;
+    seen = '{0, 0, 0};
+    repeat (1500) begin
+      randomize_result = part.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(part_ok(int'(part.u)), 1'b1);
+      ++seen[part.u == 5 ? 1 : 0];
+    end
+    if (chi2(seen[0], seen[1], 11, 4) > 24.0) begin
+      $write("%%Error: range %0d, 5 %0d\n", seen[0], seen[1]);
+      `stop;
+    end
+
+    // An item no value reaches keeps its weight; the others share as 1 : 3
+    unreached = new;
+    seen = '{0, 0, 0};
+    repeat (800) begin
+      randomize_result = unreached.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(unreached_ok(int'(unreached.k)), 1'b1);
+      ++seen[unreached.k == 7 ? 0 : 1];
+    end
+    if (chi2(seen[0], seen[1], 1, 3) > 24.0) begin
+      $write("%%Error: 7 %0d, 9 %0d\n", seen[0], seen[1]);
+      `stop;
+    end
+
+    // A shift of a sum and of a product: wraps only in the narrower comparison
+    shifts = new;
+    randomize_result = shifts.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(shifts.s1, (200 + 100) >> 1);
+    `checkd(shifts.s2, (200 * 5) >> 2);
+    `checkd(int'(shifts.n1), ((200 + 100) % 256) >> 1);
+    `checkd(int'(shifts.n2), ((200 * 5) % 256) >> 2);
 
     $write("*-* All Finished *-*\n");
     $finish;

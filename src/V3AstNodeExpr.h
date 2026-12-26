@@ -688,6 +688,9 @@ class AstDistItem final : public AstNode {
     // Constraint distribution item
     // @astgen op1 := rangep : AstNodeExpr
     // @astgen op2 := weightp : AstNodeExpr
+    // The expression of the AstDist as compared with the value, or with each bound, if its
+    // comparisons differ in type
+    // @astgen op3 := exprsp : List[AstNodeExpr]
     bool m_isWhole = false;  // True for weight ':/', false for ':='
 public:
     AstDistItem(FileLine* fl, AstNodeExpr* rangep, AstNodeExpr* weightp)

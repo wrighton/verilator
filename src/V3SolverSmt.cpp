@@ -18577,12 +18577,27 @@ class SolverSmtLowering final : public V3SolverLowering {
         return cmpp;
     }
 
+    // The dist expression as compared with the value rangep of an item, or with its lower bound,
+    // or if 'upper' with its upper bound
+    static AstNodeExpr* distItemExprp(const AstDist* distp, const AstNodeExpr* rangep,
+                                      bool upper = false) {
+        const AstDistItem* const itemp = VN_CAST(rangep->backp(), DistItem);
+        if (!itemp || !itemp->exprsp()) return distp->exprp();
+        return upper ? VN_AS(itemp->exprsp()->nextp(), NodeExpr) : itemp->exprsp();
+    }
+
+    // Whether the bounds of range irp compare with the dist expression in different types: the
+    // values between them are then only known to the solver
+    static bool distBoundsDiffer(const AstDist* distp, const AstInsideRange* irp) {
+        return irp && !distItemExprp(distp, irp)->sameTree(distItemExprp(distp, irp, true));
+    }
+
     // (distExpr >= lo) && (distExpr <= hi), each bound compared as the explicit operator
     static AstNodeExpr* newDistRangeMembership(AstDist* distp, const AstInsideRange* irp) {
         FileLine* const fl = distp->fileline();
-        AstNodeExpr* const andp
-            = new AstLogAnd{fl, newDistCompare(fl, VNType::Gte, distp->exprp(), irp->lhsp()),
-                            newDistCompare(fl, VNType::Lte, distp->exprp(), irp->rhsp())};
+        AstNodeExpr* const andp = new AstLogAnd{
+            fl, newDistCompare(fl, VNType::Gte, distItemExprp(distp, irp), irp->lhsp()),
+            newDistCompare(fl, VNType::Lte, distItemExprp(distp, irp, true), irp->rhsp())};
         andp->user1(true);
         return andp;
     }
@@ -18665,9 +18680,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstInsideRange* const irp = VN_CAST(rangep, InsideRange);
         AstNodeExpr* const lop = irp ? irp->lhsp() : rangep;
         AstNodeExpr* const hip = irp ? irp->rhsp() : rangep;
-        const int width = distp->exprp()->width();
-        const bool loSigned = distp->exprp()->isSigned() && lop->isSigned();
-        const bool hiSigned = distp->exprp()->isSigned() && hip->isSigned();
+        const AstNodeExpr* const exprp = distItemExprp(distp, rangep);
+        const int width = exprp->width();
+        const bool loSigned = exprp->isSigned() && lop->isSigned();
+        const bool hiSigned = exprp->isSigned() && hip->isSigned();
         // A bound with x or z bits is computed at runtime, as base did
         const auto twoStatep = [](AstNodeExpr* exprp) -> const AstConst* {
             const AstConst* const constp = VN_CAST(exprp, Const);
@@ -18676,6 +18692,21 @@ class SolverSmtLowering final : public V3SolverLowering {
         const AstConst* const loConstp = twoStatep(lop);
         const AstConst* const hiConstp = twoStatep(hip);
         std::vector<DistPiece> pieces;
+        if (distBoundsDiffer(distp, irp)) {
+            // As many as from bound to bound, or one if reversed, as there may be some
+            AstNodeExpr* const sizep = newDistRangeSize(fl, irp, loSigned, hiSigned, width);
+            AstNodeExpr* countp = new AstConst{fl, AstConst::Unsized64{}, 1};
+            if (sizep) {
+                const int sizeWidth = std::max(VL_QUADSIZE, sizep->width());
+                countp = newResized(fl, countp, sizeWidth, false);
+                AstNodeExpr* const widep = newResized(fl, sizep, sizeWidth, false);
+                countp = V3Const::constifyEdit(
+                    new AstCond{fl, new AstGt{fl, countp->cloneTreePure(false), widep}, countp,
+                                widep->cloneTreePure(false)});
+            }
+            pieces.push_back({newResized(fl, lop->cloneTreePure(false), width, loSigned), countp});
+            return pieces;
+        }
         if (width > VL_QUADSIZE
             || (!(loConstp && hiConstp)
                 && (lop->width() > VL_QUADSIZE || hip->width() > VL_QUADSIZE))) {
@@ -18694,7 +18725,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         const uint64_t half = 1ULL << (width - 1);
         if (loConstp && hiConstp) {
             for (const DistRun& run :
-                 distConstRuns(width, distp->exprp()->isSigned(), loConstp, hiConstp)) {
+                 distConstRuns(width, exprp->isSigned(), loConstp, hiConstp)) {
                 V3Number first{distp, width, 0};
                 first.setQuad(run.first);
                 pieces.push_back(
@@ -18786,11 +18817,13 @@ class SolverSmtLowering final : public V3SolverLowering {
     static AstNodeExpr* newDistWholeSizep(const AstDist* distp, const AstDistItem* ditemp,
                                           const std::vector<DistPiece>& pieces, int& bitsr) {
         const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange);
-        if (ditemp->isWhole() || !irp || pieces.empty() || distp->exprp()->width() > VL_QUADSIZE) {
+        const AstNodeExpr* const exprp = distItemExprp(distp, ditemp->rangep());
+        if (ditemp->isWhole() || !irp || pieces.empty() || exprp->width() > VL_QUADSIZE
+            || distBoundsDiffer(distp, irp)) {
             return nullptr;
         }
         FileLine* const fl = distp->fileline();
-        const bool exprSigned = distp->exprp()->isSigned();
+        const bool exprSigned = exprp->isSigned();
         const bool loSigned = exprSigned && irp->lhsp()->isSigned();
         const bool hiSigned = exprSigned && irp->rhsp()->isSigned();
         const AstConst* const lop = VN_CAST(irp->lhsp(), Const);
@@ -18868,7 +18901,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                            int& bitsr) {
         const AstInsideRange* const irp = VN_AS(ditemp->rangep(), InsideRange);
         FileLine* const fl = irp->fileline();
-        const AstNodeExpr* const exprp = distp->exprp();
+        const AstNodeExpr* const exprp = distItemExprp(distp, irp);
         const bool exprSigned = exprp->isSigned();
         const int boundWidth = std::max(irp->lhsp()->width(), irp->rhsp()->width());
         bitsr = (boundWidth + SMT_HEX_DIGIT_BITS) / SMT_HEX_DIGIT_BITS * SMT_HEX_DIGIT_BITS;
@@ -18971,7 +19004,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                     sizeHi += (count == 0) + (sizeLo + count < sizeLo);
                     sizeLo += count;
                 }
-                const int exprWidth = distp->exprp()->width();
+                const int exprWidth = distItemExprp(distp, ditemp->rangep())->width();
                 bits += !sized   ? std::min(exprWidth, VL_QUADSIZE) + 1
                         : sizeHi ? VL_QUADSIZE + bitsOf(sizeHi)
                                  : bitsOf(sizeLo);
@@ -19056,7 +19089,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (const AstInsideRange* const irp = VN_CAST(rangep, InsideRange)) {
             return newDistRangeMembership(distp, irp);
         }
-        return newDistCompare(distp->fileline(), VNType::Eq, distp->exprp(), rangep);
+        return newDistCompare(distp->fileline(), VNType::Eq, distItemExprp(distp, rangep), rangep);
     }
 
     // Whether the dist value is in a range with a nonzero weight
@@ -19292,7 +19325,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     // A value of a piece: its first value and a random offset among its values
     AstNodeExpr* newPieceValue(AstDist* distp, const DistPiece& piece) {
         FileLine* const fl = distp->fileline();
-        const int distWidth = distp->exprp()->width();
+        const int distWidth = piece.firstp->width();
         const int countWidth = piece.countp->width();
         AstNodeExpr* offsetp = newDistRandp(fl);
         if (countWidth > VL_QUADSIZE) {
@@ -19354,10 +19387,10 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Soft pick of a value uniformly among the pieces of a range: a piece by its share of
     // the values, then a value within it, from independent draws
-    AstNodeExpr* newUniformRangePick(AstDist* distp, const std::vector<DistPiece>& pieces,
-                                     bool recordPick) {
+    AstNodeExpr* newUniformRangePick(AstDist* distp, AstNodeExpr* exprp,
+                                     const std::vector<DistPiece>& pieces, bool recordPick) {
         FileLine* const fl = distp->fileline();
-        AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
+        AstNodeExpr* const distExprCopyp = exprp->cloneTreePure(false);
         AstNodeExpr* valuep = newPieceValue(distp, pieces.front());
         if (pieces.size() > 1) {
             const auto newRandp = [this, fl]() { return newDistRandp(fl); };
@@ -19373,7 +19406,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             // whose count wraps to 0 in 64 bits
             AstNodeExpr* const drawp = new AstCond{
                 fl, new AstEq{countFl, newTotalp(), new AstConst{fl, AstConst::Unsized64{}, 0}},
-                newRandp(), newRandBelow(fl, distp->exprp()->width(), newTotalp())};
+                newRandp(), newRandBelow(fl, exprp->width(), newTotalp())};
             valuep = new AstCond{fl,
                                  new AstLt{countFl, drawp, pieces[0].countp->cloneTreePure(false)},
                                  valuep, newPieceValue(distp, pieces[1])};
@@ -19542,16 +19575,16 @@ class SolverSmtLowering final : public V3SolverLowering {
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
             AstNodeExpr* constraintExprp;
             const AstInsideRange* const irp = VN_CAST(buckets[i].rangep, InsideRange);
+            AstNodeExpr* const exprp = distItemExprp(distp, buckets[i].rangep);
             if (irp
                 && (!pick || distBoundRefsRandVar(irp->lhsp()) || distBoundRefsRandVar(irp->rhsp())
-                    || buckets[i].pieces.empty())) {
+                    || buckets[i].pieces.empty() || distBoundsDiffer(distp, irp))) {
                 constraintExprp = newDistRangeMembership(distp, irp);
             } else if (irp) {
                 constraintExprp
-                    = newUniformRangePick(distp, buckets[i].pieces, buckets.size() == 1);
+                    = newUniformRangePick(distp, exprp, buckets[i].pieces, buckets.size() == 1);
             } else {
-                constraintExprp
-                    = newDistCompare(fl, VNType::Eq, distp->exprp(), buckets[i].rangep);
+                constraintExprp = newDistCompare(fl, VNType::Eq, exprp, buckets[i].rangep);
             }
             if (!chainp) {
                 chainp = constraintExprp;
@@ -19630,7 +19663,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         size_t items = 0;
         for (AstDistItem* const itemp : distp->itemspList()) {
-            if (++items > maxItems || itemp->rangep()->width() > maxBits
+            if (++items > maxItems || itemp->exprsp() || itemp->rangep()->width() > maxBits
                 || itemp->weightp()->width() > maxBits || !isDistState(itemp->weightp())
                 || !isDistState(itemp->rangep())) {
                 return false;
