@@ -394,11 +394,17 @@ or "`ifdef`"'s may break other tools.
    on a task or an export. The wrappers :vlopt:`--lib-create` generates mark
    their combinational update with it where the library's outputs depend on
    its inputs and clock updates alone, as for a block of
-   :vlopt:`--hierarchical`. A write from C++ code into such a library, as a
+   :vlopt:`--hierarchical`. They do not mark it where the outputs depend on a
+   signal C++ code may write directly: one declared
+   :option:`/*verilator&32;public*/` or
+   :option:`/*verilator&32;public_flat*/`, and, without
+   :vlopt:`-fvpi-write-invalidation`, one declared
+   :option:`/*verilator&32;public_flat_rw*/` or
+   :option:`/*verilator&32;forceable*/`. With that option, a write through the
+   VPI, also a force, takes effect at once, while a write from C++ code, as a
    force of a :option:`/*verilator&32;forceable*/` signal by its
-   ``__VforceEn`` and ``__VforceVal``, then takes effect at the next change
-   of its inputs or update of its clocks, while a write through the VPI,
-   also a force, takes effect at once.
+   ``__VforceEn`` and ``__VforceVal``, takes effect at the next change of the
+   library's inputs or update of its clocks.
 
 .. option:: /*verilator&32;fargs <arguments>*/
 

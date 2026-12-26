@@ -3171,12 +3171,13 @@ class LibReadAllowVisitor final : public VNVisitorConst {
         if (varp->isFuncLocal()) return !varp->lifetime().isStatic();
         if (icoIsCompilerState(varp) || varp->varType() == VVarType::XTEMP) return true;
         if (varp->isClassMember()) return false;
-        // Under --vpi, a write through the VPI drops the results kept for reuse (see
-        // V3ProtectLib), so a variable written from outside, deposited or forced, is named. A
-        // write of C++ code through the model's members between two evaluations is not seen.
-        if ((varp->isSigUserRWPublic() || varp->isSigCppPublic() || varp->isForceable())
-            && (!v3Global.opt.vpi() || varp->isWrittenByDpi())) {
-            return false;
+        // C++ code may write one declared for it directly, which the evaluation does not see
+        if (varp->isSigCppPublic()) return false;
+        if (varp->isSigUserRWPublic() || varp->isForceable()) {
+            if (v3Global.opt.allPublic() || varp->isWrittenByDpi()) return false;
+            // A write through the VPI drops the results kept for reuse (see V3ProtectLib), so a
+            // variable only that writes, deposits or forces is named
+            if (!v3Global.opt.vpi() || !v3Global.opt.vpiWriteInvalidation()) return false;
         }
         if (m_funcWrittenVarps.count(varp)) return false;
         const AstNodeDType* dtypep = varp->dtypep()->skipRefp();

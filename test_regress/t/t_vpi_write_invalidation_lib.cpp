@@ -87,13 +87,15 @@ int main(int argc, char** argv) {
     step("put u_b.pq 0");
     step("quiet");
 
-    // The evaluations with the same inputs and no write reused the results of u_a
-    const uint64_t skipped = topp->rootp->vlSymsp->vlInst.TOP__t__DOT__u_a.__Vnontrivs
-                                 .__Vdpicache_lib_a_protectlib_combo_update.skippedCount();
+#ifdef TEST_REUSE
+    // The evaluations with the same inputs and no write reused the results of u_b
+    const uint64_t skipped = topp->rootp->vlSymsp->vlInst.TOP__t__DOT__u_b.__Vnontrivs
+                                 .__Vdpicache_lib_b_protectlib_combo_update.skippedCount();
     if (skipped == 0) {
-        std::printf("%%Error: no combinational update of u_a reused its results\n");
+        std::printf("%%Error: no combinational update of u_b reused its results\n");
         return 1;
     }
+#endif
 
     topp->final();
     std::printf("*-* All Finished *-*\n");
