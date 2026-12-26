@@ -3122,7 +3122,9 @@ bool icoVpiHidden(AstNode* logicp, const std::unordered_set<const AstVar*>& func
 // time, a random number, user C code or a foreign function, refuses the reuse.
 class LibReadAllowVisitor final : public VNVisitorConst {
     const std::unordered_set<const AstVar*>& m_funcWrittenVarps;  // Written in functions
-    std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
+    // Functions already followed, with the contexts they were followed in, as what a report
+    // may read another call may not
+    std::unordered_map<const AstCFunc*, uint8_t> m_visited;
     std::string m_reason;  // Why not, if not
     bool m_inFunc = false;  // In the body of a function followed
     bool m_inReport = false;  // Under a report, whose message may take the time
@@ -3214,7 +3216,11 @@ class LibReadAllowVisitor final : public VNVisitorConst {
             return;
         }
         iterateChildrenConst(nodep);
-        if (m_visited.emplace(funcp).second) {
+        const uint8_t context
+            = (m_inReport ? 1 : 0) | (m_inReportCond ? 2 : 0) | (m_assertCtlOk ? 4 : 0);
+        uint8_t& visited = m_visited[funcp];
+        if (!(visited & (1U << context))) {
+            visited |= 1U << context;
             VL_RESTORER(m_inFunc);
             m_inFunc = true;
             iterateChildrenConst(funcp);
@@ -4666,7 +4672,8 @@ static bool libComboHasEvents(AstNetlist* netlistp,
 static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicClasses,
                               const LogicRegions& logicRegions, const LogicReplicas& logicReplicas,
                               const TimingKit& timingKit,
-                              const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+                              const std::unordered_set<const AstVar*>& funcWrittenVarps,
+                              const std::unordered_set<const AstVar*>& libFuncWrittenVarps) {
     if (v3Global.libComboCache() || v3Global.opt.savable() || v3Global.opt.profExec()
         || v3Global.opt.trace() || v3Global.opt.coverage() || netlistp->delaySchedulerp()
         || !logicClasses.m_postponed.empty()) {
@@ -4706,6 +4713,18 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
     const std::vector<const AstSenTree*> senTreeps
         = getSenTreesUsedBy({&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba,
                              &logicRegions.m_obs, &logicRegions.m_react, &timingKit.m_procList});
+    // What the combinational update runs may read only what it would see change, as for the reuse
+    // of its results by the caller (see LibReadAllowVisitor)
+    for (const Process& process : logicReplicas.m_ico) {
+        for (AstNode* const nodep :
+             {static_cast<AstNode*>(process.m_procp), static_cast<AstNode*>(process.m_senTreep)}) {
+            if (!nodep) continue;
+            const std::string readReason = LibReadAllowVisitor::reason(nodep, libFuncWrittenVarps);
+            if (readReason.empty()) continue;
+            V3Stats::addStat("Scheduling, library combo eval guard refused, " + readReason, 1);
+            return false;
+        }
+    }
     return std::none_of(senTreeps.begin(), senTreeps.end(), LibComboGuardUnsafeVisitor::found)
            && std::none_of(
                logicReplicas.m_ico.begin(), logicReplicas.m_ico.end(), [&](const Process& proc) {
@@ -4825,7 +4844,7 @@ void schedule(AstNetlist* netlistp) {
 
     if (!v3Global.opt.libCreate().empty()
         && libComboGuardable(netlistp, logicClasses, logicRegions, logicReplicas, timingKit,
-                             funcWrittenVarps)) {
+                             funcWrittenVarps, libFuncWrittenVarps)) {
         v3Global.libComboGuard(true);
         V3Stats::addStat("Scheduling, library combo eval guard enabled", 1);
     }
