@@ -10,7 +10,7 @@
 // verilog_format: on
 
 // Equal calls of a function that makes the object it returns return different objects
-// (IEEE 1800-2023 8.4, 8.12)
+// (IEEE 1800-2023 8.4, 8.12), and none is called if '&&' or '||' skips it (11.4.7)
 
 module t;
   class Item;
@@ -57,8 +57,20 @@ module t;
     return copied.value;
   endfunction
 
+  // An object copied only if its handle is not null
+  function automatic bit both_if_any(input Item item);
+    return (item != null) && (get_copy(item) != get_copy(item));
+  endfunction
+  function automatic bit none_or_same(input Item item);
+    return (item == null) || (get_copy(item) == item);
+  endfunction
+
   Item item = new;
+  Item later;
   bit one = 1;
+  bit later_both;
+  always_comb later_both = (later != null) && (get_copy(later) != get_copy(later));
+  wire later_same = (later == null) || (get_copy(later) == later);
 
   initial begin
     `checkd(get_copy(item) == get_copy(item), 1'b0);
@@ -73,6 +85,17 @@ module t;
     `checkd(get_same(item) == get_same(item), 1'b1);
     `checkd(get_value_of_copy(item) == get_value_of_copy(item), 1'b1);
     `checkd(get_plain(item) == get_plain(item), 1'b1);
+    `checkd(both_if_any(null), 1'b0);
+    `checkd(both_if_any(item), 1'b1);
+    `checkd(none_or_same(null), 1'b1);
+    `checkd(none_or_same(item), 1'b0);
+    #1;
+    `checkd(later_both, 1'b0);
+    `checkd(later_same, 1'b1);
+    later = new;
+    #1;
+    `checkd(later_both, 1'b1);
+    `checkd(later_same, 1'b0);
     $write("*-* All Finished *-*\n");
     $finish;
   end

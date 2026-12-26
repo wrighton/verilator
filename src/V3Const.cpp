@@ -4059,7 +4059,8 @@ class ConstVisitor final : public VNVisitor {
         if (it != m_containsMemberAccess.end()) return it->second;
         ++m_statMemberAccessVisits;
         bool result = false;
-        if (VN_IS(nodep, MemberRef) || VN_IS(nodep, MethodCall) || VN_IS(nodep, CMethodCall)) {
+        if (VN_IS(nodep, MemberRef) || VN_IS(nodep, MethodCall) || VN_IS(nodep, CMethodCall)
+            || VN_IS(nodep, NewCopy)) {  // Copying an object reads all its members
             result = true;
         } else if (const AstCMethodHard* const cmhp = VN_CAST(nodep, CMethodHard)) {
             result = cmhp->usePtr();
