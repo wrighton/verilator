@@ -2587,6 +2587,8 @@ IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_M
     const std::string& match = Verilated::threadContextp()->impp()->argPlusMatch(prefix.c_str());
     const char* const dp = match.c_str() + 1 /*leading + */ + prefix.length();
     if (match.empty()) return 0;
+    // Other simulators return 0 in these cases and don't error out
+    if (!std::strchr("dbohxsefg", std::tolower(fmt))) return 0;
 
     VL_ZERO_W(rbits, rwp);
     switch (std::tolower(fmt)) {
@@ -2628,8 +2630,6 @@ IData VL_VALUEPLUSARGS_INW(int rbits, const std::string& ld, WDataOutP rwp) VL_M
         VL_SET_WQ(rwp, VL_CVT_Q_D(temp));
         break;
     }
-    default:  // Other simulators return 0 in these cases and don't error out
-        return 0;
     }
     _vl_clean_inplace_w(rbits, rwp);
     return 1;

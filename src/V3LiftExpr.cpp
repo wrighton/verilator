@@ -326,7 +326,7 @@ class LiftExprVisitor final : public VNVisitor {
         ++m_statStringDests;
         return new AstAssign{flp, destp, new AstVarRef{flp, varp, VAccess::READ}};
     }
-    // $fgets, $fread or $ferror 'nodep', which writes characters to 'destp'
+    // $fgets, $fread, $ferror or $value$plusargs 'nodep', which writes to 'destp'
     void visitStringDest(AstNodeExpr* nodep, AstNodeExpr* destp, const char* namep) {
         // What has storage of its own is written directly, so its positions are evaluated in the
         // order that C++ has. V3EmitC supports $fread only into a variable.
@@ -351,7 +351,7 @@ class LiftExprVisitor final : public VNVisitor {
         if (AstNodeStmt* const positionsp = liftPositions(destp)) addStmtps(positionsp);
         AstNodeStmt* stmtp = redirectDest(destp);
         if (!VN_IS(nodep, FError)) {
-            // Without a character read, the destination keeps its value
+            // Without a character read, or an argument found, the destination keeps its value
             AstNodeExpr* const condp
                 = new AstNeq{flp, new AstVarRef{flp, varp, VAccess::READ},
                              new AstConst{flp, AstConst::DTyped{}, varp->dtypep()}};
@@ -630,7 +630,10 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstFScanF* nodep) override { visitScanf(nodep); }
     void visit(AstSScanF* nodep) override { visitScanf(nodep); }
 
-    // VISITORS - $fgets/$fread/$ferror
+    // VISITORS - $fgets/$fread/$ferror/$value$plusargs
+    void visit(AstValuePlusArgs* nodep) override {
+        visitStringDest(nodep, nodep->outp(), "$value$plusargs");
+    }
     void visit(AstFRead* nodep) override { visitStringDest(nodep, nodep->memp(), "$fread"); }
     void visit(AstFGetS* nodep) override { visitStringDest(nodep, nodep->strgp(), "$fgets"); }
     void visit(AstFError* nodep) override { visitStringDest(nodep, nodep->strp(), "$ferror"); }
