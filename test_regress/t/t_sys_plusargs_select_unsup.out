@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_sys_plusargs_select_unsup.v:12:7: Unsupported: $value$plusargs into a part of a variable in this context
+                                                        : ... note: In instance 't'
+   12 |     @($value$plusargs("HEX=%h", x[7:0]) or change);
+      |       ^~~~~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sys_plusargs_select_unsup.v:13:7: Unsupported: $value$plusargs into a part of a variable in this context
+                                                        : ... note: In instance 't'
+   13 |     @($value$plusargs("HEX=%h", queue[1]) or change);
+      |       ^~~~~~~~~~~~~~~
+%Error: Exiting due to

@@ -21,6 +21,13 @@ module t;
   pair_t pair;
   logic [3:0][7:0] elements;
   logic [71:0] queue[$];
+  struct {
+    logic [7:0] above;
+    logic [7:0] value;
+    logic [7:0] below;
+  } unpacked;
+  logic [7:0] small_queue[$];
+  int change = 0;
   int one = 1;
   int calls = 0;
   int code;
@@ -88,6 +95,23 @@ module t;
     if ($value$plusargs("HEX=%h", elements[next()]) == 0) $stop;
     `checkh(calls, 1);
     `checkh(elements, 32'hffff12ff);
+
+    // In an event control, where no assignment can follow
+    unpacked.above = '1;
+    unpacked.value = '1;
+    unpacked.below = '1;
+    small_queue = '{'1, '1, '1};
+    fork
+      @($value$plusargs("HEX=%h", unpacked.value) or change);
+      @($value$plusargs("HEX=%h", small_queue[1]) or change);
+      #1 change = 1;
+    join
+    `checkh(unpacked.above, 8'hff);
+    `checkh(unpacked.value, 8'h12);
+    `checkh(unpacked.below, 8'hff);
+    `checkh(small_queue[0], 8'hff);
+    `checkh(small_queue[1], 8'h12);
+    `checkh(small_queue[2], 8'hff);
 
     #1;
     `checkh(comb_out, 16'h1255);
