@@ -775,8 +775,13 @@ class LinkParseVisitor final : public VNVisitor {
                                     && nodep->basicp() && nodep->basicp()->isEvent();
         if (nodep->valuep() || nodep->needsCReset() || automaticEvent) {
             FileLine* const fl = nodep->valuep() ? nodep->valuep()->fileline() : nodep->fileline();
+            // The default of an output argument is the actual of a call omitting it (IEEE
+            // 1800-2023 13.5.3), not its initial value. A constructor keeps it as its initial
+            // value, as a call of new cannot yet take defaults of output or inout arguments.
+            const bool outputDefault
+                = m_ftaskp && !m_ftaskp->isConstructor() && nodep->direction().isOutput();
             auto createValuep = [&]() -> AstNodeExpr* {
-                if (nodep->valuep()) {
+                if (nodep->valuep() && !outputDefault) {
                     return VN_AS(nodep->valuep()->unlinkFrBack(), NodeExpr);
                 } else {
                     return new AstCReset{fl, nodep, false};

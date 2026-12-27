@@ -46,6 +46,9 @@ class LinkLValueVisitor final : public VNVisitor {
     bool m_inInitialStaticStmt = false;  // Set if inside AstInitialStaticStmt
     // Non-procedural context, e.g. "a continuous assignment", if under one
     const char* m_nonProcContextp = nullptr;
+    // Where a function omitting an output, inout or ref argument may also not be called
+    const char* m_omitContextp = nullptr;
+    const AstWith* m_constraintWithp = nullptr;  // The 'with' clause of the randomize() visited
     VAccess m_setRefLvalue;  // Set VarRefs to lvalues for pin assignments
     const AstNodeVarRef* m_handleRefp = nullptr;  // Handle read to write a member of its object
     // Untyped address data types already inferred, see addressDTypep
@@ -188,6 +191,21 @@ class LinkLValueVisitor final : public VNVisitor {
                 }
             }
         }
+    }
+    void visit(AstCoverpoint* nodep) override {
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a coverpoint";
+        iterateChildren(nodep);
+    }
+    void visit(AstSequence* nodep) override {
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a sequence";
+        iterateChildren(nodep);
+    }
+    void visit(AstPropSpec* nodep) override {
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a property";
+        iterateChildren(nodep);
     }
     void visit(AstCell* nodep) override {
         VL_RESTORER(m_nonProcContextp);
@@ -504,7 +522,9 @@ class LinkLValueVisitor final : public VNVisitor {
             // A call resolved later, e.g. of a built-in or class method, whose arguments are
             // marked then: only what its receiver, arguments and 'with' clause write themselves
             VL_RESTORER(m_setRefLvalue);
+            VL_RESTORER(m_constraintWithp);
             m_setRefLvalue = VAccess::NOCHANGE;
+            if (nodep->name() == "randomize") m_constraintWithp = nodep->withp();
             iterateChildren(nodep);
             return;
         }
@@ -513,24 +533,46 @@ class LinkLValueVisitor final : public VNVisitor {
         for (const auto& tconnect : tconnects) {
             const AstVar* const portp = tconnect.first;
             const AstArg* const argp = tconnect.second;
-            if (!argp) continue;
-            AstNodeExpr* const pinp = argp->exprp();
-            if (!pinp) continue;
-            if (m_nonProcContextp && portp->direction().isWritable()) {
-                nodep->v3error("Function "
-                               << nodep->prettyNameQ() << " with output, inout or ref argument "
-                               << portp->prettyNameQ() << " is called in " << m_nonProcContextp
-                               << " (IEEE 1800-2023 13.4)");
+            AstNodeExpr* const pinp = argp ? argp->exprp() : nullptr;
+            // An omitted ref argument need not be written, as of the built-in get_inst_coverage()
+            const char* const omitContextp = m_nonProcContextp ? m_nonProcContextp
+                                             : portp->isRef()  ? nullptr
+                                                               : m_omitContextp;
+            if (portp->direction().isWritable() && (pinp ? m_nonProcContextp : omitContextp)) {
+                if (pinp) {
+                    nodep->v3error("Function " << nodep->prettyNameQ()
+                                               << " with output, inout or ref argument "
+                                               << portp->prettyNameQ() << " is called in "
+                                               << m_nonProcContextp << " (IEEE 1800-2023 13.4)");
+                } else {  // Its default is then the actual
+                    nodep->v3warn(NONSTD, "Function " << nodep->prettyNameQ() << " is called in "
+                                                      << omitContextp
+                                                      << " omitting output, inout or ref"
+                                                         " argument "
+                                                      << portp->prettyNameQ()
+                                                      << " (IEEE 1800-2023 13.4)");
+                }
             }
+            if (!pinp) continue;
             VL_RESTORER(m_setRefLvalue);
             m_setRefLvalue = portp->direction().pinAccess();
             iterate(pinp);
         }
+        VL_RESTORER(m_constraintWithp);
+        if (nodep->name() == "randomize") m_constraintWithp = nodep->withp();
         if (nodep->withp()) iterate(nodep->withp());
+    }
+    void visit(AstWith* nodep) override {
+        // The 'with' clause of randomize() is an inline constraint (IEEE 1800-2023 18.7)
+        VL_RESTORER(m_omitContextp);
+        if (nodep == m_constraintWithp) m_omitContextp = "a constraint";
+        iterateChildren(nodep);
     }
     void visit(AstConstraint* nodep) override {
         VL_RESTORER(m_setIfRand);
+        VL_RESTORER(m_omitContextp);
         m_setIfRand = true;
+        m_omitContextp = "a constraint";
         iterateChildren(nodep);
     }
     void visit(AstNodeFTask* nodep) override {

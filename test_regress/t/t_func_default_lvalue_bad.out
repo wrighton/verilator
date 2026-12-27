@@ -1,0 +1,55 @@
+%Error-ASSIGNIN: t/t_func_default_lvalue_bad.v:31:41: Default of output argument 'o' writes input 'i'
+                                                    : ... note: In instance 't.u_sub'
+   31 |   task automatic t_input(output int o = i);
+      |                                         ^
+                 ... For error description see https://verilator.org/warn/ASSIGNIN?v=latest
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:17:31: Function 'f' is called in a constraint omitting output, inout or ref argument 'o' (IEEE 1800-2023 13.4)
+   17 |   constraint c_omit {r == obj.f();}   
+      |                               ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:19:38: Function 'f' is called in a constraint omitting output, inout or ref argument 'o' (IEEE 1800-2023 13.4)
+   19 |     void'(randomize() with {r == obj.f();});   
+      |                                      ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:64:23: Function 'f' is called in a continuous assignment omitting output, inout or ref argument 'o' (IEEE 1800-2023 13.4)
+                                                    : ... note: In instance 't'
+   64 |   wire [31:0] w = obj.f();   
+      |                       ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:65:23: Function 'f' is called in an instance connection omitting output, inout or ref argument 'o' (IEEE 1800-2023 13.4)
+                                                    : ... note: In instance 't'
+   65 |   conn u_conn (.a(obj.f()));   
+      |                       ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:67:20: Function 'f' is called in a coverpoint omitting output, inout or ref argument 'o' (IEEE 1800-2023 13.4)
+                                                    : ... note: In instance 't'
+   67 |     coverpoint obj.f();   
+      |                    ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:40:43: Default value of inout argument 'io' is not an lvalue, which the actual of a call omitting it must be (IEEE 1800-2023 13.5.3)
+                                                    : ... note: In instance 't'
+   40 |   task automatic t_inout(inout int io = v + 1);
+      |                                           ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:43:41: Default value of inout argument 'io' is not an lvalue, which the actual of a call omitting it must be (IEEE 1800-2023 13.5.3)
+                                                    : ... note: In instance 't'
+   43 |   task automatic t_conv(inout real io = $itor(v));
+      |                                         ^~~~~
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:46:39: Default value of inout argument 'io' is not an lvalue, which the actual of a call omitting it must be (IEEE 1800-2023 13.5.3)
+                                                    : ... note: In instance 't'
+   46 |   task automatic t_neg(inout int io = -v);
+      |                                       ^
+%Error: t/t_func_default_lvalue_bad.v:49:50: Default value of output argument 'o' is not an lvalue, which the actual of a call omitting it must be (IEEE 1800-2023 13.5.3)
+                                           : ... note: In instance 't'
+   49 |   function automatic void f_out(output int o = v * 2);
+      |                                                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_default_lvalue_bad.v:52:49: Default value of output argument 'o' is not an lvalue, which the actual of a call omitting it must be (IEEE 1800-2023 13.5.3)
+                                           : ... note: In instance 't'
+   52 |   function automatic void f_conv(output int o = $rtoi(r));
+      |                                                 ^~~~~
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:56:41: Default of output argument 'o' writes 'const' data-typed variable 'c' (IEEE 1800-2023 6.20.6)
+                                                    : ... note: In instance 't'
+   56 |   task automatic t_const(output int o = c);
+      |                                         ^
+%Warning-NONSTD: t/t_func_default_lvalue_bad.v:59:44: Default of inout argument 'io' writes 'const' data-typed variable 'c' (IEEE 1800-2023 6.20.6)
+                                                    : ... note: In instance 't'
+   59 |   task automatic t_const_io(inout int io = c);
+      |                                            ^
+%Error: Exiting due to

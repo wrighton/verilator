@@ -1834,6 +1834,14 @@ List Of Warnings
    Also warns when ``posedge`` or ``negedge`` is used on a class handle,
    as accepted by other simulators, which is treated as ``edge``.
 
+   Also warns when a call omits an output or inout argument whose default
+   writes a ``const`` variable (IEEE 1800-2023 6.20.6), or an inout
+   argument whose default is not an lvalue (IEEE 1800-2023 13.5.3), or
+   omits an output, inout or ref argument of a function called outside
+   procedural code, as in a continuous assignment, an instance connection,
+   a property, a sequence, a coverpoint or a constraint, also an inline
+   one (IEEE 1800-2023 13.4). Disabling the warning accepts the call.
+
    Also warns when braces that are an item of an unpacked array
    concatenation hold an unpacked array, or form an element that is an
    unpacked array, though an item cannot be an unpacked array concatenation

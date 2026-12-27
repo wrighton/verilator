@@ -1,0 +1,45 @@
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:77:11: Unsupported: Default of output argument 'o' in a call through 'super'
+   77 |     super.tt();
+      |           ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:10:46: Unsupported: Default of output argument 'o' that is not a variable, or a member or select of one
+                                                         : ... note: In instance 't'
+   10 |   task automatic t_pattern(output int o[2] = '{a, a});
+      |                                              ^~
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:13:48: Unsupported: Default of output argument 'o' that is not a variable, or a member or select of one
+                                                         : ... note: In instance 't'
+   13 |   task automatic t_converted(output int o[$] = arr);
+      |                                                ^~~
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:16:44: Unsupported: Default of output argument 'o' that is not a variable, or a member or select of one
+                                                         : ... note: In instance 't'
+   16 |   task automatic t_empty(output int o[$] = '{});
+      |                                            ^~
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:21:45: Unsupported: Default of output argument 'o' that is a concatenation
+                                                         : ... note: In instance 't'
+   21 |   task automatic t_cat(output bit [3:0] o = {b1, b2});
+      |                                             ^
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:26:44: Unsupported: Default of output argument 'o' with an index that is not constant
+                                                         : ... note: In instance 't'
+   26 |   task automatic t_index(output int o = arr[idx]);
+      |                                            ^
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:32:43: Unsupported: Default of output argument 'o' with an index that is not constant
+                                                         : ... note: In instance 't'
+   32 |   task automatic t_side(output int o = arr[next_idx()]);
+      |                                           ^
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:36:44: Unsupported: Default of output argument 'o' that is not a variable, or a member or select of one
+                                                         : ... note: In instance 't'
+   36 |   task automatic t_char(output byte o = str[0]);
+      |                                            ^
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:39:62: Unsupported: Default of output argument 'o2' that is another argument
+                                                         : ... note: In instance 't'
+   39 |   task automatic t_formal(output int o1 = a, output int o2 = o1);
+      |                                                              ^~
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:44:43: Unsupported: Default of output argument 'o' of another type than the argument
+                                                         : ... note: In instance 't'
+   44 |   task automatic t_type(output int o[$] = bq);
+      |                                           ^~
+%Error-UNSUPPORTED: t/t_func_default_output_unsup.v:50:48: Unsupported: Default of output argument 'o' that is partly out of range and narrowed
+                                                         : ... note: In instance 't'
+   50 |   task automatic t_range(output bit [1:0] o = w[9:6]);
+      |                                                ^
+%Error: Exiting due to

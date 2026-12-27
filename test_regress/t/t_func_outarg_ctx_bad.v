@@ -12,6 +12,16 @@ module sub (
 );
 endmodule
 
+class Cls;
+  int a;
+  rand int r;
+  function automatic int f(output int o = a);
+    o = 1;
+    return 2;
+  endfunction
+  constraint c {r == f();}  // BAD: with the output omitted
+endclass
+
 module t;
   int x, y, z;
 
@@ -33,6 +43,11 @@ module t;
   assign x = fout(y);  // BAD
   wire [31:0] w = finout(y);  // BAD
   assign z = fconstref(y, 1);
+  function automatic int fdefault(output int o = y);
+    o = 1;
+    return 2;
+  endfunction
+  wire [31:0] wd = fdefault();  // BAD: also with the output omitted
 
   sub u (.a(fref(y)));  // BAD
 
@@ -49,5 +64,20 @@ module t;
 
   int q[$], s;
   assign s = q.sum with (item + fout(x));  // BAD
+
+  logic clk;
+  assert property (@(posedge clk) fdefault() == 2);  // BAD: with the output omitted
+  sequence s_omit;
+    fdefault() == 2;  // BAD: with the output omitted
+  endsequence
+  assert property (@(posedge clk) s_omit);
+
+  initial void'(std::randomize(z) with {z == fdefault();});  // BAD: with the output omitted
+  Cls cobj = new;
+  initial void'(cobj.randomize() with {r == fdefault();});  // BAD: with the output omitted
+
+  covergroup cg;
+    coverpoint fdefault();  // BAD: with the output omitted
+  endgroup
 
 endmodule

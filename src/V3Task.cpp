@@ -2487,6 +2487,10 @@ class TaskVisitor final : public VNVisitor {
                     // Move it to new function
                     AstVar* const newPortp = portp->cloneTree(false);
                     newPortp->funcLocal(true);
+                    // A C caller passes every argument, so a default is not needed here
+                    if (AstNode* const valuep = newPortp->valuep()) {
+                        VL_DO_DANGLING(valuep->unlinkFrBack()->deleteTree(), valuep);
+                    }
                     dpip->addArgsp(newPortp);
                 }
             }
@@ -4449,6 +4453,25 @@ void V3Task::taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconn
                              V3TaskConnectState* statep,
                              const VInsertionSet<const AstVar*>& argWrap) {
     statep->setDidWrap();
+    if (const char* const contextp = statep->omitContextp()) {
+        for (const AstVar* const varp : argWrap) {
+            // An omitted ref argument need not be written, as of the built-in get_inst_coverage()
+            if (!varp->direction().isWritable() || varp->isRef()) continue;
+            nodep->v3warn(NONSTD, "Function " << nodep->prettyNameQ() << " is called in "
+                                              << contextp
+                                              << " omitting output, inout or ref"
+                                                 " argument "
+                                              << varp->prettyNameQ() << " (IEEE 1800-2023 13.4)");
+        }
+    }
+    if (nodep->superReference()) {
+        for (const AstVar* const varp : argWrap) {
+            if (!varp->direction().isOutput()) continue;
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Default of output argument "
+                                             << varp->prettyNameQ()
+                                             << " in a call through 'super'");
+        }
+    }
     // Make wrapper name such that is same iff same args are defaulted
     std::string newname = nodep->name() + "__Vtcwrap";
     for (const AstVar* varp : argWrap) newname += "_" + cvtToStr(varp->pinNum());
@@ -4456,7 +4479,8 @@ void V3Task::taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconn
                                                 std::forward_as_tuple(nodep->taskp(), newname),
                                                 std::forward_as_tuple(nullptr));
     if (pair.second) {
-        pair.first->second = taskConnectWrapNew(nodep->taskp(), newname, tconnects, argWrap);
+        pair.first->second
+            = taskConnectWrapNew(nodep->taskp(), newname, tconnects, argWrap, *statep);
     }
     AstNodeFTask* const newTaskp = pair.first->second;
 
@@ -4472,6 +4496,11 @@ void V3Task::taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconn
     nodep->taskp(newTaskp);
     nodep->name(newTaskp->name());
     // UINFOTREE(9, nodep, "", "taskConnectWrap-call");
+}
+
+// Whether 'nodep' is a conversion V3Width makes between real and integral
+static bool isRealCvt(const AstNodeExpr* nodep) {
+    return VN_IS(nodep, IToRD) || VN_IS(nodep, ISToRD) || VN_IS(nodep, RToIRoundS);
 }
 
 // Undo V3Width's padding of the vectors part-selects in lvalue 'exprp' read beyond
@@ -4492,9 +4521,80 @@ static void unpadSelects(AstNodeExpr* exprp) {
     }
 }
 
+// Report the default of output argument 'portp', 'valuep', that is not copied out to, 'whyp'
+static void outputDefaultUnsupported(const AstVar* portp, AstNode* valuep, const char* whyp) {
+    valuep->v3warn(E_UNSUPPORTED,
+                   "Unsupported: Default of output argument " << portp->prettyNameQ() << whyp);
+}
+
+// Whether 'selp' is a part-select partly out of range, selecting from its vector padded
+static bool isPaddedSel(const AstSel* selp) {
+    return selp->valueWidth() || VN_IS(selp->fromp(), Extend) || VN_IS(selp->fromp(), ExtendS);
+}
+
+// Why lvalue 'exprp', the default of an output or inout argument, is not copied out to as one
+// whose value is the same at the call and on return: nullptr for a variable, or a member or
+// select of one, with constant indices. Sets 'writtenVarp' to the variable or member written.
+static const char* defaultNotCopiedOut(const AstNodeExpr* exprp, const AstVar*& writtenVarp) {
+    while (true) {
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (!writtenVarp) writtenVarp = refp->varp();
+            return nullptr;
+        }
+        if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (!VN_IS(selp->lsbp(), Const)) return " with an index that is not constant";
+            exprp = selp->fromp();
+            // The vector padded where the select is partly out of range, see unpadSelects
+            if (isPaddedSel(selp)) {
+                exprp = VN_IS(exprp, Concat) ? VN_AS(exprp, Concat)->rhsp()
+                                             : VN_AS(exprp, NodeUniop)->lhsp();
+            }
+        } else if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+            if (!VN_IS(selp->bitp(), Const)) return " with an index that is not constant";
+            const AstQueueSel* const qselp = VN_CAST(selp, QueueSel);
+            if (qselp && qselp->fromBack()) return " with an index from the end of a queue";
+            exprp = selp->fromp();
+        } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            exprp = selp->fromp();
+        } else if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            if (!writtenVarp) writtenVarp = selp->varp();
+            exprp = selp->fromp();
+        } else if (VN_IS(exprp, Concat) || VN_IS(exprp, Replicate)) {
+            return " that is a concatenation";
+        } else {
+            return " that is not a variable, or a member or select of one";
+        }
+    }
+}
+
+// Copy defaulted inout argument 'newPortp' out to its default 'valuep', where it is pure and not
+// converted other than by extending it, as the copy evaluates the default again
+static void copyOutInout(AstNodeFTask* newTaskp, AstNodeExpr* valuep, AstVar* newPortp) {
+    if (!valuep->isPure()) return;
+    const AstSel* const selp = VN_CAST(valuep, Sel);
+    if ((selp && !selp->declRange().ranged())
+        || (VN_IS(valuep, NodeUniop) && !VN_IS(valuep, Extend) && !VN_IS(valuep, ExtendS))) {
+        return;
+    }
+    FileLine* const flp = valuep->fileline();
+    AstNodeExpr* targetp = valuep->cloneTree(true);
+    AstNodeExpr* sourcep = new AstVarRef{flp, newPortp, VAccess::READ};
+    // A narrower default is extended to the formal, and truncated back
+    if (VN_IS(targetp, Extend) || VN_IS(targetp, ExtendS)) {
+        AstNodeExpr* const lvaluep = VN_AS(targetp, NodeUniop)->lhsp()->unlinkFrBack();
+        VL_DO_DANGLING(targetp->deleteTree(), targetp);
+        targetp = lvaluep;
+        sourcep = new AstSel{flp, sourcep, 0, targetp->width()};
+    }
+    unpadSelects(targetp);
+    V3LinkLValue::linkLValueSet(targetp);
+    newTaskp->addStmtsp(new AstAssign{flp, targetp, sourcep});
+}
+
 AstNodeFTask* V3Task::taskConnectWrapNew(AstNodeFTask* taskp, const string& newname,
                                          const V3TaskConnects& tconnects,
-                                         const VInsertionSet<const AstVar*>& argWrap) {
+                                         const VInsertionSet<const AstVar*>& argWrap,
+                                         const V3TaskConnectState& state) {
     std::map<const AstVar*, AstVar*> oldNewVars;  // Old -> new var mappings
 
     AstNodeFTask* newTaskp = nullptr;
@@ -4548,8 +4648,8 @@ AstNodeFTask* V3Task::taskConnectWrapNew(AstNodeFTask* taskp, const string& newn
             newPortp->propagateAttrFrom(portp);
             newPortp->funcLocal(true);
             newTaskp->addDeclsp(newPortp);
-            // Runtime-assign it to the default
-            if (!VN_IS(valuep, EmptyQueue)) {
+            // Runtime-assign it to the default, unless only written
+            if (!VN_IS(valuep, EmptyQueue) && !portp->direction().isOutput()) {
                 AstAssign* const newAssignp
                     = new AstAssign{valuep->fileline(),
                                     new AstVarRef{valuep->fileline(), newPortp, VAccess::WRITE},
@@ -4565,32 +4665,121 @@ AstNodeFTask* V3Task::taskConnectWrapNew(AstNodeFTask* taskp, const string& newn
     }
     // Create wrapper call to original, passing arguments, adding setting of return value
     newTaskp->addStmtsp(newCallInsertp);
-    // A defaulted inout argument is copied out to its default, an lvalue, when the call
-    // returns (IEEE 1800-2023 13.5.3). The copy evaluates the default again, so one with side
-    // effects is not copied out, nor one V3Width converted to the formal other than by
-    // extending it, as from real or by selecting from a wider default.
+    // A defaulted output or inout argument is copied out to its default, an lvalue, when the
+    // call returns (IEEE 1800-2023 13.5.3), converted back as V3Width converted the default to
+    // the formal. A default whose value may differ on return is not supported for an output;
+    // such an inout is copied out only when pure and not converted other than by extending it.
     for (const auto& tconnect : tconnects) {
         AstVar* const portp = tconnect.first;
-        if (!argWrap.exists(portp) || !portp->isInout()) continue;
+        if (!argWrap.exists(portp)) continue;
+        if (!portp->isInout() && !portp->direction().isOutput()) continue;
         AstNodeExpr* const valuep = VN_AS(portp->valuep(), NodeExpr);
-        if (!valuep->isPure()) continue;
-        const AstSel* const selp = VN_CAST(valuep, Sel);
-        if ((selp && !selp->declRange().ranged())
-            || (VN_IS(valuep, NodeUniop) && !VN_IS(valuep, Extend) && !VN_IS(valuep, ExtendS))) {
+        if (state.isNonLValueDefault(portp)) {
+            const std::string msg = "Default value of "s + portp->direction().prettyName()
+                                    + " argument " + portp->prettyNameQ()
+                                    + " is not an lvalue, which the actual of a call omitting it"
+                                      " must be (IEEE 1800-2023 13.5.3)";
+            if (portp->isInout()) {
+                valuep->v3warn(NONSTD, msg);
+            } else {
+                valuep->v3error(msg);
+            }
+            continue;
+        }
+        const AstNodeExpr* lvaluep = valuep;
+        const char* whyp = nullptr;
+        if (VN_IS(lvaluep, Extend) || VN_IS(lvaluep, ExtendS) || isRealCvt(lvaluep)) {
+            lvaluep = VN_AS(lvaluep, NodeUniop)->lhsp();
+        } else if (const AstSel* const selp = VN_CAST(lvaluep, Sel)) {
+            const int writtenWidth = state.selectDefaultWidth(portp);
+            // A select V3Width made to narrow the default: of a concatenation, it selects only its
+            // last part; of a part-select partly out of range, the vector padded
+            if (writtenWidth ? selp->width() < writtenWidth : !selp->declRange().ranged()) {
+                if (writtenWidth > selp->fromp()->width()) whyp = " that is a concatenation";
+                if (isPaddedSel(selp)) whyp = " that is partly out of range and narrowed";
+            }
+        }
+        const AstVar* writtenVarp = nullptr;
+        if (!whyp) whyp = defaultNotCopiedOut(lvaluep, writtenVarp);
+        if (!whyp && oldNewVars.count(writtenVarp)) whyp = " that is another argument";
+        if (!whyp && !valuep->isPure()) whyp = " with side effects";
+        if (whyp) {
+            if (portp->direction().isOutput()) {
+                outputDefaultUnsupported(portp, valuep, whyp);
+            } else {
+                copyOutInout(newTaskp, valuep, oldNewVars.at(portp));
+            }
             continue;
         }
         FileLine* const flp = valuep->fileline();
         AstNodeExpr* targetp = valuep->cloneTree(true);
         AstNodeExpr* sourcep = new AstVarRef{flp, oldNewVars.at(portp), VAccess::READ};
-        // A narrower default is extended to the formal, and truncated back
-        if (VN_IS(targetp, Extend) || VN_IS(targetp, ExtendS)) {
-            AstNodeExpr* const lvaluep = VN_AS(targetp, NodeUniop)->lhsp()->unlinkFrBack();
+        // A select V3Width made to narrow the default to the formal. Of a select written, as of
+        // a member of a packed structure, it may instead be that select made narrower.
+        AstSel* const selp = VN_CAST(targetp, Sel);
+        const int writtenWidth = state.selectDefaultWidth(portp);
+        if (selp && (writtenWidth ? selp->width() < writtenWidth : !selp->declRange().ranged())) {
+            // A wider default is assigned the formal, extended as the formal is signed
+            AstNodeExpr* const widerp
+                = writtenWidth && selp->fromp()->width() != writtenWidth
+                      ? new AstSel{flp, selp->fromp()->unlinkFrBack(),
+                                   selp->lsbp()->unlinkFrBack(), writtenWidth}
+                      : selp->fromp()->unlinkFrBack();
             VL_DO_DANGLING(targetp->deleteTree(), targetp);
-            targetp = lvaluep;
-            sourcep = new AstSel{flp, sourcep, 0, targetp->width()};
+            targetp = widerp;
+            if (portp->isSigned()) {
+                sourcep = new AstExtendS{flp, sourcep, targetp->width()};
+            } else {
+                sourcep = new AstExtend{flp, sourcep, targetp->width()};
+            }
+        } else if (VN_IS(targetp, NodeUniop)) {
+            AstNodeExpr* const innerp = VN_AS(targetp, NodeUniop)->lhsp()->unlinkFrBack();
+            if (VN_IS(targetp, IToRD) || VN_IS(targetp, ISToRD)) {
+                // An integral default of a real formal is assigned the rounded value
+                sourcep = new AstRToIRoundS{flp, sourcep};
+                sourcep->dtypeSetBitSized(innerp->width(), VSigning::SIGNED);
+            } else if (VN_IS(targetp, RToIRoundS)) {
+                // A real default of an integral formal is assigned its value as a real
+                if (sourcep->isSigned()) {
+                    sourcep = new AstISToRD{flp, sourcep};
+                } else {
+                    sourcep = new AstIToRD{flp, sourcep};
+                }
+            } else {
+                // A narrower default is extended to the formal, and truncated back
+                sourcep = new AstSel{flp, sourcep, 0, innerp->width()};
+            }
+            VL_DO_DANGLING(targetp->deleteTree(), targetp);
+            targetp = innerp;
         }
         unpadSelects(targetp);
         V3LinkLValue::linkLValueSet(targetp);
+        // A copy out of a type that is not the argument's is not supported
+        const AstNodeDType* const targetDtp = targetp->dtypep()->skipRefp();
+        if (!targetDtp->isIntegralOrPacked() && !targetDtp->isDouble()
+            && !targetDtp->similarDType(portp->dtypep())) {
+            VL_DO_DANGLING(targetp->deleteTree(), targetp);
+            VL_DO_DANGLING(sourcep->deleteTree(), sourcep);
+            if (portp->direction().isOutput()) {
+                outputDefaultUnsupported(portp, valuep, " of another type than the argument");
+            } else {
+                copyOutInout(newTaskp, valuep, oldNewVars.at(portp));
+            }
+            continue;
+        }
+        UASSERT_OBJ(targetp->isLValue(), valuep, "Default copied out to is not an lvalue");
+        if (writtenVarp->isConst()) {
+            valuep->v3warn(NONSTD, "Default of " << portp->direction().prettyName() << " argument "
+                                                 << portp->prettyNameQ()
+                                                 << " writes 'const' data-typed variable "
+                                                 << writtenVarp->prettyNameQ()
+                                                 << " (IEEE 1800-2023 6.20.6)");
+        } else if (portp->direction().isOutput() && writtenVarp->isNonOutput()
+                   && !writtenVarp->isFuncLocal()) {
+            valuep->v3warn(ASSIGNIN, "Default of output argument " << portp->prettyNameQ()
+                                                                   << " writes input "
+                                                                   << writtenVarp->prettyNameQ());
+        }
         newTaskp->addStmtsp(new AstAssign{flp, targetp, sourcep});
     }
     // Replace any varref's to original to new ports (e.g. in argument equations)

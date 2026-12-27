@@ -646,6 +646,8 @@ class WidthVisitor final : public VNVisitor {
     const AstConstraint* m_constraintp = nullptr;  // Current constraint
     bool m_inConstraintExpr = false;  // Under a class or inline ('with') constraint expression
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
+    // Context outside procedural code a method call is in, where it may not write its arguments
+    const char* m_omitContextp = nullptr;
     const AstNode* m_writerp = nullptr;  // Assign, driving pin, alias, etc. of the iterated lvalue
     bool m_inForce = false;  // Under a force or procedural continuous assignment
     // Arguments of the enclosing 'with' clauses, by name, innermost shadowing outer
@@ -3552,6 +3554,8 @@ class WidthVisitor final : public VNVisitor {
         widthCoverIff(nodep);
     }
     void visit(AstCoverpoint* nodep) override {
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a coverpoint";
         // The coverpoint expression is self-determined (IEEE 1800-2023 19.5).  Width it
         // with a context so a bit/part-select (AstSel) is sized here; otherwise it would
         // reach assertAtExpr() with m_vup==null and fail as an internal error.
@@ -6470,9 +6474,23 @@ class WidthVisitor final : public VNVisitor {
                 }
             } else {
                 // UINFOTREE(1, nodep, "", "final");
+                // The default of an output or inout argument is the actual of a call omitting
+                // it, so is to be an lvalue as written
+                const bool writableDefault
+                    = m_ftaskp && nodep->isIO() && nodep->isWritable() && !nodep->isRef();
+                if (writableDefault && !isArgLvalue(VN_AS(nodep->valuep(), NodeExpr))) {
+                    m_taskConnectState.nonLValueDefault(nodep);
+                }
+                const bool selectDefault
+                    = writableDefault
+                      && (VN_IS(nodep->valuep(), NodePreSel) || VN_IS(nodep->valuep(), MemberRef)
+                          || VN_IS(nodep->valuep(), Replicate));
                 // AstPattern requires assignments to pass datatype on PRELIM
                 userIterateAndNext(nodep->valuep(),
                                    WidthVP{nodep->dtypep(), PRELIM, STREAM_USE_NONE, true}.p());
+                if (selectDefault) {
+                    m_taskConnectState.selectDefault(nodep, nodep->valuep()->width());
+                }
                 replaceAggregateInitialValue(nodep);
                 if (VN_IS(nodep->valuep(), NodeStream)
                     && VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
@@ -8329,7 +8347,9 @@ class WidthVisitor final : public VNVisitor {
                 withp->indexArgRefp()->name(),
                 {withp->indexArgRefp(), callp ? indexLo(callp->fromp()) : 0}};
             VL_RESTORER(m_solverExpr);
+            VL_RESTORER(m_omitContextp);
             m_solverExpr = m_solverExpr || nodep->name() == "randomize";
+            if (nodep->name() == "randomize") m_omitContextp = "a constraint";
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
             // The runtime walks a queue, a dynamic array or an associative array that a clause
             // calling a task or function, or writing a variable, may change by index or by a copy
@@ -12166,6 +12186,8 @@ class WidthVisitor final : public VNVisitor {
     }
 
     void visit(AstPropSpec* nodep) override {
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a property";
         VL_RESTORER(m_seqUnsupp);
         VL_RESTORER(m_hasSExpr);
         VL_RESTORER(m_underSExpr);
@@ -12647,7 +12669,9 @@ class WidthVisitor final : public VNVisitor {
         //    Then LHS sign-extends only if *RHS* is signed
         assertAtStatement(nodep);
         VL_RESTORER(m_inForce);
+        VL_RESTORER(m_omitContextp);
         m_inForce = VN_IS(nodep, AssignForce) || VN_IS(nodep, AssignCont);
+        if (VN_IS(nodep, AssignW)) m_omitContextp = "a continuous assignment";
         {
             // UINFOTREE(1, nodep, "", "assin:");
             {
@@ -13601,6 +13625,8 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstPin* nodep) override {
         // UINFOTREE(1, nodep, "", "PinPre");
         // TOP LEVEL NODE
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "an instance connection";
         VL_RESTORER(m_connectionPinp);
         m_connectionPinp = nodep;
         if (nodep->modVarp() && nodep->modVarp()->isGParam()) {
@@ -13943,6 +13969,8 @@ class WidthVisitor final : public VNVisitor {
         m_inConcurrentAction = false;  // The body is not lexically inside the caller's action.
         VL_RESTORER(m_inForce);
         m_inForce = false;  // Nor inside the caller's force
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = nullptr;  // Nor in the caller's context
         // Grab width from the output variable (if it's a function)
         if (nodep->didWidth()) return;
         if (nodep->doingWidth()) {
@@ -14094,6 +14122,8 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstConstraint* nodep) override {
         if (nodep->didWidth()) return;
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a constraint";
         VL_RESTORER(m_constraintp);
         VL_RESTORER(m_solverExpr);
         m_constraintp = nodep;
@@ -14120,6 +14150,8 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstProperty* nodep) override {
         if (nodep->didWidth()) return;
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a property";
         if (skipUntypedFormalDecl(nodep)) return;
         if (nodep->doingWidth()) {
             UINFO(5, "Recursive property call: " << nodep);
@@ -14199,6 +14231,8 @@ class WidthVisitor final : public VNVisitor {
         // IEEE 1800-2023 16.7 (sequence declarations), 16.8 (sequence instances)
         // Width-check the sequence body so expressions are typed for later inlining.
         if (nodep->didWidth()) return;
+        VL_RESTORER(m_omitContextp);
+        m_omitContextp = "a sequence";
         if (skipUntypedFormalDecl(nodep)) return;
         // An untyped formal may be assigned when its actual is a local variable
         // (IEEE 1800-2023 16.8.1, 16.10)
@@ -14807,7 +14841,9 @@ class WidthVisitor final : public VNVisitor {
         // And do the arguments to the task/function too
         do {
         reloop:
-            // taskConnects may create a new task, and change nodep->taskp()
+            // taskConnects may create a new task, and change nodep->taskp(). A method is resolved
+            // here, so its call outside procedural code is reported here, not in V3LinkLValue.
+            m_taskConnectState.omitContextp(VN_IS(nodep, MethodCall) ? m_omitContextp : nullptr);
             const V3TaskConnects tconnects
                 = V3Task::taskConnects(nodep, nodep->taskp()->declsp(), &m_taskConnectState);
             if (m_taskConnectState.didWrap()) m_memberMap.clear();  // As added a member

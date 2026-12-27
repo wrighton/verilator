@@ -24,6 +24,8 @@
 #include "V3Container.h"
 #include "V3Error.h"
 
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -37,6 +39,13 @@ class V3TaskConnectState final {
     bool m_didWrap = false;  // Made a wrapper
     using WrapMap = std::map<std::pair<AstNodeFTask*, std::string>, AstNodeFTask*>;
     WrapMap m_wrapMap;  // Map of {old function, arguments} -> new function
+    // Output and inout arguments whose default, as written, is not an lvalue
+    std::unordered_set<const AstVar*> m_nonLValueDefaults;
+    // Output and inout arguments whose default, as written, is a select, a member or a
+    // concatenation -> its width
+    std::unordered_map<const AstVar*, int> m_selectDefaults;
+    const char* m_omitContextp = nullptr;  // Where the call connected may not write arguments
+
 public:
     V3TaskConnectState() = default;
     ~V3TaskConnectState() = default;
@@ -44,6 +53,16 @@ public:
     bool didWrap() const { return m_didWrap; }
     void setDidWrap() { m_didWrap = true; }
     WrapMap& wrapMap() { return m_wrapMap; }
+    void nonLValueDefault(const AstVar* portp) { m_nonLValueDefaults.emplace(portp); }
+    bool isNonLValueDefault(const AstVar* portp) const { return m_nonLValueDefaults.count(portp); }
+    void selectDefault(const AstVar* portp, int width) { m_selectDefaults.emplace(portp, width); }
+    const char* omitContextp() const { return m_omitContextp; }
+    void omitContextp(const char* contextp) { m_omitContextp = contextp; }
+    // Width of the default of 'portp' as written if a select, a member or a concatenation, else 0
+    int selectDefaultWidth(const AstVar* portp) const {
+        const auto it = m_selectDefaults.find(portp);
+        return it == m_selectDefaults.end() ? 0 : it->second;
+    }
 };
 
 //============================================================================
@@ -63,9 +82,10 @@ public:
     static void taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconnects,
                                 V3TaskConnectState* statep,
                                 const VInsertionSet<const AstVar*>& argWrap) VL_MT_DISABLED;
-    static AstNodeFTask*
-    taskConnectWrapNew(AstNodeFTask* taskp, const string& newname, const V3TaskConnects& tconnects,
-                       const VInsertionSet<const AstVar*>& argWrap) VL_MT_DISABLED;
+    static AstNodeFTask* taskConnectWrapNew(AstNodeFTask* taskp, const string& newname,
+                                            const V3TaskConnects& tconnects,
+                                            const VInsertionSet<const AstVar*>& argWrap,
+                                            const V3TaskConnectState& state) VL_MT_DISABLED;
     static string assignInternalToDpi(AstVar* portp, bool isPtr, const string& frSuffix,
                                       const string& toSuffix,
                                       const string& frPrefix = "") VL_MT_DISABLED;
