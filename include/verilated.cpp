@@ -2020,14 +2020,18 @@ void _vl_vint_to_string(int obits, char* destoutp, const WDataInP sourcep) VL_MT
     }
 }
 
-void _vl_string_to_vint(int obits, void* destp, size_t srclen, const char* srcp) VL_MT_SAFE {
-    // Convert C string to Verilog format
+void _vl_string_to_vint(int obits, void* destp, size_t storageBytes, size_t srclen,
+                        const char* srcp) VL_MT_SAFE {
+    // Convert C string to Verilog format, 'destp' being a whole variable of 'storageBytes'. Bits
+    // beyond the width are zero, as others rely on.
     const size_t bytes = VL_BYTES_I(obits);
     char* op = reinterpret_cast<char*>(destp);
     if (srclen > bytes) srclen = bytes;  // Don't overflow destination
     size_t i = 0;
     for (i = 0; i < srclen; ++i) *op++ = srcp[srclen - 1 - i];
-    for (; i < bytes; ++i) *op++ = 0;
+    for (; i < storageBytes; ++i) *op++ = 0;
+    // The first character may have bits beyond the width
+    if (obits % 8) static_cast<char*>(destp)[bytes - 1] &= (1 << (obits % 8)) - 1;
 }
 
 static IData getLine(std::string& str, IData fpi, size_t maxLen) VL_MT_SAFE {
@@ -2047,7 +2051,7 @@ static IData getLine(std::string& str, IData fpi, size_t maxLen) VL_MT_SAFE {
     return static_cast<IData>(str.size());
 }
 
-IData VL_FGETS_IXI(int obits, void* destp, IData fpi) VL_MT_SAFE {
+IData VL_FGETS_IXI(int obits, void* destp, size_t storageBytes, IData fpi) VL_MT_SAFE {
     std::string str;
     const IData bytes = VL_BYTES_I(obits);
     const IData got = getLine(str, fpi, bytes);
@@ -2059,7 +2063,7 @@ IData VL_FGETS_IXI(int obits, void* destp, IData fpi) VL_MT_SAFE {
         VL_FATAL_MT(__FILE__, __LINE__, "", "Internal: fgets buffer overrun");  // LCOV_EXCL_LINE
     }
 
-    _vl_string_to_vint(obits, destp, got, str.data());
+    _vl_string_to_vint(obits, destp, storageBytes, got, str.data());
     return got;
 }
 
@@ -2076,7 +2080,8 @@ IData VL_FERROR_IN(IData, std::string& outputr) VL_MT_SAFE {
 IData VL_FERROR_IW(IData fpi, int obits, WDataOutP outwp) VL_MT_SAFE {
     std::string output;
     const IData ret = VL_FERROR_IN(fpi, output /*ref*/);
-    _vl_string_to_vint(obits, outwp.datap(), output.length(), output.c_str());
+    _vl_string_to_vint(obits, outwp.datap(), VL_WORDS_I(obits) * sizeof(EData), output.length(),
+                       output.c_str());
     return ret;
 }
 
@@ -2125,7 +2130,7 @@ void VL_SFORMAT_NX(int obits, CData& destr, const std::string& format, int argc,
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, SData& destr, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2135,7 +2140,7 @@ void VL_SFORMAT_NX(int obits, SData& destr, const std::string& format, int argc,
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, IData& destr, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2145,7 +2150,7 @@ void VL_SFORMAT_NX(int obits, IData& destr, const std::string& format, int argc,
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, QData& destr, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2155,7 +2160,7 @@ void VL_SFORMAT_NX(int obits, QData& destr, const std::string& format, int argc,
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, EData* destp, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2165,7 +2170,8 @@ void VL_SFORMAT_NX(int obits, EData* destp, const std::string& format, int argc,
     _vl_vsformat(t_output, format, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, destp, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, destp, VL_WORDS_I(obits) * sizeof(EData), t_output.length(),
+                       t_output.c_str());
 }
 
 void VL_SFORMAT_NX(std::string& output, const std::string& format, int argc, ...) VL_MT_SAFE {
@@ -2218,7 +2224,7 @@ void VL_SFORMAT_NX(int obits, CData& destr, const char* formatp, int argc, ...) 
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, SData& destr, const char* formatp, int argc, ...) VL_MT_SAFE {
@@ -2228,7 +2234,7 @@ void VL_SFORMAT_NX(int obits, SData& destr, const char* formatp, int argc, ...) 
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, IData& destr, const char* formatp, int argc, ...) VL_MT_SAFE {
@@ -2238,7 +2244,7 @@ void VL_SFORMAT_NX(int obits, IData& destr, const char* formatp, int argc, ...) 
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, QData& destr, const char* formatp, int argc, ...) VL_MT_SAFE {
@@ -2248,7 +2254,7 @@ void VL_SFORMAT_NX(int obits, QData& destr, const char* formatp, int argc, ...) 
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, &destr, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, &destr, sizeof(destr), t_output.length(), t_output.c_str());
 }
 
 void VL_SFORMAT_NX(int obits, EData* destp, const char* formatp, int argc, ...) VL_MT_SAFE {
@@ -2258,7 +2264,8 @@ void VL_SFORMAT_NX(int obits, EData* destp, const char* formatp, int argc, ...) 
     _vl_vsformat(t_output, formatp, argc, ap);
     va_end(ap);
 
-    _vl_string_to_vint(obits, destp, t_output.length(), t_output.c_str());
+    _vl_string_to_vint(obits, destp, VL_WORDS_I(obits) * sizeof(EData), t_output.length(),
+                       t_output.c_str());
 }
 
 void VL_SFORMAT_NX(std::string& output, const char* formatp, int argc, ...) VL_MT_SAFE {
@@ -2445,6 +2452,7 @@ IData VL_FREAD_I(int width, int array_lsb, int array_size, void* memp, IData fpi
                 &(reinterpret_cast<EData*>(memp))[entry * VL_WORDS_I(width)]);
             if (shift == start_shift) VL_ZERO_W(width, datap);
             datap[VL_BITWORD_E(shift)] |= (static_cast<EData>(c) << VL_BITBIT_E(shift));
+            if (shift == start_shift) datap[VL_BITWORD_E(shift)] &= VL_MASK_E(width);
         }
         // Prep for next
         ++read_count;

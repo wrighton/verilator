@@ -142,9 +142,23 @@ extern WDataOutP _vl_moddiv_w(int lbits, WDataOutP owp, WDataInP const lwp, WDat
 extern void _vl_vsss_based(WDataOutP owp, int obits, int baseLog2, const char* strp,
                            size_t posstart, size_t posend) VL_MT_SAFE;
 
-extern IData VL_FGETS_IXI(int obits, void* destp, IData fpi) VL_MT_SAFE;
+extern IData VL_FGETS_IXI(int obits, void* destp, size_t storageBytes, IData fpi) VL_MT_SAFE;
 static inline IData VL_FGETS_IXI(int obits, WDataOutP destp, IData fpi) VL_MT_SAFE {
-    return VL_FGETS_IXI(obits, static_cast<void*>(destp.datap()), fpi);
+    return VL_FGETS_IXI(obits, static_cast<void*>(destp.datap()),
+                        VL_WORDS_I(obits) * sizeof(EData), fpi);
+}
+// Storage of unknown size: only the bytes of the width are written
+static inline IData VL_FGETS_IXI(int obits, void* destp, IData fpi) VL_MT_SAFE {
+    return VL_FGETS_IXI(obits, destp, VL_BYTES_I(obits), fpi);
+}
+template <typename T_Dest>
+inline IData VL_FGETS_IXI(int obits, T_Dest* destp, IData fpi) VL_MT_SAFE {
+    return VL_FGETS_IXI(obits, destp, sizeof(T_Dest), fpi);
+}
+// An unpacked array: only its first element is written
+template <typename T_Value, std::size_t N_Depth>
+inline IData VL_FGETS_IXI(int obits, VlUnpacked<T_Value, N_Depth>* destp, IData fpi) VL_MT_SAFE {
+    return VL_FGETS_IXI(obits, destp, sizeof(T_Value), fpi);
 }
 
 extern void VL_FFLUSH_I(IData fdi) VL_MT_SAFE;
