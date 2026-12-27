@@ -13273,6 +13273,11 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckFileDesc(nodep, nodep->filep(), BOTH);
             // Could be string or packed array
             userIterateAndNext(nodep->strp(), WidthVP{SELF, BOTH}.p());
+            const AstNodeDType* const dtypep = nodep->strp()->dtypep()->skipRefp();
+            if (!dtypep->isString() && !dtypep->isIntegralOrPacked()) {
+                nodep->strp()->v3warn(E_UNSUPPORTED,
+                                      "Unsupported: $ferror into " << dtypep->prettyDTypeNameQ());
+            }
         }
     }
     void visit(AstFEof* nodep) override {

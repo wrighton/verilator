@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_sys_ferror_unsup.v:10:26: Unsupported: $ferror into 'byte$[0:3]'
+                                                : ... note: In instance 't'
+   10 |   initial r = $ferror(0, chars);
+      |                          ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

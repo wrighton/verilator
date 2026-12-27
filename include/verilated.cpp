@@ -2077,11 +2077,10 @@ IData VL_FERROR_IN(IData, std::string& outputr) VL_MT_SAFE {
     outputr = std::string{::std::strerror(ret)};
     return ret;
 }
-IData VL_FERROR_IW(IData fpi, int obits, WDataOutP outwp) VL_MT_SAFE {
+IData VL_FERROR_IW(IData fpi, int obits, void* destp, size_t storageBytes) VL_MT_SAFE {
     std::string output;
     const IData ret = VL_FERROR_IN(fpi, output /*ref*/);
-    _vl_string_to_vint(obits, outwp.datap(), VL_WORDS_I(obits) * sizeof(EData), output.length(),
-                       output.c_str());
+    _vl_string_to_vint(obits, destp, storageBytes, output.length(), output.c_str());
     return ret;
 }
 

@@ -1497,11 +1497,14 @@ public:
         puts(nodep->strp()->isString() ? "N(" : "W(");
         iterateAndNextConstNull(nodep->filep());
         putbs(", ");
-        if (nodep->strp()->isWide()) {
-            puts(cvtToStr(nodep->strp()->widthWords()));
-            putbs(", ");
+        if (nodep->strp()->isString()) {
+            iterateAndNextConstNull(nodep->strp());
+        } else {
+            puts(cvtToStr(nodep->strp()->widthMin()));
+            putbs(", &(");
+            iterateAndNextConstNull(nodep->strp());
+            puts(")");
         }
-        iterateAndNextConstNull(nodep->strp());
         puts(")");
     }
     void visit(AstFGetS* nodep) override {
