@@ -117,6 +117,8 @@ class LiftExprVisitor final : public VNVisitor {
     VDouble0 m_statLiftedExprStmts;  // Statistic, expression statements lifted
     VDouble0 m_statLiftedCaseConds;  // Statistic, case conditions lifted
     VDouble0 m_statScanfDests;  // Statistic, $fscanf/$sscanf destinations rewritten
+    VDouble0 m_statStringDests;  // Statistic, destinations of $sformat and such rewritten
+    VDouble0 m_statUnknownDests;  // Statistic, parts of destinations of a kind not known
     VDouble0 m_statTemporariesCreated;  // Statistic, temporaries created
     VDouble0 m_statTemporariesReused;  // Statistic, temporaries reused
 
@@ -226,6 +228,138 @@ class LiftExprVisitor final : public VNVisitor {
                 ++m_statScanfDests;
             }
         }
+    }
+
+    // Whether a function of the runtime library can write 'destp' by its address. Not a part of a
+    // packed variable, nor several parts, and not a wide element of a queue or such, which would
+    // be a copy: those need an assignment.
+    static bool isAddressable(const AstNodeExpr* destp) {
+        if (!destp->dtypep()->skipRefp()->isIntegralOrPacked()) return true;
+        while (const AstArraySel* const selp = VN_CAST(destp, ArraySel)) destp = selp->fromp();
+        return VN_IS(destp, NodeVarRef) || VN_IS(destp, MemberRef);
+    }
+    // Whether 'destp' has storage of its own in C++, also if not isAddressable(): a member of an
+    // unpacked struct, or an element of a queue or such, unless that is wide
+    static bool hasOwnStorage(const AstNodeExpr* destp) {
+        if (VN_IS(destp, NodeVarRef) || VN_IS(destp, MemberRef)) return true;
+        if (const AstArraySel* const selp = VN_CAST(destp, ArraySel)) {
+            return hasOwnStorage(selp->fromp());
+        }
+        if (const AstStructSel* const selp = VN_CAST(destp, StructSel)) {
+            const AstNodeUOrStructDType* const dtypep
+                = VN_CAST(selp->fromp()->dtypep()->skipRefp(), NodeUOrStructDType);
+            return dtypep && !dtypep->packed() && hasOwnStorage(selp->fromp());
+        }
+        if (VN_IS(destp, QueueSel) || VN_IS(destp, DynArraySel) || VN_IS(destp, AssocSel)
+            || VN_IS(destp, WildcardSel)) {
+            return !destp->isWide() && hasOwnStorage(VN_AS(destp, NodeSel)->fromp());
+        }
+        return false;
+    }
+    // Call 'f' for each position with a side effect in destination 'destp', from left to right
+    void foreachImpurePosition(AstNodeExpr* destp, const std::function<void(AstNodeExpr*)>& f) {
+        if (AstCMethodHard* const callp = VN_CAST(destp, CMethodHard)) {
+            // A slice of a queue
+            foreachImpurePosition(callp->fromp(), f);
+            for (AstNodeExpr *argp = callp->pinsp(), *nextp; argp; argp = nextp) {
+                nextp = VN_AS(argp->nextp(), NodeExpr);
+                if (!argp->isPure()) f(argp);
+            }
+            return;
+        }
+        AstNodeExpr* fromp = nullptr;
+        AstNodeExpr* positionp = nullptr;
+        if (AstNodeSel* const selp = VN_CAST(destp, NodeSel)) {
+            fromp = selp->fromp();
+            positionp = selp->bitp();
+        } else if (AstSel* const selp = VN_CAST(destp, Sel)) {
+            fromp = selp->fromp();
+            positionp = selp->lsbp();
+        } else if (AstSliceSel* const selp = VN_CAST(destp, SliceSel)) {
+            fromp = selp->fromp();
+            positionp = selp->lsbp();
+        } else if (AstGetcRefN* const refp = VN_CAST(destp, GetcRefN)) {
+            fromp = refp->lhsp();
+            positionp = refp->rhsp();
+        } else if (AstStructSel* const selp = VN_CAST(destp, StructSel)) {
+            fromp = selp->fromp();
+        } else if (AstMemberRef* const refp = VN_CAST(destp, MemberRef)) {
+            fromp = refp->fromp();
+        } else if (AstConcat* const concatp = VN_CAST(destp, Concat)) {
+            foreachImpurePosition(concatp->lhsp(), f);
+            fromp = concatp->rhsp();
+        } else if (!VN_IS(destp, NodeVarRef)) {
+            ++m_statUnknownDests;
+        }
+        if (fromp) foreachImpurePosition(fromp, f);
+        if (positionp && !positionp->isPure()) f(positionp);
+    }
+    // Whether 'destp' is a wide element of a queue or such, with several side effects in its
+    // positions, one of them maybe in that of a fixed-size array. V3Unknown decides on their
+    // order, by whether that needs a bounds check, so a temporary might write another element.
+    bool hasUnknownOrder(AstNodeExpr* destp) {
+        if (!VN_IS(destp, NodeSel) || VN_IS(destp, ArraySel) || !destp->isWide()) return false;
+        if (!destp->exists([](const AstArraySel*) { return true; })) return false;
+        int impure = 0;
+        foreachImpurePosition(destp, [&](AstNodeExpr*) { ++impure; });
+        return impure > 1;
+    }
+    // Assign the positions with a side effect in destination 'destp' to temporaries, so all are
+    // evaluated once, from left to right, whether or not the destination is written then.
+    // Return the assignments, or null.
+    AstNodeStmt* liftPositions(AstNodeExpr* destp) {
+        AstNodeStmt* stmtsp = nullptr;
+        foreachImpurePosition(destp, [&](AstNodeExpr* positionp) {
+            FileLine* const flp = positionp->fileline();
+            AstVar* const varp = newVar("Position", positionp);
+            positionp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+            stmtsp = AstNode::addNext(
+                stmtsp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, positionp});
+        });
+        return stmtsp;
+    }
+    // Redirect destination 'destp' to a temporary variable, and return the assignment of that
+    AstAssign* redirectDest(AstNodeExpr* destp) {
+        FileLine* const flp = destp->fileline();
+        AstVar* const varp = newVar("Dest", destp);
+        destp->replaceWith(new AstVarRef{flp, varp, VAccess::WRITE});
+        ++m_statStringDests;
+        return new AstAssign{flp, destp, new AstVarRef{flp, varp, VAccess::READ}};
+    }
+    // $fgets, $fread or $ferror 'nodep', which writes characters to 'destp'
+    void visitStringDest(AstNodeExpr* nodep, AstNodeExpr* destp, const char* namep) {
+        // What has storage of its own is written directly, so its positions are evaluated in the
+        // order that C++ has. V3EmitC supports $fread only into a variable.
+        if (isAddressable(destp) || hasUnknownOrder(destp)
+            || (hasOwnStorage(destp) && !(m_lift && VN_IS(nodep, FRead)))) {
+            visit(nodep);
+            return;
+        }
+        iterateChildren(nodep);
+        if (!m_lift) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: " << namep
+                                          << " into a part of a variable in this context");
+            return;
+        }
+        // Lift the call into a statement of its own, so the assignment can follow it
+        ++m_statLiftedExprs;
+        FileLine* const flp = nodep->fileline();
+        AstVar* const varp = newVar("Expr", nodep);
+        nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+        addStmtps(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, nodep});
+        if (AstNodeStmt* const positionsp = liftPositions(destp)) addStmtps(positionsp);
+        AstNodeStmt* stmtp = redirectDest(destp);
+        if (!VN_IS(nodep, FError)) {
+            // Without a character read, the destination keeps its value
+            AstNodeExpr* const condp
+                = new AstNeq{flp, new AstVarRef{flp, varp, VAccess::READ},
+                             new AstConst{flp, AstConst::DTyped{}, varp->dtypep()}};
+            AstIf* const ifp = new AstIf{flp, condp, stmtp};
+            ifp->isBoundsCheck(true);  // To avoid LATCH warning
+            stmtp = ifp;
+        }
+        addStmtps(stmtp);
     }
 
     // VISITORS - non-statement, non-expression
@@ -340,6 +474,22 @@ class LiftExprVisitor final : public VNVisitor {
         VL_RESTORER(m_doNotLiftp);
         m_doNotLiftp = nullptr;
         if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
+    }
+    void visit(AstSFormat* nodep) override {
+        if (nodep->user1SetOnce()) return;
+        VL_RESTORER(m_doNotLiftp);
+        m_doNotLiftp = nullptr;
+        if (AstNode* const newStmtps = liftChildren(nodep)) nodep->addHereThisAsNext(newStmtps);
+        if (isAddressable(nodep->lhsp()) || hasOwnStorage(nodep->lhsp())
+            || hasUnknownOrder(nodep->lhsp())) {
+            return;
+        }
+        AstNodeStmt* stmtsp = liftPositions(nodep->lhsp());
+        stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, redirectDest(nodep->lhsp()));
+        for (AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+            stmtp->user1(1);  // No need to process
+        }
+        nodep->addNextHere(stmtsp);
     }
     void visit(AstFireEvent* nodep) override {
         if (nodep->user1SetOnce()) return;
@@ -479,6 +629,11 @@ class LiftExprVisitor final : public VNVisitor {
     // VISITORS - $fscanf/$sscanf
     void visit(AstFScanF* nodep) override { visitScanf(nodep); }
     void visit(AstSScanF* nodep) override { visitScanf(nodep); }
+
+    // VISITORS - $fgets/$fread/$ferror
+    void visit(AstFRead* nodep) override { visitStringDest(nodep, nodep->memp(), "$fread"); }
+    void visit(AstFGetS* nodep) override { visitStringDest(nodep, nodep->strgp(), "$fgets"); }
+    void visit(AstFError* nodep) override { visitStringDest(nodep, nodep->strp(), "$ferror"); }
 
     // VISITORS - RValue expressions
     void visit(AstCond* nodep) override {
@@ -651,6 +806,8 @@ public:
         V3Stats::addStat("LiftExpr, lifted ExprStmt", m_statLiftedExprStmts);
         V3Stats::addStat("LiftExpr, lifted case conditions", m_statLiftedCaseConds);
         V3Stats::addStat("LiftExpr, $fscanf/$sscanf destinations rewritten", m_statScanfDests);
+        V3Stats::addStat("LiftExpr, string destinations rewritten", m_statStringDests);
+        V3Stats::addStat("LiftExpr, unknown destinations", m_statUnknownDests);
         V3Stats::addStat("LiftExpr, temporaries created", m_statTemporariesCreated);
         V3Stats::addStat("LiftExpr, temporaries reused", m_statTemporariesReused);
     }
