@@ -1773,6 +1773,13 @@ class TimingControlVisitor final : public VNVisitor {
     std::vector<FileLine*> m_unknownDelayFlps;  // Locations of AstDelay with non-constant value
     // Delayed nonblocking assignments skipping unchanged updates, and the state of their targets
     std::unordered_map<const AstAssignDly*, TimingUnchangedNbaTarget> m_unchangedNbas;
+    // The functions a call may call, for forks in the functions a procedure calls
+    std::unique_ptr<V3CallTargets> m_callTargetsp;
+    // Function -> Whether it, or a function it may call, has a fork starting late
+    enum class ForksLate : uint8_t { WALKING, NO, YES };
+    std::unordered_map<const AstCFunc*, ForksLate> m_funcForksLate;
+    // Functions found to fork nothing but through a function still being walked, not yet known
+    std::vector<const AstCFunc*> m_forksLatePending;
     size_t m_statUnchangedNbaSites = 0;  // Number of those assignments
 
     // Unique names
@@ -2757,6 +2764,50 @@ class TimingControlVisitor final : public VNVisitor {
         }
         return false;
     }
+    // Whether 'nodep', or a function it may call, has a fork starting late. A function called
+    // also by a waiting process collects nothing then, as only this procedure collects. 'openr'
+    // is set if a "no" rests on a function still being walked, through recursion.
+    bool forksStartLate(AstNode* nodep, bool& openr) {
+        if (nodep->exists([](const AstFork* forkp) { return forkStartsLate(forkp); })) {
+            return true;
+        }
+        return nodep->exists([&](const AstNodeCCall* callp) {
+            if (!m_callTargetsp) m_callTargetsp = V3CallTargets::build();
+            for (AstCFunc* const funcp : m_callTargetsp->getTargets(callp)) {
+                const auto pair = m_funcForksLate.emplace(funcp, ForksLate::WALKING);
+                if (!pair.second) {
+                    if (pair.first->second == ForksLate::YES) return true;
+                    if (pair.first->second == ForksLate::WALKING) openr = true;
+                    continue;
+                }
+                const size_t pendingStart = m_forksLatePending.size();
+                bool open = false;
+                const bool forks = forksStartLate(funcp, open);
+                if (forks) {
+                    // Those pending below may or may not reach it: walked again if called
+                    for (size_t i = pendingStart; i < m_forksLatePending.size(); ++i) {
+                        m_funcForksLate.erase(m_forksLatePending[i]);
+                    }
+                    m_forksLatePending.resize(pendingStart);
+                    m_funcForksLate[funcp] = ForksLate::YES;
+                    return true;
+                }
+                if (open) {
+                    // Not known until the functions being walked are
+                    m_forksLatePending.push_back(funcp);
+                    openr = true;
+                } else {
+                    // Every function walked below, pending on this walk only, forks nothing
+                    for (size_t i = pendingStart; i < m_forksLatePending.size(); ++i) {
+                        m_funcForksLate[m_forksLatePending[i]] = ForksLate::NO;
+                    }
+                    m_forksLatePending.resize(pendingStart);
+                    m_funcForksLate[funcp] = ForksLate::NO;
+                }
+            }
+            return false;
+        });
+    }
     void visit(AstAlways* nodep) override {
         if (v3Global.usesSuspendableExports() && hasFlags(nodep, T_DPI_CALL)) {
             nodep->v3warn(E_UNSUPPORTED,
@@ -2776,8 +2827,18 @@ class TimingControlVisitor final : public VNVisitor {
 
         // The processes this one forks start when it returns, in its region (IEEE 1800-2023
         // 9.3.2), not after it, unless they start the same at any point of the time step
-        const bool forksStart
-            = nodep->exists([](const AstFork* forkp) { return forkStartsLate(forkp); });
+        bool open = false;
+        const bool forksStart = forksStartLate(nodep, open);
+        // No function is walked any more: those pending fork nothing if this procedure does not,
+        // else are not known, as they may or may not reach the fork found
+        for (const AstCFunc* const funcp : m_forksLatePending) {
+            if (forksStart) {
+                m_funcForksLate.erase(funcp);
+            } else {
+                m_funcForksLate[funcp] = ForksLate::NO;
+            }
+        }
+        m_forksLatePending.clear();
         iterateChildren(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedsVlProcess();
         if (!hasFlags(nodep, T_SUSPENDEE)) {
