@@ -152,6 +152,8 @@ class LifePostDlyVisitor final : public VNVisitorConst {
     const AstCFunc* const m_nbaFuncp;  // The 'nba' region entry point
     bool m_inEvalNba = false;  // Traversing under the 'nba' region entry point
     bool m_nbaCallsDpiContext = false;  // Context DPI import called in _eval__nba
+    bool m_inForkStarts = false;  // Where a procedure collects the starts of processes it forks
+    std::vector<AstCFunc*> m_forkStartps;  // Processes forked there, run where it resumes them
     std::vector<const AstNodeCCall*> m_nbaCallps;  // Entry-point calls in _eval__nba
     std::vector<AstCFunc*> m_dpiExportImplps;  // DPI export implementations
 
@@ -392,10 +394,27 @@ class LifePostDlyVisitor final : public VNVisitorConst {
                 return;
             }
         }
+        // A process forked where its start is collected runs when the forking procedure
+        // resumes the processes it collected (see V3Timing), so trace it there
+        if (m_inForkStarts && funcp->isCoroutine()) {
+            m_forkStartps.push_back(funcp);
+            return;
+        }
         // Entry points are roots of the trace, no need to do it here
         if (funcp->entryPoint()) return;
         // Trace callee
         trace(funcp);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        iterateChildrenConst(nodep);
+        if (nodep->method() == VCMethod::SCHED_COLLECT_FORK_STARTS) m_inForkStarts = true;
+        if (nodep->method() == VCMethod::SCHED_RESUME_FORK_STARTS) resumeForkStarts();
+    }
+    void resumeForkStarts() {
+        m_inForkStarts = false;
+        std::vector<AstCFunc*> funcps;
+        funcps.swap(m_forkStartps);
+        for (AstCFunc* const funcp : funcps) trace(funcp);
     }
     void visit(AstExecGraph* nodep) override {
         UASSERT_OBJ(!m_execGraphp, nodep, "Nested AstExecGraph");
