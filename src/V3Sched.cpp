@@ -4277,8 +4277,8 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     return true;
 }
 
-// Without -fhier-reuse: which results may be reused as before that option, in the same words, so
-// the code made does not change
+// Without -fhier-reuse: which results may be reused, judged by fewer kinds of logic, and without
+// what the reuse with that option relies on. To be removed with the option.
 namespace WithoutHierReuse {
 
 class LibUnrepeatableVisitor final : public VNVisitorConst {
@@ -4581,14 +4581,24 @@ bool libComboCacheable(const LogicClasses& logicClasses,
 // it keeps the results for reuse, so would keep them for another value than they are of. Writes
 // through a virtual interface, or by a DPI export, are not ordered with what reads the variable.
 void checkLibInputs(const LogicClasses& logicClasses, const VirtIfaceTriggers& virtIfaceTriggers) {
+    size_t nChecked = 0;  // Reads of variables passed by reference
     for (const ProcessList* const listp : {&logicClasses.m_comb, &logicClasses.m_hybrid}) {
         for (const Process& process : *listp) {
             const AstCFunc* updatep = nullptr;  // The combinational update it calls
+            // The ports of the library the variables are passed for
+            std::unordered_map<const AstVarScope*, const AstVar*> ports;
             process.m_procp->foreach([&](const AstNodeCCall* callp) {
                 const AstCFunc* const funcp = callp->funcp();
                 if (funcp->dpiImportWrapper() && funcp->dpiCache() && funcp->scopep()
                     && funcp->scopep()->modp()->verilatorLib()) {
                     updatep = funcp;
+                    const AstNode* portp = funcp->argsp();
+                    for (const AstNode* argp = callp->argsp(); argp && portp;
+                         argp = argp->nextp(), portp = portp->nextp()) {
+                        argp->foreach([&](const AstVarRef* refp) {
+                            ports.emplace(refp->varScopep(), VN_AS(portp, Var));
+                        });
+                    }
                 }
             });
             if (!updatep) continue;
@@ -4596,23 +4606,32 @@ void checkLibInputs(const LogicClasses& logicClasses, const VirtIfaceTriggers& v
                 const AstNodeDType* const dtypep = refp->dtypep()->skipRefp();
                 if (refp->access().isWriteOnly()) return;
                 if (dtypep->isIntegralOrPacked() && !dtypep->isWide()) return;  // By value
+                ++nChecked;
                 if (!refp->varp()->isWrittenByDpi()
                     && !virtIfaceTriggers.m_triggerIndices.count(refp->varScopep())) {
                     return;
                 }
                 const AstCell* const cellp = updatep->scopep()->aboveCellp();
                 const AstNode* const nodep = cellp ? static_cast<const AstNode*>(cellp) : refp;
-                nodep->v3error(
-                    "Hierarchical block or library instance "
-                    << updatep->scopep()->prettyNameQ() << " has input "
-                    << refp->varp()->prettyNameQ()
-                    << " that another thread could change while it is read, as it is written"
-                       " through a virtual interface or by a DPI export; unsupported by "
-                       "-fhier-reuse\n"
-                    << nodep->warnMore() << "... Suggest removing -fhier-reuse");
+                const auto it = ports.find(refp->varScopep());
+                const AstVar* const portp = it == ports.end() ? refp->varp() : it->second;
+                nodep->v3error("Hierarchical block or library instance "
+                               << updatep->scopep()->prettyNameQ() << " has input "
+                               << portp->prettyNameQ()
+                               << " that another thread could change while it is read, as "
+                               << refp->varp()->prettyNameQ()
+                               << (dtypep->isIntegralOrPacked() ? ", wider than 64 bits,"
+                                                                : ", an unpacked array,")
+                               << " is written "
+                               << (refp->varp()->isWrittenByDpi() ? "by a DPI export"
+                                                                  : "through a virtual interface")
+                               << "; unsupported by -fhier-reuse\n"
+                               << nodep->warnMore()
+                               << "... Suggest using --threads 1, or removing -fhier-reuse");
             });
         }
     }
+    V3Stats::addStat("Scheduling, library inputs checked for unordered writes", nChecked);
 }
 
 // Mark the 1-bit top level inputs read only as the clock of rising edges. The wrapper of a library

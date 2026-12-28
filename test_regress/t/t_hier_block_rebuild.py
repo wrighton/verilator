@@ -99,6 +99,10 @@ build("--threads", "2", "-fhier-reuse", fails='any')
 build("--threads", "3")
 check(build("--threads", "3"), False, "after a refused option")
 build()
+# An interrupted run leaves no makefile for the model
+os.unlink(mdir + "/Vt.mk")
+check(build(), True, "without a makefile")
+check(build(), False, "after a run without a makefile")
 # Not skipping runs for identical sources, and only making the C++
 write(text)
 build("--no-skip-identical")

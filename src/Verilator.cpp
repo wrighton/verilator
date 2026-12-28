@@ -756,7 +756,12 @@ static bool verilate(const string& argString) {
 
     // Can we skip doing everything if times are ok?
     V3File::addSrcDepend(v3Global.opt.buildDepBin());
-    if (v3Global.opt.skipIdentical().isTrue() && V3File::checkTimes(timesFilename(), argString)) {
+    // Not if the run --hierarchical makes for the model was interrupted, so left no makefile
+    const bool unfinished = v3Global.opt.hierarchical() && v3Global.opt.gmake()
+                            && !V3Options::fileStatNormal(v3Global.opt.makeDir() + "/"
+                                                          + v3Global.opt.prefix() + ".mk");
+    if (v3Global.opt.skipIdentical().isTrue() && !unfinished
+        && V3File::checkTimes(timesFilename(), argString)) {
         UINFO(1, "--skip-identical: No change to any source files, exiting");
         // The make rules of --hierarchical run this as our makefile is older than a source. Mark
         // it up to date, else they run this again, and with --build do so from within each run.

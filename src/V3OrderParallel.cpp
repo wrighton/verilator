@@ -172,6 +172,7 @@ static void checkLibUpdates(OrderMTaskGraph& mTaskGraph) {
             return !mTaskGraph.pathExists(ap, bp, nullptr)
                    && !mTaskGraph.pathExists(bp, ap, nullptr);
         };
+        // Few MTasks update one instance, those of its few updates, so just try each pair
         bool found = false;
         for (size_t a = 0; a < mtaskps.size() && !found; ++a) {
             for (size_t b = a + 1; b < mtaskps.size() && !found; ++b) {
@@ -181,15 +182,19 @@ static void checkLibUpdates(OrderMTaskGraph& mTaskGraph) {
         if (!found) continue;
         const AstCell* const cellp = instance.first->aboveCellp();
         const AstNode* const nodep = cellp ? static_cast<const AstNode*>(cellp) : instance.first;
-        nodep->v3error("Hierarchical block or library instance "
-                       << instance.first->prettyNameQ()
-                       << " could be evaluated by two threads at once, as nothing orders the"
-                          " update of its clocks and that of its other inputs;"
-                          " unsupported by -fhier-reuse\n"
-                       << nodep->warnMore()
-                       << "... Suggest writing what drives each of its inputs by nonblocking "
-                          "assignments ('<='),"
-                          " at any edge or time, also in a testbench, or removing -fhier-reuse");
+        nodep->v3error(
+            "Hierarchical block or library instance "
+            << instance.first->prettyNameQ()
+            << " could be evaluated by two threads at once, as nothing orders the"
+               " update of its clocks and that of its other inputs;"
+               " unsupported by -fhier-reuse\n"
+            << nodep->warnMore()
+            << "... Suggest writing what drives each of its inputs by nonblocking assignments"
+               " ('<='), at any edge or time, also in a testbench or a DPI export,"
+               " or using --threads 1\n"
+            << nodep->warnMore()
+            << "... Removing -fhier-reuse removes this error, but not the race: the"
+               " results may then differ from run to run");
     }
     V3Stats::addStatSum("MTask graph, library instances checked for unordered updates",
                         instances.size());
