@@ -1813,12 +1813,11 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 void* const thingp = inIgnore ? nullptr : va_arg(ap, void*);
                 double real = 0;
 
-                VlWide<VL_WQ_WORDS_E> qowp;
-                VL_SET_WQ(qowp, 0ULL);
-                WDataOutP owp = WDataOutP::external((obits <= 64) ? qowp.data()
-                                                                  : static_cast<EData*>(thingp));
+                // The destination is written only once the conversion matched
+                static thread_local std::vector<EData> t_words;
+                t_words.assign(std::max(VL_WORDS_I(obits), VL_WQ_WORDS_E), 0);
+                WDataOutP owp = WDataOutP::external(t_words.data());
 
-                for (int i = 0; i < VL_WORDS_I(obits); ++i) owp[i] = 0;
                 t_tmp.clear();
                 switch (fmt) {
                 case 'c': {
@@ -1957,7 +1956,6 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                 }  // switch
 
                 if (!inIgnore) ++got;
-                // Reload data if non-wide (if wide, we put it in the right place directly)
                 if (inIgnore) {
                 } else if (formatAttr == VL_VFORMATATTR_DOUBLE) {
                     double* const p = static_cast<double*>(thingp);
@@ -1979,6 +1977,7 @@ IData _vl_vsscanf(FILE* fp,  // If a fscanf
                     *p = VL_CLEAN_QQ(obits, obits, VL_SET_QW(owp));
                 } else {
                     _vl_clean_inplace_w(obits, owp);
+                    std::copy_n(t_words.data(), VL_WORDS_I(obits), static_cast<EData*>(thingp));
                 }
             }
             }  // switch

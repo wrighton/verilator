@@ -68,7 +68,8 @@
 //
 // $fscanf/$sscanf: the call is always lifted into a statement of its own,
 // and non-addressable destinations (part-selects, members, array elements)
-// are written through a temporary that is written back after the call.
+// are written through a temporary that is written back after the call, if
+// the call matched it.
 // Calls in contexts that cannot be lifted are rejected.
 //
 //*************************************************************************
@@ -219,13 +220,34 @@ class LiftExprVisitor final : public VNVisitor {
         nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
         addStmtps(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, nodep});
         // Redirect the non-addressable destinations to temporary variables
-        // and write those back to the destinations
+        // and write those back to the destinations, if the call matched them
+        uint32_t numBefore = 0;  // Number of destinations before this one
         for (AstNodeExpr* const destp : nodep->exprspList()) {
             if (!VN_IS(destp, VarRef)) {
                 AstVar* const tmp = newVar("Scanf", destp);
                 destp->replaceWith(new AstVarRef{flp, tmp, VAccess::WRITE});
-                addStmtps(new AstAssign{flp, destp, new AstVarRef{flp, tmp, VAccess::READ}});
+                AstAssign* const assignp
+                    = new AstAssign{flp, destp, new AstVarRef{flp, tmp, VAccess::READ}};
                 ++m_statScanfDests;
+                ++numBefore;
+                if (dependsOnOrder(destp)) {
+                    addStmtps(assignp);
+                    continue;
+                }
+                AstIf* const ifp = new AstIf{
+                    flp,
+                    new AstGtS{flp, new AstVarRef{flp, varp, VAccess::READ},
+                               new AstConst{flp, AstConst::WidthedValue{}, 32, numBefore - 1}},
+                    assignp};
+                ifp->isBoundsCheck(true);  // To avoid LATCH warning
+                // Positions are evaluated also if nothing is written
+                foreachImpurePosition(destp, [ifp](AstNodeExpr* positionp) {
+                    ifp->addElsesp(
+                        new AstStmtExpr{positionp->fileline(), positionp->cloneTree(false)});
+                });
+                addStmtps(ifp);
+            } else {
+                ++numBefore;
             }
         }
     }
@@ -293,6 +315,41 @@ class LiftExprVisitor final : public VNVisitor {
         }
         if (fromp) foreachImpurePosition(fromp, f);
         if (positionp && !positionp->isPure()) f(positionp);
+    }
+    // Whether the order of the side effects in the positions of destination 'destp' might show
+    // even if it is not written. Not with one, nor if all only pop an element of some queue. Later
+    // passes decide on the order, by the kinds of the arrays, so it can't be repeated here.
+    bool dependsOnOrder(AstNodeExpr* destp) {
+        const auto isPop = [](const AstNodeExpr* nodep) {
+            const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard);
+            return callp
+                   && (callp->method() == VCMethod::ARRAY_POP_BACK
+                       || callp->method() == VCMethod::ARRAY_POP_FRONT);
+        };
+        const auto depends = [&](AstNodeExpr* nodep) {
+            if (nodep->isPure()) return false;
+            if (isPop(nodep)) {
+                // Which queue is popped might depend on another position
+                const AstNodeExpr* const fromp = VN_AS(nodep, CMethodHard)->fromp();
+                return fromp->exists([](const AstNodeExpr* exprp) {
+                    return !VN_IS(exprp, NodeVarRef) && !VN_IS(exprp, MemberRef)
+                           && !VN_IS(exprp, StructSel) && !VN_IS(exprp, ArraySel)
+                           && !VN_IS(exprp, Const);
+                }) || fromp->exists([](const AstArraySel* selp) {
+                    return !VN_IS(selp->bitp(), Const);
+                });
+            }
+            if (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf)) return true;
+            if (!VN_IS(nodep, NodeUniop) && !VN_IS(nodep, NodeBiop)) return true;
+            return !nodep->exists(isPop);
+        };
+        int impure = 0;
+        bool result = false;
+        foreachImpurePosition(destp, [&](AstNodeExpr* positionp) {
+            ++impure;
+            result |= positionp->exists(depends);
+        });
+        return impure > 1 && result;
     }
     // Whether 'destp' is a wide element of a queue or such, with several side effects in its
     // positions, one of them maybe in that of a fixed-size array. V3Unknown decides on their
