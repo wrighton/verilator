@@ -2724,24 +2724,28 @@ class TaskVisitor final : public VNVisitor {
         return true;
     }
 
+    // A library and the model using it must be built alike with -fhier-reuse: the library relies
+    // on the model to drop results, and the model on the library to tell when. Also if the library
+    // allows no reuse, as with the option the model checks that its updates are ordered. The
+    // wrapper of a library built with the option marks an import (see V3ProtectLib).
+    static void checkLibHierReuse(const AstNodeModule* modp) {
+        const bool with = modp->exists([](const AstNodeFTask* ftaskp) {
+            return ftaskp->dpiImport()
+                   && V3Control::getProfileData(AstNode::prettyName(ftaskp->cname())
+                                                + "_hier_reuse");
+        });
+        if (with == v3Global.opt.fHierReuse()) return;
+        modp->v3error("Hierarchical block or library "
+                      << modp->prettyNameQ() << " was built with" << (with ? "" : "out")
+                      << " -fhier-reuse, and this model with" << (with ? "out" : "") << "\n"
+                      << modp->warnMore() << "... Suggest building both with it, or both without");
+    }
+
     // In the wrapper 'cfuncp' of a DPI import marked /*verilator dpi_cache*/, reuse the outputs of
     // the previous call of the same instance if it had the same inputs. The variable keeping them
     // is a member of the instance, which the scheduling ignores the writes of.
     void addDpiCache(AstNodeFTask* nodep, AstCFunc* cfuncp) {
         FileLine* const flp = nodep->fileline();
-        if (m_modp->verilatorLib()) {
-            // A library built with the option relies on this model to drop results, and this
-            // model with the option on the library to tell when (see V3ProtectLib)
-            const bool with
-                = V3Control::getProfileData(AstNode::prettyName(nodep->cname()) + "_hier_reuse");
-            if (with != v3Global.opt.fHierReuse()) {
-                m_modp->v3error(
-                    "Hierarchical block or library "
-                    << m_modp->prettyNameQ() << " was built with" << (with ? "" : "out")
-                    << " -fhier-reuse, and this model with" << (with ? "out" : "") << "\n"
-                    << m_modp->warnMore() << "... Suggest building both with it, or both without");
-            }
-        }
         if (!m_dpiCacheDtp) {
             m_dpiCacheDtp = new AstCDType{flp, "VlDpiCache"};
             v3Global.rootp()->typeTablep()->addTypesp(m_dpiCacheDtp);
@@ -3310,6 +3314,7 @@ class TaskVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_forkVarNum);
+        if (nodep->verilatorLib()) checkLibHierReuse(nodep);
         m_modp = nodep;
         m_forkVarNum = 0;
         iterateChildren(nodep);

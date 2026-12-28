@@ -234,8 +234,9 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("profile_data -hier-dpi \"" + m_libName + s_seqUpdateSuffix + "\" -cost 64'd"
                   + std::to_string(v3Global.currentHierBlockCost()) + "\n");
 
-        // The model using the library must be built with the same option (see V3Task)
-        if (toldNewData()) {
+        // The model using the library must be built with the same option, also if the library
+        // allows no reuse, as only then the order of its updates is checked (see V3Task)
+        if (v3Global.opt.fHierReuse()) {
             txtp->add("profile_data -hier-dpi \"" + m_libName + s_comboUpdateSuffix
                       + "_hier_reuse\" -cost 64'd1\n");
         }

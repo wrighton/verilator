@@ -13,34 +13,42 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-# A library whose results are reused and the model using it must both be built with -fhier-reuse,
-# or both without
+# A library and the model using it must both be built with -fhier-reuse, or both without, also if
+# its results are not reused, as the option makes the model check the order of its updates
 OPT = {"with": ["-fhier-reuse"], "without": []}
-for name, reuses in (("blk", True), ("my__blk", True), ("blk", False)):
-    defines = ["-DTEST_NAME=" + name] + ([] if reuses else ["-DTEST_NO_REUSE"])
-    base = f"{test.obj_dir}/{name}_{int(reuses)}"
+# The name of the library, a macro choosing its logic, and with which builds its results are reused
+for name, define, reuses in (
+    ("blk", "TEST_STATE", ("with", "without")),
+    ("my__blk", "TEST_STATE", ("with", "without")),
+    ("blk", "TEST_PUBLIC", ("without", )),
+    ("blk", "TEST_TIME", ()),
+):
+    defines = ["-DTEST_NAME=" + name, "-D" + define]
+    base = f"{test.obj_dir}/{name}_{define}"
     for lib, flags in OPT.items():
         test.run(logfile=f"{base}_{lib}.log",
                  cmd=[
                      os.environ["VERILATOR_ROOT"] + "/bin/verilator", "--cc", "--lib-create", name,
                      "--prefix", "Vblk", "-DTEST_BLK", "-Mdir", f"{base}_{lib}", test.top_filename
                  ] + defines + flags)
-        if reuses:
-            test.file_grep(f"{base}_{lib}/{name}.sv", r'/\*verilator dpi_cache\*/')
+        wrapper = f"{base}_{lib}/{name}.sv"
+        if lib in reuses:
+            test.file_grep(wrapper, r'/\*verilator dpi_cache\*/')
         else:
-            test.file_grep_not(f"{base}_{lib}/{name}.sv", r'dpi_cache')
+            test.file_grep_not(wrapper, r'dpi_cache')
+        if lib == "without":
+            test.file_grep_not(wrapper, r'hier_reuse')
     for lib in OPT:
         for top, flags in OPT.items():
-            bad = reuses and lib != top
             logfile = f"{base}_{lib}_{top}.log"
             test.run(
                 logfile=logfile,
-                fails=bad,
+                fails=(lib != top),
                 cmd=[
                     os.environ["VERILATOR_ROOT"] + "/bin/verilator", "--cc", "--prefix", "Vt",
                     "-Mdir", f"{base}_{lib}_{top}", f"{base}_{lib}/{name}.sv", test.top_filename
                 ] + defines + flags)
-            if bad:
+            if lib != top:
                 test.file_grep(
                     logfile, r"%Error: .*Hierarchical block or library '" + name + "' was built " +
                     lib + r" -fhier-reuse, and this model " + top + r"\n")

@@ -10,11 +10,15 @@ module `TEST_NAME (
     input [7:0] a,
     output logic [7:0] o
 );
-`ifdef TEST_NO_REUSE
-  assign o = a ^ 8'($time);
-`else
   logic [7:0] q = 0;
   always_ff @(posedge clk) q <= q + a;
+`ifdef TEST_TIME
+  assign o = q ^ a ^ 8'($time);
+`elsif TEST_PUBLIC
+  // C++ code may write it
+  logic [7:0] pub  /*verilator public_flat_rw*/ = 0;
+  assign o = q ^ a ^ pub;
+`else
   assign o = q ^ a;
 `endif
 endmodule
