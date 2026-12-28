@@ -73,11 +73,20 @@ class SubstVarEntry final {
 
     AstNodeExpr* substRecord(Record& record);
 
+    Record& wordRecord(uint32_t word) {
+        UASSERT_OBJ(hasWord(word), m_varp, "Word out of range of variable");
+        return m_wordRecords[word];
+    }
+
 public:
     // CONSTRUCTORS
     explicit SubstVarEntry(AstVar* varp)
         : m_varp{varp} {}
     ~SubstVarEntry() = default;
+
+    // Whether the variable has the given word. A constant index can be past the end in an
+    // expression that is never evaluated, as it is guarded by a check of the index.
+    bool hasWord(uint32_t word) const { return word < m_wordRecords.size(); }
 
     // Record assignment of whole variable. The given 'assp' can be null, which means
     // the variable is known to be assigned, but to an unknown value.
@@ -95,10 +104,10 @@ public:
         // Invalidate whole record
         m_wholeRecord.invalidate();
         // Set word record
-        Record& wordRecord = m_wordRecords[word];
-        wordRecord.m_assignp = assp;
-        wordRecord.m_step = step;
-        wordRecord.m_used = false;
+        Record& record = wordRecord(word);
+        record.m_assignp = assp;
+        record.m_step = step;
+        record.m_used = false;
     }
 
     // Mark the whole variable as used (value consumed)
@@ -110,13 +119,13 @@ public:
     // Mark the specific word as used (value consumed)
     void usedWord(uint32_t word) {
         m_wholeRecord.m_used = true;
-        m_wordRecords[word].m_used = true;
+        wordRecord(word).m_used = true;
     }
 
     // Returns substitution of whole word, or nullptr if not known/stale
     AstNodeExpr* substWhole() { return substRecord(m_wholeRecord); }
     // Returns substitution of whole word, or nullptr if not known/stale
-    AstNodeExpr* substWord(uint32_t word) { return substRecord(m_wordRecords[word]); }
+    AstNodeExpr* substWord(uint32_t word) { return substRecord(wordRecord(word)); }
 
     void deleteUnusedAssignments(size_t& nWordAssignDeleted, size_t& nWholeAssignDeleted) {
         // Delete assignments to temporaries if they are not used
@@ -157,7 +166,7 @@ class SubstValidVisitor final : public VNVisitorConst {
                 // If either the whole variable, or the indexed word was written to
                 // after the original assignment was recorded, the value is invalid.
                 if (m_step < entry.m_wholeRecord.m_step) m_valid = false;
-                if (m_step < entry.m_wordRecords[idxp->toUInt()].m_step) m_valid = false;
+                if (m_step < entry.wordRecord(idxp->toUInt()).m_step) m_valid = false;
                 return;
             }
         }
@@ -352,7 +361,11 @@ class SubstVisitor final : public VNVisitor {
                 // Simplify the index
                 simplify(selp->bitp());
                 if (const AstConst* const idxp = VN_CAST(selp->bitp(), Const)) {
-                    getEntry(refp).assignWord(getAssignp(refp), ++m_assignStep, idxp->toUInt());
+                    SubstVarEntry& entry = getEntry(refp);
+                    const uint32_t word = idxp->toUInt();
+                    if (entry.hasWord(word)) {
+                        entry.assignWord(getAssignp(refp), ++m_assignStep, word);
+                    }
                     return;
                 }
             }
@@ -373,6 +386,15 @@ class SubstVisitor final : public VNVisitor {
             if (const AstConst* const idxp = VN_CAST(nodep->bitp(), Const)) {
                 SubstVarEntry& entry = getEntry(refp);
                 const uint32_t word = idxp->toUInt();
+
+                // Past the end, so never evaluated. A read is a zero, as V3Expand gives.
+                if (!entry.hasWord(word)) {
+                    if (refp->access().isReadOnly()) {
+                        substitute(nodep,
+                                   new AstConst{nodep->fileline(), AstConst::SizedEData{}, 0});
+                    }
+                    return;
+                }
 
                 // If it's a write, reset tracking as we don't know the assigned value,
                 // otherwise we would have picked it up in visit(AstNodeAssign*)
