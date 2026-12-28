@@ -758,6 +758,12 @@ static bool verilate(const string& argString) {
     V3File::addSrcDepend(v3Global.opt.buildDepBin());
     if (v3Global.opt.skipIdentical().isTrue() && V3File::checkTimes(timesFilename(), argString)) {
         UINFO(1, "--skip-identical: No change to any source files, exiting");
+        // The make rules of --hierarchical run this as our makefile is older than a source. Mark
+        // it up to date, else they run this again, and with --build do so from within each run.
+        if (v3Global.opt.hierTop() || v3Global.opt.hierChild()) {
+            V3Os::filesystemFlushBuildDir(v3Global.opt.makeDir() + "/" + v3Global.opt.prefix()
+                                          + ".mk");
+        }
         return false;
     }
     // Undocumented debugging - cannot be a switch as then command line
