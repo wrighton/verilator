@@ -72,7 +72,9 @@ class LinkIncVisitor final : public VNVisitor {
             varp->lifetime(m_staticTemps ? VLifetime::STATIC_EXPLICIT
                                          : VLifetime::AUTOMATIC_EXPLICIT);
             varp->funcLocal(true);
-            ftaskp->prependDeclsp(varp);
+            // After the ports, as the expression may call the function they are of, which V3Width
+            // then needs the types of while it resolves that of the temporary
+            ftaskp->addDeclsp(varp);
         } else if (AstClass* const classp = VN_CAST(m_containerp, Class)) {
             varp->varType(VVarType::MEMBER);
             if (m_staticTemps) varp->lifetime(VLifetime::STATIC_EXPLICIT);
