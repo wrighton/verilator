@@ -14,7 +14,8 @@ test.top_filename = "t/t_hier_block_dpi_cache_idle.v"
 
 test.compile(make_main=False,
              verilator_flags2=[
-                 '--exe', '--timing', '--hierarchical', '--vpi', 't/t_hier_block_dpi_cache_idle.cpp'
+                 '--exe', '--timing', '-fhier-reuse', '--hierarchical', '--vpi',
+                 't/t_hier_block_dpi_cache_idle.cpp'
              ],
              threads=(2 if test.vltmt else 1))
 

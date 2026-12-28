@@ -476,6 +476,7 @@ private:
     bool m_fFuncSplitCat = true;  // main switch: -fno-func-split-cat: expansion of C macros
     bool m_fGate;        // main switch: -fno-gate: gate wire elimination
     bool m_fHierParamStub = true;  // main switch: -fno-hier-param-stub: see V3LinkCells
+    bool m_fHierReuse = false;  // main switch: -fhier-reuse: general reuse of library results
     // main switch: -fno-ico-change-detect: input change detection optimization
     VOptionBool m_fIcoChangeDetect{VOptionBool::OPT_DEFAULT_TRUE};
     // main switch: -fico-public-change-detect: change detection of public variables
@@ -849,6 +850,7 @@ public:
     bool fFunc() const { return fFuncSplitCat() || fFuncBalanceCat(); }
     bool fGate() const { return m_fGate; }
     bool fHierParamStub() const { return m_fHierParamStub; }
+    bool fHierReuse() const { return m_fHierReuse; }
     VOptionBool fIcoChangeDetect() const { return m_fIcoChangeDetect; }
     bool fIcoPublicChangeDetect() const { return m_fIcoPublicChangeDetect; }
     // Whether -fvpi-write-invalidation applies: with --vpi, and without the change detection of

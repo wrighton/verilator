@@ -234,6 +234,12 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("profile_data -hier-dpi \"" + m_libName + s_seqUpdateSuffix + "\" -cost 64'd"
                   + std::to_string(v3Global.currentHierBlockCost()) + "\n");
 
+        // The model using the library must be built with the same option (see V3Task)
+        if (toldNewData()) {
+            txtp->add("profile_data -hier-dpi \"" + m_libName + s_comboUpdateSuffix
+                      + "_hier_reuse\" -cost 64'd1\n");
+        }
+
         // Mark remaining NBA protectlib wrapper DPIs as non-hazardous by deliberately forwarding
         // them with non-zero cost.
         // Also, specify hierarchical workers for those tasks for scheduling.
@@ -273,6 +279,12 @@ class ProtectVisitor final : public VNVisitor {
     // next one, so the flag must be clear before.
     static void addEval(AstTextBlock* txtp) {
         const bool guard = v3Global.libComboGuard();
+        if (!v3Global.opt.fHierReuse()) {
+            txtp->add("handlep__V->eval();\n");
+            if (guard) txtp->add("handlep__V->__Vm_didEval = true;\n");
+            if (guard && v3Global.opt.vpi()) txtp->add("handlep__V->__Vm_vpiDirty = false;\n");
+            return;
+        }
         if (guard && v3Global.opt.vpi()) txtp->add("handlep__V->__Vm_vpiDirty = false;\n");
         // Stays so if a function of the user throws out of the evaluation
         if (guard) txtp->add("handlep__V->__Vm_didEval = false;\n");
@@ -283,9 +295,9 @@ class ProtectVisitor final : public VNVisitor {
     // the model using the library keeps for reuse. With the VPI the clock update passes the data
     // inputs; it otherwise evaluates with those of the last combinational update, whose results
     // its own newer results then replace.
-    bool dropsReuse() const {
-        return m_hasSeqUpdate && v3Global.opt.vpi() && v3Global.libComboCache();
-    }
+    bool dropsReuse() const { return m_hasSeqUpdate && v3Global.opt.vpi() && toldNewData(); }
+    // Whether the model using the library passes a function dropping the results it keeps
+    static bool toldNewData() { return v3Global.libComboCache() && v3Global.opt.fHierReuse(); }
 
     void comboComment(AstTextBlock* txtp, FileLine* fl) {
         addComment(txtp, fl, "Updates all non-clock inputs and retrieves the results");
@@ -552,7 +564,7 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add("void (*m_vpiWriteCbp)(VerilatedSyms*) = nullptr;\n");
             txtp->add("VerilatedSyms* m_vpiWriteSymsp = nullptr;\n");
         }
-        if (v3Global.libComboCache()) {
+        if (toldNewData()) {
             txtp->add("void (*__Vm_newDataCbp)(VerilatedSyms*) = nullptr;\n");
             txtp->add("VerilatedSyms* __Vm_newDataSymsp = nullptr;\n");
         }
@@ -617,7 +629,7 @@ class ProtectVisitor final : public VNVisitor {
             castPtr(fl, txtp);
             if (v3Global.libComboGuard()) txtp->add(/**/ "handlep__V->__Vm_vpiDirty = true;\n");
             // A write through the VPI drops the results kept for reuse, as new data does
-            if (v3Global.libComboCache()) {
+            if (toldNewData()) {
                 txtp->add(/**/ "if (handlep__V->__Vm_newDataCbp) "
                                "handlep__V->__Vm_newDataCbp(handlep__V->__Vm_newDataSymsp);\n");
             }
@@ -648,7 +660,7 @@ class ProtectVisitor final : public VNVisitor {
             txtp->add("}\n\n");
         }
 
-        if (v3Global.libComboCache()) {
+        if (toldNewData()) {
             addComment(txtp, fl,
                        "Called by a Verilator model using the library with the function");
             addComment(txtp, fl, "dropping the results of the instance it keeps for reuse");

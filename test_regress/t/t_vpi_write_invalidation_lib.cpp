@@ -95,6 +95,14 @@ int main(int argc, char** argv) {
         std::printf("%%Error: no combinational update of u_b reused its results\n");
         return 1;
     }
+#else
+    // The evaluations with the same inputs and no write reused the results of u_a
+    const uint64_t skipped = topp->rootp->vlSymsp->vlInst.TOP__t__DOT__u_a.__Vnontrivs
+                                 .__Vdpicache_lib_a_protectlib_combo_update.skippedCount();
+    if (skipped == 0) {
+        std::printf("%%Error: no combinational update of u_a reused its results\n");
+        return 1;
+    }
 #endif
 
     topp->final();

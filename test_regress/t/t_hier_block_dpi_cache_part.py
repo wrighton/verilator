@@ -14,7 +14,8 @@ test.scenarios('vlt')
 # With --vpi, the combinational logic of a block runs at each evaluation, so also gets what does
 # not run it, unless that evaluation is skipped
 test.compile(verilator_flags2=[
-    '--binary', '--timing', '--vpi', '--hierarchical', '--stats', '-Wno-MULTIDRIVEN'
+    '--binary', '--timing', '--vpi', '-fhier-reuse', '--hierarchical', '--stats',
+    '-Wno-MULTIDRIVEN'
 ])
 
 test.file_grep_any(test.glob_some(test.obj_dir + "/Vpart_h*/Vpart_h*__stats.txt"),

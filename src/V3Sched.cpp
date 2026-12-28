@@ -4277,6 +4277,344 @@ bool libComboCacheable(const LogicClasses& logicClasses,
     return true;
 }
 
+// Without -fhier-reuse: which results may be reused as before that option, in the same words, so
+// the code made does not change
+namespace WithoutHierReuse {
+
+class LibUnrepeatableVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstCFunc*> m_visited;  // Functions already followed
+    bool m_found = false;  // Found one
+
+    void visit(AstDisplay*) override {}
+    void visit(AstStop*) override {}
+    void visit(AstFinish*) override {}
+    void visit(AstNodeCCall* nodep) override {
+        if (m_found) return;
+        iterateChildrenConst(nodep);
+        AstCFunc* const funcp = nodep->funcp();
+        if (funcp->dpiImportWrapper() || funcp->dpiExportDispatcher()) {
+            m_found = true;
+        } else if (m_visited.emplace(funcp).second) {
+            iterateChildrenConst(funcp);
+        }
+    }
+    void visit(AstNodeExpr* nodep) override {
+        if (m_found) return;
+        if (!nodep->isPure() || !nodep->isPredictOptimizable()) {
+            m_found = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (!m_found) iterateChildrenConst(nodep);
+    }
+
+public:
+    static bool found(AstNode* nodep) {
+        LibUnrepeatableVisitor visitor;
+        visitor.iterateConst(nodep);
+        return visitor.m_found;
+    }
+};
+
+class LibEffectVisitor final : public VNVisitorConst {
+    bool m_found = false;  // Found one
+
+    static bool plainStmt(const AstNode* nodep) {
+        return VN_IS(nodep, Assign) || VN_IS(nodep, AssignW) || VN_IS(nodep, AssignDly)
+               || VN_IS(nodep, If) || VN_IS(nodep, Case) || VN_IS(nodep, Loop)
+               || VN_IS(nodep, LoopTest) || VN_IS(nodep, JumpBlock) || VN_IS(nodep, JumpGo)
+               || VN_IS(nodep, Break) || VN_IS(nodep, Continue) || VN_IS(nodep, Begin)
+               || VN_IS(nodep, StmtExpr) || VN_IS(nodep, Comment) || VN_IS(nodep, Return)
+               || VN_IS(nodep, CReturn);
+    }
+    // Whether an assignment writes a member of a class object, whose state is not in variables
+    static bool classWrite(const AstNode* nodep) {
+        const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign);
+        return assignp && assignp->lhsp()->exists([](const AstMemberRef* selp) {
+            return VN_IS(selp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+        });
+    }
+    void visit(AstNode* nodep) override {
+        if (m_found) return;
+        const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
+        if (!nodep->isPure() || nodep->isOutputter() || (exprp && !exprp->isPredictOptimizable())
+            || (VN_IS(nodep, NodeStmt) && !plainStmt(nodep)) || classWrite(nodep)) {
+            m_found = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    static bool found(AstNode* nodep) {
+        LibEffectVisitor visitor;
+        visitor.iterateConst(nodep);
+        return visitor.m_found;
+    }
+};
+
+bool libComboCacheable(const LogicClasses& logicClasses,
+                       const VirtIfaceTriggers& virtIfaceTriggers,
+                       const std::unordered_set<const AstVar*>& funcWrittenVarps) {
+    const auto notCacheable = [](const char* reasonp) {
+        V3Stats::addStat(
+            std::string{"Scheduling, library combinational results not reused, "} + reasonp, 1);
+        return false;
+    };
+    if (!virtIfaceTriggers.m_triggers.empty()) return notCacheable("virtual interfaces");
+    // The wrapper's import passes the ports, which V3Task can only reuse the results for if
+    // integral, packed, or arrays of these, and not inout (see V3Task's dpiCacheableArgs)
+    for (const AstVarScope* vscp = v3Global.rootp()->topScopep()->scopep()->varsp(); vscp;
+         vscp = VN_AS(vscp->nextp(), VarScope)) {
+        const AstVar* const varp = vscp->varp();
+        if (!varp->isPrimaryIO()) continue;
+        const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+        while (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = adtypep->subDTypep()->skipRefp();
+        }
+        if (varp->isInout() || !dtypep->isIntegralOrPacked()) {
+            return notCacheable("ports not passed as integral values");
+        }
+    }
+    if (v3Global.rootp()->exists([](const AstCFunc* funcp) { return funcp->dpiExportImpl(); })) {
+        return notCacheable("DPI exports");
+    }
+    // The variables that may affect an output, through the logic writing them
+    struct Logic final {
+        AstNodeProcedure* m_procp;  // The process
+        const ProcessList* m_listp;  // Its class
+        std::vector<const AstVarScope*> m_reads;  // What it reads, its sensitivities included
+        std::vector<const AstVarScope*> m_writes;  // What it writes
+    };
+    std::vector<Logic> logics;
+    std::unordered_map<const AstVarScope*, std::vector<size_t>> writers;
+    for (const ProcessList* const listp :
+         {&logicClasses.m_static, &logicClasses.m_initial, &logicClasses.m_comb,
+          &logicClasses.m_clocked, &logicClasses.m_hybrid, &logicClasses.m_postponed,
+          &logicClasses.m_observed, &logicClasses.m_reactive}) {
+        for (const Process& process : *listp) {
+            const size_t index = logics.size();
+            logics.push_back({process.m_procp, listp, {}, {}});
+            Logic& logic = logics.back();
+            process.m_senTreep->foreach(
+                [&](const AstVarRef* refp) { logic.m_reads.push_back(refp->varScopep()); });
+            // Its accesses, and those of the functions it calls, other than of their own
+            // variables
+            std::unordered_set<const AstCFunc*> followed;
+            std::vector<const AstNode*> todo{process.m_procp};
+            while (!todo.empty()) {
+                const AstNode* const nodep = todo.back();
+                todo.pop_back();
+                const bool inFunc = VN_IS(nodep, CFunc);
+                nodep->foreach([&](const AstNode* subp) {
+                    if (const AstVarRef* const refp = VN_CAST(subp, VarRef)) {
+                        if (inFunc && refp->varp()->isFuncLocal()) return;
+                        if (refp->access().isWriteOrRW()) {
+                            writers[refp->varScopep()].push_back(index);
+                            logic.m_writes.push_back(refp->varScopep());
+                        }
+                        if (refp->access().isReadOrRW())
+                            logic.m_reads.push_back(refp->varScopep());
+                    } else if (const AstNodeCCall* const callp = VN_CAST(subp, NodeCCall)) {
+                        if (followed.emplace(callp->funcp()).second) {
+                            todo.push_back(callp->funcp());
+                        }
+                    }
+                });
+            }
+        }
+    }
+    std::unordered_set<const AstVarScope*> affecting;
+    std::vector<const AstVarScope*> queue;
+    v3Global.rootp()->topScopep()->scopep()->foreach([&](const AstVarScope* vscp) {
+        if (vscp->varp()->isPrimaryIO() && vscp->varp()->isWritable()) {
+            if (affecting.emplace(vscp).second) queue.push_back(vscp);
+        }
+    });
+    std::vector<bool> affects(logics.size(), false);
+    while (!queue.empty()) {
+        const AstVarScope* const vscp = queue.back();
+        queue.pop_back();
+        const auto it = writers.find(vscp);
+        if (it == writers.end()) continue;
+        for (const size_t index : it->second) {
+            if (affects[index]) continue;
+            affects[index] = true;
+            for (const AstVarScope* const readp : logics[index].m_reads) {
+                if (affecting.emplace(readp).second) queue.push_back(readp);
+            }
+        }
+    }
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (!affects[index]) continue;
+        const Logic& logic = logics[index];
+        if (logic.m_listp == &logicClasses.m_postponed || logic.m_listp == &logicClasses.m_observed
+            || logic.m_listp == &logicClasses.m_reactive) {
+            return notCacheable("observed, reactive or postponed logic");
+        }
+        if (logic.m_procp->isSuspendable()) return notCacheable("suspendable logic");
+        if ((logic.m_listp == &logicClasses.m_comb || logic.m_listp == &logicClasses.m_hybrid)
+            && LibUnrepeatableVisitor::found(logic.m_procp)) {
+            return notCacheable("unrepeatable combinational logic");
+        }
+    }
+    // Combinational logic the 'ico' region runs at every evaluation (see icoFirstIterationRead and
+    // icoInputChangeDetectable), and that reading what it writes, may not have effects other than
+    // writing variables (see LibEffectVisitor), nor affect the outputs if reading a sampled
+    // variable, which may differ at the next evaluation. With -fico-public-change-detect, any
+    // top level input may feed logic reading hidden state, so has no change detection.
+    std::unordered_map<const AstVarScope*, std::vector<size_t>> combReaders;
+    std::unordered_map<const AstVarScope*, std::vector<size_t>> combWriters;
+    for (size_t index = 0; index < logics.size(); ++index) {
+        const Logic& logic = logics[index];
+        if (logic.m_listp != &logicClasses.m_comb && logic.m_listp != &logicClasses.m_hybrid) {
+            continue;
+        }
+        for (const AstVarScope* const vscp : logic.m_reads) combReaders[vscp].push_back(index);
+        for (const AstVarScope* const vscp : logic.m_writes) combWriters[vscp].push_back(index);
+    }
+    // Under -fvpi-write-invalidation, the readers of a variable only the VPI writes run when the
+    // VPI wrote, unless it feeds logic the 'ico' region keeps running at every evaluation (see
+    // findIcoVpiHiddenFed); this marks a superset of those, from all combinational logic.
+    std::unordered_set<const AstVarScope*> vpiEffectFed;
+    if (v3Global.opt.vpiWriteInvalidation()) {
+        std::vector<const AstVarScope*> effQueue;
+        for (size_t index = 0; index < logics.size(); ++index) {
+            const Logic& logic = logics[index];
+            if (logic.m_listp != &logicClasses.m_comb && logic.m_listp != &logicClasses.m_hybrid) {
+                continue;
+            }
+            if (!LibEffectVisitor::found(logic.m_procp)
+                && !icoVpiHidden(logic.m_procp, funcWrittenVarps)) {
+                continue;
+            }
+            for (const AstVarScope* const vscp : logic.m_reads) {
+                if (vpiEffectFed.emplace(vscp).second) effQueue.push_back(vscp);
+            }
+        }
+        std::vector<bool> effVisited(logics.size(), false);
+        while (!effQueue.empty()) {
+            const AstVarScope* const vscp = effQueue.back();
+            effQueue.pop_back();
+            const auto it = combWriters.find(vscp);
+            if (it == combWriters.end()) continue;
+            for (const size_t widx : it->second) {
+                if (effVisited[widx]) continue;
+                effVisited[widx] = true;
+                for (const AstVarScope* const rp : logics[widx].m_reads) {
+                    if (vpiEffectFed.emplace(rp).second) effQueue.push_back(rp);
+                }
+            }
+        }
+    }
+    const bool publicDetect
+        = v3Global.opt.fIcoChangeDetect().isTrue() && v3Global.opt.fIcoPublicChangeDetect();
+    const auto everyEvalRead = [&](const AstVarScope* vscp) {
+        const AstVar* const varp = vscp->varp();
+        if (!icoFirstIterationRead(varp)) return false;
+        if (vpiWriteOnlyPublic(varp, funcWrittenVarps) && !vpiEffectFed.count(vscp)) {
+            return false;
+        }
+        if (varp->isSigUserRWPublic() || varp->sampled()) return true;
+        return publicDetect || !icoInputChangeDetectable(vscp);
+    };
+    std::vector<bool> everyEval(logics.size(), false);
+    std::vector<bool> sampledRead(logics.size(), false);
+    std::vector<size_t> evalQueue;
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (logics[index].m_listp != &logicClasses.m_comb
+            && logics[index].m_listp != &logicClasses.m_hybrid) {
+            continue;
+        }
+        for (const AstVarScope* const vscp : logics[index].m_reads) {
+            if (!everyEvalRead(vscp)) continue;
+            if (vscp->varp()->sampled()) sampledRead[index] = true;
+            if (!everyEval[index]) {
+                everyEval[index] = true;
+                evalQueue.push_back(index);
+            }
+        }
+    }
+    while (!evalQueue.empty()) {
+        const size_t index = evalQueue.back();
+        evalQueue.pop_back();
+        for (const AstVarScope* const vscp : logics[index].m_writes) {
+            const auto it = combReaders.find(vscp);
+            if (it == combReaders.end()) continue;
+            for (const size_t readerIndex : it->second) {
+                bool requeue = !everyEval[readerIndex];
+                everyEval[readerIndex] = true;
+                if (sampledRead[index] && !sampledRead[readerIndex]) {
+                    sampledRead[readerIndex] = true;
+                    requeue = true;
+                }
+                if (requeue) evalQueue.push_back(readerIndex);
+            }
+        }
+    }
+    for (size_t index = 0; index < logics.size(); ++index) {
+        if (!everyEval[index]) continue;
+        if (sampledRead[index] && affects[index]) {
+            return notCacheable("logic run at every evaluation reading sampled values");
+        }
+        if (LibEffectVisitor::found(logics[index].m_procp)) {
+            return notCacheable("logic run at every evaluation with effects");
+        }
+        std::unordered_set<const AstVarScope*> liveIn;
+        LibLiveInVisitor{logics[index].m_procp, liveIn};
+        for (const AstVarScope* const vscp : logics[index].m_writes) {
+            if (liveIn.count(vscp)) {
+                UINFO(4, "Library keeps state in " << vscp);
+                return notCacheable("logic run at every evaluation keeping state");
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace WithoutHierReuse
+
+// With -fhier-reuse and --threads, check that no other thread may write an input of a library
+// while its combinational update runs. The wrapper reads an input passed by reference again when
+// it keeps the results for reuse, so would keep them for another value than they are of. Writes
+// through a virtual interface, or by a DPI export, are not ordered with what reads the variable.
+void checkLibInputs(const LogicClasses& logicClasses, const VirtIfaceTriggers& virtIfaceTriggers) {
+    for (const ProcessList* const listp : {&logicClasses.m_comb, &logicClasses.m_hybrid}) {
+        for (const Process& process : *listp) {
+            const AstCFunc* updatep = nullptr;  // The combinational update it calls
+            process.m_procp->foreach([&](const AstNodeCCall* callp) {
+                const AstCFunc* const funcp = callp->funcp();
+                if (funcp->dpiImportWrapper() && funcp->dpiCache() && funcp->scopep()
+                    && funcp->scopep()->modp()->verilatorLib()) {
+                    updatep = funcp;
+                }
+            });
+            if (!updatep) continue;
+            process.m_procp->foreach([&](const AstVarRef* refp) {
+                const AstNodeDType* const dtypep = refp->dtypep()->skipRefp();
+                if (refp->access().isWriteOnly()) return;
+                if (dtypep->isIntegralOrPacked() && !dtypep->isWide()) return;  // By value
+                if (!refp->varp()->isWrittenByDpi()
+                    && !virtIfaceTriggers.m_triggerIndices.count(refp->varScopep())) {
+                    return;
+                }
+                const AstCell* const cellp = updatep->scopep()->aboveCellp();
+                const AstNode* const nodep = cellp ? static_cast<const AstNode*>(cellp) : refp;
+                nodep->v3error(
+                    "Hierarchical block or library instance "
+                    << updatep->scopep()->prettyNameQ() << " has input "
+                    << refp->varp()->prettyNameQ()
+                    << " that another thread could change while it is read, as it is written"
+                       " through a virtual interface or by a DPI export; unsupported by "
+                       "-fhier-reuse\n"
+                    << nodep->warnMore() << "... Suggest removing -fhier-reuse");
+            });
+        }
+    }
+}
+
 // Mark the 1-bit top level inputs read only as the clock of rising edges. The wrapper of a library
 // updates the library at their falling edges without passing its inputs or taking its outputs.
 void markPrimaryPosedges(AstNetlist* netlistp) {
@@ -5341,6 +5679,7 @@ static bool libComboGuardable(AstNetlist* netlistp, const LogicClasses& logicCla
     // What the combinational update runs may read only what it would see change, as for the reuse
     // of its results by the caller (see LibReadAllowVisitor)
     for (const Process& process : logicReplicas.m_ico) {
+        if (!v3Global.opt.fHierReuse()) break;
         for (AstNode* const nodep :
              {static_cast<AstNode*>(process.m_procp), static_cast<AstNode*>(process.m_senTreep)}) {
             if (!nodep) continue;
@@ -5396,18 +5735,24 @@ void schedule(AstNetlist* netlistp) {
                                               : std::unordered_set<const AstVar*>{};
     // Every variable written in a function, whatever the options, for what a library's reuse
     // may read; before gathering unlinks the processes, which enqueue the commits it skips
+    const bool libReuse = !v3Global.opt.libCreate().empty() && v3Global.opt.fHierReuse();
     const std::unordered_set<const AstVar*> libFuncWrittenVarps
-        = v3Global.opt.libCreate().empty() ? std::unordered_set<const AstVar*>{}
-                                           : collectFuncWrittenVarps(netlistp, true);
+        = libReuse ? collectFuncWrittenVarps(netlistp, true) : std::unordered_set<const AstVar*>{};
     std::unique_ptr<LibWriteFacts> libWriteFactsp;
-    if (!v3Global.opt.libCreate().empty()) libWriteFactsp.reset(new LibWriteFacts{netlistp});
+    if (libReuse) libWriteFactsp.reset(new LibWriteFacts{netlistp});
     LogicClasses logicClasses = gatherLogicClasses(netlistp);
+    if (v3Global.opt.fHierReuse() && v3Global.opt.threads() > 1) {
+        checkLibInputs(logicClasses, virtIfaceTriggers);
+    }
     std::unordered_set<const AstVar*> libRegOutTaints;
     std::unordered_set<const AstNodeProcedure*> libAffectingps;  // Processes affecting an output
     if (!v3Global.opt.libCreate().empty()) {
         libRegOutTaints = regOutTaints(logicClasses, virtIfaceTriggers);
-        v3Global.libComboCache(libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps,
-                                                 libFuncWrittenVarps, libAffectingps));
+        v3Global.libComboCache(
+            libReuse ? libComboCacheable(logicClasses, virtIfaceTriggers, funcWrittenVarps,
+                                         libFuncWrittenVarps, libAffectingps)
+                     : WithoutHierReuse::libComboCacheable(logicClasses, virtIfaceTriggers,
+                                                           funcWrittenVarps));
         v3Global.libEvalEffects(libEvalEffects(netlistp, logicClasses, timingKit));
     }
 
@@ -5440,7 +5785,7 @@ void schedule(AstNetlist* netlistp) {
     breakCycles(netlistp, logicClasses);
     // Now what runs each process is final
     bool libGuardable = true;  // Whether the library may skip evaluations with the same inputs
-    if (!v3Global.opt.libCreate().empty()) {
+    if (libReuse) {
         if (v3Global.libComboCache()) {
             const std::string reason
                 = libReadsNotRunBy(logicClasses, *libWriteFactsp, &libAffectingps);

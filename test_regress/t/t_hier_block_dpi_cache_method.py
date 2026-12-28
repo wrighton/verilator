@@ -13,7 +13,7 @@ test.scenarios('vlt')
 
 # With --vpi, the combinational logic of a block runs at each evaluation, so also gets what does
 # not run it, unless that evaluation is skipped
-test.compile(verilator_flags2=['--binary', '--vpi', '--hierarchical', '--stats'])
+test.compile(verilator_flags2=['--binary', '--vpi', '-fhier-reuse', '--hierarchical', '--stats'])
 
 for filename in test.glob_some(test.obj_dir + "/Vmethod_h*/Vmethod_h*__stats.txt"):
     test.file_grep(filename, r'library combinational results not reused, ')

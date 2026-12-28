@@ -15,21 +15,22 @@ test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
                  "--exe", "--vpi", "--hierarchical", "-fvpi-write-invalidation", "--stats",
-                 "-CFLAGS", "-DTEST_REUSE", test.pli_filename
+                 test.pli_filename
              ],
              threads=(2 if test.vltmt else 1))
 
-# The combinational update of u_b reuses its results, with the readers of its variable only the
-# VPI writes run after a write, also keeping state. Not that of u_a, reading a public variable,
-# which C++ code may write, too.
+# The combinational update of u_a reuses its results, with the readers of its variable only the
+# VPI writes run after a write; that of u_b, keeping state, does not
 test.file_grep(test.obj_dir + '/V' + test.name + '__hier.dir/V' + test.name + '__stats.txt',
                r'Optimizations, DPI import wrappers reusing results\s+(\d+)', 1)
-test.file_grep(test.obj_dir + '/Vlib_a/Vlib_a__stats.txt',
-               r'library combinational results not reused, reads a variable C code may write')
+test.file_grep_not(test.obj_dir + '/Vlib_a/Vlib_a__stats.txt',
+                   r'library combinational results not reused')
 test.file_grep(test.obj_dir + '/Vlib_a/Vlib_a__stats.txt',
                r"Scheduling, 'ico' VPI write epoch variables\s+(\d+)", 1)
-test.file_grep_not(test.obj_dir + '/Vlib_b/Vlib_b__stats.txt',
-                   r'library combinational results not reused')
+test.file_grep(
+    test.obj_dir + '/Vlib_b/Vlib_b__stats.txt',
+    r'library combinational results not reused, logic run at every evaluation keeping state\s+(\d+)',
+    1)
 
 test.execute(expect_filename=test.golden_filename)
 

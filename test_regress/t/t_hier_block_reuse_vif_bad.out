@@ -1,0 +1,6 @@
+%Error: t/t_hier_block_reuse_vif_bad.v:44:8: Hierarchical block or library instance 't.u_wide' has input 'w' that another thread could change while it is read, as it is written through a virtual interface or by a DPI export; unsupported by -fhier-reuse
+                                           : ... Suggest removing -fhier-reuse
+   44 |   wide u_wide (
+      |        ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

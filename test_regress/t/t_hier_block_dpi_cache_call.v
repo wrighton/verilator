@@ -62,7 +62,7 @@ module t;
     repeat (50) begin
       #5 clk = 1;
       #1 `checkh(hy, ry);
-      #2 if (x[1]) x = {x[5:0], x[6] ^ x[5]};
+      #2 if (x[1]) x <= {x[5:0], x[6] ^ x[5]};
       #1 `checkh(hy, ry);
       #1 clk = 0;
     end

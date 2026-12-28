@@ -32,10 +32,12 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -114,6 +116,86 @@ static void checkDataHazards(OrderMTaskGraph& mTaskGraph) {
 }
 
 //######################################################################
+// With -fhier-reuse, check that the updates of each instance of a library are ordered, as an
+// instance is not to be evaluated by two threads at once. Without the option such an instance is
+// no error, but may give values that differ from run to run.
+
+// Find the instances of libraries logic updates, by the wrappers of their DPI imports it calls
+class LibUpdateVisitor final : public VNVisitorConst {
+    std::vector<AstScope*>& m_scopeps;  // The scopes of the wrappers of the libraries
+    std::unordered_set<const AstCFunc*> m_visitedps;  // Functions already visited
+
+    // METHODS
+    void visit(AstNodeCCall* nodep) override {
+        iterateChildrenConst(nodep);
+        AstCFunc* const funcp = nodep->funcp();
+        // Visit once, as functions can be recursive
+        if (!m_visitedps.emplace(funcp).second) return;
+        AstScope* const scopep = funcp->scopep();
+        if (funcp->dpiImportWrapper() && scopep && scopep->modp()->verilatorLib()
+            && std::find(m_scopeps.begin(), m_scopeps.end(), scopep) == m_scopeps.end()) {
+            m_scopeps.push_back(scopep);
+        }
+        iterateChildrenConst(funcp);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    LibUpdateVisitor(AstNode* nodep, std::vector<AstScope*>& scopeps)
+        : m_scopeps{scopeps} {
+        iterateConst(nodep);
+    }
+};
+
+static void checkLibUpdates(OrderMTaskGraph& mTaskGraph) {
+    // The MTasks updating each instance (in enumerated order, for stability)
+    std::vector<std::pair<AstScope*, std::vector<LogicMTask*>>> instances;
+    std::unordered_map<const AstScope*, size_t> indices;
+    for (V3GraphVertex& vtx : mTaskGraph.vertices()) {
+        LogicMTask& mtask = static_cast<LogicMTask&>(vtx);
+        std::vector<AstScope*> scopeps;
+        for (const OrderMoveVertex& mVtx : mtask.vertexList()) {
+            if (const OrderLogicVertex* const lVtxp = mVtx.logicp()) {
+                LibUpdateVisitor{lVtxp->nodep(), scopeps};
+            }
+        }
+        for (AstScope* const scopep : scopeps) {
+            const auto pair = indices.emplace(scopep, instances.size());
+            if (pair.second) instances.push_back({scopep, {}});
+            instances[pair.first->second].second.push_back(&mtask);
+        }
+    }
+    for (const auto& instance : instances) {
+        const std::vector<LogicMTask*>& mtaskps = instance.second;
+        const auto unordered = [&](LogicMTask* ap, LogicMTask* bp) {
+            return !mTaskGraph.pathExists(ap, bp, nullptr)
+                   && !mTaskGraph.pathExists(bp, ap, nullptr);
+        };
+        bool found = false;
+        for (size_t a = 0; a < mtaskps.size() && !found; ++a) {
+            for (size_t b = a + 1; b < mtaskps.size() && !found; ++b) {
+                found = unordered(mtaskps[a], mtaskps[b]);
+            }
+        }
+        if (!found) continue;
+        const AstCell* const cellp = instance.first->aboveCellp();
+        const AstNode* const nodep = cellp ? static_cast<const AstNode*>(cellp) : instance.first;
+        nodep->v3error("Hierarchical block or library instance "
+                       << instance.first->prettyNameQ()
+                       << " could be evaluated by two threads at once, as nothing orders the"
+                          " update of its clocks and that of its other inputs;"
+                          " unsupported by -fhier-reuse\n"
+                       << nodep->warnMore()
+                       << "... Suggest writing what drives each of its inputs by nonblocking "
+                          "assignments ('<='),"
+                          " at any edge or time, also in a testbench, or removing -fhier-reuse");
+    }
+    V3Stats::addStatSum("MTask graph, library instances checked for unordered updates",
+                        instances.size());
+}
+
+//######################################################################
 // Partitioner implementation
 
 // Partitioner takes the fine-grained OrderMoveGraph from V3Order and collapses
@@ -160,6 +242,9 @@ static std::unique_ptr<OrderMTaskGraph> partition(OrderMoveGraph& moveGraph) {
 
     // Check for data hazards the partitioning left unordered
     checkDataHazards(*mTaskGraphp);
+
+    // Check for updates of libraries the partitioning left unordered
+    if (v3Global.opt.fHierReuse()) checkLibUpdates(*mTaskGraphp);
 
     // Set OrderMoveVertex::userp to indicate the mtask it is part of.
     moveGraph.userClearVertices();

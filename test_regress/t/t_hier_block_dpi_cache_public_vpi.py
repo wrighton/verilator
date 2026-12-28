@@ -16,8 +16,8 @@ test.pli_filename = "t/t_hier_block_dpi_cache_public.cpp"
 # Only the VPI writes public_flat_rw variables, so these keep no results from being reused
 test.compile(make_main=False,
              verilator_flags2=[
-                 '--exe', '--vpi', '-fvpi-write-invalidation', '--hierarchical', '--stats',
-                 '-CFLAGS', '-DTEST_VPI_ONLY', test.pli_filename
+                 '--exe', '--vpi', '-fvpi-write-invalidation', '-fhier-reuse', '--hierarchical',
+                 '--stats', '-CFLAGS', '-DTEST_VPI_ONLY', test.pli_filename
              ])
 
 test.file_grep(test.obj_dir + '/Vflat/Vflat__stats.txt',

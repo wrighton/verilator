@@ -829,6 +829,26 @@ Summary:
 
    Rarely needed. Attempt to synthesize all combinational logic in DFG.
 
+.. option:: -fhier-reuse
+
+   Temporary, off by default. With :vlopt:`--hierarchical` or
+   :vlopt:`--lib-create`, reuse the results of a library's combinational
+   update for the same inputs with more kinds of logic in the library, such as
+   logic keeping state or waiting on an event, and in no case where the
+   outputs depend on what the evaluation does not see change. The libraries
+   and the model using them must be built alike, else there is an error.
+
+   With :vlopt:`--threads`, the updates of one instance are ordered, so that no
+   two threads evaluate it at once, and this option checks that. It is an
+   error if an input wider than 64 bits, or an unpacked array, is written
+   through a virtual interface or by a DPI export. To avoid it, do not use
+   this option, or use :vlopt:`--threads 1 <--threads>`.
+
+   As without this option, what C code writes into a library other than through
+   the VPI may be seen only once an input or a clock of the library changes.
+
+   This option will be removed, and its reuse made the default.
+
 .. option:: -FI <file>
 
    Force include of the specified C++ header file. All generated C++ files

@@ -13,7 +13,8 @@ test.scenarios('vlt')
 
 test.compile(make_main=False,
              verilator_flags2=[
-                 '--exe', '--timing', '--vpi', '--hierarchical', '--stats', test.pli_filename
+                 '--exe', '--timing', '--vpi', '-fhier-reuse', '--hierarchical', '--stats',
+                 test.pli_filename
              ])
 
 test.file_grep(test.obj_dir + '/Vlevel/Vlevel__stats.txt',

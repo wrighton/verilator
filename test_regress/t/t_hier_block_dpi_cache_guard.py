@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary', '--hierarchical', '--vpi', '--stats'])
+test.compile(verilator_flags2=['--binary', '-fhier-reuse', '--hierarchical', '--vpi', '--stats'])
 
 # The combinational update inside the block evaluates at each call, as what it reads changes
 # without its inputs changing

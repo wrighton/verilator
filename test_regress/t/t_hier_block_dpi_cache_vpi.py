@@ -12,10 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(make_main=False,
-             verilator_flags2=[
-                 '--exe', '--vpi', '-fvpi-write-invalidation', '--hierarchical', '--stats',
-                 test.pli_filename
-             ])
+             verilator_flags2=['--exe', '--vpi', '--hierarchical', '--stats', test.pli_filename])
 
 test.file_grep(test.obj_dir + '/V' + test.name + '__hier.dir/V' + test.name + '__stats.txt',
                r'Optimizations, DPI import wrappers reusing results\s+(\d+)', 1)

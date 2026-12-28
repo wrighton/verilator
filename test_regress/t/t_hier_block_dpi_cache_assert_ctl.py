@@ -14,7 +14,7 @@ test.top_filename = "t/t_hier_block_dpi_cache_assert_ctl.v"
 
 test.compile(make_main=False,
              verilator_flags2=[
-                 '--exe', '--hierarchical', '-fno-ico-change-detect',
+                 '--exe', '-fhier-reuse', '--hierarchical', '-fno-ico-change-detect',
                  't/t_hier_block_dpi_cache_assert_ctl.cpp'
              ],
              threads=(2 if test.vltmt else 1))

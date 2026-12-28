@@ -12,7 +12,9 @@ import vltest_bootstrap
 test.scenarios('vlt')
 
 test.compile(make_main=False,
-             verilator_flags2=['--exe', '--vpi', '--hierarchical', '--stats', test.pli_filename])
+             verilator_flags2=[
+                 '--exe', '--vpi', '-fhier-reuse', '--hierarchical', '--stats', test.pli_filename
+             ])
 
 for name in ('flat', 'flat_rw'):
     test.file_grep(test.obj_dir + '/V' + name + '/V' + name + '__stats.txt',

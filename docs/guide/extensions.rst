@@ -394,9 +394,9 @@ or "`ifdef`"'s may break other tools.
    on a task or an export. The wrappers :vlopt:`--lib-create` generates mark
    their combinational update with it where the library's outputs depend on
    its inputs and clock updates alone, as for a block of
-   :vlopt:`--hierarchical`. They do not mark it where the outputs depend on a
-   signal C++ code may write directly: one declared
-   :option:`/*verilator&32;public*/` or
+   :vlopt:`--hierarchical`. With :vlopt:`-fhier-reuse` they mark it for more
+   libraries, but not where the outputs depend on a signal C++ code may write
+   directly: one declared :option:`/*verilator&32;public*/` or
    :option:`/*verilator&32;public_flat*/`, and, without
    :vlopt:`-fvpi-write-invalidation`, one declared
    :option:`/*verilator&32;public_flat_rw*/` or
