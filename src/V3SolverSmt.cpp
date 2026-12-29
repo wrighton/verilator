@@ -19860,8 +19860,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             // Store totalWeight in temp var (evaluated once, used twice)
             const int distId = m_distNum++;
             const std::string totalName = "__Vdist_total" + cvtToStr(distId);
+            FileLine* const nowarnFl = new FileLine{fl};  // Not read with a single bucket
+            nowarnFl->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
             AstVar* const totalVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, totalName, taskp->findUInt64DType()};
+                = new AstVar{nowarnFl, VVarType::BLOCKTEMP, totalName, taskp->findUInt64DType()};
             setWidth(totalVarp);
             totalVarp->noSubst(true);
             totalVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -19874,7 +19876,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             // bucketVar = (random % totalWeight) + 1, see newRandBelow
             const std::string bucketName = "__Vdist_bucket" + cvtToStr(distId);
             AstVar* const bucketVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, bucketName, taskp->findUInt64DType()};
+                = new AstVar{nowarnFl, VVarType::BLOCKTEMP, bucketName, taskp->findUInt64DType()};
             setWidth(bucketVarp);
             bucketVarp->noSubst(true);
             bucketVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
