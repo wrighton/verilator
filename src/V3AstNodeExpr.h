@@ -3865,6 +3865,7 @@ public:
     bool isSystemFunc() const override { return true; }
     uint64_t instrCount() const override { return widthInstrs() * 64; }
     bool isPure() override { return false; }  // SPECIAL: $display has 'visual' ordering
+    bool isOutputter() override { return true; }
 };
 class AstFUngetC final : public AstNodeBiop {
 public:
@@ -3887,6 +3888,7 @@ public:
     uint64_t instrCount() const override { return widthInstrs() * 64; }
     bool isPredictOptimizable() const override { return false; }
     bool isPure() override { return false; }  // SPECIAL: $display has 'visual' ordering
+    bool isOutputter() override { return true; }
     AstNode* filep() const { return lhsp(); }
     AstNode* charp() const { return rhsp(); }
 };
@@ -6540,6 +6542,7 @@ public:
     uint64_t instrCount() const override { return widthInstrs() * 64; }
     bool isPredictOptimizable() const override { return false; }
     bool isPure() override { return false; }  // SPECIAL: $display has 'visual' ordering
+    bool isOutputter() override { return true; }
     AstNode* filep() const { return lhsp(); }
     bool isSystemFunc() const override { return true; }
 };
