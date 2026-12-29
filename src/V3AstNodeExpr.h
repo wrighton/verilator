@@ -608,6 +608,9 @@ private:
     // Written by a release or deassign keeping the value, of a procedural continuous assignment
     bool m_releaseWrite = false;
     bool m_deassignWrite = false;  // Same, by a deassign only
+    // Read by a user's always_comb not writing this variable, but maybe another that is merged
+    // with it later (see V3Scope)
+    bool m_foreignRead = false;
     VSelfPointerText m_selfPointer
         = VSelfPointerText{VSelfPointerText::Empty()};  // Output code object
                                                         // pointer (e.g.: 'this')
@@ -631,6 +634,8 @@ public:
     void releaseWrite(bool flag) { m_releaseWrite = flag; }
     bool deassignWrite() const { return m_deassignWrite; }
     void deassignWrite(bool flag) { m_deassignWrite = flag; }
+    bool foreignRead() const { return m_foreignRead; }
+    void foreignRead(bool flag) { m_foreignRead = flag; }
     AstVar* varp() const VL_MT_STABLE { return m_varp; }  // [After Link] Pointer to variable
     void varp(AstVar* varp) {
         m_varp = varp;

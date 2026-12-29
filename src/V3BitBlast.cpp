@@ -323,13 +323,17 @@ class BitBlastVisitor final : public VNVisitorConst, public VNDeleter {
     // Replace the read 'ref' with the bits of the fragments it overlaps
     void rewriteRead(const RdRef& ref, const VscpInfo& info) {
         FileLine* const flp = ref.exprp->fileline();
+        const AstSel* const selp = VN_CAST(ref.exprp, Sel);
+        const bool foreign = VN_AS(selp ? selp->fromp() : ref.exprp, VarRef)->foreignRead();
         AstNodeExpr* resultp = nullptr;
         for (size_t i = fragmentIndex(info, ref.lsb); i < info.fragments.size(); ++i) {
             const Fragment& fragment = info.fragments[i];
             if (fragment.lsb > ref.msb) break;
             const int partLsb = std::max(ref.lsb, fragment.lsb);
             const int partMsb = std::min(ref.msb, fragment.msb);
-            AstNodeExpr* bitsp = new AstVarRef{flp, fragment.vscp, VAccess::READ};
+            AstVarRef* const refp = new AstVarRef{flp, fragment.vscp, VAccess::READ};
+            refp->foreignRead(foreign);
+            AstNodeExpr* bitsp = refp;
             if (partLsb != fragment.lsb || partMsb != fragment.msb) {
                 bitsp = new AstSel{flp, bitsp, partLsb - fragment.lsb, partMsb - partLsb + 1};
             }

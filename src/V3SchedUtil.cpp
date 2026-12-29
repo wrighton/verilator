@@ -746,6 +746,11 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // "Expressions used in assertion action blocks do not contribute to the implicit sensitivity
     // list of an always_comb" (IEEE 1800-2023 9.2.2.2.1). Variables read only there:
     std::unordered_set<const AstVarScope*> actionReads;
+    // Bits in 'readFirst' also read as another variable than the process writes, such as an input
+    // port connected to the same net as an output port it writes
+    std::unordered_map<const AstVarScope*, BitRanges> foreignReads;
+    // As such, read after all of them were written, so only if the process may write them again
+    std::unordered_map<const AstVarScope*, BitRanges> settledReads;
     // Internal variables whose writes scheduling ignores, such as the pending reports of a
     // deferred assertion, wake no combinational logic. What they hold is the process's own state
     // between runs, so an always_comb reading one is not idempotent. Not so one of a C++ type,
@@ -759,14 +764,48 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
         return VN_IS(nodep, Fork) || VN_IS(nodep, CAwait);
     });
     const BitRange wholeBits{0, std::numeric_limits<int>::max()};
+    std::unordered_set<const AstVarRef*> loopReads;  // Foreign reads in loops
+    if (userComb) {
+        procp->foreach([&](const AstLoop* loopp) {
+            loopp->foreach([&](const AstVarRef* refp) {
+                if (refp->foreignRead()) loopReads.emplace(refp);
+            });
+        });
+    }
+    const auto addForeign = [&](AstVarScope* vscp, const BitRanges& ranges) {
+        if (implicitSensitivities.emplace(vscp).second) readOrder.push_back(vscp);
+        for (const BitRange& range : ranges.ranges()) {
+            readFirst[vscp].add(range);
+            foreignReads[vscp].add(range);
+        }
+    };
     foreachLogicActionRef(procp, [&](const AstVarRef* refp, VAccess access, bool inAction) {
         AstVarScope* const vscp = refp->varScopep();
         bool exact = true;
         const BitRange bits = precise ? accessedBits(refp, &exact) : wholeBits;
         if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) {
+            const auto settledIt = settledReads.find(vscp);
+            if (settledIt != settledReads.end()) {
+                BitRanges writes;
+                writes.add(bits);
+                if (settledIt->second.intersects(writes)) {
+                    addForeign(vscp, settledIt->second);
+                    settledReads.erase(settledIt);
+                }
+            }
             assigned[vscp].add(bits);
             if (writeCoversReads(refp, exact)) covered[vscp].add(bits);
             if (exact) exactAssigned[vscp].add(bits);
+        }
+        if (userComb && access.isReadOrRW() && refp->foreignRead() && !inAction) {
+            // The process is sensitive to it, unless it reads the value the process leaves it with
+            BitRanges reads;
+            reads.add(bits);
+            if (loopReads.count(refp) || !exactAssigned[vscp].covers(bits)) {
+                if (assigned[vscp].intersects(reads)) addForeign(vscp, reads);
+            } else {
+                settledReads[vscp].add(bits);
+            }
         }
         if (access.isReadOrRW() && !covered[vscp].covers(bits)) {
             if (vscp->varp()->isInternal() && vscp->varp()->ignoreSchedWrite()
@@ -779,6 +818,7 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
                 if (assigned[vscp].empty()) readBeforeAssigned.emplace(vscp);
                 for (const BitRange& part : covered[vscp].uncovered(bits)) {
                     readFirst[vscp].add(part);
+                    if (refp->foreignRead()) foreignReads[vscp].add(part);
                 }
             }
         }
@@ -797,13 +837,14 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     }
     // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
     // not wake itself. Only the whole variables it alone writes are excluded, as another process
-    // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined.
+    // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined. It is
+    // sensitive to what it reads as another variable than it writes (see foreignReads).
     if (userComb) {
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
             if (!pair.second.empty() && it != soleWriters.end() && it->second == procp
-                && implicitSensitivities.erase(vscp)) {
+                && !foreignReads.count(vscp) && implicitSensitivities.erase(vscp)) {
                 ++excludedr;
             }
         }
@@ -851,8 +892,9 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // the bits it reads other than those it writes at known positions, as it is not sensitive to
     // what it writes itself (IEEE 1800-2023 9.2.2.2.1), though it is to the bits a write at an
     // unknown position may write, unlike with the longest static prefix of IEEE, which changes
-    // when it runs, not what it computes. Such processes in a cycle through bits of variables
-    // are not reported as one, but fail to converge when run.
+    // when it runs, not what it computes. All bits read as another variable than it writes count
+    // (see foreignReads). Such processes in a cycle through bits of variables are not reported as
+    // one, but fail to converge when run.
     for (AstVarScope* const vscp : readOrder) {
         const BitRanges& writtenBits = assigned[vscp];
         const BitRanges& readBits = readFirst[vscp];
@@ -864,12 +906,13 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
                 || VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType))) {
             continue;
         }
-        std::vector<BitRange> bits;
+        BitRanges triggerBits = foreignReads[vscp];
         for (const BitRange& range : readBits.ranges()) {
             for (const BitRange& part : exactAssigned[vscp].uncovered(range)) {
-                bits.push_back(part);
+                triggerBits.add(part);
             }
         }
+        std::vector<BitRange> bits = triggerBits.ranges();
         implicitSensitivities.erase(vscp);
         if (bits.empty()) continue;
         // Too many to check one by one, as across many elements of an unpacked array: run it on

@@ -858,6 +858,7 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
 
     // STATE
     V3SharedTmps m_tmps{"__VdecompHoisted", VVarType::MODULETEMP};  // Temporaries of hoisted terms
+    bool m_foreignRead = false;  // The reference replaced is an AstNodeVarRef::foreignRead
     VDouble0 m_statHoisted;  // Terms assigned to temporaries
     VDouble0 m_statSliced;  // Terms sliced instead of hoisted
     VDouble0 m_statRhsReadsLhs;  // RHSs reading the LHS assigned to temporaries
@@ -866,9 +867,11 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
     // METHODS
 
     // Reference to the AstVarScope of the Place
-    static AstVarRef* newRef(FileLine* flp, const Place* placep, VAccess access) {
+    AstVarRef* newRef(FileLine* flp, const Place* placep, VAccess access) const {
         UASSERT(placep->vscp, "Place without AstVarScope");
-        return new AstVarRef{flp, placep->vscp, access};
+        AstVarRef* const newp = new AstVarRef{flp, placep->vscp, access};
+        if (access.isReadOnly()) newp->foreignRead(m_foreignRead);
+        return newp;
     }
 
     // Replace the longest prefix of the select chain addressing a
@@ -882,7 +885,7 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
         if (!selectp) return;
         AstNodeExpr* const exprp = selectp->exprp;
         // The access of the variable reference at the root of the chain, under the first select
-        const VAccess access = [&]() {
+        const AstVarRef* const rootRefp = [&]() {
             const AstNodeExpr* rootp = chain.front().exprp;
             while (true) {
                 if (const AstArraySel* const selp = VN_CAST(rootp, ArraySel)) {
@@ -892,12 +895,13 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
                 } else if (const AstSel* const selp = VN_CAST(rootp, Sel)) {
                     rootp = selp->fromp();
                 } else {
-                    return VN_AS(rootp, VarRef)->access();
+                    return VN_AS(rootp, VarRef);
                 }
             }
         }();
         FileLine* const flp = exprp->fileline();
-        AstNodeExpr* newp = newRef(flp, selectp->placep, access);
+        m_foreignRead = rootRefp->foreignRead();
+        AstNodeExpr* newp = newRef(flp, selectp->placep, rootRefp->access());
         if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
             const int width = selp->widthConst();
             if (width != newp->width()) newp = new AstSel{flp, newp, selectp->lsb, width};
@@ -1313,6 +1317,9 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
         if (!lSplit && !rSplit) return;
 
         AstNodeAssign* const origp = assignment.assp;
+        m_foreignRead = rSplit && origp->rhsp()->exists([](const AstVarRef* refp) {
+            return refp->foreignRead();
+        });
 
         // If the RHS expression reads components of the LHS, e.g. 's = {s.b, s.a}', expanding
         // would read components already written, so assign it to a temporary first. Not for

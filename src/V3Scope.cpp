@@ -39,8 +39,109 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
+
+//######################################################################
+// Mark the reads of a user's always_comb of variables it does not write
+
+class ForeignReads final {
+    // A user's always_comb is not woken by its own writes, see
+    // V3Sched::util::computeImplicitSensitivities. It is by a change of an input port, though that
+    // is connected to the same net as an output port it writes, as each has a continuous
+    // assignment (IEEE 1800-2023 23.3.3.2). V3LinkDot then makes the two one variable, so note
+    // before that which reads are of others than it writes. What it reads and writes through
+    // different interface ports connected to one instance is one variable from the start.
+
+    // TYPES
+    // What the body of a process or function accesses itself
+    struct Body final {
+        std::vector<AstNodeVarRef*> reads;
+        std::vector<const AstNodeVarRef*> writes;
+        std::vector<const AstNodeFTask*> calleeps;
+    };
+
+    // STATE
+    std::unordered_map<const AstNodeFTask*, Body> m_bodies;  // Of the functions reached
+    std::unordered_set<const AstNodeVarRef*> m_ownReads;  // Reads in functions that are not
+                                                          // foreign to a process calling it
+
+    // METHODS
+    static Body scan(const AstNode* nodep) {
+        Body body;
+        nodep->foreach([&](const AstNode* np) {
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                if (!refp->varp() || refp->varp()->isFuncLocal()) return;
+                if (refp->access().isReadOnly()) {
+                    body.reads.push_back(const_cast<AstNodeVarRef*>(refp));
+                } else {
+                    body.writes.push_back(refp);
+                }
+            } else if (const AstNodeFTaskRef* const callp = VN_CAST(np, NodeFTaskRef)) {
+                if (callp->taskp()) body.calleeps.push_back(callp->taskp());
+            }
+        });
+        return body;
+    }
+    // A reference port is the variable connected to it, unlike an input or output port, so might
+    // be the variable of another reference port, or of a hierarchical reference
+    static bool isRefPort(const AstNodeVarRef* refp) {
+        return refp->varp()->isRef() || refp->varp()->isConstRef();
+    }
+    static bool isRefPortOrHier(const AstNodeVarRef* refp) {
+        return isRefPort(refp) || VN_IS(refp, VarXRef);
+    }
+    void markProcess(const AstAlways* nodep) {
+        Body body = scan(nodep);
+        std::unordered_set<const AstVar*> written;
+        bool refPortWritten = false;
+        bool refPortOrHierWritten = false;
+        const auto addWrites = [&](const Body& from) {
+            for (const AstNodeVarRef* const refp : from.writes) {
+                written.emplace(refp->varp());
+                if (isRefPort(refp)) refPortWritten = true;
+                if (isRefPortOrHier(refp)) refPortOrHierWritten = true;
+            }
+        };
+        addWrites(body);
+        // The functions it calls, each once
+        std::vector<const AstNodeFTask*> stack = std::move(body.calleeps);
+        std::unordered_set<const AstNodeFTask*> reached;
+        std::vector<const Body*> calleeBodyps;
+        while (!stack.empty()) {
+            const AstNodeFTask* const taskp = stack.back();
+            stack.pop_back();
+            if (!reached.emplace(taskp).second) continue;
+            const auto pair = m_bodies.emplace(taskp, Body{});
+            if (pair.second) pair.first->second = scan(taskp);
+            const Body& callee = pair.first->second;
+            addWrites(callee);
+            stack.insert(stack.end(), callee.calleeps.begin(), callee.calleeps.end());
+            calleeBodyps.push_back(&callee);
+        }
+        const auto isForeign = [&](const AstNodeVarRef* refp) {
+            return !written.count(refp->varp()) && !(refPortWritten && isRefPortOrHier(refp))
+                   && !(refPortOrHierWritten && isRefPort(refp));
+        };
+        for (AstNodeVarRef* const refp : body.reads) refp->foreignRead(isForeign(refp));
+        // A read in a function is only marked if it is so for each process calling it
+        for (const Body* const calleep : calleeBodyps) {
+            for (AstNodeVarRef* const refp : calleep->reads) {
+                if (!isForeign(refp)) m_ownReads.emplace(refp);
+                refp->foreignRead(!m_ownReads.count(refp));
+            }
+        }
+    }
+
+public:
+    static void apply(const AstNetlist* netlistp) {
+        ForeignReads instance;
+        netlistp->foreach([&](const AstAlways* nodep) {
+            if (nodep->userComb()) instance.markProcess(nodep);
+        });
+    }
+};
 
 //######################################################################
 // Scope class functions
@@ -894,6 +995,7 @@ public:
 
 void V3Scope::scopeAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    ForeignReads::apply(nodep);
     {
         const ScopeVisitor visitor{nodep};
         ScopeCleanupVisitor{nodep};

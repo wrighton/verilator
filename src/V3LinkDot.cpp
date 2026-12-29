@@ -9196,6 +9196,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     UINFO(7, indent() << "Resolved " << nodep);  // Also prints taskp
                     AstVarRef* const newvscp
                         = new AstVarRef{nodep->fileline(), vscp, nodep->access()};
+                    newvscp->foreignRead(nodep->foreignRead());
                     nodep->replaceWith(newvscp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     UINFO(9, indent() << "new " << newvscp);  // Also prints taskp

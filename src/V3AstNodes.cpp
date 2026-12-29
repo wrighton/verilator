@@ -4599,6 +4599,7 @@ void AstNodeVarRef::dump(std::ostream& str) const {
     if (inAssertAction()) str << " [ASSERTACTION]";
     if (releaseWrite()) str << " [RELEASE]";
     if (deassignWrite()) str << " [DEASSIGN]";
+    if (foreignRead()) str << " [FOREIGNREAD]";
     str << " " << access().arrow() << " ";
 }
 void AstNodeVarRef::dumpJson(std::ostream& str) const {
@@ -4606,6 +4607,7 @@ void AstNodeVarRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, inAssertAction);
     dumpJsonBoolFuncIf(str, releaseWrite);
     dumpJsonBoolFuncIf(str, deassignWrite);
+    dumpJsonBoolFuncIf(str, foreignRead);
     dumpJsonGen(str);
 }
 const char* AstNot::widthMismatch() const VL_MT_STABLE {
