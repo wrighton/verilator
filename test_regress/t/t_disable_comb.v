@@ -52,6 +52,22 @@ module t;
   endtask
   initial #11 t_dis_comb();
 
+  // Processes with only such disables, disabled by others earlier in the source
+  initial disable blk_only;
+  initial begin : blk_only
+    disable blk_none;
+  end
+  initial begin : blk_none
+  end
+  initial disable blk_forked;
+  initial
+    fork
+      begin : blk_forked
+        disable blk_none;
+        disable blk_only;
+      end
+    join
+
   // A task in a package, or a method, may suspend (compile-only: these race the disables)
   int q[$];
   int n_pkg = 0;

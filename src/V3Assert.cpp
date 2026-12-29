@@ -6025,8 +6025,8 @@ class AssertVisitor final : public VNVisitor {
             nodep->addStmtsp(new AstAssign{flp, new AstVarRef{flp, m_obsDoneVarp, VAccess::WRITE},
                                            new AstConst{flp, AstConst::BitTrue{}}});
         }
-        UASSERT_OBJ(nodep->stmtsp(), nodep, "V3LinkJump wraps only a non-empty body");
-        nodep->addNextHere(nodep->stmtsp()->unlinkFrBackWithNext());
+        // Empty if V3LinkJump then removed its only statements, disables without effect
+        if (nodep->stmtsp()) nodep->addNextHere(nodep->stmtsp()->unlinkFrBackWithNext());
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
     void visit(AstFork* nodep) override {
