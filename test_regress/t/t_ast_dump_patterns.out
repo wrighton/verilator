@@ -3,8 +3,8 @@ AST patterns with depth 1
            54 (VARREF):a/b
            36 (CCAST (VARREF):a/b):a/b
            33 (AND (CONST #A):a/a _:a/1):a/1
+           21 (CCAST _:a/1):a/1
            21 (VARREF):a/a
-           20 (CCAST _:a/1):a/1
            18 (SHIFTR _:a/b (CONST #A):a/a):a/1
            16 (AND (CONST #A):a/a _:a/a):a/a
            15 (SHIFTL _:a/1 (CONST #A):a/a):a/a
@@ -120,12 +120,13 @@ AST patterns with depth 2
             1 (CCAST (CCALL [(VARREF):(w64)u[0:0]]):a/1):a/1
             1 (CCAST (CCALL [(VARREF):(w64)u[1:0]]):a/1):a/1
             1 (CCAST (CCAST _:a/b):a/b):c/c
+            1 (CCAST (NEQ _:a/b _:a/b):a/1):a/1
             1 (CCAST (NEQ _:a/b _:a/b):a/1):a/c
             1 (CCAST (OR _:a/a _:a/b):a/c):a/c
             1 (OR (SHIFTL _:a/1 (CONST #A):a/a):a/a (NEQ _:a/b _:a/b):a/1):a/c
             1 (OR (SHIFTL _:a/b (CONST #A):a/a):a/a (OR _:a/a _:a/1):a/b):a/c
+            1 (SHIFTL (CCAST _:a/1):a/1 (CONST #A):a/a):a/a
             1 (SHIFTL (CCAST _:a/1):a/b (CONST #A):a/a):a/a
-            1 (SHIFTL (NEQ _:a/b _:a/b):a/1 (CONST #A):a/a):a/a
 
 AST patterns with depth 3
            18 (AND (CONST #A):a/a (SHIFTR (CCAST (VARREF):a/b):a/b (CONST #A):a/a):a/1):a/1
@@ -178,16 +179,17 @@ AST patterns with depth 3
             1 (AND (CONST #A):a/a (CCAST (SHIFTR _:b/b (CONST #A):a/a):b/b):a/1):a/1
             1 (AND (CONST #A):a/a (CCAST (SHIFTR _:b/b (CONST #B):a/a):b/b):a/1):a/1
             1 (CCAST (CCAST (OR _:a/a _:a/b):a/c):a/c):d/d
+            1 (CCAST (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/1
             1 (CCAST (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c
             1 (CCAST (OR (SHIFTL _:a/b (CONST #A):a/a):a/a (OR _:a/a _:a/1):a/b):a/c):a/c
             1 (NOT (CCAST (CCALL [(VARREF):(w64)u[0:0]]):a/1):a/1):a/1
             1 (NOT (CCAST (CCALL [(VARREF):(w64)u[1:0]]):a/1):a/1):a/1
             1 (OR (AND (CONST #A):a/a (ARRAYSEL (VARREF):(w64)u[0:0] (CONST ZERO):b/b):a/a):a/a (CCAST (CCAST (VARREF):b/1):b/1):a/a):a/a
             1 (OR (AND (CONST #A):a/a (ARRAYSEL (VARREF):(w64)u[1:0] (CONST #B):b/b):a/a):a/a (CCAST (CCAST (VARREF):b/1):b/1):a/a):a/a
+            1 (OR (SHIFTL (CCAST _:a/1):a/1 (CONST #A):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c
             1 (OR (SHIFTL (CCAST _:a/1):a/b (CONST #A):a/a):a/a (OR (SHIFTL _:a/1 (CONST #B):a/a):a/a (NEQ _:a/c _:a/c):a/1):a/b):a/c
-            1 (OR (SHIFTL (NEQ _:a/b _:a/b):a/1 (CONST #A):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c
+            1 (SHIFTL (CCAST (NEQ _:a/b _:a/b):a/1):a/1 (CONST #A):a/a):a/a
             1 (SHIFTL (CCAST (NEQ _:a/b _:a/b):a/1):a/c (CONST #A):a/a):a/a
-            1 (SHIFTL (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1 (CONST #A):a/a):a/a
 
 AST patterns with depth 4
            18 (CCAST (AND (CONST #A):a/a (SHIFTR (CCAST (VARREF):a/b):a/b (CONST #A):a/a):a/1):a/1):a/1
@@ -241,7 +243,8 @@ AST patterns with depth 4
             1 (AND (CONST #A):a/a (NOT (CCAST (CCALL [(VARREF):(w64)u[1:0]]):a/1):a/1):a/1):a/1
             1 (CCAST (CCAST (OR (SHIFTL _:a/b (CONST #A):a/a):a/a (OR _:a/a _:a/1):a/b):a/c):a/c):d/d
             1 (CCAST (OR (SHIFTL (CCAST _:a/1):a/b (CONST #A):a/a):a/a (OR (SHIFTL _:a/1 (CONST #B):a/a):a/a (NEQ _:a/c _:a/c):a/1):a/b):a/c):a/c
-            1 (OR (SHIFTL (CCAST (NEQ _:a/b _:a/b):a/1):a/c (CONST #A):a/a):a/a (OR (SHIFTL (NEQ _:a/b _:a/b):a/1 (CONST #B):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c):a/b
-            1 (OR (SHIFTL (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1 (CONST #A):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c
+            1 (OR (SHIFTL (CCAST (NEQ _:a/b _:a/b):a/1):a/1 (CONST #A):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c
+            1 (OR (SHIFTL (CCAST (NEQ _:a/b _:a/b):a/1):a/c (CONST #A):a/a):a/a (OR (SHIFTL (CCAST _:a/1):a/1 (CONST #B):a/a):a/a (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c):a/b
+            1 (SHIFTL (CCAST (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/1 (CONST #A):a/a):a/a
             1 (SHIFTL (CCAST (NEQ (CCAST (VARREF):a/b):a/b (CCAST (VARREF):a/b):a/b):a/1):a/c (CONST #A):a/a):a/a
 

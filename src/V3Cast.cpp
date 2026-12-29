@@ -49,7 +49,8 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 class CastVisitor final : public VNVisitor {
     // NODE STATE
     // Entire netlist:
-    //   AstNode::user1()               // bool.  Node is of known size
+    //   AstNode::user1()               // bool.  Node needs no cast to compute with it as unsigned
+    //                                  // of its castSize()
     const VNUser1InUse m_inuser1;
 
     // STATE
@@ -72,6 +73,20 @@ class CastVisitor final : public VNVisitor {
         //
         ensureLower32Cast(castp);
         nodep->user1(1);  // Now must be of known size
+        castp->user1(isKnownSize(castp));
+    }
+    // Smaller ones are promoted to an int
+    static bool isKnownSize(const AstCCast* nodep) { return nodep->size() >= VL_IDATASIZE; }
+    // Whether the C++ type of a value may be, or be promoted to, an int, as it may be if it is
+    // integral and has at most 'width' bits
+    static bool mayBeInt(const AstNodeExpr* nodep, int width) {
+        return nodep->dtypep()->skipRefp()->isIntegralOrPacked() && nodep->widthMin() <= width;
+    }
+    // Whether the C++ type of an operator may be bool, whatever its operands are. All of those
+    // with a result of one bit may be, but for bitwise ones and VL_REDXOR.
+    static bool mayBeBool(const AstNodeExpr* nodep) {
+        return nodep->widthMin() == 1 && !VN_IS(nodep, And) && !VN_IS(nodep, Or)
+               && !VN_IS(nodep, Xor) && !VN_IS(nodep, Not) && !VN_IS(nodep, RedXor);
     }
     static int castSize(int width) {
         if (width > VL_IDATASIZE && width <= VL_QUADSIZE) {
@@ -136,14 +151,25 @@ class CastVisitor final : public VNVisitor {
     // VISITORS
     void visit(AstNodeUniop* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(nodep->lhsp()->user1());
         if (nodep->sizeMattersLhs()) ensureCast(nodep->lhsp());
+        nodep->user1(nodep->lhsp()->user1() && !mayBeBool(nodep));
     }
     void visit(AstNodeBiop* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(nodep->lhsp()->user1() | nodep->rhsp()->user1());
         if (nodep->sizeMattersLhs()) ensureCast(nodep->lhsp());
         if (nodep->sizeMattersRhs()) ensureCast(nodep->rhsp());
+        // A right shift or a select has the C++ type of the value it shifts, not of the count
+        const bool isRShift = VN_IS(nodep, ShiftR) || VN_IS(nodep, Sel);
+        nodep->user1((nodep->lhsp()->user1() || (nodep->rhsp()->user1() && !isRShift))
+                     && !mayBeBool(nodep));
+    }
+    void visit(AstGetcN* nodep) override {
+        iterateChildren(nodep);
+        nodep->user1(0);  // VL_GETC_N returns a CData
+    }
+    void visit(AstNodeSel* nodep) override {
+        visit(static_cast<AstNodeBiop*>(nodep));
+        nodep->user1(!mayBeInt(nodep, VL_SHORTSIZE));
     }
     void visit(AstCond* nodep) override {
         // All class types are castable to each other. If they are of different types,
@@ -169,6 +195,8 @@ class CastVisitor final : public VNVisitor {
             }
         }
         visit(static_cast<AstNodeTriop*>(nodep));
+        // The type is not that of the condition
+        nodep->user1(nodep->thenp()->user1() || nodep->elsep()->user1());
     }
     void visit(AstNodeTriop* nodep) override {
         iterateChildren(nodep);
@@ -189,7 +217,7 @@ class CastVisitor final : public VNVisitor {
     void visit(AstCCast* nodep) override {
         iterateChildren(nodep);
         ensureLower32Cast(nodep);
-        nodep->user1(1);
+        nodep->user1(isKnownSize(nodep));
     }
     void visit(AstConsArray* nodep) override {
         VL_RESTORER(m_consArrayElemDTypep);
@@ -238,11 +266,10 @@ class CastVisitor final : public VNVisitor {
     }
     void visit(AstExprStmt* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(1);
+        nodep->user1(nodep->resultp()->user1());
     }
     void visit(AstNegate* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(nodep->lhsp()->user1());
         if (nodep->lhsp()->widthMin() == 1 && !nodep->lhsp()->isWide()) {
             // We want to avoid a GCC "converting of negative value" warning
             // from our expansion of
@@ -251,6 +278,7 @@ class CastVisitor final : public VNVisitor {
         } else {
             if (nodep->sizeMattersLhs()) ensureCast(nodep->lhsp());
         }
+        nodep->user1(nodep->lhsp()->user1());
     }
     void visit(AstVarRef* nodep) override {
         if (nodep->user1()) return;
@@ -319,20 +347,21 @@ class CastVisitor final : public VNVisitor {
         markCallArgs(nodep->argsp());
         iterateChildren(nodep);
         ensureNullChecked(nodep->fromp());
-        nodep->user1(true);
+        nodep->user1(!mayBeInt(nodep, VL_SHORTSIZE));
     }
     void visit(AstCMethodHard* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(true);
+        // Some return a C++ int, such as size()
+        nodep->user1(!mayBeInt(nodep, VL_IDATASIZE));
     }
     void visit(AstMemberRef* nodep) override {
         iterateChildren(nodep);
         ensureNullChecked(nodep->fromp());
-        nodep->user1(true);
+        nodep->user1(!mayBeInt(nodep, VL_SHORTSIZE));
     }
     void visit(AstStructSel* nodep) override {
         iterateChildren(nodep);
-        nodep->user1(true);
+        nodep->user1(!mayBeInt(nodep, VL_SHORTSIZE));
     }
 
     // NOPs
