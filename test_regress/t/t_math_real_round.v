@@ -22,6 +22,9 @@ module t (
   reg [31:0] v32;
   reg [63:0] v64;
   reg [95:0] v96;
+  reg [64:0] v65;
+  reg [99:0] v100;
+  reg [159:0] v160;
 
   initial begin
     // verilator lint_off REALCVT
@@ -93,6 +96,82 @@ module t (
       `checkh(v32, 32'he5400000);
       `checkh(v64, 64'h48acb7d4e5400000);
       `checkh(v96, 96'h000002a348acb7d4e5400000);
+    end
+    else if (cyc == 40) begin
+      // The real needs more bits than some targets have, whose upper bits are lost
+      r <= 2.0 ** 97 + 2.0 ** 60;
+    end
+    else if (cyc == 41) begin
+      // verilator lint_off REALCVT
+      v65 = r;
+      v96 = r;
+      v100 = r;
+      v160 = r;
+      // verilator lint_on REALCVT
+      `checkh(v65, 65'h1 << 60);
+      `checkh(v96, 96'h1 << 60);
+      `checkh(v100, (100'h1 << 97) + (100'h1 << 60));
+      `checkh(v160, (160'h1 << 97) + (160'h1 << 60));
+    end
+    else if (cyc == 50) begin
+      r <= -(2.0 ** 97 + 2.0 ** 60);
+    end
+    else if (cyc == 51) begin
+      // verilator lint_off REALCVT
+      v65 = r;
+      v96 = r;
+      v100 = r;
+      v160 = r;
+      // verilator lint_on REALCVT
+      `checkh(v65, -(65'h1 << 60));
+      `checkh(v96, -(96'h1 << 60));
+      `checkh(v100, -((100'h1 << 97) + (100'h1 << 60)));
+      `checkh(v160, -((160'h1 << 97) + (160'h1 << 60)));
+    end
+    else if (cyc == 60) begin
+      r <= 2.0 ** 115 + 2.0 ** 64;
+    end
+    else if (cyc == 61) begin
+      // verilator lint_off REALCVT
+      v65 = r;
+      v96 = r;
+      v100 = r;
+      v160 = r;
+      // verilator lint_on REALCVT
+      `checkh(v65, 65'h1 << 64);
+      `checkh(v96, 96'h1 << 64);
+      `checkh(v100, 100'h1 << 64);
+      `checkh(v160, (160'h1 << 115) + (160'h1 << 64));
+    end
+    else if (cyc == 70) begin
+      r <= 2.0 ** 140 + 2.0 ** 90;
+    end
+    else if (cyc == 71) begin
+      // verilator lint_off REALCVT
+      v65 = r;
+      v96 = r;
+      v100 = r;
+      v160 = r;
+      // verilator lint_on REALCVT
+      `checkh(v65, 65'h0);
+      `checkh(v96, 96'h1 << 90);
+      `checkh(v100, 100'h1 << 90);
+      `checkh(v160, (160'h1 << 140) + (160'h1 << 90));
+    end
+    else if (cyc == 80) begin
+      r <= 2.0 ** 117 + 2.0 ** 65;
+    end
+    else if (cyc == 81) begin
+      // verilator lint_off REALCVT
+      v65 = r;
+      v96 = r;
+      v100 = r;
+      v160 = r;
+      // verilator lint_on REALCVT
+      `checkh(v65, 65'h0);
+      `checkh(v96, 96'h1 << 65);
+      `checkh(v100, 100'h1 << 65);
+      `checkh(v160, (160'h1 << 117) + (160'h1 << 65));
     end
     else if (cyc == 99) begin
       $write("*-* All Finished *-*\n");
