@@ -130,6 +130,7 @@ class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for AstJumpBlocks
     bool m_createdScopeHash = false;  // Already created a scope hash
     bool m_xAssignDefault = false;  // Resetting the default of an associative array's elements
+    bool m_resetNullsHandles = false;  // Resetting class handles to null
     // Pinned select warning at run time of a missing associative array element read as a copy,
     // while selecting the element it is selected from
     const AstNodeSel* m_refCopySelp = nullptr;
@@ -796,6 +797,8 @@ public:
         if (AstCReset* const resetp = VN_CAST(nodep->rhsp(), CReset)) {
             VL_RESTORER(m_renewEvents);
             m_renewEvents = resetp->renewsEvents();
+            VL_RESTORER(m_resetNullsHandles);
+            m_resetNullsHandles = resetp->nullsHandles();
             // TODO get rid of emitVarReset and instead let AstNodeAssign understand how to init
             // anything
             AstNode* fromp = nodep->lhsp();

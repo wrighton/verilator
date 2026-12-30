@@ -17,6 +17,6 @@ test.execute()
 
 if test.vlt_all:
     # One scope per class, not one per instance of the module or interface declaring it
-    test.file_grep(test.stats, r'Node count, VARSCOPE\s+(\d+)', 47)
+    test.file_grep(test.stats, r'Node count, VARSCOPE\s+(\d+)', 48)
 
 test.passes()

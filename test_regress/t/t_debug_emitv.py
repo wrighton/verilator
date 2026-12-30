@@ -91,6 +91,15 @@ required_force_pins = {'ALIAS', 'UNSUPPORTED_CONNECTION', 'UNSUPPORTED_OPEN_DRIV
 if force_pins != required_force_pins:
     test.error('Unexpected force pin JSON statuses: ' + str(sorted(force_pins)))
 
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_task.tree"),
+                   r'CRESET .*\[NULLS\]')
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_task.tree"),
+                   r'VAR .*\[RDONCE\]')
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_task.tree.json"),
+                   r'"nullsHandles":true')
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_task.tree.json"),
+                   r'"readOnce":true')
+
 if test.verbose:
     # Print if that the output Verilog is clean
     # TODO not yet round-trip clean

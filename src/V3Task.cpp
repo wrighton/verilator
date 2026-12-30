@@ -1807,6 +1807,83 @@ class TaskVisitor final : public VNVisitor {
         }
     }
 
+    // Whether the actual of an output or inout argument references 'vscp', as in an index. Each is
+    // one small expression, never a statement, so searching it is cheap.
+    static bool copiedOutBy(AstNodeFTaskRef* refp, const AstVarScope* vscp) {
+        const V3TaskConnects tconnects
+            = V3Task::taskConnects(refp, refp->taskp()->declsp(), nullptr, false);
+        for (const V3TaskConnect& tconnect : tconnects) {
+            const AstNodeExpr* const pinp = tconnect.second->exprp();
+            if (!pinp || !tconnect.first->isWritable()) continue;
+            if (pinp->exists([vscp](const AstVarRef* np) { return np->varScopep() == vscp; })) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the type is a class handle, or holds one in place, which a reset does not make null
+    static bool holdsHandle(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            return holdsHandle(adtypep->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
+                if (holdsHandle(memberp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the type is an event, or holds one
+    static bool holdsEvent(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
+                if (holdsEvent(memberp->subDTypep())) return true;
+            }
+            return false;
+        }
+        if (const AstNodeDType* const subp = dtypep->subDTypep()) return holdsEvent(subp);
+        return dtypep->isEvent();
+    }
+
+    // Whether moving a variable of the type is cheaper than copying it, which it mostly is not for
+    // a string. A reset must give the variable a value again after that, which it does not for an
+    // event.
+    static bool isMovable(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+            || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
+            return !holdsEvent(dtypep->subDTypep());
+        }
+        const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType);
+        if (!sdtypep || sdtypep->packed() || holdsEvent(sdtypep)) return false;
+        for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
+            if (isMovable(memberp->subDTypep())) return true;
+        }
+        return false;
+    }
+
+    // Make the reset of the result 'outvscp' in the body of an inlined function null its handles.
+    // False if it has none. Another reset before the call would not do, as V3Life removes that as
+    // overwritten by the one in the body, which keeps the handles.
+    static bool nullInlinedResult(AstNode* bodyp, const AstVarScope* outvscp) {
+        for (AstNode* stmtp = bodyp; stmtp; stmtp = stmtp->nextp()) {
+            const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+            if (!assignp) continue;
+            const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+            AstCReset* const resetp = VN_CAST(assignp->rhsp(), CReset);
+            if (!refp || !resetp || refp->varScopep() != outvscp) continue;
+            resetp->nullsHandles(true);
+            return true;
+        }
+        return false;
+    }
+
     bool hasRefArgument(AstNodeFTask* nodep) {
         for (AstNode* const declp : nodep->declspList()) {
             if (AstVar* const varp = VN_CAST(declp, Var)) {
@@ -3428,13 +3505,21 @@ class TaskVisitor final : public VNVisitor {
         UASSERT_OBJ(m_scopep, nodep, "func ref not under scope");
         // Create output variable
         AstVarScope* outvscp = nullptr;
+        AstVarScope* keptp = nullptr;  // Variable with the last result
+        bool newResult = false;  // Result of an automatic function not reusing the LHS
+        bool resetResult = false;  // Reset the result before the call
         if (nodep->taskp()->isFunction()) {
             AstVar* const fvarp = nodep->taskp()->fvarp();
             // If the call is on the RHS of a simple assignment 'lhs = call()',
             // the LHS variable can be reused as the output variable iff it has
-            // the same type, and the function does not read the output variable itself.
-            // This can be proven cheaply if the LHS is an automatic variable and the
-            // function does not have any ref arguments. This arises a lot after V3LiftExpr.
+            // the same type, and nothing reads it until the call is done.
+            // This can be proven cheaply if the LHS is an automatic variable, but not if:
+            // - it is a member of a class, as a method may read it
+            // - it is a ref argument, as the function may read the variable it refers to
+            // - the function has ref arguments, as they may refer to it
+            // - the actual of an output or inout argument references it, as this is copied out
+            //   before the assignment
+            // This arises a lot after V3LiftExpr.
             if (AstAssign* const assignp = VN_CAST(nodep->backp(), Assign)) {
                 if (AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef)) {
                     AstVarScope* const vscp = lhsp->varScopep();
@@ -3442,13 +3527,37 @@ class TaskVisitor final : public VNVisitor {
                         && vscp->varp()->dtypep()->skipRefp()->sameTree(
                             fvarp->dtypep()->skipRefp())
                         && !hasRefArgument(nodep->taskp())) {
-                        outvscp = vscp;
+                        const bool isAuto = nodep->taskp()->lifetime().isAutomatic();
+                        if (copiedOutBy(nodep, vscp)) {
+                            newResult = isAuto;
+                            // A static function that keeps its result has another variable for it
+                            resetResult = !isAuto;
+                        } else if (vscp->varp()->isClassMember() || vscp->varp()->isRef()) {
+                            newResult = isAuto;
+                            // A static function without a result keeps its last, which is
+                            // mostly the one assigned here (IEEE 1800-2023 13.4.2)
+                            if (!isAuto) keptp = vscp;
+                        } else {
+                            outvscp = vscp;
+                        }
                     }
                 }
             }
             // Otherwise create a new variable for the result
             if (!outvscp) outvscp = createVarScope(nodep, fvarp, "__Vfuncout");
+            if (keptp) {
+                FileLine* const flp = nodep->fileline();
+                insertBeforeStmt(nodep,
+                                 new AstAssign{flp, new AstVarRef{flp, outvscp, VAccess::WRITE},
+                                               new AstVarRef{flp, keptp, VAccess::READ}});
+            }
+            // Set anew by each call, and read by only the assignment. That of a static function
+            // may be returned by the next call, too.
+            if (newResult && isMovable(fvarp->dtypep())) outvscp->varp()->readOnce(true);
         }
+        // Make handles in the result null, as they keep the last ones
+        bool nullResult
+            = resetResult || (newResult && holdsHandle(nodep->taskp()->fvarp()->dtypep()));
         // Create cloned statements
         AstNodeStmt* beginp;
         AstCNew* cnewp = nullptr;
@@ -3460,6 +3569,7 @@ class TaskVisitor final : public VNVisitor {
             beginp = createNonInlinedFTask(nodep, outvscp, cnewp /*ref*/);
         } else {
             beginp = createInlinedFTask(nodep, outvscp);
+            if (nullResult && nullInlinedResult(beginp, outvscp)) nullResult = false;
             if (m_cfuncp) {
                 m_statResetsMoved += TaskSinkResetsVisitor{beginp, m_inlineLocalps}.moved();
                 // In a function, put the body in a C++ scope, so V3Localize can make its
@@ -3467,6 +3577,14 @@ class TaskVisitor final : public VNVisitor {
                 beginp = new AstCLocalScope{nodep->fileline(), beginp};
             }
             ++m_statInlines;
+        }
+
+        if (nullResult) {
+            FileLine* const flp = nodep->fileline();
+            AstCReset* const resetp = new AstCReset{flp, outvscp->varp(), false};
+            resetp->nullsHandles(true);
+            insertBeforeStmt(
+                nodep, new AstAssign{flp, new AstVarRef{flp, outvscp, VAccess::WRITE}, resetp});
         }
 
         if (VN_IS(nodep, New)) {  // New not legal as while() condition

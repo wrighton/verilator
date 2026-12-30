@@ -2364,6 +2364,18 @@ module escapes;
     function int \f.e ();
         \f.e  = 32'sh1;
     endfunction
+    function Cls no_result(output Cls obj);
+        no_result = /*CRESET*/;
+        obj = /*CRESET*/;
+        obj = null;
+    endfunction
+    initial begin
+        begin : unnamedblk1
+            Cls obj;
+            obj = /*CRESET*/;
+            obj = no_result(obj);
+        end
+    end
     assign \escaped.sig  = \input ;
     assign dollar$sig = \input ;
     assign \$unit  = \input ;

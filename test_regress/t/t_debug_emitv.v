@@ -1120,6 +1120,14 @@ module escapes;
   function int \f.e ();
     \f.e = 1;
   endfunction
+  // Sets no result, so the handle in the variable for it is reset to null
+  function automatic Cls no_result(output Cls obj);
+    obj = null;
+  endfunction
+  initial begin
+    automatic Cls obj;
+    obj = no_result(obj);
+  end
   assign \escaped.sig = \input ;
   assign dollar$sig = \input ;
   assign \$unit = \input ;

@@ -2723,6 +2723,7 @@ class AstVar final : public AstNode {
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_solverText : 1;  // Holds text a randomizer gives the solver, see V3Randomize
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
+    bool m_readOnce : 1;  // Read once after each write, so the read may move the value
     bool m_sampled : 1;  // Sampled timing region
     bool m_assertLocal : 1;  // Instance copy of a property or sequence local variable
     bool m_pastValue : 1;  // Register of past values of a sampled value function
@@ -2816,6 +2817,7 @@ class AstVar final : public AstNode {
         m_noSubst = false;
         m_solverText = false;
         m_keepPort = false;
+        m_readOnce = false;
         m_sampled = false;
         m_assertLocal = false;
         m_pastValue = false;
@@ -3043,6 +3045,8 @@ public:
     void solverText(bool flag) { m_solverText = flag; }
     bool keepPort() const { return m_keepPort; }
     void keepPort(bool flag) { m_keepPort = flag; }
+    bool readOnce() const { return m_readOnce; }
+    void readOnce(bool flag) { m_readOnce = flag; }
     bool processQueue() const { return m_processQueue; }
     void processQueue(bool flag) { m_processQueue = flag; }
     bool disableCount() const { return m_disableCount; }

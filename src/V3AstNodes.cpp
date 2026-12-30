@@ -1416,10 +1416,12 @@ void AstCReset::dump(std::ostream& str) const {
     Super::dump(str);
     dumpTreeBoolIf(str, "CONS", constructing());
     dumpTreeBoolIf(str, "RENEW", renewsEvents());
+    dumpTreeBoolIf(str, "NULLS", nullsHandles());
 }
 void AstCReset::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, constructing);
     dumpJsonBoolFuncIf(str, renewsEvents);
+    dumpJsonBoolFuncIf(str, nullsHandles);
     dumpJsonGen(str);
 }
 void AstCStmt::dump(std::ostream& str) const {
@@ -6161,6 +6163,7 @@ void AstVar::dump(std::ostream& str) const {
     dumpTreeBoolIf(str, "EVUNSH", eventsUnshared());
     dumpTreeBoolIf(str, "!RST", noReset());
     dumpTreeBoolIf(str, "ZRST", zeroReset());
+    dumpTreeBoolIf(str, "RDONCE", readOnce());
     dumpTreeBoolIf(str, "PROCQ", processQueue());
     dumpTreeBoolIf(str, "SAMPLED", sampled());
     dumpTreeBoolIf(str, "ASSERTLOCAL", isAssertLocal());
@@ -6227,6 +6230,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, eventsUnshared);
     dumpJsonBoolFuncIf(str, noReset);
     dumpJsonBoolFuncIf(str, zeroReset);
+    dumpJsonBoolFuncIf(str, readOnce);
     dumpJsonBoolFuncIf(str, processQueue);
     dumpJsonBoolFuncIf(str, sampled);
     dumpJsonBoolFuncIf(str, isAssertLocal);

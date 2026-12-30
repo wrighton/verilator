@@ -59,7 +59,10 @@ class LocalizeVisitor final : public VNVisitor {
 
     // STATE - across all visitors
     std::vector<AstVarScope*> m_varScopeps;  // List of variables to consider for localization
+    std::vector<AstVarRef*> m_readOnceps;  // Reads of variables read only once after each write
+    std::vector<AstAssign*> m_readOnceAssignps;  // Assignments of such variables
     VDouble0 m_statLocVars;  // Statistic tracking
+    VDouble0 m_statMoved;  // Statistic tracking
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current active function
@@ -141,6 +144,7 @@ class LocalizeVisitor final : public VNVisitor {
                 newVarp->funcLocal(true);
                 newVarp->noReset(oldVarp->noReset());
                 newVarp->noSubst(oldVarp->noSubst());
+                newVarp->readOnce(oldVarp->readOnce());
                 funcp->addVarsp(newVarp);
 
                 // Fix up all the references within this function
@@ -155,10 +159,32 @@ class LocalizeVisitor final : public VNVisitor {
         m_varScopeps.clear();
     }
 
+    // Move, rather than copy, the values of local variables that are read only once
+    void moveValues() {
+        std::unordered_map<const AstVar*, int> reads;
+        for (const AstVarRef* const refp : m_readOnceps) ++reads[refp->varp()];
+        for (AstAssign* const assignp : m_readOnceAssignps) {
+            AstVarRef* const refp = VN_AS(assignp->rhsp(), VarRef);
+            // The next call of a recursive function might use the variable, if it is not a local
+            if (!refp->varp()->isFuncLocal() || reads[refp->varp()] != 1) continue;
+            AstCExpr* const movep = new AstCExpr{refp->fileline(), "std::move("};
+            movep->dtypeFrom(refp);
+            refp->unlinkFrBack();
+            refp->access(VAccess::READWRITE);
+            movep->add(refp);
+            movep->add(")");
+            assignp->rhsp(movep);
+            ++m_statMoved;
+        }
+        m_readOnceps.clear();
+        m_readOnceAssignps.clear();
+    }
+
     // VISITORS
     void visit(AstNetlist* nodep) override {
         iterateChildrenConst(nodep);
         moveVarScopes();
+        moveValues();
     }
 
     void visit(AstCAwait* nodep) override {
@@ -181,6 +207,12 @@ class LocalizeVisitor final : public VNVisitor {
         iterateChildrenConst(nodep);
     }
 
+    void visit(AstAssign* nodep) override {
+        if (const AstVarRef* const refp = VN_CAST(nodep->rhsp(), VarRef)) {
+            if (refp->varp()->readOnce()) m_readOnceAssignps.push_back(nodep);
+        }
+        visit(static_cast<AstNodeAssign*>(nodep));
+    }
     void visit(AstNodeAssign* nodep) override {
         // Analyze RHS first so "a = a + 1" is detected as a read before write
         iterate(nodep->rhsp());
@@ -226,6 +258,9 @@ class LocalizeVisitor final : public VNVisitor {
         // Remember this function accesses this VarScope (we always need this as we might optimize
         // this VarScope into a local, even if it's not assigned. See 'isOptimizable')
         m_accessors(varScopep).insert(m_cfuncp);  // emplace performs a temporary malloc
+        if (nodep->varp()->readOnce() && nodep->access().isReadOnly()) {
+            m_readOnceps.push_back(nodep);
+        }
         // Remember the reference so we can fix it up later (we always need this as well)
         m_references(m_cfuncp).emplace(varScopep, nodep);
 
@@ -253,6 +288,7 @@ public:
     explicit LocalizeVisitor(AstNetlist* nodep) { iterate(nodep); }
     ~LocalizeVisitor() override {
         V3Stats::addStat("Optimizations, Vars localized", m_statLocVars);
+        V3Stats::addStat("Optimizations, Local values moved", m_statMoved);
     }
 };
 
