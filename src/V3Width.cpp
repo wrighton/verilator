@@ -10299,7 +10299,7 @@ class WidthVisitor final : public VNVisitor {
 
     AstPatternItem* defaultPatp_forDType(AstPatternItem* defaultp, AstNodeDType* elemDTypep,
                                          const PatternTypeKeys& typeKeyps = PatternTypeKeys{}) {
-        AstNodeExpr* const valuep = defaultp->lhssp()->cloneTree(false);
+        AstNodeExpr* valuep = defaultp->lhssp()->cloneTree(false);
         AstNodeDType* const elemDTypeSkipRefp = elemDTypep->skipRefp();
         const AstStructDType* const structp = VN_CAST(elemDTypeSkipRefp, StructDType);
         const bool unpackedStruct = structp && !structp->packed();
@@ -10312,7 +10312,12 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(valuep), valuep);
             return defaultp->cloneTree(false);
         }
-        if (!valuep->dtypep()) userIterate(valuep, WidthVP{SELF, BOTH}.p());
+        if (!valuep->dtypep()) {
+            // Only to learn its type, as typing may replace it, and sizes it by itself
+            AstNode* const newp
+                = userIterateSubtreeReturnEdits(valuep, WidthVP{SELF, BOTH, STREAM_USE_CAST}.p());
+            valuep = VN_AS(newp, NodeExpr);
+        }
         bool wholeElement = unpackedStruct;
         if (AstNodeDType* const valueDTypep = valuep->dtypep()) {
             // An array value only if of the matching type, else it applies to its elements
@@ -10320,13 +10325,12 @@ class WidthVisitor final : public VNVisitor {
             wholeElement = unpackedStruct ? !valueDTypep->skipRefp()->isIntegralOrPacked()
                                           : valueDTypep->similarDType(elemDTypeSkipRefp);
         }
-        if (wholeElement) {
-            VL_DO_DANGLING(pushDeletep(valuep), valuep);
-            return defaultp->cloneTree(false);
-        }
+        VL_DO_DANGLING(pushDeletep(valuep), valuep);
+        if (wholeElement) return defaultp->cloneTree(false);
 
-        AstPatternItem* const nestedDefaultp
-            = new AstPatternItem{defaultp->fileline(), valuep, nullptr, nullptr};
+        // Each element is assigned the value as written
+        AstPatternItem* const nestedDefaultp = new AstPatternItem{
+            defaultp->fileline(), defaultp->lhssp()->cloneTree(false), nullptr, nullptr};
         nestedDefaultp->isDefault(true);
         // Propagate the outer 'data_type: value' entries into the nested aggregate
         for (AstPatternItem* const patp : typeKeyps) {
