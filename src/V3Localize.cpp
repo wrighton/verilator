@@ -30,6 +30,7 @@
 
 #include "V3Localize.h"
 
+#include "V3Graph.h"
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
@@ -61,6 +62,10 @@ class LocalizeVisitor final : public VNVisitor {
     std::vector<AstVarScope*> m_varScopeps;  // List of variables to consider for localization
     std::vector<AstVarRef*> m_readOnceps;  // Reads of variables read only once after each write
     std::vector<AstAssign*> m_readOnceAssignps;  // Assignments of such variables
+    V3Graph m_callGraph;  // Functions, with an edge from each to those it calls
+    std::unordered_map<const AstCFunc*, V3GraphVertex*> m_callVtxps;  // Their vertices
+    // Stands for a call that might reach any virtual method, DPI export or public function
+    V3GraphVertex* const m_indirectVtxp = new V3GraphVertex{&m_callGraph};
     VDouble0 m_statLocVars;  // Statistic tracking
     VDouble0 m_statMoved;  // Statistic tracking
 
@@ -93,6 +98,21 @@ class LocalizeVisitor final : public VNVisitor {
         return false;
     }
 
+    V3GraphVertex* callVertexp(const AstCFunc* funcp) {
+        V3GraphVertex*& vtxpr = m_callVtxps[funcp];
+        if (!vtxpr) vtxpr = new V3GraphVertex{&m_callGraph};
+        return vtxpr;
+    }
+
+    // Whether any might run more than once at the same time
+    bool existsReentrant(const std::unordered_set<AstCFunc*>& funcps) const {
+        for (const AstCFunc* const funcp : funcps) {
+            // Vertices not on a cycle of calls have no color
+            if (funcp->isCoroutine() || m_callVtxps.at(funcp)->color()) return true;
+        }
+        return false;
+    }
+
     void moveVarScopes() {
         for (AstVarScope* const nodep : m_varScopeps) {
             if (!isOptimizable(nodep)) continue;  // Not optimizable
@@ -105,6 +125,12 @@ class LocalizeVisitor final : public VNVisitor {
             // functions might be calling another, which the current analysis
             // cannot cope with. This should be rare (introduced by V3Depth).
             if (funcps.size() > 1 && existsNonLeaf(funcps)) continue;
+
+            // All processes and recursive calls share a static variable (IEEE 1800-2023 6.21)
+            if (nodep->varp()->lifetime().isStatic() && !nodep->varp()->isTemp()
+                && existsReentrant(funcps)) {
+                continue;
+            }
 
             // Do not localize strings with both a hot and a non-class accessor. They result in
             // unnecessary initialization and bloated code size due to destructor calls when
@@ -183,6 +209,7 @@ class LocalizeVisitor final : public VNVisitor {
     // VISITORS
     void visit(AstNetlist* nodep) override {
         iterateChildrenConst(nodep);
+        m_callGraph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
         moveVarScopes();
         moveValues();
     }
@@ -199,11 +226,19 @@ class LocalizeVisitor final : public VNVisitor {
         m_cfuncp = nodep;
         m_nodeDepth = 0;
         const VNUser2InUse user2InUse;
+        V3GraphVertex* const vtxp = callVertexp(nodep);
+        if (nodep->isVirtual() || nodep->dpiExportImpl() || nodep->funcPublic()) {
+            new V3GraphEdge{&m_callGraph, m_indirectVtxp, vtxp, 1};
+        }
+        if (nodep->dpiImportWrapper()) { new V3GraphEdge{&m_callGraph, vtxp, m_indirectVtxp, 1}; }
         iterateChildrenConst(nodep);
     }
 
     void visit(AstNodeCCall* nodep) override {
         m_cfuncp->user1(true);  // Mark caller as not a leaf function
+        V3GraphVertex* const calleeVtxp
+            = nodep->funcp()->isVirtual() ? m_indirectVtxp : callVertexp(nodep->funcp());
+        new V3GraphEdge{&m_callGraph, callVertexp(m_cfuncp), calleeVtxp, 1};
         iterateChildrenConst(nodep);
     }
 
@@ -213,6 +248,15 @@ class LocalizeVisitor final : public VNVisitor {
         }
         visit(static_cast<AstNodeAssign*>(nodep));
     }
+    void visit(AstCStmtUser* nodep) override {
+        new V3GraphEdge{&m_callGraph, callVertexp(m_cfuncp), m_indirectVtxp, 1};
+        visit(static_cast<AstNode*>(nodep));
+    }
+    void visit(AstCExprUser* nodep) override {
+        new V3GraphEdge{&m_callGraph, callVertexp(m_cfuncp), m_indirectVtxp, 1};
+        visit(static_cast<AstNode*>(nodep));
+    }
+
     void visit(AstNodeAssign* nodep) override {
         // Analyze RHS first so "a = a + 1" is detected as a read before write
         iterate(nodep->rhsp());
