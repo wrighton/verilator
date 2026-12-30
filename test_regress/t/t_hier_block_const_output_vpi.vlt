@@ -1,0 +1,11 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+`verilator_config
+public_flat_rw -module "sub" -var "rw_*"
+public_flat_rd -module "sub" -var "ro_*"
+public_flat_rw -module "sub" -var "force_value"
+forceable -module "sub" -var "force_value"
