@@ -14,10 +14,9 @@ test.scenarios('vlt')
 
 test.compile(make_main=False,
              verilator_flags2=[
-                 '--exe', '--vpi', '-fvpi-write-invalidation', '-fhier-reuse', '--hierarchical',
-                 '--stats', test.pli_filename
-             ],
-             threads=(2 if test.vltmt else 1))
+                 '--exe', '--vpi', '-fvpi-write-invalidation', '--hierarchical', '--stats',
+                 test.pli_filename
+             ])
 
 test.file_grep(test.obj_dir + "/Vsub/Vsub__stats.txt",
                r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)

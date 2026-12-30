@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary', '--vpi', '-fhier-reuse', '--hierarchical', '--stats'])
+test.compile(verilator_flags2=['--binary', '--vpi', '--hierarchical', '--stats'])
 
 test.file_grep(test.obj_dir + '/V' + test.name + '__hier.dir/V' + test.name + '__stats.txt',
                r'Optimizations, DPI import wrappers reusing results\s+(\d+)', 1)

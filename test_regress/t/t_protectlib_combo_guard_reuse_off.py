@@ -18,12 +18,11 @@ test.file_grep(test.obj_dir + '/Vsub/Vsub__stats.txt',
                r'Scheduling, library combo eval guard enabled\s+(\d+)', 1)
 test.file_grep_not(test.obj_dir + '/Vsub/Vsub__stats.txt', r'combo eval guard refused')
 
-# The flags of the guard are set after each evaluation, and not before
+# The flags of the guard are clear during each evaluation, as a function of the user may throw
 wrapper = test.obj_dir + '/Vsub/sub.cpp'
 test.file_grep(
-    wrapper, r'handlep__V->eval\(\);\s+handlep__V->__Vm_didEval = true;\s+'
-    r'handlep__V->__Vm_vpiDirty = false;')
-test.file_grep_not(wrapper, r'__Vm_didEval = false;\s+handlep__V->eval')
+    wrapper, r'handlep__V->__Vm_vpiDirty = false;\s+handlep__V->__Vm_didEval = false;\s+'
+    r'handlep__V->eval\(\);\s+handlep__V->__Vm_didEval = true;')
 
 test.execute()
 

@@ -14,7 +14,7 @@ test.scenarios('vlt')
 test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
-                 '--exe', '-fhier-reuse', '--hierarchical', '--stats', '-CFLAGS', '-DVL_USER_STOP',
+                 '--exe', '--hierarchical', '--stats', '-CFLAGS', '-DVL_USER_STOP',
                  test.pli_filename
              ])
 

@@ -137,7 +137,6 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     // The variable of a Verilator library wrapper keeping the results of its combinational
     // update for reuse (see V3Task), if it reuses them
     static const AstVar* libReuseVarp(const AstNodeModule* modp) {
-        if (!v3Global.opt.fHierReuse()) return nullptr;
         for (const AstNode* const nodep : modp->stmtspList()) {
             const AstVar* const varp = VN_CAST(nodep, Var);
             if (!varp) continue;

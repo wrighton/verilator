@@ -14,8 +14,8 @@ test.scenarios('vlt')
 test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
-                 '--exe', '--vpi', '-fvpi-write-invalidation', '-fhier-reuse', '--hierarchical',
-                 '--stats', '-CFLAGS', '-DVL_USER_STOP', test.pli_filename
+                 '--exe', '--vpi', '-fvpi-write-invalidation', '--hierarchical', '--stats',
+                 '-CFLAGS', '-DVL_USER_STOP', test.pli_filename
              ])
 
 test.file_grep(f"{test.obj_dir}/Vsub/Vsub__stats.txt",
