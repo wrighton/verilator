@@ -372,7 +372,8 @@ class CalleeAccessFinder final {
         AstCFunc* const m_funcp;  // The function, nullptr if it stands for copying an object
         const Ordered m_ordered;  // Its accesses ordered already
         VarScopes m_updates;  // Updated variables it accesses itself, if not ordered already
-        // Whether it, or a function it may call, has any 'm_updates'
+        std::vector<const AstVar*> m_members;  // Members with such it accesses through a handle
+        // Whether it, or a function it may call, has any of these
         bool m_mayAccessUpdates = false;
         FuncVertex(V3Graph* graphp, AstCFunc* funcp, Ordered ordered)
             : V3GraphVertex{graphp}
@@ -397,7 +398,6 @@ class CalleeAccessFinder final {
 
     // NODE STATE
     //  AstVarScope::user1()   -> VarFlag: How the variable is used
-    //  AstVar::user1p()       -> AstVarScope*: The variable of a class member
     //  V3GraphVertex::color() -> Its group of functions connected by calls
     const VNUser1InUse m_inuser1;
 
@@ -411,22 +411,33 @@ class CalleeAccessFinder final {
     std::array<std::unordered_map<const AstCFunc*, FuncVertex*>, _ORDERED_END> m_funcVtxps;
     std::vector<Caller> m_clocked;  // Clocked logic
     std::vector<Caller> m_comb;  // Combinational logic
-    // The set of each class member accessed through a handle
-    std::unordered_map<const AstVarScope*, AccessSet> m_memberSets;
+    // The variables of each member of a class, or of an interface, in all its instances
+    std::unordered_map<const AstVar*, VarScopes> m_memberVscps;
+    // The updated ones of each member accessed through a handle, nullptr if none
+    std::unordered_map<const AstVar*, AccessSet> m_memberSets;
 
     // METHODS
-    // The variable the node references, nullptr if none, or not known
-    static AstVarScope* accessedVscp(const AstNode* nodep, VAccess& access) {
-        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            access = refp->access();
-            return refp->varScopep();
+    // The member the node accesses through a handle, nullptr if none. Reads through a virtual
+    // interface are ordered already (see VirtIfaceClockedReads).
+    static const AstVar* accessedMember(const AstNode* nodep) {
+        const AstMemberRef* const refp = VN_CAST(nodep, MemberRef);
+        if (!refp) return nullptr;
+        const bool ordered = refp->access().isReadOnly()
+                             && !VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+        return ordered ? nullptr : refp->varp();
+    }
+    // The updated variables of the member, nullptr if none
+    const AccessSet& memberSet(const AstVar* varp) {
+        const auto pair = m_memberSets.emplace(varp, nullptr);
+        AccessSet& setr = pair.first->second;
+        if (pair.second) {
+            VarScopes updates;
+            for (AstVarScope* const vscp : m_memberVscps[varp]) {
+                if (vscp->user1() & UPDATED) updates.push_back(vscp);
+            }
+            if (!updates.empty()) setr = std::make_shared<const VarScopes>(std::move(updates));
         }
-        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
-            if (!VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType)) return nullptr;
-            access = refp->access();
-            return refp->varp()->user1u().to<AstVarScope*>();
-        }
-        return nullptr;
+        return setr;
     }
     FuncVertex* getVertex(AstCFunc* funcp, Ordered ordered) {
         FuncVertex*& vtxpr = m_funcVtxps[ordered][funcp];
@@ -456,10 +467,12 @@ class CalleeAccessFinder final {
     void markVariables(AstNetlist* netlistp) {
         std::vector<AstVarScope*> members;  // Of all classes
         foreachScope(netlistp, [&](AstScope* scopep) {
-            if (!VN_IS(scopep->modp(), Class)) return;
+            const bool classScope = VN_IS(scopep->modp(), Class);
+            const AstIface* const ifacep = VN_CAST(scopep->modp(), Iface);
+            if (!classScope && !(ifacep && ifacep->hasVirtualRef())) return;
             for (AstVarScope* const vscp : scopep->varspList()) {
-                vscp->varp()->user1p(vscp);
-                members.push_back(vscp);
+                m_memberVscps[vscp->varp()].push_back(vscp);
+                if (classScope) members.push_back(vscp);
             }
         });
         for (const ProcessList* const listp :
@@ -486,20 +499,15 @@ class CalleeAccessFinder final {
         if (VN_IS(process.m_procp, AlwaysPre) || VN_IS(process.m_procp, AlwaysPost)) return;
         const bool clocked = process.m_senTreep->hasClocked();
         Caller caller{&process, {}};
-        std::unordered_set<const AstVarScope*> seenps;
+        std::unordered_set<const AstVar*> seenps;
         process.m_procp->foreach([&](const AstNodeExpr* nodep) {
             if (const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
                 caller.m_calleeps.push_back(getVertex(callp, LOGIC_CALLEE));
             } else if (VN_IS(nodep, NewCopy)) {
                 caller.m_calleeps.push_back(m_copyVtxp);
-            } else {
-                VAccess access;
-                AstVarScope* const vscp = accessedVscp(nodep, access);
-                if (!vscp) return;
-                if (VN_IS(nodep, MemberRef) && (vscp->user1() & UPDATED)
-                    && seenps.insert(vscp).second) {
-                    AccessSet& setr = m_memberSets[vscp];
-                    if (!setr) setr = std::make_shared<const VarScopes>(1, vscp);
+            } else if (const AstVar* const memberp = accessedMember(nodep)) {
+                if (!seenps.insert(memberp).second) return;
+                if (const AccessSet& setr = memberSet(memberp)) {
                     process.m_indirectAccesses.push_back(setr);
                 }
             }
@@ -553,17 +561,17 @@ class CalleeAccessFinder final {
                     addCall(getVertex(callp, vtxp->m_ordered));
                 } else if (VN_IS(nodep, NewCopy)) {
                     addCall(m_copyVtxp);
-                } else {
-                    VAccess access;
-                    AstVarScope* const vscp = accessedVscp(nodep, access);
-                    if (!vscp) return;
-                    const bool ordered = vtxp->m_ordered == LOGIC_CALLEE
-                                         || (vtxp->m_ordered == VIRT_IFACE && access.isReadOnly()
-                                             && VN_IS(vscp->scopep()->modp(), Iface));
-                    if (!ordered || VN_IS(nodep, MemberRef)) addUpdate(vscp);
+                } else if (const AstVar* const memberp = accessedMember(nodep)) {
+                    if (memberSet(memberp)) vtxp->m_members.push_back(memberp);
+                } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                    const bool ordered
+                        = vtxp->m_ordered == LOGIC_CALLEE
+                          || (vtxp->m_ordered == VIRT_IFACE && refp->access().isReadOnly()
+                              && VN_IS(refp->varScopep()->scopep()->modp(), Iface));
+                    if (!ordered) addUpdate(refp->varScopep());
                 }
             });
-            vtxp->m_mayAccessUpdates = !vtxp->m_updates.empty();
+            vtxp->m_mayAccessUpdates = !vtxp->m_updates.empty() || !vtxp->m_members.empty();
         }
     }
     // Set 'm_mayAccessUpdates' of the functions that may call one with it set
@@ -595,12 +603,18 @@ class CalleeAccessFinder final {
         });
         std::unordered_map<uint32_t, std::shared_ptr<VarScopes>> sets;  // By color
         std::set<std::pair<uint32_t, const AstVarScope*>> seen;
+        std::set<std::pair<uint32_t, const AstVar*>> seenMembers;
         for (const V3GraphVertex& vtx : m_graph.vertices()) {
-            for (AstVarScope* const vscp : vtx.as<FuncVertex>()->m_updates) {
-                if (!seen.emplace(vtx.color(), vscp).second) continue;
+            const auto add = [&](AstVarScope* vscp) {
+                if (!seen.emplace(vtx.color(), vscp).second) return;
                 std::shared_ptr<VarScopes>& setr = sets[vtx.color()];
                 if (!setr) setr = std::make_shared<VarScopes>();
                 setr->push_back(vscp);
+            };
+            for (AstVarScope* const vscp : vtx.as<FuncVertex>()->m_updates) add(vscp);
+            for (const AstVar* const varp : vtx.as<FuncVertex>()->m_members) {
+                if (!seenMembers.emplace(vtx.color(), varp).second) continue;
+                for (AstVarScope* const vscp : *memberSet(varp)) add(vscp);
             }
         }
         for (const std::vector<Caller>* const callersp : {&m_clocked, &m_comb}) {
