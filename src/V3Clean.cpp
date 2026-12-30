@@ -136,7 +136,10 @@ class CleanVisitor final : public VNVisitor {
     }
     void ensureClean(AstNodeExpr* nodep) {
         computeCppWidth(nodep);
-        if (!isClean(nodep)) insertClean(nodep);
+        // Only an integral or packed value has bits beyond its width to clear
+        if (!isClean(nodep) && nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            insertClean(nodep);
+        }
     }
     void ensureCleanAndNext(AstNode* nodep) {
         for (AstNode* const argp : VNList<AstNode>{nodep}) {
@@ -218,10 +221,6 @@ class CleanVisitor final : public VNVisitor {
         if (nodep->cleanRhs()) ensureClean(nodep->rhsp());
     }
     void visit(AstScopeName* nodep) override {  //
-        setClean(nodep, true);
-    }
-    void visit(AstCNew* nodep) override {
-        iterateChildren(nodep);
         setClean(nodep, true);
     }
     // Constructor values are stored, so must be clean
@@ -332,6 +331,17 @@ class CleanVisitor final : public VNVisitor {
     void visit(AstNodeCCall* nodep) override {
         iterateChildren(nodep);
         ensureCleanAndNext(nodep->argsp());
+        setClean(nodep, true);
+    }
+    void visit(AstCNew* nodep) override {
+        iterateChildren(nodep);
+        // An actual passed by reference is the variable itself, not a value
+        AstVar* portp = nodep->funcp()->argsp();
+        for (AstNodeExpr* const argp : VNList<AstNodeExpr>{nodep->argsp()}) {
+            UASSERT_OBJ(portp, argp, "Constructor call with more arguments than its function");
+            if (!portp->isRef() && !portp->isConstRef()) ensureClean(argp);
+            portp = VN_AS(portp->nextp(), Var);
+        }
         setClean(nodep, true);
     }
     void visit(AstNbaEnqueue* nodep) override {
