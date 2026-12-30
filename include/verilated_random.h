@@ -2074,8 +2074,11 @@ class VlRandomizerState VL_NOT_FINAL {
 
 public:
     // CONSTRUCTORS
-    VlRandomizerState() = default;
-    ~VlRandomizerState() = default;
+    // Defined in verilated_random.cpp, as inline they make every file including this one
+    // compile the construction, copy and destruction of all the members
+    VlRandomizerState();
+    ~VlRandomizerState();
+    VlRandomizerState(const VlRandomizerState&);
 
     // METHODS
     // Draw the samples of sourcep, a randomizer this one is a copy of for a call, while of the

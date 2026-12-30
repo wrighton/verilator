@@ -12370,6 +12370,10 @@ std::string VlRandomizer::sumText(const VlQueue<std::string>& terms, int termWid
     return result;
 }
 
+VlRandomizerState::VlRandomizerState() = default;
+VlRandomizerState::~VlRandomizerState() = default;
+VlRandomizerState::VlRandomizerState(const VlRandomizerState&) = default;
+
 void VlRandomizer::createState() {
 #ifdef VL_DEBUG
     ++s_statesCreated;
