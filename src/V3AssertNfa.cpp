@@ -11204,6 +11204,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // The count of the calls that may kill assertions, in $unit, if the design has one: the
     // logic of the assertions reads it, so it runs again on a call
     AstVar* m_killEpochp = nullptr;
+    AstVar* m_killCallsp = nullptr;  // The number of $assertkill calls, the epoch after the last
     // An $assertkill may end the attempts of the assertions. One of another model may end
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
@@ -14584,8 +14585,19 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstPast* nodep) override { visitSampledValue(nodep); }
     void visit(AstRose* nodep) override { visitSampledValue(nodep); }
     void visit(AstStable* nodep) override { visitSampledValue(nodep); }
-    void visit(AstAssert* nodep) override { processAssertion(nodep); }
-    void visit(AstCover* nodep) override { processAssertion(nodep); }
+    void visit(AstAssert* nodep) override {
+        // An $assertkill of an action of a concurrent assertion also ends the attempts in flight,
+        // see visit(AstAssertCtl); an immediate one acts where it is, as in other statements
+        if (!nodep->immediate()) {
+            iterateAndNextNull(nodep->passsp());
+            iterateAndNextNull(nodep->failsp());
+        }
+        processAssertion(nodep);
+    }
+    void visit(AstCover* nodep) override {
+        if (!nodep->immediate()) iterateAndNextNull(nodep->passsp());
+        processAssertion(nodep);
+    }
     void visit(AstRestrict* nodep) override {
         // Restrict property is ignored by simulators (IEEE 1800-2023 16.12.2).
         // Remove here so temporal SExpr don't leak to V3AssertPre.
@@ -14605,26 +14617,45 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
         if (!mayKill(nodep)) return;
-        FileLine* const flp = nodep->fileline();
-        AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
-        AstVarRef* const writep = new AstVarRef{flp, m_killEpochp, VAccess::WRITE};
-        writep->classOrPackagep(unitp);
-        AstVarRef* const readp = new AstVarRef{flp, m_killEpochp, VAccess::READ};
-        readp->classOrPackagep(unitp);
-        nodep->addNextHere(new AstAssignDly{
-            flp, writep,
-            new AstAdd{flp, readp, new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+        // The epoch is internal, so its write in combinational logic, or a final block, is no
+        // fault of the design
+        FileLine* const flp = new FileLine{nodep->fileline()};
+        flp->modifyWarnOff(V3ErrorCode::COMBDLY, true);
+        flp->modifyWarnOff(V3ErrorCode::FINALDLY, true);
+        flp->modifyWarnOff(V3ErrorCode::LATCHDLY, true);
+        const auto newRefp = [&](AstVar* varp, VAccess access) {
+            AstVarRef* const refp = new AstVarRef{flp, varp, access};
+            refp->classOrPackagep(v3Global.rootp()->dollarUnitPkgp());
+            return refp;
+        };
+        // Count the calls apart from the epoch, which combinational logic thus does not read, so
+        // that it is no combinational loop there
+        nodep->addNextHere(new AstAssignDly{flp, newRefp(m_killEpochp, VAccess::WRITE),
+                                            newRefp(m_killCallsp, VAccess::READ)});
+        nodep->addNextHere(
+            new AstAssign{flp, newRefp(m_killCallsp, VAccess::WRITE),
+                          new AstAdd{flp, newRefp(m_killCallsp, VAccess::READ),
+                                     new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
     }
 
 public:
     explicit AssertNfaVisitor(AstNetlist* nodep) {
         if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
-            AstVar* const epochp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
-                                              "__VassertKillEpoch", nodep->findUInt32DType()};
-            epochp->isInternal(true);
-            epochp->lifetime(VLifetime::STATIC_EXPLICIT);
-            nodep->dollarUnitPkgp()->addStmtsp(epochp);
-            m_killEpochp = epochp;
+            // Each call has a value of its own, so blocking writes of the epoch in combinational
+            // logic beside nonblocking ones elsewhere hide none
+            FileLine* const flp = new FileLine{nodep->fileline()};
+            flp->modifyWarnOff(V3ErrorCode::BLKANDNBLK, true);
+            const auto newVarp = [&](const string& name) {
+                AstVar* const varp
+                    = new AstVar{flp, VVarType::MODULETEMP, name, nodep->findUInt32DType()};
+                varp->isInternal(true);
+                varp->lifetime(VLifetime::STATIC_EXPLICIT);
+                nodep->dollarUnitPkgp()->addStmtsp(varp);
+                return varp;
+            };
+            m_killEpochp = newVarp("__VassertKillEpoch");
+            m_killCallsp = newVarp("__VassertKillCalls");
+            m_killCallsp->setIgnoreSchedWrite();
             m_mayKill = true;
         }
         s_attemptLocalsp = &m_attemptLocals;
