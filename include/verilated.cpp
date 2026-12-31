@@ -2052,7 +2052,8 @@ static IData getLine(std::string& str, IData fpi, size_t maxLen) VL_MT_SAFE {
 
 IData VL_FGETS_IXI(int obits, void* destp, size_t storageBytes, IData fpi) VL_MT_SAFE {
     std::string str;
-    const IData bytes = VL_BYTES_I(obits);
+    // A partial byte at the top does not count (IEEE 1800-2023 21.3.4.2)
+    const IData bytes = obits / VL_BYTESIZE;
     const IData got = getLine(str, fpi, bytes);
 
     if (VL_UNLIKELY(str.empty())) return 0;
