@@ -2352,19 +2352,9 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         if (!VN_IS(fromDtp, ClassRefDType) && !VN_IS(fromDtp, IfaceRefDType)) return;
         if (VN_IS(fromp, ThisRef)) return;
         if (!m_guardedps.emplace(nodep).second) return;  // Visited again below its guard
-        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
         FileLine* const flp = nodep->fileline();
-        AstNodeExpr* defaultp;
-        if (VN_IS(dtypep, ClassRefDType)) {
-            defaultp = new AstConst{flp, AstConst::Null{}};
-        } else if (dtypep->isString()) {
-            defaultp = new AstConst{flp, AstConst::String{}, ""};
-        } else if (hasConstant(dtypep)) {
-            defaultp = newTypeDefault(flp, nodep->dtypep());
-            zeroUnknownBits(defaultp);
-        } else {
-            return;
-        }
+        AstNodeExpr* const defaultp = newNullDefault(nodep);
+        if (!defaultp) return;
         AstNodeExpr* const validp
             = new AstNeq{flp, fromp->cloneTreePure(false), new AstConst{flp, AstConst::Null{}}};
         VNRelinker relinker;
@@ -2493,6 +2483,19 @@ class DefaultSampledValueVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
+    // The value of a member of, or a method called on, a null handle before any process runs:
+    // the default of its type, or nullptr if no constant can have that
+    static AstNodeExpr* newNullDefault(AstNodeExpr* nodep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        FileLine* const flp = nodep->fileline();
+        if (VN_IS(dtypep, ClassRefDType)) return new AstConst{flp, AstConst::Null{}};
+        if (dtypep->isString()) return new AstConst{flp, AstConst::String{}, ""};
+        if (!hasConstant(dtypep)) return nullptr;
+        AstNodeExpr* const defaultp = newTypeDefault(flp, nodep->dtypep());
+        zeroUnknownBits(defaultp);
+        return defaultp;
+    }
+
     DefaultSampledValueVisitor(AstNode* nodep, const AssertCheckerFormals* formalsp)
         : m_formalsp{formalsp} {
         iterate(nodep);
@@ -2863,6 +2866,7 @@ class AssertVisitor final : public VNVisitor {
     bool m_nonblockingFTasksFound = false;  // Whether m_nonblockingFTasks is found yet
     VDouble0 m_statNonblockingFTasks;  // Subroutines looked at for nonblocking writes
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
+    V3UniqueNames m_sampledHandleNames{"__VsampledHandle"};  // Same, handles of sampled calls
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_alwaysAttemptNames{"__ValwaysAttempts"};  // Whole always attempt counters
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
@@ -5317,12 +5321,13 @@ class AssertVisitor final : public VNVisitor {
     // Evaluate an expression of a statement once, before the statement, into a temporary that
     // the statement, and the checks that read the expression again, read instead
     void liftExpr(AstNodeStmt* stmtp, AstNodeExpr* exprp) {
+        stmtp->addHereThisAsNext(newLiftedExpr(exprp, m_caseTempNames.get(stmtp)));
+        VIsCached::clearCacheTree();
+    }
+    // Replace an expression with a temporary, and return the assignment of the expression to it
+    AstAssign* newLiftedExpr(AstNodeExpr* exprp, const std::string& name) {
         FileLine* const fl = exprp->fileline();
-        AstVar* const varp
-            = new AstVar{fl, VVarType::BLOCKTEMP, m_caseTempNames.get(stmtp), exprp->dtypep()};
-        exprp->replaceWith(new AstVarRef{fl, varp, VAccess::READ});
-        stmtp->addHereThisAsNext(
-            new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp});
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, name, exprp->dtypep()};
         if (m_ftaskp) {
             varp->funcLocal(true);
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -5331,7 +5336,8 @@ class AssertVisitor final : public VNVisitor {
             varp->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->prependStmtsp(varp);
         }
-        VIsCached::clearCacheTree();
+        exprp->replaceWith(new AstVarRef{fl, varp, VAccess::READ});
+        return new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp};
     }
 
     // A unique, unique0 or parallel case compares the expression with all its items (IEEE
@@ -5670,6 +5676,40 @@ class AssertVisitor final : public VNVisitor {
             relinkHandle.relink(newp);
             newp->user1(1);
             v3Global.setHasSampled();
+        }
+    }
+    void visit(AstMethodCall* nodep) override {
+        iterateChildren(nodep);
+        if (!m_inSampled) return;
+        // The sampled value of a handle at time 0 is from before any process runs, so null if a
+        // process sets it. As a property read through it then, the call has its type's default.
+        // At a later time a null handle is an error, as in a call that is not sampled.
+        const AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
+        if (!VN_IS(fromDtp, ClassRefDType) && !VN_IS(fromDtp, IfaceRefDType)) return;
+        if (VN_IS(nodep->fromp(), ThisRef)) return;
+        if (nodep->user1SetOnce()) return;  // Visited again below its guard
+        AstNodeExpr* const defaultp = DefaultSampledValueVisitor::newNullDefault(nodep);
+        if (!defaultp) return;
+        FileLine* const flp = nodep->fileline();
+        // Compute a handle once if that has a side effect
+        AstAssign* const setp
+            = nodep->fromp()->isPure()
+                  ? nullptr
+                  : newLiftedExpr(nodep->fromp(), m_sampledHandleNames.get(nodep));
+        AstNodeExpr* const laterp
+            = new AstNeq{flp, new AstTime{flp, v3Global.rootp()->timeprecision()},
+                         new AstConst{flp, AstConst::Unsized64{}, 0}};
+        AstNodeExpr* const validp = new AstNeq{flp, nodep->fromp()->cloneTreePure(false),
+                                               new AstConst{flp, AstConst::Null{}}};
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        AstCond* const condp
+            = new AstCond{flp, new AstLogOr{flp, laterp, validp}, nodep, defaultp};
+        condp->dtypeFrom(nodep);
+        if (setp) {
+            relinker.relink(new AstExprStmt{flp, setp, condp});
+        } else {
+            relinker.relink(condp);
         }
     }
     // Don't sample sensitivities
