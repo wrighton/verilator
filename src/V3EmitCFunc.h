@@ -2026,8 +2026,9 @@ public:
         puts(")");
     }
     void visit(AstCond* nodep) override {
-        // Widths match up already, so we'll just use C++'s operator w/o any temps.
-        if (nodep->thenp()->isWide()) {
+        // Widths match up already, so we'll just use C++'s operator w/o any temps. An array is one
+        // object, even if its elements are wide.
+        if (nodep->thenp()->isWide() && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
             emitOpName(nodep, nodep->emitC(), nodep->condp(), nodep->thenp(), nodep->elsep());
         } else {
             putnbs(nodep, "(");
