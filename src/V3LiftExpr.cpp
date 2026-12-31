@@ -184,14 +184,30 @@ class LiftExprVisitor final : public VNVisitor {
         m_newStmtps = AstNode::addNext(m_newStmtps, stmtp);
     }
 
-    // Lift expressions from expression, return lifted statements
-    AstNodeStmt* lift(AstNodeExpr* nodep) {
+    // Lift expressions from destination 'nodep', and all positions with side effects in it, so
+    // those of each part are evaluated before those of the next
+    void iterateDest(AstNodeExpr* nodep) {
+        if (AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            iterateDest(concatp->lhsp());
+            iterateDest(concatp->rhsp());
+            return;
+        }
+        iterate(nodep);
+        addStmtps(liftPositions(nodep));
+    }
+
+    // Lift expressions from expression, return lifted statements. If 'isDest', see iterateDest.
+    AstNodeStmt* lift(AstNodeExpr* nodep, bool isDest = false) {
         if (!nodep) return nullptr;
         VL_RESTORER(m_lift);
         VL_RESTORER(m_newStmtps);
         m_lift = true;
         m_newStmtps = nullptr;
-        iterate(nodep);
+        if (isDest) {
+            iterateDest(nodep);
+        } else {
+            iterate(nodep);
+        }
         return m_newStmtps;
     }
 
@@ -278,10 +294,7 @@ class LiftExprVisitor final : public VNVisitor {
         }
         // Positions with side effects in the destinations are evaluated before the call, so from
         // left to right, and also if nothing is written
-        for (AstNodeExpr* const destp : nodep->exprspList()) {
-            iterate(destp);
-            addStmtps(liftPositions(destp));
-        }
+        for (AstNodeExpr* const destp : nodep->exprspList()) iterateDest(destp);
         // Lift the call into a statement of its own, ignoring any
         // doNotLift, so the write-backs below can follow it
         ++m_statLiftedExprs;
@@ -609,7 +622,9 @@ class LiftExprVisitor final : public VNVisitor {
         // Lifting from NBA LHS is safe as it evaluates at the same time as the RHS
         if (nodep->timingControlp() && !VN_IS(nodep, AssignDly)) return;
 
-        if (AstNode* const newStmtps = lift(nodep->lhsp())) {
+        // V3Const splits an assignment to a concatenation, so its parts can have no side effects
+        AstNodeExpr* const lhsp = nodep->lhsp();
+        if (AstNode* const newStmtps = lift(lhsp, VN_IS(lhsp, Concat))) {
             nodep->addHereThisAsNext(newStmtps);
         }
     }
