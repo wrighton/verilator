@@ -2073,7 +2073,8 @@ IData VL_FGETS_NI(std::string& dest, IData fpi) VL_MT_SAFE {
 IData VL_FERROR_IN(IData, std::string& outputr) VL_MT_SAFE {
     // We ignore lhs/fpi - IEEE says "most recent error" so probably good enough
     const IData ret = errno;
-    outputr = std::string{::std::strerror(ret)};
+    // Cleared without an error (IEEE 1800-2023 21.3.7)
+    outputr = ret ? std::string{::std::strerror(ret)} : std::string{};
     return ret;
 }
 IData VL_FERROR_IW(IData fpi, int obits, void* destp, size_t storageBytes) VL_MT_SAFE {
