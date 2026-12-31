@@ -217,13 +217,15 @@ private:
         if (!m_inComb || !util::isLogicCallee(funcp)) return;
         // The reads of a function called by combinational logic are reads of that logic
         const auto pair = m_combCalleeIfaces.emplace(funcp, std::set<const AstIface*>{});
+        // Not the iterator, as the functions it calls may be added to the map
+        std::set<const AstIface*>& calleeIfaces = pair.first->second;
         if (pair.second) {
             VL_RESTORER(m_calleeIfacesp);
-            m_calleeIfacesp = &pair.first->second;
+            m_calleeIfacesp = &calleeIfaces;
             iterateChildren(funcp);
         }
         // Its arguments select the virtual interfaces its formals refer to
-        for (const AstIface* const ifacep : pair.first->second) addCombReadSelect(ifacep, nodep);
+        for (const AstIface* const ifacep : calleeIfaces) addCombReadSelect(ifacep, nodep);
     }
     void visit(AstCMethodCall* nodep) override {
         // A method call on a member selected through a virtual interface. This includes the
