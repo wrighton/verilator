@@ -357,9 +357,14 @@ class AstToDfgConverter final : public VNVisitor {
             return;
         }
 
-        // Variable should have been bound before starting conversion
+        // Variable should have been bound before starting conversion, unless no bit of it is live,
+        // as when only read by a select at a constant position out of range
         DfgVertex* const vtxp = nodep->varScopep()->user2u().template to<DfgVertexVar*>();
-        UASSERT_OBJ(vtxp, nodep, "Referenced variable has no associated DfgVertexVar");
+        if (!vtxp) {
+            m_foundUnhandled = true;
+            ++m_ctx.m_conv.nonRepVarRef;
+            return;
+        }
         nodep->user2p(vtxp);
     }
     void visit(AstConst* nodep) override {
