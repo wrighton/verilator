@@ -612,7 +612,7 @@ void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
 // Order the combinational logic to create the 'stl' region
 void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilder& senExprBulider,
                   LogicClasses& logicClasses, const CovergroupRefBindings& cgRefBindings,
-                  const VirtIfaceClockedReads& vifReads) {
+                  const VirtIfaceReads& vifReads) {
     // Clone, because ordering is destructive, but we still need them for the other regions
     ProcessList comb = logicClasses.m_comb.clone();
     ProcessList hybrid = logicClasses.m_hybrid.clone();
@@ -659,7 +659,7 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
 // Order the combinational logic computing values observable only via the RTMD.
 void createRtmdcombRegion(AstNetlist* netlistp, LogicClasses& logicClasses,
                           const CovergroupRefBindings& cgRefBindings,
-                          const VirtIfaceClockedReads& vifReads) {
+                          const VirtIfaceReads& vifReads) {
     AstCFunc* const bodyp = V3Order::orderUntriggered({&logicClasses.m_rtmdComb}, cgRefBindings,
                                                       vifReads, "rtmdcomb");
     util::splitCheck(bodyp);
@@ -1984,8 +1984,8 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
 
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
-        {&logic}, trigKit, trigKit.vscp(), cgRefBindings, virtIfaceTriggers.m_clockedReads, "ico",
-        false, false, [&](const AstVarScope* vscp) {
+        {&logic}, trigKit, trigKit.vscp(), cgRefBindings, virtIfaceTriggers.m_reads, "ico", false,
+        false, [&](const AstVarScope* vscp) {
             std::set<uint32_t> triggers;
             addIcoTriggers(vscp, triggers);
             return &*icoTriggerSets.emplace(std::move(triggers)).first;
@@ -6056,13 +6056,13 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 6: Create 'settle' region that restores the combinational invariant
     createSettle(netlistp, staticp, senExprBuilder, logicClasses, cgRefBindings,
-                 virtIfaceTriggers.m_clockedReads);
+                 virtIfaceTriggers.m_reads);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-settle");
     for (Process& process : logicClasses.m_changed) logicClasses.m_hybrid.add(std::move(process));
     logicClasses.m_changed = ProcessList{};
 
     // Step 6b: Create 'rtmdcomb' region computing the combinational logic only read by the RTMD
-    createRtmdcombRegion(netlistp, logicClasses, cgRefBindings, virtIfaceTriggers.m_clockedReads);
+    createRtmdcombRegion(netlistp, logicClasses, cgRefBindings, virtIfaceTriggers.m_reads);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-rtmdcomb");
 
     // Step 7: Partition the clocked and combinational (including hybrid) logic into pre/act/nba.
@@ -6209,7 +6209,7 @@ void schedule(AstNetlist* netlistp) {
 
     AstCFunc* const actFuncp = V3Order::order(
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),
-        cgRefBindings, virtIfaceTriggers.m_clockedReads, "act", false, false, externalTriggers);
+        cgRefBindings, virtIfaceTriggers.m_reads, "act", false, false, externalTriggers);
     AstVarScope* nbaTrigVscp = nullptr;
     if (trigKit.hasPreTreeTriggers()) {
         nbaTrigVscp = trigKit.newTrigVec("nba");
@@ -6231,7 +6231,7 @@ void schedule(AstNetlist* netlistp) {
         for (ProcessList* procListp : logic) addTriggerIndices(*procListp, trigKit, false);
 
         AstCFunc* const funcp = V3Order::order(
-            logic, trigKit, trigVscp, cgRefBindings, virtIfaceTriggers.m_clockedReads, name,
+            logic, trigKit, trigVscp, cgRefBindings, virtIfaceTriggers.m_reads, name,
             name == "nba" && v3Global.opt.mtasks(), false, externalTriggers);
 
         return {trigVscp, funcp};

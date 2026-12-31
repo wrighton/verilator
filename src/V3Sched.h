@@ -748,20 +748,20 @@ public:
     TimingKit& operator=(TimingKit&&) = default;
 };
 
-// Interface members clocked logic may read through a virtual interface.
+// Interface members logic may read through a virtual interface.
 //
 // Such a read references the virtual interface variable, not the member, so V3Order has to be
-// told which member variables it may read, to order it before the commit of the nonblocking
-// assignments to them (IEEE 1800-2023 4.9.4), as it does a direct read.
-class VirtIfaceClockedReads final {
+// told which member variables it may read, to order it against the commit of the nonblocking
+// assignments to them (IEEE 1800-2023 4.9.4), as it does a direct read: clocked logic before it,
+// and combinational logic after it.
+class VirtIfaceReads final {
 public:
     using Sets = std::vector<size_t>;  // Indices of sets of VarScopes
 
 private:
     static const Sets s_none;  // Empty result
     // Sets of VarScopes, one per member read through a virtual interface, in every instance,
-    // directly or in the functions called. Each has one ordering barrier (see
-    // V3OrderGraphBuilder).
+    // directly or in the functions called. V3OrderGraphBuilder orders them with barriers.
     std::vector<VarScopes> m_sets;
     // Member variable read through a virtual interface -> its set
     std::unordered_map<const AstVar*, Sets> m_memberReads;
@@ -826,7 +826,7 @@ public:
     // handles holding them, and the arguments of functions reading through their formals --
     // with the interfaces read. They are sensitive to the triggers of those interfaces.
     std::unordered_map<const AstVarScope*, std::set<const AstIface*>> m_combReadRoots;
-    VirtIfaceClockedReads m_clockedReads;  // Members clocked logic may read through a VIF
+    VirtIfaceReads m_reads;  // Members logic may read through a VIF
 
     // Return the interfaces whose members a read through a virtual interface may reach
     std::set<const AstIface*> reachableIfaces(const AstIface* ifacep) const;

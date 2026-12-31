@@ -27,8 +27,9 @@
 // Also identify interface members read through virtual interface variables by clocked logic,
 // directly, in methods called through them, or in functions it calls, for V3Order to order
 // such a read before the commit of nonblocking assignments to the member, as it does a direct
-// read. These keep the shadow variable of those assignments, as
-// V3LifePost does not see the read.
+// read. These keep the shadow variable of those assignments, as V3LifePost does not see the
+// read. Likewise identify those read by combinational logic, for V3Order to order it after the
+// commit.
 //
 //*************************************************************************
 
@@ -98,21 +99,21 @@ private:
     // Interfaces read through VIF by the function being visited as part of combinational logic
     std::set<const AstIface*>* m_calleeIfacesp = nullptr;
     bool m_inComb = false;  // Under combinational or hybrid logic
-    // Members read through VIF by clocked logic
-    std::vector<const AstVar*> m_clockedReadVarps;
-    std::unordered_set<const AstVar*> m_seenClockedReadVarps;
-    // Methods called through VIF by clocked logic, with the functions such a call may run
+    // Members read through VIF by logic, and whether clocked logic reads them
+    std::vector<const AstVar*> m_readVarps;
+    std::unordered_map<const AstVar*, bool> m_readVarClocked;
+    // Methods called by logic, with the functions such a call may run
     struct MethodCall final {
         const AstCFunc* m_funcp = nullptr;  // Method called
         std::vector<AstCFunc*> m_targetps;  // Functions the call may run
         bool m_viaVif = false;  // Called through VIF
     };
-    std::vector<MethodCall> m_clockedMethodCalls;
-    std::unordered_set<const AstCFunc*> m_seenClockedMethodCalls;
-    // Functions called directly by clocked logic
-    std::vector<AstCFunc*> m_clockedCalls;
-    std::unordered_set<const AstCFunc*> m_seenClockedCalls;
-    // What each function called by clocked logic reads and calls, as found by calleeAccess()
+    std::vector<MethodCall> m_methodCalls;
+    std::unordered_map<const AstCFunc*, bool> m_methodCallClocked;  // Whether clocked logic does
+    // Functions called directly by logic
+    std::vector<AstCFunc*> m_calls;
+    std::unordered_map<const AstCFunc*, bool> m_callClocked;  // Whether clocked logic does
+    // What each function called by logic reads and calls, as found by calleeAccess()
     struct CalleeAccess final {
         std::vector<const AstVar*> m_vifMemberps;  // Members read through VIF
         std::vector<const AstVar*> m_ifaceVarps;  // Interface variables read, not through VIF
@@ -146,15 +147,18 @@ private:
     // The members each strongly connected component of the call graph may read through VIF,
     // including in the components it calls, in order of encounter
     std::vector<std::vector<const AstVar*>> m_closures;
-    // Member read through VIF -> its set in VirtIfaceClockedReads, NO_INDEX if not instantiated
+    // Member read through VIF -> its set in VirtIfaceReads, NO_INDEX if not instantiated
     std::unordered_map<const AstVar*, size_t> m_memberSets;
-    std::vector<bool> m_setsRead;  // Set index -> whether read, so its NBA shadows are kept
+    // Set index -> whether clocked logic reads it, so its NBA shadows are kept
+    std::vector<bool> m_setsRead;
     bool m_inClocked = false;  // Under clocked logic
     VirtIfaceTriggers m_triggers;  // Triggers found for virtual interface writes
     const AstIface* m_ifacep = nullptr;  // Current interface
     const std::unique_ptr<V3CallTargets> m_callTargetsp;  // For the methods a call may run
 
     // METHODS
+    // Whether visiting logic itself, not a function it calls
+    bool inLogic() const { return (m_inClocked || m_inComb) && !m_calleeIfacesp; }
     // Returns true if statement writes across a virtual interface boundary
     static bool writesToVirtIface(const AstNode* const nodep) {
         return nodep->exists([](const AstMemberRef* const memberRefp) {
@@ -171,21 +175,13 @@ private:
         VL_RESTORER(m_inClocked);
         m_inComb = nodep->sentreep()->hasCombo() || nodep->sentreep()->hasHybrid();
         m_inClocked = nodep->sentreep()->hasClocked();
-        if (m_inClocked) {
-            // A function called by clocked logic may read through a VIF argument
-            nodep->foreach([&](const AstCCall* callp) {
-                if (m_seenClockedCalls.emplace(callp->funcp()).second) {
-                    m_clockedCalls.push_back(callp->funcp());
-                }
-            });
-        }
         iterateChildren(nodep);
     }
     void visit(AstMemberRef* nodep) override {
-        if (m_inClocked && nodep->access().isReadOrRW()
-            && VirtIfaceClockedReads::isVirtIfaceRead(nodep)
-            && m_seenClockedReadVarps.emplace(nodep->varp()).second) {
-            m_clockedReadVarps.push_back(nodep->varp());
+        if (inLogic() && nodep->access().isReadOrRW() && VirtIfaceReads::isVirtIfaceRead(nodep)) {
+            const auto pair = m_readVarClocked.emplace(nodep->varp(), false);
+            if (m_inClocked) pair.first->second = true;
+            if (pair.second) m_readVarps.push_back(nodep->varp());
         }
         // Detect writes through VIF: the MemberRef's fromp resolves to a virtual interface type.
         // Handles both direct VIF access (vif.member) and class chain (obj.vif.member).
@@ -210,8 +206,14 @@ private:
         iterateChildren(nodep);
     }
     void visit(AstCCall* nodep) override {
-        iterateChildren(nodep);
         AstCFunc* const funcp = nodep->funcp();
+        // A function called by logic may read through a VIF argument
+        if (inLogic()) {
+            const auto pair = m_callClocked.emplace(funcp, false);
+            if (m_inClocked) pair.first->second = true;
+            if (pair.second) m_calls.push_back(funcp);
+        }
+        iterateChildren(nodep);
         if (!m_inComb || !util::isLogicCallee(funcp)) return;
         // The reads of a function called by combinational logic are reads of that logic
         const auto pair = m_combCalleeIfaces.emplace(funcp, std::set<const AstIface*>{});
@@ -238,19 +240,13 @@ private:
                         addCombReadSelect(dtypep->ifaceViaCellp(), memberRefp->fromp());
                     }
                 }
-                if (m_inClocked && m_seenClockedMethodCalls.emplace(nodep->funcp()).second) {
-                    m_clockedMethodCalls.push_back({nodep->funcp(), targets, true});
-                }
+                addMethodCall(nodep, true);
                 iterateChildren(nodep);
                 return;
             }
         }
-        // Another method called by clocked logic, such as of a class holding a VIF, may read
-        // through VIF
-        if (m_inClocked && m_seenClockedMethodCalls.emplace(nodep->funcp()).second) {
-            m_clockedMethodCalls.push_back(
-                {nodep->funcp(), m_callTargetsp->getTargets(nodep), false});
-        }
+        // Another method called by logic, such as of a class holding a VIF, may read through VIF
+        addMethodCall(nodep, false);
         iterateChildren(nodep);
     }
     void visit(AstVarScope* nodep) override {
@@ -353,32 +349,43 @@ private:
         });
     }
 
-    // Record the members read through VIF by clocked logic, and keep their NBA shadows. Each
-    // read, or call of a function, points to the barrier of each member it may read, directly or
-    // in the functions it calls, transitively. That is as many edges as reads of those members
-    // the same logic would have if its functions were inlined.
-    void buildClockedReads() {
-        VirtIfaceClockedReads& reads = m_triggers.m_clockedReads;
-        for (const AstVar* const varp : m_clockedReadVarps) {
-            VirtIfaceClockedReads::Sets sets = memberSets({varp});
+    // Record a call of a method, if by logic
+    void addMethodCall(const AstCMethodCall* nodep, bool viaVif) {
+        if (!inLogic()) return;
+        const auto pair = m_methodCallClocked.emplace(nodep->funcp(), false);
+        if (m_inClocked) pair.first->second = true;
+        if (!pair.second) return;
+        m_methodCalls.push_back({nodep->funcp(), m_callTargetsp->getTargets(nodep), viaVif});
+    }
+
+    // Record the members read through VIF by logic, and keep the NBA shadows of those read by
+    // clocked logic. Each read, or call of a function, has an edge with the barrier of each member
+    // it may read, directly or in the functions it calls, transitively. That is as many edges as
+    // reads of those members the same logic would have if its functions were inlined.
+    void buildReads() {
+        VirtIfaceReads& reads = m_triggers.m_reads;
+        for (const AstVar* const varp : m_readVarps) {
+            VirtIfaceReads::Sets sets = memberSets({varp}, m_readVarClocked.at(varp));
             if (!sets.empty()) reads.setMember(varp, std::move(sets));
         }
-        // The functions each call by clocked logic may run
+        // The functions each call by logic may run
         struct Search final {
             std::vector<ReadNode> m_roots;  // Vertices of the functions the call may run
             const AstCFunc* m_funcp = nullptr;  // Function or method called
             bool m_method = false;  // Method call
+            bool m_clocked = false;  // Called by clocked logic
         };
         std::vector<Search> searches;
-        for (const MethodCall& call : m_clockedMethodCalls) {
+        for (const MethodCall& call : m_methodCalls) {
             std::vector<ReadNode> roots;
             for (AstCFunc* const targetp : call.m_targetps) {
                 roots.emplace_back(targetp, call.m_viaVif);
             }
-            searches.push_back({std::move(roots), call.m_funcp, true});
+            searches.push_back(
+                {std::move(roots), call.m_funcp, true, m_methodCallClocked.at(call.m_funcp)});
         }
-        for (AstCFunc* const funcp : m_clockedCalls) {
-            searches.push_back({{{funcp, false}}, funcp, false});
+        for (AstCFunc* const funcp : m_calls) {
+            searches.push_back({{{funcp, false}}, funcp, false, m_callClocked.at(funcp)});
         }
         // Search the call graph for each call, unless that visits more than memoizing the
         // closures may, then memoize them
@@ -400,7 +407,7 @@ private:
         }
         for (size_t i = 0; i < searches.size(); ++i) {
             const Search& search = searches[i];
-            VirtIfaceClockedReads::Sets sets = memberSets(found[i]);
+            VirtIfaceReads::Sets sets = memberSets(found[i], search.m_clocked);
             if (sets.empty()) continue;
             if (search.m_method) {
                 reads.setMethodCall(search.m_funcp, std::move(sets));
@@ -414,20 +421,20 @@ private:
 
     // An upper bound of the vertices and members memoizing the closures of each strongly
     // connected component of the call graph (closureOf()) visits. With F functions and calls
-    // between them reachable from the calls by clocked logic, E members in their lists of
-    // distinct direct reads, T functions the calls by clocked logic may run, and M members read
+    // between them reachable from the calls by logic, E members in their lists of
+    // distinct direct reads, T functions the calls by logic may run, and M members read
     // through VIF in all, that is F+E, plus up to M members for each call between functions and
     // each of the T functions. The searches of the call graph for each of R calls visit up to
     // R*(F+E), and stop when they exceed this bound, so in all O(min(R*(F+E), (F+E+T)*M)).
     // Also makes the sets of all members found, so in the same order whichever finds them.
     uint64_t memoizeBound() {
         std::vector<ReadNode> roots;
-        for (const MethodCall& call : m_clockedMethodCalls) {
+        for (const MethodCall& call : m_methodCalls) {
             for (AstCFunc* const targetp : call.m_targetps) {
                 roots.emplace_back(targetp, call.m_viaVif);
             }
         }
-        for (AstCFunc* const funcp : m_clockedCalls) roots.emplace_back(funcp, false);
+        for (AstCFunc* const funcp : m_calls) roots.emplace_back(funcp, false);
         std::vector<const AstVar*> varps;
         ReachedCounts counts;
         reachedMembers(roots, varps, &counts, nullptr);
@@ -445,7 +452,7 @@ private:
         std::unordered_set<const AstNode*> seenps;
         funcp->foreach([&](AstNodeExpr* const nodep) {
             if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
-                if (refp->access().isReadOrRW() && VirtIfaceClockedReads::isVirtIfaceRead(refp)
+                if (refp->access().isReadOrRW() && VirtIfaceReads::isVirtIfaceRead(refp)
                     && seenps.emplace(refp->varp()).second) {
                     access.m_vifMemberps.push_back(refp->varp());
                 }
@@ -461,7 +468,7 @@ private:
                     = VN_IS(callp, CMethodCall)
                           ? VN_CAST(VN_AS(callp, CMethodCall)->fromp(), MemberRef)
                           : nullptr;
-                if (memberRefp && VirtIfaceClockedReads::isVirtIfaceRead(memberRefp)) {
+                if (memberRefp && VirtIfaceReads::isVirtIfaceRead(memberRefp)) {
                     for (AstCFunc* const targetp : m_callTargetsp->getTargets(callp)) {
                         access.m_vifCalleeps.push_back(targetp);
                     }
@@ -644,23 +651,24 @@ private:
         const auto it = m_vscpsByVar.find(varp);
         if (it == m_vscpsByVar.end()) return NO_INDEX;  // Interface never instantiated
         m_setsRead.push_back(false);
-        pair.first->second = m_triggers.m_clockedReads.addSet(VarScopes{it->second});
+        pair.first->second = m_triggers.m_reads.addSet(VarScopes{it->second});
         return pair.first->second;
     }
-    // The sets of the given members
-    VirtIfaceClockedReads::Sets memberSets(const std::vector<const AstVar*>& varps) {
-        VirtIfaceClockedReads::Sets sets;
+    // The sets of the given members, 'clocked' if clocked logic reads them
+    VirtIfaceReads::Sets memberSets(const std::vector<const AstVar*>& varps, bool clocked) {
+        VirtIfaceReads::Sets sets;
         for (const AstVar* const varp : varps) {
             const size_t index = memberSet(varp);
             if (index != NO_INDEX) sets.push_back(index);
         }
         // In order of creation, whatever order the members were found in
         std::sort(sets.begin(), sets.end());
+        if (!clocked) return sets;
         // Keep the NBA shadows of the members read
         for (const size_t index : sets) {
             if (m_setsRead[index]) continue;
             m_setsRead[index] = true;
-            for (AstVarScope* const vscp : m_triggers.m_clockedReads.set(index)) {
+            for (AstVarScope* const vscp : m_triggers.m_reads.set(index)) {
                 vscp->optimizeLifePost(false);
             }
         }
@@ -718,7 +726,7 @@ public:
             addCombReadMembers(m_combIfaceCallables[i]);
         }
         buildTriggers();
-        buildClockedReads();
+        buildReads();
     }
     ~VirtIfaceVisitor() override = default;
 
@@ -728,16 +736,15 @@ public:
 
 }  //namespace
 
-const VirtIfaceClockedReads::Sets VirtIfaceClockedReads::s_none;
+const VirtIfaceReads::Sets VirtIfaceReads::s_none;
 
-bool VirtIfaceClockedReads::isVirtIfaceRead(const AstMemberRef* nodep) {
+bool VirtIfaceReads::isVirtIfaceRead(const AstMemberRef* nodep) {
     const AstIfaceRefDType* const dtypep
         = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
     return dtypep && dtypep->isVirtual();
 }
 
-const VirtIfaceClockedReads::Sets&
-VirtIfaceClockedReads::forMemberRef(const AstMemberRef* nodep) const {
+const VirtIfaceReads::Sets& VirtIfaceReads::forMemberRef(const AstMemberRef* nodep) const {
     if (!isVirtIfaceRead(nodep)) return s_none;
     return setsFor<const AstVar*>(m_memberReads, nodep->varp());
 }

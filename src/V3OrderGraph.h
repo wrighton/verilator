@@ -50,7 +50,8 @@
 //                      assignments can be implemented without temporary storage (the redundant
 //                      storage is eliminated in V3LifePost).
 // OrderVarBarrierVertex: Stands for the PRE and POST vertices of an interface member, in every
-//                      instance, read through a virtual interface by sequential logic.
+//                      instance, read through a virtual interface by sequential logic, or for
+//                      the commits of the members read through one by combinational logic.
 //                      Likewise for a set of variables that logic accesses in functions it
 //                      calls, or through class handles.
 //
@@ -450,6 +451,9 @@ public:
 // logic doing such a read, directly or in a function it calls, points to this vertex, which
 // points to the logic the PRE and POST vertices of the member point to. This orders the read like
 // a direct read of the member in each instance, with edges linear in the readers and instances.
+// Others order the combinational logic doing such a read after the commits of nonblocking
+// assignments to the member. Members with the same commits share one. The commits point to it, and
+// it points to the logic reading any of these members.
 class OrderVarBarrierVertex final : public OrderVarVertex {
     VL_RTTI_IMPL(OrderVarBarrierVertex, OrderVarVertex)
 public:

@@ -121,14 +121,16 @@ class OrderGraphBuilder final : public VNVisitorConst {
     const V3Sched::CovergroupRefBindings& m_cgRefBindings;
     // Bindings reachable from the covergroup sample() being walked, nullptr when not in one
     const V3Sched::CovergroupRefBindings::Bindings* m_cgRefBoundps = nullptr;
-    // What clocked logic may read through virtual interfaces
-    const V3Sched::VirtIfaceClockedReads& m_vifReads;
+    // What logic may read through virtual interfaces
+    const V3Sched::VirtIfaceReads& m_vifReads;
     // The barrier vertex of each set of VarScopes reads through virtual interfaces may read
     std::unordered_map<size_t, OrderVarVertex*> m_vifBarrierps;
     // The same, in order of creation
     std::vector<std::pair<size_t, OrderVarVertex*>> m_vifBarriers;
-    // Barrier vertices the current logic already points to
-    std::unordered_set<const OrderVarVertex*> m_logicVifBarrierps;
+    // Combinational logic reading through virtual interfaces, with each set it may read
+    std::vector<std::pair<OrderLogicVertex*, size_t>> m_vifCombReads;
+    // The sets of VarScopes already accounted as read by the current logic
+    std::unordered_set<size_t> m_logicVifSets;
 
     // The barrier vertices of each set of variables that logic accesses indirectly (see
     // V3Sched::util::findCalleeAccesses), for clocked and for combinational logic
@@ -284,7 +286,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
         // Reset VarUsage and VarAccess
         AstNode::user2ClearTree();
         AstNode::user4ClearTree();
-        m_logicVifBarrierps.clear();
+        m_logicVifSets.clear();
         // Create LogicVertex for this logic node
         m_logicVxp
             = new OrderLogicVertex{m_graphp, m_processp->m_scopep, m_domainp, m_hybridp, nodep};
@@ -361,17 +363,69 @@ class OrderGraphBuilder final : public VNVisitorConst {
     // Like a direct read, it is ordered before the commit of nonblocking assignments to them,
     // through the barrier vertex of each member. A call points to the barriers of the members its
     // callee may read, transitively, so to as many as its inlined body would read.
-    void accountVirtIfaceReads(const V3Sched::VirtIfaceClockedReads::Sets& sets) {
-        if (!m_inClocked || m_inPre || m_inPost) return;
+    // One in combinational logic is ordered after the commit, see connectVirtIfaceCombReads.
+    void accountVirtIfaceReads(const V3Sched::VirtIfaceReads::Sets& sets) {
+        if (m_inPre || m_inPost) return;
         for (const size_t index : sets) {
+            if (!m_logicVifSets.insert(index).second) continue;
+            if (!m_inClocked) {
+                m_vifCombReads.emplace_back(m_logicVxp, index);
+                continue;
+            }
             OrderVarVertex*& barrierp = m_vifBarrierps[index];
             if (!barrierp) {
                 barrierp = new OrderVarBarrierVertex{m_graphp, m_vifReads.set(index).front()};
                 m_vifBarriers.emplace_back(index, barrierp);
             }
-            if (!m_logicVifBarrierps.insert(barrierp).second) continue;
             m_graphp->addHardEdge(m_logicVxp, barrierp, WEIGHT_POST);
         }
+    }
+    // Return the logic committing nonblocking assignments to the VarScopes of a set
+    std::vector<OrderLogicVertex*> virtIfaceCommits(size_t index) {
+        std::vector<OrderLogicVertex*> commitps;
+        std::unordered_set<const OrderLogicVertex*> seenps;
+        for (AstVarScope* const vscp : m_vifReads.set(index)) {
+            const OrderVarVertex* const vtxp = m_orderUser(vscp).findVarVertex(VarVertexType::STD);
+            if (!vtxp) continue;
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                OrderLogicVertex* const logicp = edge.fromp()->as<OrderLogicVertex>();
+                if (isPost(logicp) && seenps.insert(logicp).second) commitps.push_back(logicp);
+            }
+        }
+        return commitps;
+    }
+    // Order combinational logic reading members through virtual interfaces after the commits of
+    // nonblocking assignments to them, as a direct read is. A change of a member makes that logic
+    // run again, but there is none if it ran after a blocking assignment to the member and the
+    // commit then restores the value from before that. Sets with the same commits, as one queue
+    // has for many members, share a barrier vertex. One for each set would make the scheduler
+    // group the readers by the member they read, which can be slower.
+    void connectVirtIfaceCombReads() {
+        std::unordered_map<size_t, OrderVarVertex*> setBarrierps;  // Null for a set with no commit
+        std::map<std::vector<OrderLogicVertex*>, OrderVarVertex*> barrierps;  // By the commits
+        size_t nEdges = 0;
+        for (const auto& read : m_vifCombReads) {
+            const size_t index = read.second;
+            const auto pair = setBarrierps.emplace(index, nullptr);
+            if (pair.second) {
+                const std::vector<OrderLogicVertex*> commitps = virtIfaceCommits(index);
+                if (commitps.empty()) continue;
+                OrderVarVertex*& barrierp = barrierps[commitps];
+                if (!barrierp) {
+                    barrierp = new OrderVarBarrierVertex{m_graphp, m_vifReads.set(index).front()};
+                    for (OrderLogicVertex* const logicp : commitps) {
+                        m_graphp->addHardEdge(logicp, barrierp, WEIGHT_POST);
+                    }
+                    nEdges += commitps.size();
+                }
+                pair.first->second = barrierp;
+            }
+            if (!pair.first->second) continue;
+            m_graphp->addHardEdge(pair.first->second, read.first, WEIGHT_POST);
+            ++nEdges;
+        }
+        V3Stats::addStatSum("Scheduling, virtual interface read barriers", barrierps.size());
+        V3Stats::addStatSum("Scheduling, virtual interface read barrier edges", nEdges);
     }
     // Point each barrier vertex to the logic the PRE and POST vertices of its members point to
     void connectVirtIfaceBarriers() {
@@ -752,7 +806,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
     OrderGraphBuilder(const std::vector<V3Sched::ProcessList*>& coll,
                       const V3Sched::TriggerKit* trigKitp, AstVarScope* trigVscp,
                       const V3Sched::CovergroupRefBindings& cgRefBindings,
-                      const V3Sched::VirtIfaceClockedReads& vifReads, bool parallel)
+                      const V3Sched::VirtIfaceReads& vifReads, bool parallel)
         : m_graphp{new OrderGraph{trigKitp, trigVscp}}
         , m_parallel{parallel}
         , m_cgRefBindings{cgRefBindings}
@@ -785,6 +839,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
         }
         connectIndirectBarriers();
         connectVirtIfaceBarriers();
+        connectVirtIfaceCombReads();
         connectAssertCtlBarrier(trigVscp);
         if (m_parallel) connectLibraryStateBarriers(trigVscp);
     }
@@ -796,7 +851,7 @@ public:
     static std::unique_ptr<OrderGraph>
     apply(const std::vector<V3Sched::ProcessList*>& coll, const V3Sched::TriggerKit* trigKitp,
           AstVarScope* trigVscp, const V3Sched::CovergroupRefBindings& cgRefBindings,
-          const V3Sched::VirtIfaceClockedReads& vifReads, bool parallel) {
+          const V3Sched::VirtIfaceReads& vifReads, bool parallel) {
         return std::unique_ptr<OrderGraph>{
             OrderGraphBuilder{coll, trigKitp, trigVscp, cgRefBindings, vifReads, parallel}
                 .m_graphp};
@@ -808,7 +863,7 @@ V3Order::buildOrderGraph(const V3Sched::TriggerKit* trigKitp,  //
                          AstVarScope* trigVscp,  //
                          const std::vector<V3Sched::ProcessList*>& coll,  //
                          const V3Sched::CovergroupRefBindings& cgRefBindings,  //
-                         const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                         const V3Sched::VirtIfaceReads& vifReads,  //
                          bool parallel) {
     return OrderGraphBuilder::apply(coll, trigKitp, trigVscp, cgRefBindings, vifReads, parallel);
 }

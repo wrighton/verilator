@@ -106,7 +106,7 @@ static AstCFunc* orderImpl(const std::vector<V3Sched::ProcessList*>& logic,  //
                            const V3Sched::TriggerKit* trigKitp,  //
                            AstVarScope* trigVscp,  //
                            const V3Sched::CovergroupRefBindings& cgRefBindings,
-                           const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                           const V3Sched::VirtIfaceReads& vifReads,  //
                            const string& tag,  //
                            bool parallel,  //
                            bool slow,  //
@@ -181,7 +181,7 @@ AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
                          const V3Sched::TriggerKit& trigKit,  //
                          AstVarScope* trigVscp,  //
                          const V3Sched::CovergroupRefBindings& cgRefBindings,
-                         const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                         const V3Sched::VirtIfaceReads& vifReads,  //
                          const string& tag,  //
                          bool parallel,  //
                          bool slow,  //
@@ -192,7 +192,7 @@ AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
 
 AstCFunc* V3Order::orderUntriggered(const std::vector<V3Sched::ProcessList*>& logic,  //
                                     const V3Sched::CovergroupRefBindings& cgRefBindings,
-                                    const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                                    const V3Sched::VirtIfaceReads& vifReads,  //
                                     const string& tag) {
     const std::set<uint32_t> noTriggers;
     return orderImpl(logic, nullptr, nullptr, cgRefBindings, vifReads, tag, false, false,

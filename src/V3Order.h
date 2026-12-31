@@ -31,7 +31,7 @@ namespace V3Sched {
 class ProcessList;
 class CovergroupRefBindings;
 class TriggerKit;
-class VirtIfaceClockedReads;
+class VirtIfaceReads;
 };  // namespace V3Sched
 
 //============================================================================
@@ -45,7 +45,7 @@ AstCFunc* order(const std::vector<V3Sched::ProcessList*>& logic,  //
                 const V3Sched::TriggerKit& trigKit,  //
                 AstVarScope* trigVscp,  //
                 const V3Sched::CovergroupRefBindings& cgRefBindings,  //
-                const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                const V3Sched::VirtIfaceReads& vifReads,  //
                 const string& tag,  //
                 bool parallel,  //
                 bool slow,  //
@@ -54,7 +54,7 @@ AstCFunc* order(const std::vector<V3Sched::ProcessList*>& logic,  //
 // Order combinational logic, running all of it unconditionally
 AstCFunc* orderUntriggered(const std::vector<V3Sched::ProcessList*>& logic,  //
                            const V3Sched::CovergroupRefBindings& cgRefBindings,  //
-                           const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                           const V3Sched::VirtIfaceReads& vifReads,  //
                            const string& tag) VL_MT_DISABLED;
 
 };  // namespace V3Order

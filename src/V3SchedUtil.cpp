@@ -362,7 +362,7 @@ class CalleeAccessFinder final {
         NONE,
         LOGIC_CALLEE,  // All its own (see foreachLogicAccess)
         VIRT_IFACE,  // Its reads of interface variables, as it is called through a virtual
-                     // interface (see VirtIfaceClockedReads)
+                     // interface (see VirtIfaceReads)
         _ORDERED_END
     };
     // Function in the call graph of those that logic may call
@@ -418,7 +418,7 @@ class CalleeAccessFinder final {
 
     // METHODS
     // The member the node accesses through a handle, nullptr if none. Reads through a virtual
-    // interface are ordered already (see VirtIfaceClockedReads).
+    // interface are ordered already (see VirtIfaceReads).
     static const AstVar* accessedMember(const AstNode* nodep) {
         const AstMemberRef* const refp = VN_CAST(nodep, MemberRef);
         if (!refp) return nullptr;
@@ -449,7 +449,7 @@ class CalleeAccessFinder final {
         AstCFunc* const funcp = callp->funcp();
         if (const AstCMethodCall* const methodCallp = VN_CAST(callp, CMethodCall)) {
             const AstMemberRef* const fromp = VN_CAST(methodCallp->fromp(), MemberRef);
-            const bool virtIface = fromp && VirtIfaceClockedReads::isVirtIfaceRead(fromp);
+            const bool virtIface = fromp && VirtIfaceReads::isVirtIfaceRead(fromp);
             return getVertex(funcp, virtIface ? VIRT_IFACE : NONE);
         }
         // Nothing else orders the accesses of constructors
