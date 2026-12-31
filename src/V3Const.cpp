@@ -2487,11 +2487,18 @@ class ConstVisitor final : public VNVisitor {
             const int maxDeclBit = nodep->declRange().hiMaxSelect() * nodep->declElWidth()
                                    + (nodep->declElWidth() - 1);
             if (VN_AS(nodep->lsbp(), Const)->num().isFourState()) {
-                nodep->v3error("Selection index is constantly unknown or tristated: "
-                               "lsb="
-                               << nodep->lsbp()->name() << " width=" << nodep->widthConst());
-                // Replacing nodep will make a mess above, so we replace the offender
-                replaceZero(nodep->lsbp());
+                // Folded to a value with X or Z bits, as of a read out of range or a division by
+                // zero: selects nothing (IEEE 1800-2023 7.4.6, 11.5.1), so is a position out of
+                // range, as V3WidthSel makes of one written with X or Z bits
+                nodep->v3warn(SELRANGE, "Selection index is constantly unknown or tristated: "
+                                        "lsb="
+                                            << nodep->lsbp()->name()
+                                            << " width=" << nodep->widthConst());
+                AstNodeExpr* const oldp = nodep->lsbp();
+                AstConst* const newp = new AstConst{oldp->fileline(), AstConst::WidthedValue{},
+                                                    VL_IDATASIZE, 0xffffffffU};
+                oldp->replaceWith(newp);
+                VL_DO_DANGLING(pushDeletep(oldp), oldp);
             } else if (nodep->declRange().ranged() && nodep->lsbConstOutOfRange(maxDeclBit)) {
                 // See also warning in V3Width
                 // Must adjust by element width as declRange() is in number of elements

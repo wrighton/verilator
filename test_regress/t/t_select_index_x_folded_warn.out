@@ -1,0 +1,7 @@
+%Warning-SELRANGE: t/t_select_index_x_folded_warn.v:12:15: Selection index is constantly unknown or tristated: lsb=4'bx width=1
+                                                         : ... note: In instance 't'
+   12 |   assign a = v[4'd7/4'd0];
+      |               ^
+                   ... For warning description see https://verilator.org/warn/SELRANGE?v=latest
+                   ... Use "/* verilator lint_off SELRANGE */" and lint_on around source to disable this message.
+%Error: Exiting due to
