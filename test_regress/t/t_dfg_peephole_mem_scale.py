@@ -44,9 +44,9 @@ test.compile(verilator_flags2=["--stats"], make_main=False, verilator_make_gmake
 peaks = re.findall(r'Stage, Memory peak \(MB\), \d+_(\S+)\s+(\S+)', test.file_contents(test.stats))
 growth = 0.0
 for i, (stage, peak) in enumerate(peaks):
-    if stage == "dfg-peephole":
+    if stage == "dfg-main-peephole":
         growth += float(peak) - float(peaks[i - 1][1])
-if not any(stage == "dfg-peephole" for stage, _ in peaks):
+if not any(stage == "dfg-main-peephole" for stage, _ in peaks):
     test.error("DFG peephole stage not found in " + test.stats)
 print(f"Peak memory growth in DFG peephole with {N_BITS} bits: {growth:.1f} MB")
 # With AddressSanitizer, peak memory also holds freed memory in its quarantine, so the limit

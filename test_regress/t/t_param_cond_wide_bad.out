@@ -1,0 +1,18 @@
+%Warning-WIDTHEXPAND: t/t_param_cond_wide_bad.v:13:16: Operator COND expects 64 bits on the Conditional False, but Conditional False's VARREF 'U' generates 33 bits.
+                                                     : ... note: In instance 't'
+   13 |   logic [(1'b1 ? W : U):3] v;
+      |                ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_param_cond_wide_bad.v:13:18: Value too wide for 32-bits expected in this context 64'hfffffffffffffffa
+                                       : ... note: In instance 't'
+   13 |   logic [(1'b1 ? W : U):3] v;
+      |                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-ASCRANGE: t/t_param_cond_wide_bad.v:13:9: Ascending bit range vector: left < right of bit range: [-6:3]
+                                                 : ... note: In instance 't'
+   13 |   logic [(1'b1 ? W : U):3] v;
+      |         ^
+                   ... For warning description see https://verilator.org/warn/ASCRANGE?v=latest
+                   ... Use "/* verilator lint_off ASCRANGE */" and lint_on around source to disable this message.
+%Error: Exiting due to

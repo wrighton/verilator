@@ -8398,7 +8398,7 @@ class RandomizeVisitor final : public VNVisitor {
             sump = new AstAdd{condp->fileline(), sump, weightp};
             AstNodeStmt* const stmtsp
                 = itemp->stmtsp() ? itemp->stmtsp()->unlinkFrBackWithNext() : nullptr;
-            AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::WRITE};
+            AstVarRef* const randVarRefp = new AstVarRef{fl, randVarp, VAccess::READ};
             AstIf* const newifp
                 = new AstIf{itemp->fileline(),
                             new AstLte{condp->fileline(), randVarRefp, sump->cloneTreePure(true)},
@@ -8723,7 +8723,7 @@ class RandomizeVisitor final : public VNVisitor {
             nodep->name(randomizeFuncp->name());
             nodep->taskp(randomizeFuncp);
             nodep->dtypeFrom(randomizeFuncp->dtypep());
-            if (VN_IS(m_modp, Class)) nodep->classOrPackagep(m_modp);
+            nodep->classOrPackagep(VN_CAST(m_modp, Class));
             if (withCapturep) nodep->addArgsp(withCapturep->getArgs());
             UINFOTREE(9, nodep, "", "std::rnd-call");
             UINFOTREE(9, randomizeFuncp, "", "std::rnd-func");
@@ -9712,8 +9712,8 @@ AstFunc* V3Randomize::newRandomizeStdFunc(AstNodeModule* nodep, const std::strin
     if (VN_IS(nodep, Class)) {
         funcp->classMethod(true);
     } else {
-        funcp->classMethod(true);
-        funcp->isStatic(true);
+        // Large, so do not repeat it in each caller
+        funcp->addDeclsp(new AstPragma{nodep->fileline(), VPragmaType::NO_INLINE_TASK});
     }
     nodep->addStmtsp(funcp);
     return funcp;

@@ -11,8 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True,
-             verilator_flags2=['--assert', '--timing', '--coverage', '-Wno-ASYNCABORT'])
+test.compile(verilator_flags2=['--assert', '--binary', '--coverage', '-Wno-ASYNCABORT'])
 
 test.execute()
 

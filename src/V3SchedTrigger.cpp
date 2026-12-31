@@ -1257,12 +1257,12 @@ AstNodeStmt* TriggerGating::gateWords(AstNetlist* netlistp, AstCFunc* initFuncp,
     TriggerKit& kit = m_kit;
     kit.m_nGatedWords = kit.m_nSenseWords - m_firstGatedWord;
     // The flags of the inputs: one per gated word, then one per input of many words
-    const std::unordered_set<const AstVar*> tempps{senResults.m_vars.begin(),
-                                                   senResults.m_vars.end()};
+    const std::unordered_set<const AstVarScope*> tempps{senResults.m_vscps.begin(),
+                                                        senResults.m_vscps.end()};
     m_sharedFlags.resize(kit.m_nGatedWords);
     uint32_t nFlags = kit.m_nGatedWords;
     for (const AstVarScope* const vscp : m_vscps) {
-        if (!tempps.count(vscp->varp())) {
+        if (!tempps.count(vscp)) {
             assignFlags(m_vscWords[vscp], kit.m_vscFlags[vscp], nFlags);
         } else if (!m_ungatedReads.count(vscp)) {
             m_tempWords.emplace(vscp, m_vscWords[vscp]);

@@ -26,9 +26,11 @@
                                             : ... Suggest use string method atoreal() or realtoa()
    25 |     sq.push_back(r);   
       |                  ^
-%Error: t/t_string_real_implicit_bad.v:26:13: Illegal implicit conversion between string and real (IEEE 1800-2023 6.22.3)
+%Error: t/t_string_real_implicit_bad.v:26:13: RHS of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
                                             : ... note: In instance 't'
-                                            : ... Suggest use string method atoreal() or realtoa()
+                                            : ... Source data type: 'string'
+                                            : ... Destination data type: 'real'
+                                            : ... Suggest use an explicit cast to the destination type
    26 |     r = r + s;   
       |             ^
 %Error: t/t_string_real_implicit_bad.v:27:8: Illegal implicit conversion between string and real (IEEE 1800-2023 6.22.3)

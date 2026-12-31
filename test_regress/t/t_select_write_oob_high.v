@@ -16,7 +16,34 @@ class Holder;
   // verilator lint_on ASCRANGE
 endclass
 
+module wide_write #(parameter int BITS = 96, WIDTH = 32) ();
+  localparam bit [WIDTH-1:0] VALUE = WIDTH'(96'ha55a5aa5_fedcba98_87654321);
+  bit [BITS-1:0] words[3];
+
+  task check;
+    bit [BITS-1:0] expected;
+    for (int offset = 0; offset <= BITS + 1; ++offset) begin
+      int word;
+      word = offset & 1;
+      foreach (words[i]) words[i] = '1;
+      words[word][offset+:WIDTH] = VALUE;
+      expected = '1;
+      for (int bitno = 0; bitno < WIDTH && offset + bitno < BITS; ++bitno) begin
+        expected[offset + bitno] = VALUE[bitno];
+      end
+      `checkh(words[word], expected);
+      `checkh(words[word + 1], BITS'('1));
+    end
+  endtask
+endmodule
+
 module t;
+  for (genvar i = 0; i < 2; ++i) begin : gen_width
+    localparam int BITS = i == 0 ? 96 : 101;
+    wide_write #(BITS, 32) w32 ();
+    wide_write #(BITS, 64) w64 ();
+    wide_write #(BITS, 95) w95 ();
+  end
 
   // A constant write fully out of range of a vector with large bounds, in always_comb
   // verilator lint_off ASCRANGE
@@ -62,6 +89,13 @@ module t;
       y[127:66] = '1;
       `checkh(y, {4'hf, 66'h0});  // Const ones, wide, partially OOB high
     end
+
+    // verilator lint_off WIDTHTRUNC
+    x = '1;
+    x[48'h1_0000_0000] = 1'b0;
+    `checkh(x, '1);
+    `checkh(x[48'h1_0000_0000], 1'b0);
+    // verilator lint_on WIDTHTRUNC
 
     i = 4;
     x = 'h0;
@@ -173,6 +207,12 @@ module t;
     end
     // verilator lint_on SELRANGE
 
+    gen_width[0].w32.check();
+    gen_width[0].w64.check();
+    gen_width[0].w95.check();
+    gen_width[1].w32.check();
+    gen_width[1].w64.check();
+    gen_width[1].w95.check();
     $write("*-* All finished *-*\n");
     $finish;
   end

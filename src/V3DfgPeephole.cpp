@@ -338,9 +338,10 @@ class V3DfgPeephole final : public DfgVisitor {
         // Invalidate cache entry
         invalidateVertex(vtxp);
 
-        // It might be in the iter list, remove it. Replacements can add and remove many
-        // vertices in one iteration, so compact the list when it is mostly removed entries.
+        // It might be in the iter list, remove it
         removeFromIterList(vtxp);
+        // Replacements can add and remove many vertices in one iteration
+        // of the work list. Compact the iter list if mostly removed vtxps.
         if (m_iterList.size() > 2 * m_dfg.size()) compactIterList();
 
         // Gather source vertices - they might be duplicates, make unique using generation number
@@ -364,14 +365,8 @@ class V3DfgPeephole final : public DfgVisitor {
         m_vInfo.erase(*vtxp);
 
         // This pass only removes variables that are either not driven in this graph,
-        // or are not observable outside the graph. If there is also no external write
-        // to the variable and no references in other graph then delete the Ast var too.
-        if (varp && !varp->isVolatile() && !varp->hasDfgRefs()) {
-            m_ctx.m_deleteps.push_back(varp->vscp());
-            VL_DO_DANGLING(vtxp->unlinkDelete(m_dfg), vtxp);
-        } else {
-            VL_DO_DANGLING(vtxp->unlinkDelete(m_dfg), vtxp);
-        }
+        // or are not observable outside the graph.
+        VL_DO_DANGLING(vtxp->unlinkDelete(m_dfg), vtxp);
 
         // Partition sources into used/unused after removing the vertex
         const auto mid
@@ -3721,6 +3716,11 @@ class V3DfgPeephole final : public DfgVisitor {
             }
             // Reset the iter list
             m_iterList.resize(1);
+        }
+
+        if (v3Global.opt.debugCheck()) {
+            m_ctx.m_hashTableUniformity
+                = std::min(m_ctx.m_hashTableUniformity, m_cache.uniformity());
         }
     }
 

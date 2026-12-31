@@ -15,7 +15,7 @@ module t (
 );
   parameter P = 1;
 
-  integer cyc = 0;
+  int cyc;
   reg [63:0] crc = '0;
   reg [63:0] sum = '0;
 
@@ -151,5 +151,10 @@ module t (
   // the liveness scope.
   assert property (@(posedge clk)
       cyc == 30 |-> ##[1:2] ((cyc == 31) ##[1:2] ((cyc == 32) ##1 1'b1)));
+
+  // Finite range whose RHS ends in an NFA state, not a final
+  // boolean condition.
+  assert property (@(posedge clk)
+      cyc == 40 |-> ##[1:2] (##1 (((cyc == 43) ##1 1'b1) or ((cyc == 43) ##1 1'b1))));
 
 endmodule

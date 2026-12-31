@@ -11,7 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vltmt')
 
-test.compile(verilator_make_gmake=False, verilator_flags2=["--stats"], threads=4)
+test.compile(verilator_make_gmake=False,
+             verilator_flags2=["--stats", "-Wno-UNOPTTHREADS"],
+             threads=4)
 
 # Linear in the MTasks (about 6400 here); updating the critical paths for each edge added was
 # quadratic (about 200000 here)

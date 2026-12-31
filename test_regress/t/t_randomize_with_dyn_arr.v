@@ -107,7 +107,7 @@ class Cls3;
 endclass
 
 // Non-random arrays indexed by a random variable
-class Cls4;
+class ClsIndex;
   int_arr_t arr;
   task body();
     C c;
@@ -131,7 +131,7 @@ class StateHolder;
   bit [6:0] arr[] = '{7'h0, 7'h0, 7'h0};
 endclass
 
-class Cls5;
+class IndexState;
   rand int idx;
   int unsigned desc[3:1];
   bit [64:0] wide[$];
@@ -140,40 +140,40 @@ class Cls5;
   constraint c_desc {desc[idx] != 0;}
 endclass
 
-class Cls6;
+class ClsIndexState;
   task body();
-    Cls5 c5;
+    IndexState state;
     int ok;
-    c5 = new;
+    state = new;
     for (int pos = 0; pos < 3; ++pos) begin
-      c5.desc = '{0, 0, 0};
-      c5.desc[pos+1] = pos + 1;
-      c5.wide = {65'h0, 65'h0, 65'h0, 65'h0};
-      c5.wide[pos] = 65'h1_0000_0000_0000_0000;
-      c5.holder.arr[pos] = 7'h41;
+      state.desc = '{0, 0, 0};
+      state.desc[pos+1] = pos + 1;
+      state.wide = {65'h0, 65'h0, 65'h0, 65'h0};
+      state.wide[pos] = 65'h1_0000_0000_0000_0000;
+      state.holder.arr[pos] = 7'h41;
       repeat (4) begin
-        c5.c_desc.constraint_mode(1);
-        ok = c5.randomize() with {idx inside {[1 : 3]};};
+        state.c_desc.constraint_mode(1);
+        ok = state.randomize() with {idx inside {[1 : 3]};};
         `checkd(ok, 1);
-        `checkd(c5.idx, pos + 1);
-        c5.c_desc.constraint_mode(0);
+        `checkd(state.idx, pos + 1);
+        state.c_desc.constraint_mode(0);
         // Out of range indices read as zero
-        ok = c5.randomize() with {
+        ok = state.randomize() with {
           idx inside {[-2 : 5]};
           wide[idx] != 0;
         };
         `checkd(ok, 1);
-        `checkd(c5.idx, pos);
-        ok = c5.randomize() with {
+        `checkd(state.idx, pos);
+        ok = state.randomize() with {
           idx inside {[-2 : 5]};
           holder.arr[idx] == 7'h41;
         };
         `checkd(ok, 1);
-        `checkd(c5.idx, pos);
+        `checkd(state.idx, pos);
       end
-      c5.holder.arr[pos] = 7'h0;
+      state.holder.arr[pos] = 7'h0;
     end
-    ok = c5.randomize() with {empty[idx] != 0;};
+    ok = state.randomize() with {empty[idx] != 0;};
     `checkd(ok, 0);
   endtask
 endclass
@@ -186,7 +186,7 @@ class access_request;
   rand bit [36:0] offset;
 endclass
 
-class Cls10;
+class Cls4;
   rand address_window windows[];
   task body();
     int ok;
@@ -212,18 +212,18 @@ class Cls10;
   endtask
 endclass
 
-class ArrBase;
+class Base;
   rand int_arr_t arr;
 endclass
 
-class ArrTarget extends ArrBase;
+class Target extends Base;
   rand int x;
 endclass
 
-class Cls11 extends ArrBase;
+class Cls5 extends Base;
   task body();
     int ok;
-    ArrTarget target;
+    Target target;
     target = new;
     target.arr = new[1];
     arr = new[1];
@@ -239,25 +239,25 @@ module t;
   Cls c;
   Cls2 c2;
   Cls3 c3;
+  ClsIndex c_index;
+  ClsIndexState c_index_state;
   Cls4 c4;
-  Cls6 c6;
-  Cls10 c10;
-  Cls11 c11;
+  Cls5 c5;
   initial begin
     c = new;
     c2 = new;
     c3 = new;
+    c_index = new;
+    c_index_state = new;
     c4 = new;
-    c6 = new;
-    c10 = new;
-    c11 = new;
+    c5 = new;
     c.body();
     c2.body();
     c3.body();
+    c_index.body();
+    c_index_state.body();
     c4.body();
-    c6.body();
-    c10.body();
-    c11.body();
+    c5.body();
     $write("*-* All Finished *-*\n");
     $finish;
   end

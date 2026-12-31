@@ -137,6 +137,7 @@ class V3Global final {
     bool m_useRandomizeMethods = false;  // Need to define randomize() class methods
     bool m_hasPrintedObjects = false;  // Design has format args printed with to_string()
     bool m_classUsesDone = false;  // V3CUse made the AstCUse of every class and class package
+    bool m_hasProgramInitial = false;  // Has a 'program' initial
     uint64_t m_currentHierBlockCost = 0;  // Total cost of this hier block, used for scheduling
     // For a --hierarchical plan, input files each input file needs for macros or directives;
     // under "", those every hierarchical Verilation needs for their configuration
@@ -241,6 +242,8 @@ public:
     void setHasTable() { m_hasTable = true; }
     bool hasVirtIfaces() const { return m_hasVirtIfaces; }
     void setHasVirtIfaces() { m_hasVirtIfaces = true; }
+    bool hasProgramInitial() const { return m_hasProgramInitial; }
+    void setHasProgramInitial() { m_hasProgramInitial = true; }
     bool usesProbDist() const { return m_usesProbDist; }
     void setUsesProbDist() { m_usesProbDist = true; }
     bool usesReactiveTiming() const { return m_usesReactiveTiming; }

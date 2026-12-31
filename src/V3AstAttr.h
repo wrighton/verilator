@@ -1440,6 +1440,7 @@ class VCStmtType final {
 public:
     enum en : uint8_t {
         NONE,  // Unknown or not applicable
+        ASSERT_ACTION_CHECK,  // Dropping pending assertion actions after a kill (see V3Assert)
         ASSERT_ACTION_NOTE,  // Noting a pending concurrent assertion action (see V3Assert)
         ASSERT_CTL,  // An assertion control task, as $assertkill (see V3Assert)
         CTOR_VAR_RESET_CALL,
@@ -1466,7 +1467,8 @@ public:
     constexpr operator en() const { return m_e; }
     const char* ascii() const VL_PURE {
         static constexpr const char* const names[]
-            = {"none", "assert_action_note", "assert_ctl", "ctor_var_reset_call", "keep_this"};
+            = {"none",       "assert_action_check", "assert_action_note",
+               "assert_ctl", "ctor_var_reset_call", "keep_this"};
         return names[m_e];
     }
     bool isNone() const { return m_e == NONE; }
@@ -2015,6 +2017,7 @@ constexpr bool operator==(VEdgeType::en lhs, const VEdgeType& rhs) { return lhs 
     macro(OBS,       true,      true,     false,   false) \
     macro(REACT,     true,      true,     false,   false) \
     macro(POSTPONED, false,     false,    false,   false) \
+    macro(RTMDCOMB,  false,     false,    false,   false) \
     macro(FINAL,     false,     false,    false,   true)
 // clang-format on
 
@@ -2585,6 +2588,7 @@ public:
         // Enum values are compared with <, so order matters
         INT_FWD_CLASS = 1 << 0,  // Interface (.h) needs a forward class declaration
         INT_INCLUDE = 1 << 1,  // Interface (.h) needs an include
+        IMP_INCLUDE = 1 << 2,  // Implementation (.cpp) needs an include
     };
     enum en m_e;
     VUseType()
@@ -2597,7 +2601,9 @@ public:
     constexpr operator en() const { return m_e; }
     bool containsAny(VUseType other) const { return m_e & other.m_e; }
     const char* ascii() const {
-        static constexpr const char* const names[] = {"INT_FWD", "INT_INC", "INT_FWD_INC"};
+        static constexpr const char* const names[]
+            = {"INT_FWD",         "INT_INC",         "INT_FWD/INT_INC",        "IMP_INC",
+               "INT_FWD/IMP_INC", "INT_INC/IMP_INC", "INT_FWD/INT_INC/IMP_INC"};
         return names[m_e - 1];
     }
 };

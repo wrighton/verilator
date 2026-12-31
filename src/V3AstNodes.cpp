@@ -43,6 +43,12 @@
 #define dumpJsonStrFunc(os, func) dumpJsonStr(os, #func, func())
 #define dumpJsonPtrFunc(os, func) dumpJsonPtr(os, #func, func())
 
+#define dumpTreeNumFunc(os, func) dumpTreeNum(os, #func, func())
+// Until C++20 no way to constexpr upcase, avoid hot code in .tree
+// #define dumpTreeBoolFuncIf(os, func) dumpTreeBoolIf(os, VString::upcase(#func), func())
+#define dumpTreeStrFunc(os, func) dumpTreeStr(os, #func, func())
+#define dumpTreePtrFunc(os, func) dumpTreePtr(os, #func, func())
+
 //======================================================================
 // CLASSES
 
@@ -165,6 +171,8 @@ static AstDelay* getLhsNetDelayRecurse(const AstNodeExpr* const nodep) {
     if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
         if (refp->varp()->delayp()) return refp->varp()->delayp();
     } else if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+        return getLhsNetDelayRecurse(selp->fromp());
+    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
         return getLhsNetDelayRecurse(selp->fromp());
     }
     return nullptr;
@@ -551,11 +559,11 @@ void AstNode::dump(std::ostream& str) const {
 
 // Routines for dumping dict fields (NOTE: due to leading ',' they can't be used for first
 // field in dict)
-void AstNode::dumpJsonNum(std::ostream& os, const std::string& name, int64_t val) {
-    if (val) os << ",\"" << name << "\":" << val;
-}
 void AstNode::dumpJsonBoolIf(std::ostream& os, const std::string& name, bool val) {
     if (val) os << ",\"" << name << "\":" << (val ? "true" : "false");
+}
+void AstNode::dumpJsonNum(std::ostream& os, const std::string& name, int64_t val) {
+    if (val) os << ",\"" << name << "\":" << val;
 }
 void AstNode::dumpJsonStr(std::ostream& os, const std::string& name, const std::string& val) {
     if (!val.empty())
@@ -594,6 +602,16 @@ bool AstNode::isRepeatable() {
     };
     return !exists(isRandom);
 }
+void AstNode::dumpTreeBoolIf(std::ostream& os, const std::string& name, bool val) {
+    if (val) os << " [" << name << ']';
+}
+void AstNode::dumpTreeNum(std::ostream& os, const std::string& name, int64_t val) {
+    if (val) os << " [" << name << '=' << val << ']';
+}
+void AstNode::dumpTreeStr(std::ostream& os, const std::string& name, const std::string& val) {
+    if (!val.empty()) os << " [" << name << '=' << val << ']';
+}
+
 bool AstNode::isDisableQueuePushSelfStmt() {
     // Detect LinkJump-generated registration:
     // __VprocessQueue_*.push_back(std::process::self())
@@ -1048,8 +1066,8 @@ void AstAssignDly::dumpJson(std::ostream& str) const {
 }
 void AstAssignW::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_declInit) str << " [DECLINIT]";
-    if (m_sharedPortDrive) str << " [SHAREDPORTDRIVE]";
+    dumpTreeBoolIf(str, "DECLINIT", m_declInit);
+    dumpTreeBoolIf(str, "SHAREDPORTDRIVE", m_sharedPortDrive);
 }
 void AstAssignW::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -1216,9 +1234,9 @@ int AstBasicDType::widthTotalBytes() const {
 }
 void AstBegin::dump(std::ostream& str) const {
     Super::dump(str);
-    if (implied()) str << " [IMPLIED]";
-    if (stmtLabel()) str << " [STMTLABEL]";
-    if (disableCountp()) str << " [DISABLECOUNT]";
+    dumpTreeBoolIf(str, "IMPLIED", implied());
+    dumpTreeBoolIf(str, "STMTLABEL", stmtLabel());
+    dumpTreeBoolIf(str, "DISABLECOUNT", disableCountp());
 }
 void AstBegin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
@@ -1257,9 +1275,9 @@ void AstCCast::dumpJson(std::ostream& str) const {
 }
 void AstCExpr::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_pure) str << " [PURE]";
-    if (m_assertCtl) str << " [ASSERTCTL]";
-    if (m_assertActionPending) str << " [ASSERTPENDING]";
+    dumpTreeBoolIf(str, "PURE", m_pure);
+    dumpTreeBoolIf(str, "ASSERTCTL", m_assertCtl);
+    dumpTreeBoolIf(str, "ASSERTPENDING", m_assertActionPending);
 }
 void AstCExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_pure);
@@ -1269,7 +1287,7 @@ void AstCExpr::dumpJson(std::ostream& str) const {
 }
 void AstCExprUser::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_pure) str << " [PURE]";
+    dumpTreeBoolIf(str, "PURE", m_pure);
 }
 void AstCExprUser::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_pure);
@@ -1277,8 +1295,8 @@ void AstCExprUser::dumpJson(std::ostream& str) const {
 }
 void AstCFile::dump(std::ostream& str) const {
     Super::dump(str);
-    if (source()) str << " [SRC]";
-    if (slow()) str << " [SLOW]";
+    dumpTreeBoolIf(str, "SRC", source());
+    dumpTreeBoolIf(str, "SLOW", slow());
 }
 void AstCFile::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, source);
@@ -1287,31 +1305,32 @@ void AstCFile::dumpJson(std::ostream& str) const {
 }
 void AstCFunc::dump(std::ostream& str) const {
     Super::dump(str);
-    if (slow()) str << " [SLOW]";
-    if (isStatic()) str << " [STATIC]";
-    if (dpiContext()) str << " [DPICTX]";
-    if (dpiExportDispatcher()) str << " [DPIED]";
-    if (dpiExportImpl()) str << " [DPIEI]";
-    if (dpiImportPrototype()) str << " [DPIIP]";
-    if (dpiImportWrapper()) str << " [DPIIW]";
-    if (dpiPure()) str << " [DPIPURE]";
-    if (dpiCache()) str << " [DPICACHE]";
-    if (isConstructor()) str << " [CTOR]";
-    if (fromFTask()) str << " [FTASK]";
-    if (isOutlinePart()) str << " [OUTLINEPART]";
-    if (isDestructor()) str << " [DTOR]";
-    if (isMethod()) str << " [METHOD]";
-    if (isLoose()) str << " [LOOSE]";
-    if (isUnlikely()) str << " [UNL]";
-    if (isVirtual()) str << " [VIRT]";
-    if (isCoroutine()) str << " [CORO]";
-    if (needsVlProcess()) str << " [NPRC]";
-    if (newVlProcess()) str << " [NEWPRC]";
-    if (isProcessKill()) str << " [PROCESSKILL]";
-    if (entryPoint()) str << " [ENTRY]";
-    if (noLife()) str << " [NOLIFE]";
-    if (voidSelf()) str << " [VOIDSELF]";
-    if (verilogFunction()) str << " [VFUNC]";
+    dumpTreeBoolIf(str, "SLOW", slow());
+    dumpTreeBoolIf(str, "STATIC", isStatic());
+    dumpTreeBoolIf(str, "DPICTX", dpiContext());
+    dumpTreeBoolIf(str, "DPIED", dpiExportDispatcher());
+    dumpTreeBoolIf(str, "DPIEI", dpiExportImpl());
+    dumpTreeBoolIf(str, "DPIIP", dpiImportPrototype());
+    dumpTreeBoolIf(str, "DPIIW", dpiImportWrapper());
+    dumpTreeBoolIf(str, "DPIPURE", dpiPure());
+    dumpTreeBoolIf(str, "DPICACHE", dpiCache());
+    dumpTreeBoolIf(str, "CTOR", isConstructor());
+    dumpTreeBoolIf(str, "FTASK", fromFTask());
+    dumpTreeBoolIf(str, "OUTLINEPART", isOutlinePart());
+    dumpTreeBoolIf(str, "DTOR", isDestructor());
+    dumpTreeBoolIf(str, "METHOD", isMethod());
+    dumpTreeBoolIf(str, "LOOSE", isLoose());
+    dumpTreeBoolIf(str, "UNL", isUnlikely());
+    dumpTreeBoolIf(str, "VIRT", isVirtual());
+    dumpTreeBoolIf(str, "CORO", isCoroutine());
+    dumpTreeBoolIf(str, "NPRC", needsVlProcess());
+    dumpTreeBoolIf(str, "NEWPRC", newVlProcess());
+    dumpTreeBoolIf(str, "PROCESSKILL", isProcessKill());
+    dumpTreeBoolIf(str, "PROGINIT", isProgramInitial());
+    dumpTreeBoolIf(str, "ENTRY", entryPoint());
+    dumpTreeBoolIf(str, "NOLIFE", noLife());
+    dumpTreeBoolIf(str, "VOIDSELF", voidSelf());
+    dumpTreeBoolIf(str, "VFUNC", verilogFunction());
     if (isConst().isKnown()) str << (isConst().trueKnown() ? " [CONST]" : " [!CONST]");
     if (m_cost) str << " cost=" << m_cost;
     if (!m_rtnType.empty()) str << " rt=" << m_rtnType;
@@ -1339,6 +1358,7 @@ void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, needsVlProcess);
     dumpJsonBoolFuncIf(str, newVlProcess);
     dumpJsonBoolFuncIf(str, isProcessKill);
+    dumpJsonBoolFuncIf(str, isProgramInitial);
     dumpJsonBoolFuncIf(str, noLife);
     dumpJsonBoolFuncIf(str, voidSelf);
     dumpJsonBoolFuncIf(str, verilogFunction);
@@ -1354,7 +1374,7 @@ void AstCFunc::dumpJson(std::ostream& str) const {
 }
 void AstCFuncHard::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_purity.get()) str << " [PURE]";
+    dumpTreeBoolIf(str, "PURE", m_purity.get());
 }
 void AstCFuncHard::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_purity.get());
@@ -1369,8 +1389,8 @@ bool AstCFuncHard::getPurity() {
 }
 void AstCMethodHard::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_purity.get()) str << " [PURE]";
-    if (usePtr()) str << " [USEPTR]";
+    dumpTreeBoolIf(str, "PURE", m_purity.get());
+    dumpTreeBoolIf(str, "USEPTR", usePtr());
 }
 void AstCMethodHard::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_purity.get());
@@ -1387,13 +1407,13 @@ bool AstCMethodHard::getPurity() {
     if (withp() && !withp()->isPure()) return false;
     return true;
 }
-int AstCMethodHard::instrCount() const {
+uint64_t AstCMethodHard::instrCount() const {
     return 0;  // TODO
 }
 void AstCReset::dump(std::ostream& str) const {
     Super::dump(str);
-    if (constructing()) str << " [CONS]";
-    if (renewsEvents()) str << " [RENEW]";
+    dumpTreeBoolIf(str, "CONS", constructing());
+    dumpTreeBoolIf(str, "RENEW", renewsEvents());
 }
 void AstCReset::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, constructing);
@@ -1410,7 +1430,7 @@ void AstCStmt::dumpJson(std::ostream& str) const {
 }
 void AstCStmtUser::dump(std::ostream& str) const {
     Super::dump(str);
-    if (!fromDollarC()) str << " [$C]";
+    dumpTreeBoolIf(str, "$C", fromDollarC());
 }
 void AstCStmtUser::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromDollarC);
@@ -1427,12 +1447,12 @@ void AstCUse::dumpJson(std::ostream& str) const {
 void AstCase::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << m_caseType.ascii() << "]";
-    if (fullPragma()) str << " [FULL]";
-    if (parallelPragma()) str << " [PAR]";
-    if (priorityPragma()) str << " [PRI]";
-    if (uniquePragma()) str << " [UNQ]";
-    if (unique0Pragma()) str << " [UNQ0]";
-    if (incomplete()) str << " [INCOMPLETE]";
+    dumpTreeBoolIf(str, "FULL", fullPragma());
+    dumpTreeBoolIf(str, "PAR", parallelPragma());
+    dumpTreeBoolIf(str, "PRI", priorityPragma());
+    dumpTreeBoolIf(str, "UNQ", uniquePragma());
+    dumpTreeBoolIf(str, "UNQ0", unique0Pragma());
+    dumpTreeBoolIf(str, "INCOMPLETE", incomplete());
 }
 void AstCase::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "caseType", m_caseType.ascii());
@@ -1455,10 +1475,10 @@ string AstCase::pragmaString() const {
 }
 void AstCell::dump(std::ostream& str) const {
     Super::dump(str);
-    if (fromBind()) str << " [FROMBIND]";
-    if (hasDriveStrength()) str << " [DRIVESTRENGTH]";
+    dumpTreeBoolIf(str, "FROMBIND", fromBind());
+    dumpTreeBoolIf(str, "DRIVESTRENGTH", hasDriveStrength());
     if (pathBind()) str << " bindTarget=" << bindModName() << ":" << bindPath();
-    if (recursive()) str << " [RECURSIVE]";
+    dumpTreeBoolIf(str, "RECURSIVE", recursive());
     if (arrayIdx() >= 0) str << " [ARRAYIDX=" << arrayIdx() << "]";
     if (assertCtlIfaceOriginp()) str << " assertCtlOrigin=" << cvtToHex(assertCtlIfaceOriginp());
     if (modp()) {
@@ -1498,7 +1518,7 @@ void AstCellInlineScope::dumpJson(std::ostream& str) const {
 }
 void AstCgOptionAssign::dump(std::ostream& str) const {
     str << " [" << optType().ascii() << "]";
-    if (typeOption()) str << " [TYPEOPT]";
+    dumpTreeBoolIf(str, "TYPEOPT", typeOption());
     Super::dump(str);
 }
 void AstCgOptionAssign::dumpJson(std::ostream& str) const {
@@ -1542,18 +1562,18 @@ string AstClass::dtypeNameScope() const {
 }
 void AstClass::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCovergroup()) str << " [CG]";
-    if (isDynScope()) str << " [DYNSCOPE]";
-    if (isExtended()) str << " [EXT]";
-    if (implChecksDeferred()) str << " [IMPLDEFER]";
+    dumpTreeBoolIf(str, "CG", isCovergroup());
+    dumpTreeBoolIf(str, "DYNSCOPE", isDynScope());
+    dumpTreeBoolIf(str, "EXT", isExtended());
+    dumpTreeBoolIf(str, "IMPLDEFER", implChecksDeferred());
     for (const auto& itr : hidableScopes()) str << " [HIDABLE " << itr.first << "]";
-    if (isInterfaceClass()) str << " [IFCCLS]";
-    if (isPrintedFrom()) str << " [PRINTED]";
-    if (isVirtual()) str << " [VIRT]";
-    if (needRNG()) str << " [NRNG]";
-    if (needRNGAccessor()) str << " [NRNGACC]";
-    if (hasRandVarsUpdate()) str << "[RANDVARUPD]";
-    if (useVirtualPublic()) str << " [VIRPUB]";
+    dumpTreeBoolIf(str, "IFCCLS", isInterfaceClass());
+    dumpTreeBoolIf(str, "PRINTED", isPrintedFrom());
+    dumpTreeBoolIf(str, "VIRT", isVirtual());
+    dumpTreeBoolIf(str, "NRNG", needRNG());
+    dumpTreeBoolIf(str, "NRNGACC", needRNGAccessor());
+    dumpTreeBoolIf(str, "RANDVARUPD", hasRandVarsUpdate());
+    dumpTreeBoolIf(str, "VIRPUB", useVirtualPublic());
     if (baseOverride().isAny()) str << " [" << baseOverride().ascii() << "]";
     if (cgAutoBinMax()) str << " cost=" << cgAutoBinMax();
     if (!m_dtypeNameFull.empty()) str << " dtypeName=" << m_dtypeNameFull;
@@ -1663,8 +1683,8 @@ AstClass* AstClassExtends::classp() const {
 }
 void AstClassExtends::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isImplements()) str << " [IMPL]";
-    if (parameterized()) str << " [PAR]";
+    dumpTreeBoolIf(str, "IMPL", isImplements());
+    dumpTreeBoolIf(str, "PAR", parameterized());
 }
 void AstClassExtends::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isImplements);
@@ -1713,7 +1733,7 @@ void AstClassRefDType::dump(std::ostream& str) const {
     } else {
         str << " -> UNLINKED";
     }
-    if (rawPointer()) str << " [RAWPTR]";
+    dumpTreeBoolIf(str, "RAWPTR", rawPointer());
 }
 void AstClassRefDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, rawPointer);
@@ -1766,8 +1786,8 @@ bool AstClassRefDType::similarDTypeNode(const AstNodeDType* samep) const {
 }
 void AstClocking::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isDefault()) str << " [DEFAULT]";
-    if (isGlobal()) str << " [GLOBAL]";
+    dumpTreeBoolIf(str, "DEFAULT", isDefault());
+    dumpTreeBoolIf(str, "GLOBAL", isGlobal());
 }
 void AstClocking::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDefault);
@@ -1811,7 +1831,7 @@ const char* AstClosurePoolDType::broken() const {
 }
 void AstComment::dump(std::ostream& str) const {
     Super::dump(str);
-    if (showAt()) str << " [SHOWAT]";
+    dumpTreeBoolIf(str, "SHOWAT", showAt());
 }
 void AstComment::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, showAt);
@@ -1819,7 +1839,7 @@ void AstComment::dumpJson(std::ostream& str) const {
 }
 void AstCompareNN::dump(std::ostream& str) const {
     Super::dump(str);
-    if (ignoreCase()) str << " [IGNORECASE]";
+    dumpTreeBoolIf(str, "IGNORECASE", ignoreCase());
 }
 void AstCompareNN::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, ignoreCase);
@@ -1850,7 +1870,7 @@ void AstConfig::dumpJson(std::ostream& str) const {
 }
 void AstConfigRule::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCell()) str << " [CELL]";
+    dumpTreeBoolIf(str, "CELL", isCell());
 }
 void AstConfigRule::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isCell);
@@ -1858,7 +1878,7 @@ void AstConfigRule::dumpJson(std::ostream& str) const {
 }
 void AstConfigUse::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isConfig()) str << " [CONFIG]";
+    dumpTreeBoolIf(str, "CONFIG", isConfig());
 }
 void AstConfigUse::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isConfig);
@@ -2134,13 +2154,13 @@ AstConst::~AstConst() {
 }
 void AstConstraint::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isExternDef()) str << " [EXTDEF]";
+    dumpTreeBoolIf(str, "EXTDEF", isExternDef());
     if (isExternExplicit())
         str << " [PROTOEXP]";
     else if (isExternProto())
         str << " [PROTO]";
-    if (isKwdPure()) str << " [KWDPURE]";
-    if (isStatic()) str << " [STATIC]";
+    dumpTreeBoolIf(str, "KWDPURE", isKwdPure());
+    dumpTreeBoolIf(str, "STATIC", isStatic());
     if (baseOverride().isAny()) str << " [" << baseOverride().ascii() << "]";
 }
 void AstConstraint::dumpJson(std::ostream& str) const {
@@ -2154,10 +2174,10 @@ void AstConstraint::dumpJson(std::ostream& str) const {
 }
 void AstConstraintExpr::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isDisableSoft()) str << " [DISSOFT]";
-    if (isSoft()) str << " [SOFT]";
-    if (isDistPick()) str << " [DISTPICK]";
-    if (isSoftDistPick()) str << " [SOFTDISTPICK]";
+    dumpTreeBoolIf(str, "DISSOFT", isDisableSoft());
+    dumpTreeBoolIf(str, "SOFT", isSoft());
+    dumpTreeBoolIf(str, "DISTPICK", isDistPick());
+    dumpTreeBoolIf(str, "SOFTDISTPICK", isSoftDistPick());
 }
 void AstConstraintExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDisableSoft);
@@ -2168,7 +2188,7 @@ void AstConstraintExpr::dumpJson(std::ostream& str) const {
 }
 void AstConstraintForeach::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isSoft()) str << "[SOFT]";
+    dumpJsonBoolIf(str, "SOFT", isSoft());
 }
 void AstConstraintForeach::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isSoft);
@@ -2177,8 +2197,8 @@ void AstConstraintForeach::dumpJson(std::ostream& str) const {
 string AstConstraintRef::name() const { return constrp()->name(); }
 void AstCover::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCoverSeq()) str << " [COVERSEQ]";
-    if (isSeqEvent()) str << " [SEQEVENT]";
+    dumpTreeBoolIf(str, "COVERSEQ", isCoverSeq());
+    dumpTreeBoolIf(str, "SEQEVENT", isSeqEvent());
 }
 void AstCover::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isCoverSeq);
@@ -2189,9 +2209,9 @@ void AstCoverBin::dump(std::ostream& str) const {
     Super::dump(str);
     str << " " << m_binsType.ascii();
     if (m_isArray) str << "[]";
-    if (m_isDefault) str << " [DEFAULT]";
+    dumpTreeBoolIf(str, "DEFAULT", m_isDefault);
     if (m_isWildcard) str << "[*]";
-    if (m_isSetExpr) str << " [SETEXPR]";
+    dumpTreeBoolIf(str, "SETEXPR", m_isSetExpr);
 }
 void AstCoverBin::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -2203,7 +2223,7 @@ void AstCoverBin::dumpJson(std::ostream& str) const {
 }
 void AstCoverBinsof::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isNegated()) str << " [NEGATED]";
+    dumpTreeBoolIf(str, "NEGATED", isNegated());
 }
 void AstCoverBinsof::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -2219,7 +2239,7 @@ string AstCoverCrossDType::cppTemplateArgs() const {
 void AstCoverCrossDType::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << cppTemplateArgs() << "]";
-    if (isDynamic()) str << " [DYNAMIC]";
+    dumpTreeBoolIf(str, "DYNAMIC", isDynamic());
 }
 void AstCoverCrossDType::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, dimensions);
@@ -2250,7 +2270,7 @@ void AstCoverInc::dump(std::ostream& str) const {
     } else {
         str << "%E:UNLINKED";
     }
-    if (isDuplicate()) str << " [DUPLICATE]";
+    dumpTreeBoolIf(str, "DUPLICATE", isDuplicate());
 }
 void AstCoverInc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDuplicate);
@@ -2269,7 +2289,7 @@ void AstCoverInsert::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 void AstCoverOption::dump(std::ostream& str) const {
     Super::dump(str);
     str << " " << m_optType.ascii();
-    if (typeOption()) str << " [TYPEOPT]";
+    dumpTreeBoolIf(str, "TYPEOPT", typeOption());
 }
 void AstCoverOption::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -2317,7 +2337,7 @@ void AstCoverTransSet::dump(std::ostream& str) const { Super::dump(str); }
 void AstCoverTransSet::dumpJson(std::ostream& str) const { Super::dumpJson(str); }
 void AstCoverageControl::dump(std::ostream& str) const {
     Super::dump(str);
-    if (rootInstance()) str << " [ROOT]";
+    dumpTreeBoolIf(str, "ROOT", rootInstance());
 }
 void AstCoverageControl::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, rootInstance);
@@ -2335,13 +2355,13 @@ void AstCoverpointRef::dump(std::ostream& str) const { Super::dump(str); }
 void AstCoverpointRef::dumpJson(std::ostream& str) const { Super::dumpJson(str); }
 void AstCvtArrayToArray::dump(std::ostream& str) const {
     Super::dump(str);
-    str << " reverse=" << reverse();
-    str << " blockSize=" << blockSize();
-    str << " dstElementBits=" << dstElementBits();
-    str << " srcElementBits=" << srcElementBits();
-    if (unpack()) str << " [UNPACK]";
-    if (castWhole()) str << " [CASTWHOLE]";
-    if (castBits()) str << " castBits=" << castBits();
+    dumpTreeBoolIf(str, "REVERSE", reverse());
+    dumpTreeNumFunc(str, blockSize);
+    dumpTreeNumFunc(str, dstElementBits);
+    dumpTreeNumFunc(str, srcElementBits);
+    dumpTreeBoolIf(str, "UNPACK", unpack());
+    dumpTreeBoolIf(str, "CASTWHOLE", castWhole());
+    dumpTreeNumFunc(str, castBits);
 }
 void AstCvtArrayToArray::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, reverse);
@@ -2355,7 +2375,7 @@ void AstCvtArrayToArray::dumpJson(std::ostream& str) const {
 }
 void AstCvtArrayToPacked::dump(std::ostream& str) const {
     Super::dump(str);
-    str << " packedWidth=" << packedWidth();
+    dumpTreeNumFunc(str, packedWidth);
 }
 void AstCvtArrayToPacked::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, packedWidth);
@@ -2385,8 +2405,8 @@ void AstDefParam::dumpJson(std::ostream& str) const {
 }
 void AstDelay::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCycleDelay()) str << " [CYCLE]";
-    if (isForkBranchStart()) str << " [FORKBRANCHSTART]";
+    dumpTreeBoolIf(str, "CYCLE", isCycleDelay());
+    dumpTreeBoolIf(str, "FORKBRANCHSTART", isForkBranchStart());
 }
 void AstDelay::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isCycleDelay);
@@ -2423,7 +2443,7 @@ void AstDisplay::dumpJson(std::ostream& str) const {
 }
 void AstDistItem::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isWhole()) str << " [WHOLE]";
+    dumpTreeBoolIf(str, "WHOLE", isWhole());
 }
 void AstDistItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isWhole);
@@ -2431,7 +2451,7 @@ void AstDistItem::dumpJson(std::ostream& str) const {
 }
 void AstDot::dump(std::ostream& str) const {
     Super::dump(str);
-    if (colon()) str << " [::]";
+    dumpTreeBoolIf(str, "::", colon());
 }
 void AstDot::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, colon);
@@ -2484,6 +2504,7 @@ void AstEnumDType::dump(std::ostream& str) const {
     Super::dump(str);
     str << " enum";
     if (!m_typedefName.empty()) str << " typedefName=" << m_typedefName;
+    if (!m_declScope.empty()) str << " declScope=" << m_declScope;
     if (AstEnumDType* const enumDTypep = originalDTypep()) {
         str << " originalDTypep=" << nodeAddr(enumDTypep);
     }
@@ -2491,6 +2512,7 @@ void AstEnumDType::dump(std::ostream& str) const {
 void AstEnumDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "enum", true);
     if (!m_typedefName.empty()) dumpJsonStr(str, "typedefName", m_typedefName);
+    if (!m_declScope.empty()) dumpJsonStr(str, "declScope", m_declScope);
     dumpJsonGen(str);
 }
 void AstEnumDType::dumpSmall(std::ostream& str) const {
@@ -2507,7 +2529,7 @@ const char* AstEnumItemRef::broken() const {
 }
 void AstEnumItemRef::dump(std::ostream& str) const {
     Super::dump(str);
-    if (containsGenBlock()) str << " [GENBLK]";
+    dumpTreeBoolIf(str, "GENBLK", containsGenBlock());
     if (!dotted().empty()) str << " .=" << dotted();
     str << " -> ";
     if (itemp()) {
@@ -2544,8 +2566,8 @@ AstNodeBiop* AstEqWild::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* r
 }
 void AstEventually::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isStrong()) str << " [STRONG]";
-    if (unused()) str << " [UNUSED]";
+    dumpTreeBoolIf(str, "STRONG", isStrong());
+    dumpTreeBoolIf(str, "UNUSED", unused());
 }
 void AstEventually::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isStrong);
@@ -2592,7 +2614,7 @@ void AstFScanF::dumpJson(std::ostream& str) const {
 }
 void AstFireEvent::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isDelayed()) str << " [DLY]";
+    dumpTreeBoolIf(str, "DLY", isDelayed());
 }
 void AstFireEvent::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDelayed);
@@ -2601,8 +2623,8 @@ void AstFireEvent::dumpJson(std::ostream& str) const {
 void AstFork::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << joinType() << "]";
-    if (immediateStart()) str << " [IMMEDIATE]";
-    if (capturesValues()) str << " [CAPTURES]";
+    dumpTreeBoolIf(str, "IMMEDIATE", immediateStart());
+    dumpTreeBoolIf(str, "CAPTURES", capturesValues());
 }
 void AstFork::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "joinType", joinType().ascii());
@@ -2612,9 +2634,9 @@ void AstFork::dumpJson(std::ostream& str) const {
 }
 void AstForkItem::dump(std::ostream& str) const {
     Super::dump(str);
-    if (needsVlProcess()) str << " [NPRC]";
-    if (disableWrapper()) str << " [DISABLEWRAP]";
-    if (nbaUpdate()) str << " [NBAUPDATE]";
+    dumpTreeBoolIf(str, "NPRC", needsVlProcess());
+    dumpTreeBoolIf(str, "DISABLEWRAP", disableWrapper());
+    dumpTreeBoolIf(str, "NBAUPDATE", nbaUpdate());
 }
 void AstForkItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, needsVlProcess);
@@ -2639,9 +2661,9 @@ string AstGenBlock::dtypeNameInnerScope(const string& outer) const {
 }
 void AstGenBlock::dump(std::ostream& str) const {
     Super::dump(str);
-    if (implied()) str << " [IMPLIED]";
-    if (unnamed()) str << " [UNNAMED]";
-    if (program()) str << " [PROGRAM]";
+    dumpTreeBoolIf(str, "IMPLIED", implied());
+    dumpTreeBoolIf(str, "UNNAMED", unnamed());
+    dumpTreeBoolIf(str, "PROGRAM", program());
 }
 void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
@@ -2669,13 +2691,13 @@ AstNodeBiop* AstGte::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp
 }
 void AstIf::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isBoundsCheck()) str << " [BOUNDS]";
-    if (isAssertPassGate()) str << " [PASSGATE]";
+    dumpTreeBoolIf(str, "BOUNDS", isBoundsCheck());
+    dumpTreeBoolIf(str, "PASSGATE", isAssertPassGate());
     if (!branchPred().unknown()) str << " [" << branchPred().asciiShort() << "]";
     str << " " << verilogKwd();
-    if (priorityPragma()) str << " [PRI]";
-    if (uniquePragma()) str << " [UNQ]";
-    if (unique0Pragma()) str << " [UNQ0]";
+    dumpTreeBoolIf(str, "PRI", priorityPragma());
+    dumpTreeBoolIf(str, "UNQ", uniquePragma());
+    dumpTreeBoolIf(str, "UNQ0", unique0Pragma());
 }
 void AstIf::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "isBoundsCheck", isBoundsCheck());
@@ -2698,7 +2720,7 @@ void AstIface::dtypeNameFreeze() {
 }
 void AstIface::dump(std::ostream& str) const {
     Super::dump(str);
-    if (hasVirtualRef()) str << " [VIRTREF]";
+    dumpTreeBoolIf(str, "VIRTREF", hasVirtualRef());
     if (!m_dtypeNameFull.empty()) str << " dtypeName=" << m_dtypeNameFull;
     if (!m_dtypeNameShort.empty()) str << " dtypeNameShort=" << m_dtypeNameShort;
 }
@@ -2714,7 +2736,7 @@ void AstIfaceGenericDType::dumpSmall(std::ostream& str) const {
 }
 void AstIfaceRefDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isVirtual()) str << " [VIRT]";
+    dumpTreeBoolIf(str, "VIRT", isVirtual());
     if (cellName() != "") str << " cell=" << cellName();
     if (ifaceName() != "") str << " if=" << ifaceName();
     if (modportName() != "") str << " mp=" << modportName();
@@ -2759,8 +2781,8 @@ string AstIfaceRefDType::prettyDTypeName(bool full) const {
 }
 void AstImplication::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isOverlapped()) str << " [overlapped]";
-    if (isFollowedBy()) str << " [followed-by]";
+    dumpTreeBoolIf(str, "OVERLAPPED", isOverlapped());
+    dumpTreeBoolIf(str, "FOLLOWEDBY", isFollowedBy());
 }
 void AstImplication::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -2769,8 +2791,8 @@ void AstImplication::dumpJson(std::ostream& str) const {
 }
 void AstInitial::dump(std::ostream& str) const {
     Super::dump(str);
-    if (inReactive()) str << " [REACTIVE]";
-    if (fromSource()) str << " [SRC]";
+    dumpTreeBoolIf(str, "REACTIVE", inReactive());
+    dumpTreeBoolIf(str, "SRC", fromSource());
     if (!programName().empty()) str << " [PROGRAM " << programName() << "]";
 }
 void AstInitial::dumpJson(std::ostream& str) const {
@@ -2868,8 +2890,8 @@ void AstJumpGo::dump(std::ostream& str) const {
 void AstJumpGo::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 void AstLambdaArgRef::dump(std::ostream& str) const {
     Super::dump(str);
-    if (index()) str << "[INDEX]";
-    if (randomizeTarget()) str << " [RANDWITHTARGET]";
+    dumpTreeBoolIf(str, "INDEX", index());
+    dumpTreeBoolIf(str, "RANDWITHTARGET", randomizeTarget());
 }
 void AstLambdaArgRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "index", index());
@@ -2904,7 +2926,7 @@ void AstLambdaArgRef::selfTest() {
 }
 void AstLogNot::dump(std::ostream& str) const {
     Super::dump(str);
-    if (fromProperty()) str << " [fromProperty]";
+    dumpTreeBoolIf(str, "fromProperty", fromProperty());
 }
 void AstLogNot::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromProperty);
@@ -2916,12 +2938,14 @@ void AstLoop::dump(std::ostream& str) const {
         str << " [unrollfull]";
     else if (unroll().isSetFalse())
         str << " [unrollnone]";
+    if (iterationsEst() != 1) str << " [iterations=" << iterationsEst() << "]";
 }
 void AstLoop::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "unroll",
                 unroll().isSetTrue()    ? "full"
                 : unroll().isSetFalse() ? "none"
                                         : "default");
+    if (iterationsEst() != 1) dumpJsonNumFunc(str, iterationsEst);
     dumpJsonGen(str);
 }
 const char* AstLoopTest::broken() const {
@@ -2965,7 +2989,7 @@ uint32_t AstMatchMasked::fold(const V3Number& lhs, AstVar* matchVarp) {
 }
 void AstMemberDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isConstrainedRand()) str << " [CSRAND]";
+    dumpTreeBoolIf(str, "CSRAND", isConstrainedRand());
     if (rand().isRandomizable()) str << " [" << rand() << "]";
     if (solverId()) str << " solverId=" << solverId();
     if (lsb()) str << " lsb=" << lsb();
@@ -3078,9 +3102,9 @@ void AstModportVarRef::dumpJson(std::ostream& str) const {
 }
 void AstModule::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isChecker()) str << " [CHECKER]";
-    if (isProgram()) str << " [PROGRAM]";
-    if (hasGenericIface()) str << " [HASGENERICIFACE]";
+    dumpTreeBoolIf(str, "CHECKER", isChecker());
+    dumpTreeBoolIf(str, "PROGRAM", isProgram());
+    dumpTreeBoolIf(str, "HASGENERICIFACE", hasGenericIface());
 }
 void AstModule::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isChecker);
@@ -3090,7 +3114,7 @@ void AstModule::dumpJson(std::ostream& str) const {
 }
 void AstMonitorOff::dump(std::ostream& str) const {
     Super::dump(str);
-    if (off()) str << " [OFF]";
+    dumpTreeBoolIf(str, "OFF", off());
 }
 void AstMonitorOff::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, off);
@@ -3206,7 +3230,7 @@ void AstNetlist::deleteContents() {
 }
 void AstNetlist::dump(std::ostream& str) const {
     Super::dump(str);
-    if (timescaleSpecified()) str << " [TIMESCALES]";
+    dumpTreeBoolIf(str, "TIMESCALES", timescaleSpecified());
     str << " [" << timeunit() << "/" << timeprecision() << "]";
     if (resolvedTopModuleName() != "") str << " top=" << resolvedTopModuleName();
     for (const std::string& name : l2Names()) str << " l2Name=" << name;
@@ -3285,8 +3309,8 @@ void AstNetlist::timeprecisionMerge(FileLine*, const VTimescale& value) {
 }
 void AstNew::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isImplicit()) str << " [IMPLICIT]";
-    if (isScoped()) str << " [SCOPED]";
+    dumpTreeBoolIf(str, "IMPLICIT", isImplicit());
+    dumpTreeBoolIf(str, "SCOPED", isScoped());
 }
 void AstNew::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isImplicit);
@@ -3295,7 +3319,7 @@ void AstNew::dumpJson(std::ostream& str) const {
 }
 void AstNodeArrayDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCompound()) str << " [COMPOUND]";
+    dumpTreeBoolIf(str, "COMPOUND", isCompound());
     str << " " << declRange();
 }
 void AstNodeArrayDType::dumpJson(std::ostream& str) const {
@@ -3358,7 +3382,7 @@ AstNodeBiop* AstNodeBiop::newTypedCompare(VNType type, FileLine* fl, AstNodeExpr
 }
 void AstNodeBlock::dump(std::ostream& str) const {
     Super::dump(str);
-    if (unnamed()) str << " [UNNAMED]";
+    dumpTreeBoolIf(str, "UNNAMED", unnamed());
 }
 void AstNodeBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, unnamed);
@@ -3366,10 +3390,10 @@ void AstNodeBlock::dumpJson(std::ostream& str) const {
 }
 void AstNodeCCall::dump(std::ostream& str) const {
     Super::dump(str);
-    if (superReference()) str << " [SUPERREF]";
-    if (inCallerProcess()) str << " [CALLERPROC]";
-    if (mayEnqueueGlobalNBA()) str << " [MAYENQUEUEGLOBALNBA]";
-    if (inAssertAction()) str << " [ASSERTACTION]";
+    dumpTreeBoolIf(str, "SUPERREF", superReference());
+    dumpTreeBoolIf(str, "CALLERPROC", inCallerProcess());
+    dumpTreeBoolIf(str, "MAYENQUEUEGLOBALNBA", mayEnqueueGlobalNBA());
+    dumpTreeBoolIf(str, "ASSERTACTION", inAssertAction());
     if (funcp()) {
         str << " " << funcp()->name() << " => ";
         funcp()->dump(str);
@@ -3394,7 +3418,7 @@ bool AstNodeCCall::passesVlProcess() const {
 }
 void AstNodeCons::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_knownConstantTree) str << " [CONSTTREE]";
+    dumpTreeBoolIf(str, "CONSTTREE", m_knownConstantTree);
 }
 void AstNodeCons::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "knownConstantTree", m_knownConstantTree);
@@ -3415,7 +3439,7 @@ bool AstNodeCons::isPure() {
 }
 void AstNodeConsItem::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_knownConstantTree) str << " [CONSTTREE]";
+    dumpTreeBoolIf(str, "CONSTTREE", m_knownConstantTree);
 }
 void AstNodeConsItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "knownConstantTree", m_knownConstantTree);
@@ -3428,7 +3452,7 @@ bool AstNodeConsItem::isPure() {
 void AstNodeCoverDecl::dump(std::ostream& str) const {
     Super::dump(str);
     if (localBinNum()) str << " lbin=" << localBinNum();
-    if (perInstance()) str << " [PERINST]";
+    dumpTreeBoolIf(str, "PERINST", perInstance());
     if (!page().empty()) str << " page=" << page();
     if (!hier().empty()) str << " hier=" << hier();
     if (this->dataDeclNullp()) {
@@ -3457,10 +3481,10 @@ void AstNodeCoverOrAssert::dump(std::ostream& str) const {
     Super::dump(str);
     str << " ["s + this->directive().ascii() + "]";
     str << " ["s + this->userType().ascii() + "]";
-    if (immediate()) str << " [IMMEDIATE]";
-    if (senFromAlways()) str << " [SENALW]";
-    if (nfaLowered()) str << " [NFALOWERED]";
-    if (failsGated()) str << " [FAILSGATED]";
+    dumpTreeBoolIf(str, "IMMEDIATE", immediate());
+    dumpTreeBoolIf(str, "SENALW", senFromAlways());
+    dumpTreeBoolIf(str, "NFALOWERED", nfaLowered());
+    dumpTreeBoolIf(str, "FAILSGATED", failsGated());
 }
 void AstNodeCoverOrAssert::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "directive", this->directive().ascii());
@@ -3698,7 +3722,7 @@ std::pair<uint32_t, uint32_t> AstNodeDType::dimensions(bool includeBasic) const 
 }
 void AstNodeDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (generic()) str << " [GENERIC]";
+    dumpTreeBoolIf(str, "GENERIC", generic());
     if (const AstNodeDType* const dtp = virtRefDTypep()) {
         str << " refdt=" << nodeAddr(dtp);
         dtp->dumpSmall(str);
@@ -4200,28 +4224,28 @@ const char* AstNodeFTask::broken() const {
 }
 void AstNodeFTask::dump(std::ostream& str) const {
     Super::dump(str);
-    if (forkTask()) str << " [FORKTASK]";
-    if (classMethod()) str << " [METHOD]";
-    if (dpiExport()) str << " [DPIX]";
-    if (dpiImport()) str << " [DPII]";
-    if (dpiCache()) str << " [DPICACHE]";
-    if (dpiOpenChild()) str << " [DPIOPENCHILD]";
-    if (dpiOpenParent()) str << " [DPIOPENPARENT]";
-    if (isExternDef()) str << " [EXTDEF]";
-    if (isExternProto()) str << " [EXTPROTO]";
-    if (isVirtual()) str << " [VIRT]";
-    if (keepAlive()) str << " [KALIVE]";
-    if (prototype()) str << " [PROTOTYPE]";
-    if (pureVirtual()) str << " [PUREVIRTUAL]";
-    if (recursive()) str << " [RECURSIVE]";
-    if (taskPublic()) str << " [PUBLIC]";
-    if (unelaborated()) str << " [UNELAB]";
-    if (isStatic()) str << " [STATIC]";
-    if (usesConstFunc()) str << " [USESCONSTF]";
-    if (verilogTask()) str << " [VTASK]";
-    if (verilogFunction()) str << " [VFUNC]";
-    if (needsVlProcess()) str << " [NPRC]";
-    if (isProcessKill()) str << " [PROCESSKILL]";
+    dumpTreeBoolIf(str, "FORKTASK", forkTask());
+    dumpTreeBoolIf(str, "METHOD", classMethod());
+    dumpTreeBoolIf(str, "DPIX", dpiExport());
+    dumpTreeBoolIf(str, "DPII", dpiImport());
+    dumpTreeBoolIf(str, "DPICACHE", dpiCache());
+    dumpTreeBoolIf(str, "DPIOPENCHILD", dpiOpenChild());
+    dumpTreeBoolIf(str, "DPIOPENPARENT", dpiOpenParent());
+    dumpTreeBoolIf(str, "EXTDEF", isExternDef());
+    dumpTreeBoolIf(str, "EXTPROTO", isExternProto());
+    dumpTreeBoolIf(str, "VIRT", isVirtual());
+    dumpTreeBoolIf(str, "KALIVE", keepAlive());
+    dumpTreeBoolIf(str, "PROTOTYPE", prototype());
+    dumpTreeBoolIf(str, "PUREVIRTUAL", pureVirtual());
+    dumpTreeBoolIf(str, "RECURSIVE", recursive());
+    dumpTreeBoolIf(str, "PUBLIC", taskPublic());
+    dumpTreeBoolIf(str, "UNELAB", unelaborated());
+    dumpTreeBoolIf(str, "STATIC", isStatic());
+    dumpTreeBoolIf(str, "USESCONSTF", usesConstFunc());
+    dumpTreeBoolIf(str, "VTASK", verilogTask());
+    dumpTreeBoolIf(str, "VFUNC", verilogFunction());
+    dumpTreeBoolIf(str, "NPRC", needsVlProcess());
+    dumpTreeBoolIf(str, "PROCESSKILL", isProcessKill());
     if (!ifacePortName().empty()) str << " ifp=" << ifacePortName();
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
     if ((dpiImport() || dpiExport()) && cname() != name()) str << " [c=" << cname() << "]";
@@ -4288,12 +4312,12 @@ const char* AstNodeFTaskRef::broken() const {
 void AstNodeFTaskRef::dump(std::ostream& str) const {
     Super::dump(str);
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
-    if (containsGenBlock()) str << " [GENBLK]";
-    if (pli()) str << " [PLI]";
-    if (superReference()) str << " [SUPERREF]";
-    if (inAssertAction()) str << " [ASSERTACTION]";
-    if (upward()) str << " [UPWARD]";
-    if (noParens()) str << " [NOPARENS]";
+    dumpTreeBoolIf(str, "GENBLK", containsGenBlock());
+    dumpTreeBoolIf(str, "PLI", pli());
+    dumpTreeBoolIf(str, "SUPERREF", superReference());
+    dumpTreeBoolIf(str, "ASSERTACTION", inAssertAction());
+    dumpTreeBoolIf(str, "UPWARD", upward());
+    dumpTreeBoolIf(str, "NOPARENS", noParens());
     str << " -> ";
     if (dotted() != "") str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
@@ -4369,20 +4393,20 @@ void AstNodeModule::dump(std::ostream& str) const {
     Super::dump(str);
     str << "  L" << level();
     str << " D" << depth();
-    if (modPublic()) str << " [P]";
-    if (inLibrary()) str << " [LIB]";
-    if (ctorVarReset()) str << " [CVRESET]";
-    if (dead()) str << " [DEAD]";
+    dumpTreeBoolIf(str, "P", modPublic());
+    dumpTreeBoolIf(str, "LIB", inLibrary());
+    dumpTreeBoolIf(str, "CVRESET", ctorVarReset());
+    dumpTreeBoolIf(str, "DEAD", dead());
     if (recursiveClone()) {
         str << " [RECURSIVE-CLONE]";
     } else if (recursive()) {
         str << " [RECURSIVE]";
     }
-    if (parameterizedTemplate()) str << " [PAR-TEMPL]";
-    if (threadsGroup()) str << " [THREADS-GROUP]";
-    if (hierAssertCtl()) str << " [HIER-ASSERTCTL]";
-    if (verilatorLib()) str << " [VERILATOR-LIB]";
-    if (unconnectedDrive().isTrue()) str << " [UCDRV]";
+    dumpTreeBoolIf(str, "PAR-TEMPL", parameterizedTemplate());
+    dumpTreeBoolIf(str, "THREADS-GROUP", threadsGroup());
+    dumpTreeBoolIf(str, "HIER-ASSERTCTL", hierAssertCtl());
+    dumpTreeBoolIf(str, "VERILATOR-LIB", verilatorLib());
+    dumpTreeBoolIf(str, "UCDRV", unconnectedDrive().isTrue());
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
     str << " [" << timeunit() << "]";
     if (libname() != "work") str << " libname=" << libname();
@@ -4426,12 +4450,14 @@ bool AstNodePreSel::isPure() {
 }
 void AstNodeProcedure::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isSuspendable()) str << " [SUSP]";
-    if (needsVlProcess()) str << " [NPRC]";
+    dumpTreeBoolIf(str, "SUSP", isSuspendable());
+    dumpTreeBoolIf(str, "NPRC", needsVlProcess());
+    dumpTreeBoolIf(str, "RTMDONLYCOMB", rtmdOnlyComb());
 }
 void AstNodeProcedure::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isSuspendable);
     dumpJsonBoolFuncIf(str, needsVlProcess);
+    dumpJsonBoolFuncIf(str, rtmdOnlyComb);
     dumpJsonGen(str);
 }
 const char* AstNodeQuadop::broken() const {
@@ -4446,7 +4472,7 @@ void AstNodeRange::dump(std::ostream& str) const { Super::dump(str); }
 void AstNodeRange::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 void AstNodeReadWriteMem::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isHex()) str << " [HEX]";
+    dumpTreeBoolIf(str, "HEX", isHex());
 }
 void AstNodeReadWriteMem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isHex);
@@ -4517,15 +4543,16 @@ string AstNodeUOrStructDType::dpiTypedef() const {
 }
 void AstNodeUOrStructDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (packed()) str << " [PACKED]";
-    if (isFourstate()) str << " [4STATE]";
-    if (mimicsFourstate()) str << " [MIMICS4STATE]";
-    if (isConstrainedRand()) str << " [CSRAND]";
-    if (emitToString()) str << " [EMITSTR]";
-    if (implicitTypedef()) str << " [IMPLTYPEDEF]";
+    dumpTreeBoolIf(str, "PACKED", packed());
+    dumpTreeBoolIf(str, "4STATE", isFourstate());
+    dumpTreeBoolIf(str, "MIMICS4STATE", mimicsFourstate());
+    dumpTreeBoolIf(str, "CSRAND", isConstrainedRand());
+    dumpTreeBoolIf(str, "EMITSTR", emitToString());
+    dumpTreeBoolIf(str, "IMPLTYPEDEF", implicitTypedef());
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
     if (subDTypep()) str << " refDTypep=" << nodeAddr(subDTypep());
     if (!m_typedefName.empty()) str << " typedefName=" << m_typedefName;
+    if (!m_declScope.empty()) str << " declScope=" << m_declScope;
     if (AstNodeUOrStructDType* const uOrStructDtypep = originalDTypep()) {
         str << " originalDTypep=" << nodeAddr(uOrStructDtypep);
     }
@@ -4538,6 +4565,7 @@ void AstNodeUOrStructDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, emitToString);
     dumpJsonBoolFuncIf(str, implicitTypedef);
     if (!m_typedefName.empty()) dumpJsonStr(str, "typedefName", m_typedefName);
+    if (!m_declScope.empty()) dumpJsonStr(str, "declScope", m_declScope);
     dumpJsonGen(str);
 }
 string AstNodeUOrStructDType::prettyDTypeName(bool full) const {
@@ -4600,6 +4628,7 @@ void AstNodeVarRef::dump(std::ostream& str) const {
     if (releaseWrite()) str << " [RELEASE]";
     if (deassignWrite()) str << " [DEASSIGN]";
     if (foreignRead()) str << " [FOREIGNREAD]";
+    if (copyInRead()) str << " [COPYINREAD]";
     str << " " << access().arrow() << " ";
 }
 void AstNodeVarRef::dumpJson(std::ostream& str) const {
@@ -4608,6 +4637,7 @@ void AstNodeVarRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, releaseWrite);
     dumpJsonBoolFuncIf(str, deassignWrite);
     dumpJsonBoolFuncIf(str, foreignRead);
+    dumpJsonBoolFuncIf(str, copyInRead);
     dumpJsonGen(str);
 }
 const char* AstNot::widthMismatch() const VL_MT_STABLE {
@@ -4621,8 +4651,8 @@ const char* AstOr::widthMismatch() const VL_MT_STABLE {
 }
 void AstPExprClause::dump(std::ostream& str) const {
     Super::dump(str);
-    if (pass()) str << " [PASS]";
-    if (vacuous()) str << " [VACUOUS]";
+    dumpTreeBoolIf(str, "PASS", pass());
+    dumpTreeBoolIf(str, "VACUOUS", vacuous());
 }
 void AstPExprClause::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, pass);
@@ -4698,8 +4728,8 @@ void AstParseTypeDType::dumpJson(std::ostream& str) const {
 }
 void AstPast::dump(std::ostream& str) const {
     Super::dump(str);
-    if (propertyTiming()) str << " [PROPERTY_TIMING]";
-    if (ownHistory()) str << " [OWN_HISTORY]";
+    dumpTreeBoolIf(str, "PROPERTY_TIMING", propertyTiming());
+    dumpTreeBoolIf(str, "OWN_HISTORY", ownHistory());
 }
 void AstPast::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, propertyTiming);
@@ -4708,9 +4738,9 @@ void AstPast::dumpJson(std::ostream& str) const {
 }
 void AstPatternItem::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isConcat()) str << " [CONCAT]";
-    if (isDefault()) str << " [DEFAULT]";
-    if (isBareTypeKey()) str << " [BARETYPEKEY]";
+    dumpTreeBoolIf(str, "CONCAT", isConcat());
+    dumpTreeBoolIf(str, "DEFAULT", isDefault());
+    dumpTreeBoolIf(str, "BARETYPEKEY", isBareTypeKey());
 }
 void AstPatternItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isConcat);
@@ -4729,16 +4759,16 @@ void AstPin::dump(std::ostream& str) const {
     } else {
         str << " ->UNLINKED";
     }
-    if (param()) str << " [PAR]";
+    dumpTreeBoolIf(str, "PAR", param());
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
-    if (defparamGenAlt()) str << " [GENALT]";
-    if (defparamSharedName()) str << " [SHAREDNAME]";
+    dumpTreeBoolIf(str, "GENALT", defparamGenAlt());
+    dumpTreeBoolIf(str, "SHAREDNAME", defparamSharedName());
     if (defparamScope()) str << " defparamScope=" << defparamScope();
-    if (svDotName()) str << " [.n]";
-    if (svImplicit()) str << " [.SV]";
+    dumpTreeBoolIf(str, ".n", svDotName());
+    dumpTreeBoolIf(str, ".SV", svImplicit());
     if (explicitModport()) str << " modport=" << modportName();
-    if (returnWrittenInput()) str << " [RETURNWRITTENINPUT]";
-    if (eventExpr()) str << " [EVENTEXPR]";
+    dumpTreeBoolIf(str, "RETURNWRITTENINPUT", returnWrittenInput());
+    dumpTreeBoolIf(str, "EVENTEXPR", eventExpr());
     if (const char* const statusp = forcePinName(forcePin())) str << " forcePin=" << statusp;
 }
 void AstPin::dumpJson(std::ostream& str) const {
@@ -4829,7 +4859,7 @@ void AstPrintTimeScale::dumpJson(std::ostream& str) const {
 }
 void AstPropAlways::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isStrong()) str << " [strong]";
+    dumpTreeBoolIf(str, "strong", isStrong());
 }
 void AstPropAlways::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isStrong);
@@ -4845,8 +4875,8 @@ void AstPropSpec::dump(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT) {
         str << " [" << VString::upcase(propStrength().ascii()) << "]";
     }
-    if (fromInstanceChain()) str << " [CHAIN]";
-    if (wholeAlways()) str << " [ALWAYS]";
+    dumpTreeBoolIf(str, "CHAIN", fromInstanceChain());
+    dumpTreeBoolIf(str, "ALWAYS", wholeAlways());
 }
 void AstPropSpec::dumpJson(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT)
@@ -4857,7 +4887,7 @@ void AstPropSpec::dumpJson(std::ostream& str) const {
 }
 void AstPull::dump(std::ostream& str) const {
     Super::dump(str);
-    if (direction()) str << " [UP]";
+    dumpTreeBoolIf(str, "UP", direction());
     if (strength() != VStrength::PULL) str << " [" << strength().ascii() << "]";
 }
 void AstPull::dumpJson(std::ostream& str) const {
@@ -4880,7 +4910,7 @@ const char* AstQueueSel::broken() const {
 }
 void AstQueueSel::dump(std::ostream& str) const {
     Super::dump(str);
-    if (fromBack()) str << " [BACK]";
+    dumpTreeBoolIf(str, "BACK", fromBack());
 }
 void AstQueueSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromBack);
@@ -4888,7 +4918,7 @@ void AstQueueSel::dumpJson(std::ostream& str) const {
 }
 void AstRSProdList::dump(std::ostream& str) const {
     Super::dump(str);
-    if (randJoin()) str << " [RANDJOIN]";
+    dumpTreeBoolIf(str, "RANDJOIN", randJoin());
 }
 void AstRSProdList::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, randJoin);
@@ -4896,7 +4926,7 @@ void AstRSProdList::dumpJson(std::ostream& str) const {
 }
 void AstRand::dump(std::ostream& str) const {
     Super::dump(str);
-    if (urandom()) str << " [U]";
+    dumpTreeBoolIf(str, "U", urandom());
 }
 void AstRand::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "urandom", urandom());
@@ -4912,8 +4942,8 @@ void AstRandSequence::dumpJson(std::ostream& str) const {
 }
 void AstRange::dump(std::ostream& str) const {
     Super::dump(str);
-    if (fromBracket()) str << " [FB]";
-    if (ascending()) str << " [ASCENDING]";
+    dumpTreeBoolIf(str, "FB", fromBracket());
+    dumpTreeBoolIf(str, "ASCENDING", ascending());
 }
 void AstRange::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, ascending);
@@ -4992,7 +5022,7 @@ void AstRtmdDTEnum::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 void AstRtmdDTPackedArray::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << left() << ":" << right() << "]";
-    if (isSigned()) str << " [signed]";
+    dumpTreeBoolIf(str, "signed", isSigned());
     str << " -> ";
     elemRtmddtp()->dump(str);
 }
@@ -5004,7 +5034,7 @@ void AstRtmdDTPackedArray::dumpJson(std::ostream& str) const {
 }
 void AstRtmdDTPackedStruct::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isSigned()) str << " [signed]";
+    dumpTreeBoolIf(str, "signed", isSigned());
 }
 void AstRtmdDTPackedStruct::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isSigned);
@@ -5012,7 +5042,7 @@ void AstRtmdDTPackedStruct::dumpJson(std::ostream& str) const {
 }
 void AstRtmdDTPackedUnion::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isSigned()) str << " [signed]";
+    dumpTreeBoolIf(str, "signed", isSigned());
 }
 void AstRtmdDTPackedUnion::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isSigned);
@@ -5075,7 +5105,7 @@ bool AstRtmdInstance::sameNode(const AstNode* samep) const {
 }
 void AstRtmdMember::dump(std::ostream& str) const {
     Super::dump(str);
-    str << " [lsb=" << lsb() << "]";
+    dumpTreeNumFunc(str, lsb);
     str << " -> ";
     rtmddtp()->dump(str);
 }
@@ -5090,7 +5120,7 @@ bool AstRtmdPartition::sameNode(const AstNode* samep) const {
 void AstRtmdVar::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [actSet=" << actSetIdx() << "]";
-    if (traced()) str << " [TRACED]";
+    dumpTreeBoolIf(str, "TRACED", traced());
     if (refScopep()) str << " [refScope=" << refScopep()->name() << "]";
     str << " -> ";
     typeDescp()->dump(str);
@@ -5121,7 +5151,7 @@ void AstRtmdVarType::dumpJson(std::ostream& str) const {
 }
 void AstSAnd::dump(std::ostream& str) const {
     Super::dump(str);
-    if (propertyControl()) str << " [PROPERTY_CONTROL]";
+    dumpTreeBoolIf(str, "PROPERTY_CONTROL", propertyControl());
 }
 void AstSAnd::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, propertyControl);
@@ -5129,7 +5159,7 @@ void AstSAnd::dumpJson(std::ostream& str) const {
 }
 void AstSConsRep::dump(std::ostream& str) const {  // LCOV_EXCL_START
     Super::dump(str);
-    if (unbounded()) str << " [unbounded]";
+    dumpTreeBoolIf(str, "unbounded", unbounded());
 }
 void AstSConsRep::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, unbounded);
@@ -5158,10 +5188,10 @@ VFormatAttr AstSFormatArg::formatAttrDefauled(const AstSFormatArg* nodep,
 void AstSFormatF::dump(std::ostream& str) const {
     Super::dump(str);
     if (missingArgChar() != 'd') str << " [" << missingArgChar() << "]";
-    if (exprFormat()) str << " [EXPRFMT]";
-    if (hidden()) str << " [HID]";
-    if (optionalFormat()) str << " [OPTFMT]";
-    if (solverText()) str << " [SOLVERTEXT]";
+    dumpTreeBoolIf(str, "EXPRFMT", exprFormat());
+    dumpTreeBoolIf(str, "HID", hidden());
+    dumpTreeBoolIf(str, "OPTFMT", optionalFormat());
+    dumpTreeBoolIf(str, "SOLVERTEXT", solverText());
 }
 void AstSFormatF::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
@@ -5198,8 +5228,8 @@ void AstSampleQueueDType::dumpSmall(std::ostream& str) const {
 }
 void AstSampled::dump(std::ostream& str) const {
     Super::dump(str);
-    if (internal()) str << " [INTERNAL]";
-    if (timed()) str << " [TIMED]";
+    dumpTreeBoolIf(str, "INTERNAL", internal());
+    dumpTreeBoolIf(str, "TIMED", timed());
 }
 void AstSampled::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, internal);
@@ -5267,9 +5297,9 @@ bool AstScope::sameNode(const AstNode* samep) const {
 }
 void AstScopeName::dump(std::ostream& str) const {
     Super::dump(str);
-    if (dpiExport()) str << " [DPIEX]";
-    if (forFormat()) str << " [FMT]";
-    if (selfRelative()) str << " [SELFREL]";
+    dumpTreeBoolIf(str, "DPIEX", dpiExport());
+    dumpTreeBoolIf(str, "FMT", forFormat());
+    dumpTreeBoolIf(str, "SELFREL", selfRelative());
     str << " scopeAttr=\"" << m_scopeAttr << "\"";
     str << " scopeEntr=\"" << m_scopeEntr << "\"";
 }
@@ -5529,7 +5559,7 @@ void AstSliceSel::dumpJson(std::ostream& str) const {
 }
 void AstStop::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isFatal()) str << " [FATAL]";
+    dumpTreeBoolIf(str, "FATAL", isFatal());
 }
 void AstStop::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFatal);
@@ -5562,7 +5592,7 @@ void AstStrengthSpec::dumpJson(std::ostream& str) const {
 }
 void AstStructDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isClosure()) str << " [CLOSURE]";
+    dumpTreeBoolIf(str, "CLOSURE", isClosure());
 }
 void AstStructDType::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -5803,8 +5833,8 @@ void AstTypeTable::repairCache() {
 string AstTypedef::dtypeName() const { return dtypeNameScopeOf(this) + dtypeNameIdent(name()); }
 void AstTypedef::dump(std::ostream& str) const {
     Super::dump(str);
-    if (attrPublic()) str << " [PUBLIC]";
-    if (isUnderClass()) str << " [UNDCLS]";
+    dumpTreeBoolIf(str, "PUBLIC", attrPublic());
+    dumpTreeBoolIf(str, "UNDCLS", isUnderClass());
     if (subDTypep()) {
         str << " -> ";
         subDTypep()->dump(str);
@@ -5826,7 +5856,7 @@ void AstTypedefFwd::dumpJson(std::ostream& str) const {
 }
 void AstUdpTableLine::dump(std::ostream& str) const {
     Super::dump(str);
-    if (udpIsCombo()) str << " [COMBO]";
+    dumpTreeBoolIf(str, "COMBO", udpIsCombo());
 }
 void AstUdpTableLine::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, udpIsCombo);
@@ -5834,8 +5864,8 @@ void AstUdpTableLine::dumpJson(std::ostream& str) const {
 }
 void AstUnionDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isSoft()) str << " [soft]";
-    if (isTagged()) str << " [tagged]";
+    dumpTreeBoolIf(str, "soft", isSoft());
+    dumpTreeBoolIf(str, "tagged", isTagged());
 }
 void AstUnionDType::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -5848,7 +5878,7 @@ bool AstUnionDType::sameNode(const AstNode* samep) const {
 }
 void AstUnpackArrayDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isCompound()) str << " [COMPOUND]";
+    dumpTreeBoolIf(str, "COMPOUND", isCompound());
     str << " " << declRange();
 }
 void AstUnpackArrayDType::dumpJson(std::ostream& str) const {
@@ -5887,7 +5917,7 @@ std::vector<AstUnpackArrayDType*> AstUnpackArrayDType::unpackDimensions() {
 }
 void AstUnsizedArrayDType::dump(std::ostream& str) const {
     Super::dump(str);
-    if (packed()) str << " [PACKED]";
+    dumpTreeBoolIf(str, "PACKED", packed());
 }
 void AstUnsizedArrayDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, packed);
@@ -5912,8 +5942,8 @@ bool AstUnsizedArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
 }
 void AstUntil::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isStrong()) str << " [strong]";
-    if (isOverlapping()) str << " [overlapping]";
+    dumpTreeBoolIf(str, "strong", isStrong());
+    dumpTreeBoolIf(str, "overlapping", isOverlapping());
 }
 void AstUntil::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
@@ -6085,66 +6115,67 @@ void AstVar::dump(std::ostream& str) const {
     Super::dump(str);
     if (libInoutId()) str << " libInoutId=" << libInoutId();
     if (assertCtlMask()) str << " assertCtlMask=" << assertCtlMask();
-    if (libInoutEnable()) str << " [LIBINOUTEN]";
+    dumpTreeBoolIf(str, "LIBINOUTEN", libInoutEnable());
     if (isIO()) str << " " << direction().ascii();
     if (declDirection() != direction()) str << " dd=" << direction().ascii();
-    if (constPoolEntry()) str << " [CONSTPOOL]";
-    if (covergroupRefMember()) str << " [CGREF]";
-    if (isIndirect()) str << " [INDIRECT]";
-    if (embeddedCovergroup()) str << " [EMBCG]";
-    if (isSc()) str << " [SC]";
+    dumpTreeBoolIf(str, "CONSTPOOL", constPoolEntry());
+    dumpTreeBoolIf(str, "CGREF", covergroupRefMember());
+    dumpTreeBoolIf(str, "INDIRECT", isIndirect());
+    dumpTreeBoolIf(str, "EMBCG", embeddedCovergroup());
+    dumpTreeBoolIf(str, "SC", isSc());
     if (isPrimaryIO()) str << (isInout() ? " [PIO]" : (isWritable() ? " [PO]" : " [PI]"));
-    if (isPrimaryClock()) str << " [PCLK]";
-    if (isPrimaryRegOut()) str << " [PREG]";
-    if (isPrimaryPosedge()) str << " [PPOS]";
-    if (isPrimaryCombOut()) str << " [PCOMB]";
-    if (isPrimaryDataOut()) str << " [PDATA]";
-    if (isConst()) str << " [CONST]";
-    if (isPullup()) str << " [PULLUP]";
-    if (isPulldown()) str << " [PULLDOWN]";
-    if (isIfaceArraySplit()) str << " [IFACEARRAYSPLIT]";
-    if (isSigPublic()) str << " [P]";
-    if (isSigUserRdPublic()) str << " [PRD]";
-    if (isSigUserRWPublic()) str << " [PWR]";
-    if (keepPort()) str << " [KEEPPORT]";
-    if (isReadByDpi()) str << " [DPIRD]";
-    if (isWrittenByDpi()) str << " [DPIWR]";
-    if (isInternal()) str << " [INTERNAL]";
-    if (solverText()) str << " [SOLVERTEXT]";
-    if (isGlobalClockingEvent()) str << " [GCLKEVENT]";
-    if (isLatched()) str << " [LATCHED]";
-    if (isUsedLoopIdx()) str << " [LOOPIDX]";
+    dumpTreeBoolIf(str, "PCLK", isPrimaryClock());
+    dumpTreeBoolIf(str, "PREG", isPrimaryRegOut());
+    dumpTreeBoolIf(str, "PPOS", isPrimaryPosedge());
+    dumpTreeBoolIf(str, "PCOMB", isPrimaryCombOut());
+    dumpTreeBoolIf(str, "PDATA", isPrimaryDataOut());
+    dumpTreeBoolIf(str, "CONST", isConst());
+    dumpTreeBoolIf(str, "PULLUP", isPullup());
+    dumpTreeBoolIf(str, "PULLDOWN", isPulldown());
+    dumpTreeBoolIf(str, "IFACEARRAYSPLIT", isIfaceArraySplit());
+    dumpTreeBoolIf(str, "P", isSigPublic());
+    dumpTreeBoolIf(str, "PRD", isSigUserRdPublic());
+    dumpTreeBoolIf(str, "PWR", isSigUserRWPublic());
+    dumpTreeBoolIf(str, "KEEPPORT", keepPort());
+    dumpTreeBoolIf(str, "DPIRD", isReadByDpi());
+    dumpTreeBoolIf(str, "DPIWR", isWrittenByDpi());
+    dumpTreeBoolIf(str, "INTERNAL", isInternal());
+    dumpTreeBoolIf(str, "SOLVERTEXT", solverText());
+    dumpTreeBoolIf(str, "GCLKEVENT", isGlobalClockingEvent());
+    dumpTreeBoolIf(str, "LATCHED", isLatched());
+    dumpTreeBoolIf(str, "LOOPIDX", isUsedLoopIdx());
     if (rand().isRandomizable()) str << " [" << rand().ascii() << "]";
-    if (noCReset()) str << " [!CRST]";
-    if (eventsUnshared()) str << " [EVUNSH]";
-    if (noReset()) str << " [!RST]";
-    if (zeroReset()) str << " [ZRST]";
-    if (processQueue()) str << " [PROCQ]";
-    if (sampled()) str << " [SAMPLED]";
-    if (isAssertLocal()) str << " [ASSERTLOCAL]";
-    if (isPastValue()) str << " [PASTVALUE]";
-    if (attrFsmState()) str << " [aFSMSTATE]";
-    if (attrFsmArcInclCond()) str << " [aFSMARCCOND]";
+    dumpTreeBoolIf(str, "!CRST", noCReset());
+    dumpTreeBoolIf(str, "EVUNSH", eventsUnshared());
+    dumpTreeBoolIf(str, "!RST", noReset());
+    dumpTreeBoolIf(str, "ZRST", zeroReset());
+    dumpTreeBoolIf(str, "PROCQ", processQueue());
+    dumpTreeBoolIf(str, "SAMPLED", sampled());
+    dumpTreeBoolIf(str, "ASSERTLOCAL", isAssertLocal());
+    dumpTreeBoolIf(str, "PASTVALUE", isPastValue());
+    dumpTreeBoolIf(str, "aFSMSTATE", attrFsmState());
+    dumpTreeBoolIf(str, "aFSMARCCOND", attrFsmArcInclCond());
     if (attrFsmState() || attrFsmArcInclCond()) str << " [" << attrFsmStateExpand() << "]";
-    if (attrFileDescr()) str << " [aFD]";
+    dumpTreeBoolIf(str, "aFD", attrFileDescr());
     if (isFuncReturn()) {
         str << " [FUNCRTN]";
     } else if (isFuncLocal()) {
         str << " [FUNC]";
     }
-    if (hasUserInit()) str << " [UINIT]";
-    if (icoMaybeWritten()) str << " [ICOMAYBEWRITTEN]";
-    if (resolveWrittenInput()) str << " [RESOLVEWRITTENINPUT]";
-    if (isDpiOpenArray()) str << " [DPIOPENA]";
-    if (ignorePostWrite()) str << " [IGNPWR]";
-    if (ignoreSchedWrite()) str << " [IGNWR]";
-    if (ignoreSchedRead()) str << " [IGNRD]";
-    if (isAssertActionPending()) str << " [ASSERTPEND]";
-    if (isStdRandomizeArg()) str << " [STDRANDARG]";
-    if (isRandSizeVar()) str << " [RANDSIZE]";
-    if (solverNative()) str << " [SOLVERNATIVE]";
-    if (solverScalar()) str << " [SOLVERSCALAR]";
-    if (clockvarOutput()) str << " [CLKVAROUT]";
+    dumpTreeBoolIf(str, "FUNCSTATICARG", isFuncStaticArg());
+    dumpTreeBoolIf(str, "UINIT", hasUserInit());
+    dumpTreeBoolIf(str, "ICOMAYBEWRITTEN", icoMaybeWritten());
+    dumpTreeBoolIf(str, "RESOLVEWRITTENINPUT", resolveWrittenInput());
+    dumpTreeBoolIf(str, "DPIOPENA", isDpiOpenArray());
+    dumpTreeBoolIf(str, "IGNPWR", ignorePostWrite());
+    dumpTreeBoolIf(str, "IGNWR", ignoreSchedWrite());
+    dumpTreeBoolIf(str, "IGNRD", ignoreSchedRead());
+    dumpTreeBoolIf(str, "ASSERTPEND", isAssertActionPending());
+    dumpTreeBoolIf(str, "STDRANDARG", isStdRandomizeArg());
+    dumpTreeBoolIf(str, "RANDSIZE", isRandSizeVar());
+    dumpTreeBoolIf(str, "SOLVERNATIVE", solverNative());
+    dumpTreeBoolIf(str, "SOLVERSCALAR", solverScalar());
+    dumpTreeBoolIf(str, "CLKVAROUT", clockvarOutput());
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
     str << " " << varType();
     if (forceRdVarp()) str << " forceRdVarp=" << nodeAddr(forceRdVarp());
@@ -6197,6 +6228,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, resolveWrittenInput);
     dumpJsonBoolFuncIf(str, isDpiOpenArray);
     dumpJsonBoolFuncIf(str, isFuncReturn);
+    dumpJsonBoolFuncIf(str, isFuncStaticArg);
     dumpJsonBoolFuncIf(str, isFuncLocal);
     dumpJsonBoolFuncIf(str, isStdRandomizeArg);
     dumpJsonBoolFuncIf(str, isRandSizeVar);
@@ -6478,7 +6510,7 @@ void AstVarRef::dump(std::ostream& str) const {
     }
 }
 void AstVarRef::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
-int AstVarRef::instrCount() const {
+uint64_t AstVarRef::instrCount() const {
     // Account for the target of hard-coded method calls as just an address computation
     if (const AstCMethodHard* const callp = VN_CAST(backp(), CMethodHard)) {
         if (callp->fromp() == this) return 1;
@@ -6489,7 +6521,7 @@ int AstVarRef::instrCount() const {
 bool AstVarRef::sameNode(const AstNode* samep) const { return sameNode(VN_DBG_AS(samep, VarRef)); }
 void AstVarScope::dump(std::ostream& str) const {
     Super::dump(str);
-    if (isTrace()) str << " [T]";
+    dumpTreeBoolIf(str, "T", isTrace());
     if (scopep()) str << " [scopep=" << nodeAddr(scopep()) << "]";
     if (varp()) {
         str << " -> ";
@@ -6508,13 +6540,13 @@ bool AstVarScope::sameNode(const AstNode* samep) const {
 }
 void AstVarXRef::dump(std::ostream& str) const {
     Super::dump(str);
-    if (containsGenBlock()) str << " [GENBLK]";
-    if (readOnlyModport()) str << " [ROMODPORT]";
-    if (connModport()) str << " [CONNMP]";
-    if (viaInstance()) str << " [VIAINST]";
-    if (assertCtlOptional()) str << " [ACTLOPT]";
-    if (assertCtlAbsolute()) str << " [ACTLABS]";
-    if (upward()) str << " [UPWARD]";
+    dumpTreeBoolIf(str, "GENBLK", containsGenBlock());
+    dumpTreeBoolIf(str, "ROMODPORT", readOnlyModport());
+    dumpTreeBoolIf(str, "CONNMP", connModport());
+    dumpTreeBoolIf(str, "VIAINST", viaInstance());
+    dumpTreeBoolIf(str, "ACTLOPT", assertCtlOptional());
+    dumpTreeBoolIf(str, "ACTLABS", assertCtlAbsolute());
+    dumpTreeBoolIf(str, "UPWARD", upward());
     str << ".=" << dotted() << " ";
     if (inlinedDots() != "") str << " inline.=" << inlinedDots() << " - ";
     if (!resolvedDotted().empty()) str << " resolved.=" << resolvedDotted() << " - ";
@@ -6629,7 +6661,7 @@ bool AstWith::isPure() {
 uint64_t AstWith::s_purityChecks = 0;
 void AstWithParse::dump(std::ostream& str) const {
     Super::dump(str);
-    if (m_restricted) str << " [RESTRICTED]";
+    dumpTreeBoolIf(str, "RESTRICTED", m_restricted);
 }
 void AstWithParse::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "restricted", m_restricted);

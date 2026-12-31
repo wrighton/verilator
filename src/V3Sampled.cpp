@@ -394,7 +394,8 @@ class SampledVisitor final : public VNVisitor {
     void visit(AstScope* nodep) override {
         VL_RESTORER(m_scopep);
         VL_RESTORER(m_timeVscp);
-        m_scopep = nodep;
+        // Not a member of each object, for a class
+        m_scopep = VN_IS(nodep->modp(), Class) ? v3Global.rootp()->topScopep()->scopep() : nodep;
         m_timeVscp = nullptr;
         iterateChildren(nodep);
     }

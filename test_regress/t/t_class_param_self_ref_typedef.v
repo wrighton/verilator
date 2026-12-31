@@ -8,10 +8,11 @@
 // without #() denotes the current specialization. A typedef reached through
 // such a self reference must resolve against the specialization's type
 // parameters, not the template's defaults. Covers both a typedef declared in
-// the class itself and one inherited from a base class. With a parameter list,
-// or through a typedef, the name denotes that specialization instead, the
-// default one for #(), also in out-of-block methods. A bare reference from a
-// nested class denotes the specialization enclosing it.
+// the class itself and one inherited from a base class.
+// With a parameter list, or through a typedef, the name denotes that
+// specialization instead, the default one for #(), also in out-of-block
+// methods. A bare reference from a nested class denotes the specialization
+// enclosing it.
 
 // verilog_format: off
 `define stop $stop

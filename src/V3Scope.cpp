@@ -19,7 +19,6 @@
 //              SCOPE
 //                      {all blocked statements}
 //
-//      Make the last initial procedure of the programs to end call $finish
 //      Kill the threads of a program when its initial procedures have ended
 //
 //      Share the ordered union of absolute assertion targets among callers with
@@ -356,16 +355,14 @@ class ScopeVisitor final : public VNVisitor {
         return new AstEq{fl, new AstVarRef{fl, countp, VAccess::READ},
                          new AstConst{fl, AstConst::WidthedValue{}, 32, 0}};
     }
-    // Make the simulation finish when all program initial procedures have ended
-    void makeProgramFinish(AstTopScope* topScopep) {
-        // IEEE 1800-2023 24.7: Implicit $finish once all initial procedures within all
-        // programs have ended. Count the running procedures down, and finish at zero.
-        AstVarScope* const countp = newInitialsCounter(
-            topScopep, "__VprogramInitials", static_cast<uint32_t>(m_programInitials.size()));
-        // Also, once all initial procedures of one program have ended, their descendant threads
-        // are killed. Each ended procedure waits for its program's count to reach zero, then
-        // disables its own forks. Without --timing there are no such threads.
-        const bool killThreads = v3Global.opt.timing().isSetTrue();
+    // Kill the threads of a program when its initial procedures have ended
+    void makeProgramKillThreads(AstTopScope* topScopep) {
+        // IEEE 1800-2023 24.7: Once all initial procedures of one program have ended, their
+        // descendant threads are killed. Each ended procedure waits for its program's count to
+        // reach zero, then disables its own forks. V3Fork runs the body of each in a subprocess,
+        // so one killed or disabled counts as ended too. Without --timing there are no such
+        // threads. The end of all such procedures finishes the simulation, see VlProgramInitial.
+        if (!v3Global.opt.timing().isSetTrue()) return;
         // A program instance is its scope, plus the name of a program nested in it
         using ProgramInstance = std::pair<const AstScope*, std::string>;
         const auto instanceOf = [](const std::pair<AstInitial*, const AstScope*>& pair) {
@@ -377,8 +374,6 @@ class ScopeVisitor final : public VNVisitor {
         for (const auto& pair : m_programInitials) {
             AstInitial* const initialp = pair.first;
             FileLine* const fl = initialp->fileline();
-            initialp->addStmtsp(new AstIf{fl, makeCountDown(initialp, countp), new AstFinish{fl}});
-            if (!killThreads) continue;
             AstVarScope*& programCountpr = programCountps[instanceOf(pair)];
             if (!programCountpr) {
                 programCountpr = newInitialsCounter(
@@ -601,7 +596,7 @@ class ScopeVisitor final : public VNVisitor {
         }
         if (v3Global.opt.mtasks()) V3Control::applyThreadsGroupWorkers(m_scopes);
         cleanupVarRefs();
-        if (!m_programInitials.empty()) makeProgramFinish(nodep->topScopep());
+        if (!m_programInitials.empty()) makeProgramKillThreads(nodep->topScopep());
     }
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_vpiBlocksp);
@@ -704,8 +699,10 @@ class ScopeVisitor final : public VNVisitor {
         VL_RESTORER(m_aboveCellp);
         VL_RESTORER(m_aboveScopep);
         VL_RESTORER(m_modp);
+        VL_RESTORER(m_last);
         m_aboveScopep = m_scopep;
         m_modp = nodep;
+        m_last = true;  // Scoped once, so move contents (method calls keep pointing to them)
 
         string scopename;
         if (!m_aboveScopep) {
@@ -844,12 +841,7 @@ class ScopeVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         // Add to list of blocks under this scope
         UINFO(4, "    FTASK " << nodep);
-        AstNodeFTask* const clonep = [&]() {
-            VL_RESTORER(m_last);
-            // Only one scope will be created, so avoid pointless cloning
-            if (nodep->classMethod()) m_last = true;
-            return cloneOrMove(nodep);
-        }();
+        AstNodeFTask* const clonep = cloneOrMove(nodep);
         clonep->user2p(clonep);  // For recursive self-references after cloneTree
         // We iterate under the *clone*
         iterateChildren(clonep);

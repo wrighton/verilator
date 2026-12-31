@@ -1172,6 +1172,21 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
                                           V3UniqueNames& names) {
     // Class processes run in the scope of their instance, not one of a module
     if (VN_IS(site.modp, Class) || !actionRunsReactive(actionsp)) return actionsp;
+    // Whether a pass action runs is decided with its attempt, in the Observed region, so test its
+    // pass control before noting it pending, not when it runs, after other actions, which may
+    // change the control (IEEE 1800-2023 4.4.2.5, 20.11)
+    if (VN_IS(actionsp, If) && VN_AS(actionsp, If)->isAssertPassGate()) {
+        AstIf* const gatep = VN_AS(actionsp, If);
+        UASSERT_OBJ(!gatep->elsesp(), gatep, "Pass control test with an else");
+        AstNodeStmt* const nextp = VN_CAST(gatep->nextp(), NodeStmt);
+        if (nextp) nextp->unlinkFrBackWithNext();
+        if (gatep->thensp()) {
+            AstNodeStmt* const bodyp = gatep->thensp()->unlinkFrBackWithNext();
+            gatep->addThensp(newPending(site, bodyp, names));
+        }
+        AstNodeStmt* const restp = nextp ? newPending(site, nextp, names) : nullptr;
+        return AstNode::addNextNull<AstNodeStmt>(gatep, restp);
+    }
     FileLine* const flp = actionsp->fileline();
     // The action keeps the scope of the assertion, which V3Begin would have added
     if (!site.scope.empty()) {
@@ -1195,22 +1210,15 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
         // Drop what is pending if an $assertkill came after its evaluation, before any action
         // runs, which may call one too
         ++m_statKillChecks;
-        // The checks come before the actions of all assertions, after the flush, as an assertion
-        // ending its attempts itself on a kill adds no check, each after a read of the count it
-        // compares, once per runner
-        const auto addCheckp = [&](AstNodeStmt* nodep) {
-            AstNode* afterp = runnerr.lastCheckp;
-            AstNode* const firstp = runnerr.bodyp->thensp();
-            if (!afterp && VN_IS(firstp, CStmt)) afterp = firstp;
-            if (afterp) {
-                afterp->addNextHere(nodep);
-            } else if (firstp) {
-                firstp->addHereThisAsNext(nodep);
-            } else {
-                runnerr.bodyp->addThensp(nodep);
-            }
-            runnerr.lastCheckp = nodep;
-        };
+        // An attempt decided in the Observed region has its action run (IEEE 1800-2023 4.4.2.5,
+        // 20.11), so the checks are made there, before the actions of all assertions, also of
+        // other runners, each after a read of the count it compares, once per runner
+        if (!runnerr.checkerp) {
+            runnerr.checkerp = new AstAlwaysObserved{
+                flp, runnerr.runnerp->sentreep()->cloneTree(false), nullptr};
+            runnerr.runnerp->addHereThisAsNext(runnerr.checkerp);
+        }
+        const auto addCheckp = [&](AstNodeStmt* nodep) { runnerr.checkerp->addStmtsp(nodep); };
         AstNodeExpr* const countp = newKillCountp(site);
         AstVar* killNowp = nullptr;
         for (const auto& it : runnerr.killNows) {
@@ -1223,7 +1231,8 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
             runnerr.killNows.emplace_back(countp->cloneTree(false), killNowp);
         }
         VL_DO_DANGLING(countp->deleteTree(), countp);
-        AstCStmt* const checkp = new AstCStmt{flp, "VL_ASSERT_ACTION_DROP("};
+        AstCStmt* const checkp
+            = new AstCStmt{flp, "VL_ASSERT_ACTION_DROP(", VCStmtType::ASSERT_ACTION_CHECK};
         checkp->add(newPendingRefp(VAccess::READWRITE));
         checkp->add(", ");
         checkp->add(new AstVarRef{flp, killNowp, VAccess::READ});
@@ -1280,18 +1289,19 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
 class AssertDropUnreachedVisitor final : public VNVisitor {
     // NODE STATE
     //  AstVarScope::user1()  -> bool. A pending count made pending outside the runners
-    //  AstAlwaysReactive::user2()  -> bool. Runs a pending count made pending elsewhere
+    //  AstNodeProcedure::user2()  -> bool. Runs, or checks, a pending count made pending elsewhere
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
 
-    // A reference of a runner to a pending count, with where it is
+    // A reference of a runner, or its checks, to a pending count, with where it is
     struct RunnerRef final {
         AstVarRef* refp;  // The reference
-        AstAlwaysReactive* runnerp;  // Its runner
+        AstNodeProcedure* runnerp;  // Its runner, or the process of the checks
         AstNodeStmt* stmtp;  // Its loop or statement to drop with the count, or nullptr
     };
     std::vector<RunnerRef> m_runnerRefs;
-    AstAlwaysReactive* m_runnerp = nullptr;  // Current runner
+    AstNodeProcedure* m_runnerp = nullptr;  // Current runner
+    AstAlwaysObserved* m_observedp = nullptr;  // Current process of the Observed region
     AstNodeStmt* m_stmtp = nullptr;  // Current loop or statement of the runner
     size_t m_statDropped = 0;  // Statistic tracking
 
@@ -1300,13 +1310,22 @@ class AssertDropUnreachedVisitor final : public VNVisitor {
         m_runnerp = nodep;
         iterateChildren(nodep);
     }
+    void visit(AstAlwaysObserved* nodep) override {
+        VL_RESTORER(m_observedp);
+        m_observedp = nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstLoop* nodep) override {
         VL_RESTORER(m_stmtp);
         if (m_runnerp && !m_stmtp) m_stmtp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstCStmt* nodep) override {
+        VL_RESTORER(m_runnerp);
         VL_RESTORER(m_stmtp);
+        if (m_observedp && nodep->stmtType() == VCStmtType::ASSERT_ACTION_CHECK) {
+            m_runnerp = m_observedp;
+        }
         if (m_runnerp && !m_stmtp) m_stmtp = nodep;
         iterateChildren(nodep);
     }
@@ -2205,13 +2224,62 @@ static bool isSampledWhole(const AstVar* varp) {
     return varp && !isProceduralAutomatic(varp) && !varp->isTemp();
 }
 
+// Zero the X and Z bits of a constant, or of all elements or members of an unpacked one,
+// of a default sampled value, else V3Unknown would randomize them
+static void zeroUnknownBits(AstNode* nodep) {
+    if (v3Global.opt.serializeOnly() || v3Global.opt.fourstate()) return;
+    if (!VN_IS(nodep, Const) && !VN_IS(nodep, ConsArray) && !VN_IS(nodep, ConsStruct)) return;
+    if (!VN_AS(nodep, NodeExpr)->isConstantTree()) return;
+    nodep->foreach([](AstConst* constp) {
+        if (constp->num().isAnyXZ()) constp->num().opBitsOne(constp->num());
+    });
+}
+
 // Prepare one default sampled expression.
 class DefaultSampledValueVisitor final : public VNVisitor {
     // STATE
     const AssertCheckerFormals* const m_formalsp;  // Defaults of checker formals
     std::unordered_set<const AstNodeExpr*> m_guardedps;  // Expressions guardHandle did
+    bool m_replacedUnknown = false;  // Replaced something with an unknown default value
 
     // METHODS
+    // Replace an expression with its default value
+    void replaceDefault(AstNodeExpr* nodep, AstNodeExpr* newp) {
+        newp->foreach([this](const AstConst* constp) {
+            if (constp->num().isAnyXZ()) m_replacedUnknown = true;
+        });
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    // The default value of a member of an unpacked structure: its initial value, if any (IEEE
+    // 1800-2023 7.2.2)
+    static AstNodeExpr* newMemberDefault(FileLine* flp, AstMemberDType* memberp) {
+        AstNodeExpr* const valuep = VN_CAST(memberp->valuep(), NodeExpr);
+        return valuep ? valuep->cloneTree(false) : newTypeDefault(flp, memberp->subDTypep());
+    }
+    // The default value of a selection from a value that is the default of its type, or, if
+    // unknownSelp, of a selection from what that selects by an unknown index
+    static AstNodeExpr* newSelectDefault(AstNodeExpr* nodep, const AstNodeExpr* unknownSelp) {
+        // The member nearest the variable with an initial value, which includes the values of
+        // the members below it
+        AstStructSel* memberSelp = nullptr;
+        for (AstNodeExpr* selp = nodep; selp != unknownSelp && selectFromp(selp);
+             selp = selectFromp(selp)) {
+            AstStructSel* const structSelp = VN_CAST(selp, StructSel);
+            if (structSelp && VN_IS(structSelp->memberp()->valuep(), NodeExpr)) {
+                memberSelp = structSelp;
+            }
+        }
+        if (!memberSelp) return newTypeDefault(nodep->fileline(), nodep->dtypep());
+        AstNodeExpr* const valuep = newMemberDefault(nodep->fileline(), memberSelp->memberp());
+        if (memberSelp == nodep) return valuep;
+        // Select from the member's initial value as from the member
+        AstNodeExpr* const resultp = nodep->cloneTreePure(false);
+        AstNode* const oldp = memberSelp->clonep();
+        oldp->replaceWith(valuep);
+        VL_DO_DANGLING(oldp->deleteTree(), oldp);
+        return resultp;
+    }
     static AstNodeExpr* newTypeDefault(FileLine* flp, AstNodeDType* dtypep) {
         AstNodeDType* const skipDtp = dtypep->skipRefp();
         if (AstUnpackArrayDType* const arrayp = VN_CAST(skipDtp, UnpackArrayDType)) {
@@ -2222,8 +2290,8 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             AstConsStruct* const consp = new AstConsStruct{flp, structp};
             for (AstMemberDType* memberp = structp->membersp(); memberp;
                  memberp = VN_AS(memberp->nextp(), MemberDType)) {
-                consp->addItemsp(new AstConsStructItem{flp, memberp,
-                                                       newTypeDefault(flp, memberp->subDTypep())});
+                consp->addItemsp(
+                    new AstConsStructItem{flp, memberp, newMemberDefault(flp, memberp)});
             }
             return consp;
         }
@@ -2239,6 +2307,9 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         if (dtypep->isDynamicallySized() || VN_IS(dtypep, ClassRefDType)) return false;
         if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
             return hasConstant(arrayp->subDTypep());
+        }
+        if (const AstUnionDType* const unionp = VN_CAST(dtypep, UnionDType)) {
+            return unionp->packed();
         }
         const AstStructDType* const structp = VN_CAST(dtypep, StructDType);
         if (!structp) return true;
@@ -2268,6 +2339,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             defaultp = new AstConst{flp, AstConst::String{}, ""};
         } else if (hasConstant(dtypep)) {
             defaultp = newTypeDefault(flp, nodep->dtypep());
+            zeroUnknownBits(defaultp);
         } else {
             return;
         }
@@ -2297,23 +2369,34 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             = refp && hasDefaultValue(refp->varp()) && !m_formalsp->defaultOf(refp->varp());
         // As for a whole variable, a selection with no constant keeps reading the variable
         if (isDefault && !hasConstant(nodep->dtypep())) return;
-        if (!isDefault) {
+        const AstNodeExpr* unknownSelp = nullptr;  // Outermost selection by an unknown index
+        {
+            const bool baseDefault = isDefault;
             AstNodeExpr* selp = nodep;
             for (; selectFromp(selp); selp = selectFromp(selp)) {
                 // The index of an AstNodeSel or AstSel; an AstStructSel has none
                 AstNodeBiop* const biopp = VN_CAST(selp, NodeBiop);
                 if (!biopp) continue;
-                iterate(biopp->rhsp());
-                const AstConst* const constp
-                    = VN_CAST(V3Const::constifyEdit(biopp->rhsp()), Const);
-                if (constp && constp->num().isAnyXZ()) isDefault = true;
+                bool readsUnknown;
+                {
+                    VL_RESTORER(m_replacedUnknown);
+                    m_replacedUnknown = false;
+                    iterate(biopp->rhsp());
+                    readsUnknown = m_replacedUnknown;
+                }
+                const AstNode* const indexp = V3Const::constifyEdit(biopp->rhsp());
+                const auto isUnknown
+                    = [](const AstConst* constp) { return constp->num().isAnyXZ(); };
+                const AstConst* const constp = VN_CAST(indexp, Const);
+                // An index computed from an unknown value, as by a function, is taken as unknown
+                if (constp ? isUnknown(constp) : (readsUnknown && indexp->exists(isUnknown))) {
+                    isDefault = true;
+                    if (!unknownSelp) unknownSelp = selp;
+                }
             }
-            iterate(selp);
+            if (!baseDefault) iterate(selp);
         }
-        if (isDefault) {
-            nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        }
+        if (isDefault) replaceDefault(nodep, newSelectDefault(nodep, unknownSelp));
     }
 
     // VISITORS
@@ -2338,8 +2421,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         if (AstConst* const constp = m_formalsp->defaultOf(varp)) {
             AstConst* const newp = constp->cloneTree(false);
             newp->dtypeFrom(nodep);
-            nodep->replaceWith(newp);
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            replaceDefault(nodep, newp);
             return;
         }
         if (!hasDefaultValue(varp)) {
@@ -2365,8 +2447,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         // No constant may have its value, but before any process runs the variable has the
         // default value of its type
         if (!hasConstant(nodep->dtypep())) return;
-        nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
-        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        replaceDefault(nodep, newTypeDefault(nodep->fileline(), nodep->dtypep()));
     }
     // The default sampled value of a past value is that of its expression, its value before
     // enough clock ticks (IEEE 1800-2023 16.9.3)
@@ -2381,8 +2462,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         // is the default value of its type (IEEE 1800-2023 16.5.1), also before its object
         // exists. Otherwise only the handle is sampled.
         if (isSampledWhole(memberRootVarp(nodep->fromp())) && hasConstant(nodep->dtypep())) {
-            nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            replaceDefault(nodep, newTypeDefault(nodep->fileline(), nodep->dtypep()));
         } else {
             iterateChildren(nodep);
             guardHandle(nodep, nodep->fromp());
@@ -4947,7 +5027,6 @@ class AssertVisitor final : public VNVisitor {
             if (sentreep) {
                 // The process of the concurrent assertion is clocked by it
                 UASSERT_OBJ(m_assertCoverp, nodep, "Concurrent assertion not in its process");
-                m_assertCoverp->keyword(VAlwaysKwd::ALWAYS);
                 m_assertCoverp->sentreep(sentreep);
             }
             nodep->replaceWith(bodysp);
@@ -5372,6 +5451,7 @@ class AssertVisitor final : public VNVisitor {
             m_inPast = true;
             nodep->initp(nodep->exprp()->cloneTreePure(false));
             { DefaultSampledValueVisitor{nodep->initp(), &m_checkerFormals}; }
+            zeroUnknownBits(V3Const::constifyEdit(nodep->initp()));
         }
         AstNodeExpr* const initp = nodep->initp() ? nodep->initp()->unlinkFrBack() : nullptr;
         iterateChildren(nodep);
@@ -6144,9 +6224,7 @@ class AssertVisitor final : public VNVisitor {
         m_obsDoneVarp = nullptr;
         iterateChildren(nodep);
         if (m_obsFlushp) VL_DO_DANGLING(m_obsFlushp->deleteTree(), m_obsFlushp);
-        if (nodep->keyword() == VAlwaysKwd::ASSERT_COVER) {
-            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-        }
+        if (!nodep->sentreep()) VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
     void visit(AstNodeProcedure* nodep) override {
         VL_RESTORER(m_procedurep);

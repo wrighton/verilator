@@ -19,6 +19,23 @@ module t (
     if ($past(d, 32'h7ffffffc)) $stop;
   end
 
+  localparam int TICKS[1] = '{1};
+  always @(posedge clk) begin
+    if ($past(d, TICKS)) $stop;
+  end
+
+  real reals[2];
+  string strings[2];
+  typedef struct {int a;} unpacked_t;
+  unpacked_t structs[2];
+  chandle handle;
+  always @(posedge clk) begin
+    if ($stable(reals)) $stop;
+    if ($changed(strings)) $stop;
+    if ($stable(structs)) $stop;
+  end
+  assert property (@(posedge clk) $stable(handle));
+
   // An automatic variable is not legal in the clocking event (IEEE 1800-2023 16.9.3)
   logic [3:0] clks;
   logic [3:0] q;

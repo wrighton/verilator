@@ -725,7 +725,8 @@ class ParamProcessor final {
             if (!ifrtp->modportName().empty()) key += "." + ifrtp->modportName();
         } else if (const AstNodeUOrStructDType* const dtypep
                    = VN_CAST(nodep, NodeUOrStructDType)) {
-            if (!key.empty()) key = scopedName(dtypep, key);  // As for classes
+            // Use the declared type, as V3Width puts a 4-state copy of it in the type table
+            key = dtypep->originalOrThisDTypep()->declScope() + key;
             key += " ";
             key += dtypep->verilogKwd();
             key += " {";
@@ -840,7 +841,8 @@ class ParamProcessor final {
         } else if (const AstEnumDType* const dtypep = VN_CAST(nodep, EnumDType)) {
             // With the items, as prettyDTypeName() omits them, yet a specialization of a class
             // may declare an enumeration of the same name with other values
-            if (!key.empty()) key = scopedName(dtypep, key);  // As for classes
+            // Use the declared type, as V3Width puts a 4-state copy of it in the type table
+            key = dtypep->originalOrThisDTypep()->declScope() + key;
             key += " enum {";
             for (const AstEnumItem* const itemp : dtypep->originalOrThisDTypep()->itemspList()) {
                 const AstConst* const constp = VN_CAST(itemp->valuep(), Const);
@@ -3307,12 +3309,17 @@ private:
             // Look up the name first: other variables may have types not linked yet
             const auto iter = paramspMap.find(varp->name());
             if (iter == paramspMap.end()) continue;
-            AstNodeDType* const dtypep = varp->subDTypep()->elemDTypep();
-            AstIfaceGenericDType* const ifaceGDTypep = VN_AS(dtypep, IfaceGenericDType);
-            AstNode* const backp = ifaceGDTypep->backp();
-            ifaceGDTypep->unlinkFrBack();
             const AstPin* const paramp = iter->second;
             paramspMap.erase(iter);
+            // A reused specialization's port was already set by its first use
+            AstNodeDType* const dtypep = varp->subDTypep()->elemDTypep();
+            AstIfaceGenericDType* const ifaceGDTypep = VN_CAST(dtypep, IfaceGenericDType);
+            if (!ifaceGDTypep) {
+                if (paramspMap.empty()) return;
+                continue;
+            }
+            AstNode* const backp = ifaceGDTypep->backp();
+            ifaceGDTypep->unlinkFrBack();
             const AstIfaceRefDType* const ifacerefp = VN_AS(paramp->exprp(), IfaceRefDType);
             // The modport the port names, else the one its connection names
             const bool portModport = !ifaceGDTypep->modportName().empty();
@@ -8549,6 +8556,12 @@ public:
                 if (refp->containsGenBlock()) refp->itemp(nullptr);
             }
         });
+        // Discard anything bound into a missing module, so it is not elaborated
+        for (AstNodeModule* const modp : netlistp->modulespList()) {
+            if (!VN_IS(modp, NotFoundModule) || !modp->stmtsp()) continue;
+            AstNode* const stmtsp = modp->stmtsp()->unlinkFrBackWithNext();
+            VL_DO_DANGLING(pushDeletep(stmtsp), stmtsp);
+        }
         // Relies on modules already being in top-down-order
         ParamVisitor paramVisitor{m_state /*ref*/, netlistp};
 

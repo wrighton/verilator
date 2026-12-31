@@ -24,7 +24,7 @@ task automatic test;
   fork
     c.get_x(o);
   join_any
-  `checkd(o, 100);
+  if (o != 100) $stop;
 endtask
 
 class Accessor;

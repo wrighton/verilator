@@ -4,6 +4,28 @@
 // SPDX-FileCopyrightText: 2016 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+class Cls #(
+    parameter P = 1
+);
+  localparam int NBITS = $bits(P);
+endclass
+
+class ClsSigned #(
+    parameter signed P = 32'd1
+);
+endclass
+
+class ClsByte #(
+    parameter byte P = 0
+);
+endclass
+
 // See issue #1991
 
 // verilog_format: off
@@ -11,7 +33,7 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-class Cls #(
+class ClsAddr #(
     ADDR = 2
 );
   static int marker;
@@ -63,9 +85,9 @@ module t (
   // An equal value of the same width and signedness is the default
   localparam int W = 2;
   localparam bit signed [31:0] WB = 2;
-  Cls #(W) cls_w = new;
-  Cls #() cls_dflt = cls_w;
-  Cls #(WB) cls_wb = cls_w;
+  ClsAddr #(W) cls_w = new;
+  ClsAddr #() cls_dflt = cls_w;
+  ClsAddr #(WB) cls_wb = cls_w;
 
   // An untyped parameter whose default is a cast is of the type of that value, so an equal value
   // of that type is the default
@@ -117,17 +139,69 @@ module t (
     `checkd($bits(d2.ADDR), 32);
     `checkd(d1.SIGNED < 0, 1'b1);
     `checkd(d2.SIGNED > 0, 1'b1);
-    `checkd($bits(Cls#(2'd2)::ADDR), 2);
-    `checkd($bits(Cls#()::ADDR), 32);
+    `checkd($bits(ClsAddr#(2'd2)::ADDR), 2);
+    `checkd($bits(ClsAddr#()::ADDR), 32);
     `checkd($bits(i0.ADDR), 2);
     `checkd(cls_dflt == cls_w, 1'b1);
     `checkd(cls_wb == cls_w, 1'b1);
     // Specializations by equal values of other types are other classes
-    Cls#(32'd2)::marker = 5;
-    `checkd(Cls#(2'd2)::marker, 0);
-    `checkd(Cls#(32'd2)::marker, 5);
+    ClsAddr#(32'd2)::marker = 5;
+    `checkd(ClsAddr#(2'd2)::marker, 0);
+    `checkd(ClsAddr#(32'd2)::marker, 5);
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+
+  // An untyped parameter takes the width of its override, even when the values compare equal
+  sub #(.P(1'b1)) u_lone ();
+  sub #(.P(1), .Q(5)) u_int_first ();
+  sub #(.P(1'b1), .Q(5)) u_bit_second ();
+  sub #(.P(1'b1), .Q(6)) u_bit_first ();
+  sub #(.P(1), .Q(6)) u_int_second ();
+  initial begin
+    `checkd($bits(u_lone.P), 1);
+    `checkd($bits(u_int_first.P), 32);
+    `checkd($bits(u_bit_second.P), 1);
+    `checkd($bits(u_bit_first.P), 1);
+    `checkd($bits(u_int_second.P), 32);
+    `checkd(Cls#(1'b1)::NBITS, 1);
+    `checkd(Cls#(1)::NBITS, 32);
+  end
+
+  // An untyped parameter takes the signedness of its override, seen in sign extension
+  sub #(.S(32'hffff_ffff)) u_unsigned_default ();
+  sub #(.S(-2)) u_signed ();
+  sub #(.S(32'hffff_fffe)) u_unsigned ();
+  sub #(.S($signed(8'hf5))) u_signed8 ();
+  sub #(.S(8'hf5)) u_unsigned8 ();
+  initial begin
+    `checkh(33'(u_unsigned_default.S), 33'h0_ffff_ffff);
+    `checkh(33'(u_signed.S), 33'h1_ffff_fffe);
+    `checkh(33'(u_unsigned.S), 33'h0_ffff_fffe);
+    `checkh(33'(u_signed8.S), 33'h1_ffff_fff5);
+    `checkh(33'(u_unsigned8.S), 33'h0_0000_00f5);
+  end
+
+  // A 'signed' parameter takes only its width from its value, so overrides equal to the default
+  // give the same type, and the assignments are legal (IEEE 1800-2023 8.25)
+  initial begin
+    ClsSigned #(32'd1) cs_unsigned;
+    ClsSigned #(1) cs_signed;
+    ClsSigned cs_default;
+    cs_default = new;
+    cs_unsigned = cs_default;
+    cs_signed = cs_default;
+  end
+
+  // A typed parameter takes the declared type, so overrides differing only in signedness give
+  // the same type, and the assignments are legal (IEEE 1800-2023 8.25)
+  initial begin
+    ClsByte #(8'sd5) cb_signed;
+    ClsByte #(8'd5) cb_unsigned;
+    ClsByte #($signed(8'd5)) cb_cast;
+    cb_signed = new;
+    cb_unsigned = cb_signed;
+    cb_cast = cb_signed;
   end
 
 endmodule
@@ -141,5 +215,12 @@ endmodule
 module socket_default #(
     ADDR = 2,
     SIGNED = 4'b1111
+) ();
+endmodule
+
+module sub #(
+    parameter P = 1,
+    parameter Q = 8,
+    parameter S = 32'shffff_ffff
 ) ();
 endmodule

@@ -14,7 +14,9 @@ test.scenarios('vlt', 'ms')
 
 test.compile(make_top_shell=False,
              make_pli=True,
-             verilator_flags2=["--binary --vpi --public-flat-rw --no-l2name", test.pli_filename])
+             verilator_flags2=[
+                 "--binary --no-main-clk --vpi --public-flat-rw --no-l2name", test.pli_filename
+             ])
 
 # The DPI imports live in the VPI library; t_xq is called from a VPI callback
 test.execute(use_libvpi=True,

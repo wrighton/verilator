@@ -58,6 +58,7 @@ class LinkParseVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     // If set, move AstVar->valuep() initial values to this module
     ImplTypedefMap m_implTypedef;  // Created typedefs for each <container,name>
+    AstNode* m_implAbovep = nullptr;  // Innermost node to put created typedefs in or after
     AstVar* m_varp = nullptr;  // Variable we're under
     AstNodeModule* m_valueModp = nullptr;  // Module to move initial values into
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -420,6 +421,8 @@ class LinkParseVisitor final : public VNVisitor {
 
         V3Control::applyFTask(m_modp, nodep);
         cleanFileline(nodep);
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
         VL_RESTORER(m_ftaskp);
         m_ftaskp = nodep;
         VL_RESTORER(m_blockAddAutomaticStmtp);
@@ -485,6 +488,17 @@ class LinkParseVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstNodeDType* nodep) override { visitIterateNodeDType(nodep); }
+    void visit(AstParamTypeDType* nodep) override {
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
+        visitIterateNodeDType(nodep);
+    }
+    void visit(AstTypedef* nodep) override {
+        cleanFileline(nodep);
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstPackArrayDType* nodep) override {
         warnPackedSize(nodep->rangep());
         visitIterateNodeDType(nodep);
@@ -544,6 +558,8 @@ class LinkParseVisitor final : public VNVisitor {
     void visit(AstVar* nodep) override {
         cleanFileline(nodep);
         UINFO(9, "VAR " << nodep);
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
         const AstClass* const classp = VN_CAST(m_modp, Class);
         if (classp && classp->isCovergroup() && nodep->isClassMember() && !nodep->isFuncLocal()
             && (nodep->declDirection().isRef() || nodep->declDirection().isConstRef())) {
@@ -979,32 +995,28 @@ class LinkParseVisitor final : public VNVisitor {
             defp = it->second;
             UINFO(9, "Reused impltypedef " << nodep << "  -->  " << defp);
         } else {
-            // Definition must be inserted right after the variable (etc) that needed it
-            // AstVar, AstTypedef, AstNodeFTask, AstParamTypeDType are common containers.
-            // A function return variable is not in a list, so after its function instead.
-            AstNode* backp = nodep->backp();
-            bool inDimensions = true;  // Only unpacked dimensions are between it and backp
-            for (; backp; backp = backp->backp()) {
-                const AstVar* const varp = VN_CAST(backp, Var);
-                if ((varp && !varp->isFuncReturn()) || VN_IS(backp, Typedef)
-                    || VN_IS(backp, NodeFTask) || VN_IS(backp, ParamTypeDType))
-                    break;
+            bool inDimensions = true;  // Only unpacked dimensions are between it and its container
+            for (const AstNode* backp = nodep->backp(); backp && backp != m_implAbovep;
+                 backp = backp->backp()) {
                 if (!VN_IS(backp, NodeDType) || VN_IS(backp, MemberDType)
                     || VN_IS(backp, PackArrayDType)) {
                     inDimensions = false;
+                    break;
                 }
             }
-            UASSERT_OBJ(backp, nodep,
+            UASSERT_OBJ(m_implAbovep, nodep,
                         "Implicit enum/struct type created under unexpected node type");
             AstNodeDType* const dtypep = nodep->childDTypep();
             // An unpacked struct or union is named and emitted through the typedef holding it, so
             // one in unpacked dimensions of a typedef needs a typedef of its own. In a packed
             // dimension it is an error, reported later.
             AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType);
-            const bool ownTypedef = VN_IS(backp, Typedef) && inDimensions
-                                    && nodep->backp() != backp && sdtypep && !sdtypep->packed();
+            const bool ownTypedef = VN_IS(m_implAbovep, Typedef) && inDimensions
+                                    && nodep->backp() != m_implAbovep && sdtypep
+                                    && !sdtypep->packed();
             dtypep->unlinkFrBack();
-            if ((VN_IS(backp, Typedef) || VN_IS(backp, ParamTypeDType)) && !ownTypedef) {
+            if ((VN_IS(m_implAbovep, Typedef) || VN_IS(m_implAbovep, ParamTypeDType))
+                && !ownTypedef) {
                 // A typedef doesn't need us to make yet another level of typedefing
                 // For typedefs just remove the AstRefDType level of abstraction
                 nodep->replaceWith(dtypep);
@@ -1020,7 +1032,24 @@ class LinkParseVisitor final : public VNVisitor {
                 // But the m_implTypedef is stil by old name so we can find it for next new lookups
                 defp->name("__typeimpmod" + cvtToStr(m_implTypedef.size()));
                 UINFO(9, "New impltypedef " << defp);
-                backp->addNextHere(defp);
+                if (AstNodeBlock* const blockp = VN_CAST(m_implAbovep, NodeBlock)) {
+                    blockp->addDeclsp(defp);
+                } else if (AstGenBlock* const genp = VN_CAST(m_implAbovep, GenBlock)) {
+                    genp->addItemsp(defp);
+                } else if (AstGenFor* const forp = VN_CAST(m_implAbovep, GenFor)) {
+                    forp->addItemsp(defp);
+                } else if (AstNodeModule* const modp = VN_CAST(m_implAbovep, NodeModule)) {
+                    modp->addStmtsp(defp);
+                } else if (AstNodeFTask* const ftaskp = VN_CAST(m_implAbovep, NodeFTask)) {
+                    ftaskp->addDeclsp(defp);
+                } else if (VN_IS(m_implAbovep, Var) && VN_AS(m_implAbovep, Var)->isFuncReturn()) {
+                    // The type a function returns is needed outside of the function
+                    m_ftaskp->addNextHere(defp);
+                } else {
+                    // Right after the variable or typedef that needed it
+                    m_implAbovep->addNextHere(defp);
+                }
+                iterate(defp);  // As may be in a list that was already iterated
             }
         }
         nodep->replaceWith(new AstRefDType{nodep->fileline(), defp->name()});
@@ -1163,6 +1192,8 @@ class LinkParseVisitor final : public VNVisitor {
                            " (IEEE 1800-2023 8.26)");
         }
 
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
         VL_RESTORER(m_modp);
         VL_RESTORER(m_inInterface);
         VL_RESTORER(m_anonUdpId);
@@ -1271,6 +1302,8 @@ class LinkParseVisitor final : public VNVisitor {
     void visit(AstGenBlock* nodep) override {
         V3Control::applyCoverageBlock(m_modp, nodep);
         cleanFileline(nodep);
+        VL_RESTORER(m_implAbovep);
+        if (!nodep->genforp()) m_implAbovep = nodep;  // Else see visit(AstGenFor*)
         VL_RESTORER(m_beginDepth);
         ++m_beginDepth;
         // It's not FOR(BEGIN(...)) but we earlier changed it to BEGIN(FOR(...))
@@ -1318,6 +1351,17 @@ class LinkParseVisitor final : public VNVisitor {
             iterateChildren(nodep);
         }
     }
+    void visit(AstGenFor* nodep) override {
+        cleanFileline(nodep);
+        // The loop control is evaluated outside of the generate blocks the loop creates
+        iterateAndNextNull(nodep->initsp());
+        iterateAndNextNull(nodep->condp());
+        iterateAndNextNull(nodep->incsp());
+        // Types in the body may depend on the loop index, so are needed in each iteration
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
+        iterateAndNextNull(nodep->itemsp());
+    }
     void visit(AstGenCase* nodep) override {
         ++m_genblkNum;
         cleanFileline(nodep);
@@ -1364,6 +1408,8 @@ class LinkParseVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstNodeBlock* nodep) override {
+        VL_RESTORER(m_implAbovep);
+        m_implAbovep = nodep;
         VL_RESTORER(m_blockAddAutomaticStmtp);
         m_blockAddAutomaticStmtp = nullptr;
         VL_RESTORER(m_blockAddStaticStmtp);

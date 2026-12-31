@@ -10,8 +10,7 @@
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// Cast, real, or index of another width than 32 bits as the index of a dynamic array or queue
-// element
+// Cast or real as the index of a dynamic array or queue element
 
 module t (
   input clk

@@ -66,6 +66,21 @@ class Bar #(
   endfunction
 endclass
 
+// A class extending a specialization by a structure type declared in the parameter
+class Box #(
+    type T = int
+);
+  T v;
+  function int width;
+    return $bits(T);
+  endfunction
+endclass
+
+class StructBox extends Box #(struct {
+  int a;
+});
+endclass
+
 // See also t_class_param_mod.v
 
 module t;
@@ -96,6 +111,13 @@ module t;
     if (b.x != 1) $stop;
     if (b.get_field_int() != 2) $stop;
     if (b.get_foo_field_int() != 2) $stop;
+
+    begin
+      automatic StructBox w = new;
+      w.v.a = 5;
+      if (w.v.a != 5) $stop;
+      if (w.width() != 32) $stop;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

@@ -227,8 +227,9 @@ class CfgLiveVariables final : VNVisitorConst {
     void visit(AstWait* nodep) override { references(nodep->condp()); }
 
     // CONSTRUCTOR
-    explicit CfgLiveVariables(const CfgGraph& cfg)
+    CfgLiveVariables(const CfgGraph& cfg, const VarGrains& liveOut)
         : m_cfg{cfg} {
+        m_blockState[cfg.exit()].m_liveOut = liveOut;
         // For each basic block, compute the gen and kill set via visit
         for (const V3GraphVertex& vtx : cfg.vertices()) {
             const CfgBlock& bb = static_cast<const CfgBlock&>(vtx);
@@ -261,8 +262,8 @@ class CfgLiveVariables final : VNVisitorConst {
 
 public:
     static std::vector<std::pair<AstVarScope*, VIntervalSet<uint64_t>>>
-    apply(const CfgGraph& cfg) {
-        CfgLiveVariables analysis{cfg};
+    apply(const CfgGraph& cfg, const VarGrains& liveOut) {
+        CfgLiveVariables analysis{cfg, liveOut};
         // Gather variables live in to the entry block
         const VarGrains& lin = analysis.liveIn();
         std::vector<std::pair<AstVarScope*, VIntervalSet<uint64_t>>> result{lin.begin(),
@@ -276,7 +277,8 @@ public:
 };
 
 std::vector<std::pair<AstVarScope*, VIntervalSet<uint64_t>>>
-V3Cfg::liveVarScopes(const CfgGraph& cfg) {
+V3Cfg::liveVarScopes(const CfgGraph& cfg,
+                     const std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>>& liveOut) {
     UASSERT(!cfg.infiniteLoop(), "Liveness of a CFG with an infinite loop");
-    return CfgLiveVariables::apply(cfg);
+    return CfgLiveVariables::apply(cfg, liveOut);
 }

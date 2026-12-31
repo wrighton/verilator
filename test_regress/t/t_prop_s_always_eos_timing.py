@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing', '--no-stop-fail'])
+test.compile(verilator_flags2=['--assert', '--binary', '--no-stop-fail'])
 
 test.execute(expect_filename=test.golden_filename)
 

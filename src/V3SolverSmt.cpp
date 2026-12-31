@@ -5612,7 +5612,6 @@ private:
             const AstArraySel* const selp = VN_AS(nodep, ArraySel);
             return newElementNamep(fl, buildNamePrefix(fl, selp->fromp()), selp->bitp(), "%0x");
         }
-
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
         const AstNodeExpr* const fromp = getFromp(nodep);
         AstNodeExpr* const namep
@@ -5628,8 +5627,11 @@ private:
             return new AstConcatN{fl, namep,
                                   new AstConst{fl, AstConst::String{}, "." + nodep->name()}};
         } else if (VN_IS(nodep, MemberRef)) {
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported: Nested array element access in global constraint");
+            nodep->v3warn(CONSTRAINTIGN,
+                          "Unsupported: Solve..before with nested array element access in "
+                          "global constraint, statement has no effect");
+            VL_DO_DANGLING(namep->deleteTree(), namep);
+            return new AstConst{fl, AstConst::String{}, ""};
         } else if (const AstDynArraySel* const selp = VN_CAST(nodep, DynArraySel)) {
             return newElementNamep(fl, namep, selp->bitp());
         } else if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
@@ -9175,6 +9177,16 @@ private:
             } else {
                 VL_DO_DANGLING(pushDeletep(foldedp), foldedp);
             }
+        }
+        const auto isXZ = [](const AstNodeExpr* operandp) {
+            const AstConst* const constp = VN_CAST(operandp, Const);
+            return constp && constp->num().isAnyXZ();
+        };
+        if (isXZ(nodep->rhsp()) || (!VN_IS(nodep->rhsp(), Const) && isXZ(nodep->lhsp()))) {
+            nodep->v3warn(CONSTRAINTIGN,
+                          "Unsupported: Power (**) expression with x or z in constraint");
+            m_ignoreConstraint = true;
+            return;
         }
         if (const AstConst* const exponentp = VN_CAST(nodep->rhsp(), Const)) {
             const V3Number& exponent = exponentp->num();

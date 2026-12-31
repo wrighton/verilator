@@ -51,6 +51,12 @@ AstCFunc* order(const std::vector<V3Sched::ProcessList*>& logic,  //
                 bool slow,  //
                 const ExternalTriggersProvider& externalTriggers) VL_MT_DISABLED;
 
+// Order combinational logic, running all of it unconditionally
+AstCFunc* orderUntriggered(const std::vector<V3Sched::ProcessList*>& logic,  //
+                           const V3Sched::CovergroupRefBindings& cgRefBindings,  //
+                           const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                           const string& tag) VL_MT_DISABLED;
+
 };  // namespace V3Order
 
 #endif  // Guard

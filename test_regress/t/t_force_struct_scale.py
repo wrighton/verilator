@@ -15,7 +15,7 @@ test.scenarios('vlt')
 # size (about 30 KB here, several MB if each read builds each element)
 MAX_CPP_BYTES = 200000
 
-test.compile(timing_loop=True, verilator_flags2=["--timing", "--stats"])
+test.compile(verilator_flags2=["--binary", "--stats"])
 
 test.execute()
 

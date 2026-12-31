@@ -1,0 +1,9 @@
+%Warning-CONSTRAINTIGN: t/t_constraint_solve_before_arr_unsup.v:19:40: Unsupported: Solve..before with nested array element access in global constraint, statement has no effect
+   19 |   constraint c_multi {solve mids[1][0].leaf.x before y;}   
+      |                                        ^~~~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Warning-CONSTRAINTIGN: t/t_constraint_solve_before_arr_unsup.v:20:38: Unsupported: Solve..before with nested array element access in global constraint, statement has no effect
+   20 |   constraint c_assoc {solve assoc[3].leaf.x before y;}   
+      |                                      ^~~~
+%Error: Exiting due to

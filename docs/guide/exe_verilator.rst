@@ -287,14 +287,17 @@ Summary:
 
 .. option:: --constraint-array-limit <size>
 
-   Specifies the maximum size of a fixed-size array for which array
-   reduction methods (sum, product, and, or, xor) with a `with` clause in
-   constraint expressions are solved. A constraint reducing a larger
-   random array is not solved, with a `CONSTRAINTIGN` warning, so
-   randomization fails while it is enabled. This bounds the solving time,
-   which grows quickly with the array size.
+   Sets the maximum number of elements per static array for ``unique``
+   constraints and for reduction methods (``sum``, ``product``, ``and``,
+   ``or``, or ``xor``) with a ``with`` clause in a constraint expression.
+   Reductions without a ``with`` clause are not subject to this limit.
 
-   Defaults to 64. Setting to 0 disables solving all such reductions.
+   Defaults to 128. When an array exceeds the limit, Verilator issues a
+   :option:`CONSTRAINTIGN` warning. It skips that array in a ``unique``
+   constraint. A constraint with a reduction of a random array over the limit
+   is not solved, so randomization fails while it is enabled. Setting the
+   limit to 0 applies this behavior to every nonempty static array used in
+   these constraints.
 
 .. option:: --converge-limit <loops>
 
@@ -1123,6 +1126,12 @@ Summary:
 
    Rarely needed. Disable DFG select/concatenation optimization.
 
+.. option:: -fno-dfg-rtmd-separate
+
+   Rarely needed. Disable optimizing the logic computing values only read
+   via the run time model descriptors separately from the rest of the
+   design.
+
 .. option:: -fno-dfg-scoped
 
    Deprecated; use :vlopt:`-fno-dfg` instead.
@@ -1268,6 +1277,11 @@ Summary:
 
    Rarely needed. Disable reordering statements within blocks to reduce the
    number of temporary variables needed for nonblocking assignments.
+
+.. option:: -fno-rtmd-ondemand
+
+   Rarely needed. Disable on-demand evaluation of state only observable
+   via the run time model descriptors.
 
 .. option:: -fno-slice
 

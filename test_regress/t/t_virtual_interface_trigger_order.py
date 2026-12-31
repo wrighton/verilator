@@ -13,11 +13,11 @@ test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=['--binary'])
 
-# Triggers are in the order of the writes, not of the interface declarations
+# Triggers are in the order of the names
 test.file_grep(
     test.obj_dir + "/" + test.vm_prefix + "___024root.h",
     r'[\s\S]*'.join(r'__Vtrigprevvif_ico_\w+__DOT__' + inst + r'_\w+;'
-                    for inst in ('ue', 'ud', 'uc', 'ub', 'ua')))
+                    for inst in ('ua', 'ub', 'uc', 'ud', 'ue')))
 
 test.execute()
 

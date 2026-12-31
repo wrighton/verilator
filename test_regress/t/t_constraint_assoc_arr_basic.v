@@ -333,6 +333,23 @@ class NameDigitsTest;
   endfunction
 endclass
 
+// Randomize an array whose name is another array's name plus digits, with 10 or more elements
+class AssocDigitNameTest;
+  rand bit [7:0] m[int];
+  rand bit [7:0] m1[4];
+  constraint c {
+    foreach (m[i]) m[i] < 5;
+    foreach (m1[i]) m1[i] > 200;
+  }
+  function new();
+    for (int i = 0; i < 11; i++) m[i] = 0;
+  endfunction
+  function void self_check();
+    foreach (m[i]) `checkd(m[i] < 5, 1);
+    foreach (m1[i]) `checkd(m1[i] > 200, 1);
+  endfunction
+endclass
+
 module t_constraint_assoc_arr_basic;
 
   constrained_associative_array_basic my_array;
@@ -464,6 +481,14 @@ module t_constraint_assoc_arr_basic;
         `checkd(success, 1);
         digits_obj.self_check();
       end
+    end
+
+    begin
+      AssocDigitNameTest digit_obj;
+      digit_obj = new();
+      success = digit_obj.randomize();
+      `checkd(success, 1);
+      digit_obj.self_check();
     end
 
     // my_1d_array.debug_display();

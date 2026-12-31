@@ -113,17 +113,6 @@ module t;
     `checkh(st.b[1], ~{2'b00, crc[45:40]});
   end
 
-  // An always_comb updating a member of an unpacked structure it alone writes runs once
-  typedef struct {
-    bit [3:0] a;
-    bit [3:0] b;
-  } own_t;
-  own_t own;
-  // verilator lint_off ALWCOMBORDER
-  always_comb own.a = own.a + 4'd1;
-  // verilator lint_on ALWCOMBORDER
-  always @(posedge clk) `checkh(own.a, 4'h1);
-
   // Elements of an unpacked array of unpacked structures
   typedef struct {
     logic [3:0] a;

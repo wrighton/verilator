@@ -17,12 +17,12 @@
 [35] EVENT
 [35] EVENT
 *-* All Finished *-*
-[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in top.t
-[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in top.t
-[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in top.t
-[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in top.t
-[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in top.t
-[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in top.t
+[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in t
+[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in t
+[55] %Error: t_prop_s_always_eos_timing.v:28: Assertion failed in t
+[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in t
+[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in t
+[55] %Error: t_prop_s_always_eos_timing.v:33: Assertion failed in t
 [55] PLAIN
 [55] PLAIN
 [55] PLAIN

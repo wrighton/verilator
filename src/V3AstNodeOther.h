@@ -88,7 +88,7 @@ public:
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
-    int instrCount() const override { return 1 + 2 * INSTR_COUNT_LD; }
+    uint64_t instrCount() const override { return 1 + 2 * INSTR_COUNT_LD; }
     bool maybePointedTo() const override VL_MT_SAFE { return true; }
     int binNum() const { return m_binNum; }
     void binNum(int flag) { m_binNum = flag; }
@@ -488,11 +488,13 @@ class AstNodeProcedure VL_NOT_FINAL : public AstNode {
     // @astgen op2 := stmtsp : List[AstNodeStmt] // Note: op1 is used in some sub-types only
     bool m_suspendable : 1;  // Is suspendable by a Delay, EventControl, etc.
     bool m_needsVlProcess : 1;  // Uses VlProcess
+    bool m_rtmdOnlyComb : 1;  // Is combinational logic with outputs only read through the RTMD
 protected:
     AstNodeProcedure(VNType t, FileLine* fl, AstNodeStmt* stmtsp)
         : AstNode{t, fl} {
         m_needsVlProcess = false;
         m_suspendable = false;
+        m_rtmdOnlyComb = false;
         addStmtsp(stmtsp);
     }
 
@@ -505,6 +507,8 @@ public:
     void setSuspendable() { m_suspendable = true; }
     bool needsVlProcess() const { return m_needsVlProcess; }
     void setNeedsVlProcess() { m_needsVlProcess = true; }
+    bool rtmdOnlyComb() const { return m_rtmdOnlyComb; }
+    void setRtmdOnlyComb() { m_rtmdOnlyComb = true; }
 };
 class AstNodeRange VL_NOT_FINAL : public AstNode {
     // A range, sized or unsized
@@ -666,6 +670,7 @@ class AstCFunc final : public AstNode {
                         // state
     bool m_isCovergroupSample : 1;  // Automatic covergroup sample() function
     bool m_isProcessKill : 1;  // std::process::kill() method
+    bool m_isProgramInitial : 1;  // Coroutine of a program initial, counted to end simulation
     bool m_voidSelf : 1;  // Loose method taking its 'self' pointer as 'void* vlVoidSelf'
     bool m_verilogFunction : 1;  // Made from a Verilog function (versus a task or internal)
     uint64_t m_cost;  // Function call cost
@@ -705,6 +710,7 @@ public:
         m_noLife = false;
         m_isCovergroupSample = false;
         m_isProcessKill = false;
+        m_isProgramInitial = false;
         m_voidSelf = false;
         m_verilogFunction = false;
         m_cost = v3Global.opt.instrCountDpi();  // As proxy for unknown general DPI cost
@@ -721,13 +727,12 @@ public:
                 && needsVlProcess() == asamep->needsVlProcess()
                 && newVlProcess() == asamep->newVlProcess()
                 && isOutlinePart() == asamep->isOutlinePart()
+                && isProgramInitial() == asamep->isProgramInitial()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
     }
     //
     void name(const string& name) override { m_name = name; }
-    int instrCount() const override {
-        return static_cast<int>(std::min<uint64_t>(m_cost, std::numeric_limits<int>::max()));
-    }
+    uint64_t instrCount() const override { return m_cost; }
     VBoolOrUnknown isConst() const { return m_isConst; }
     void isConst(bool flag) { m_isConst.setTrueOrFalse(flag); }
     void isConst(VBoolOrUnknown flag) { m_isConst = flag; }
@@ -810,6 +815,8 @@ public:
     void cost(uint64_t cost) { m_cost = cost; }
     bool isProcessKill() const { return m_isProcessKill; }
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
+    bool isProgramInitial() const { return m_isProgramInitial; }
+    void isProgramInitial(bool flag) { m_isProgramInitial = flag; }
     // Special methods
     bool emptyBody() const {
         return !keepIfEmpty() && !argsp() && !varsp() && !stmtsp() && !scopeNamep() && !isVirtual()
@@ -1572,7 +1579,7 @@ public:
     bool sameNode(const AstNode* samep) const override {
         return displayType() == VN_DBG_AS(samep, ElabDisplay)->displayType();
     }
-    int instrCount() const override { return INSTR_COUNT_PLI; }
+    uint64_t instrCount() const override { return INSTR_COUNT_PLI; }
     VDisplayType displayType() const { return m_displayType; }
     void displayType(VDisplayType type) { m_displayType = type; }
 };
@@ -2678,6 +2685,7 @@ class AstVar final : public AstNode {
     bool m_funcLocal : 1;  // Local variable for a function
     bool m_funcLocalSticky : 1;  // As m_funcLocal but remains set if var is moved to a static
     bool m_funcReturn : 1;  // Return variable for a function
+    bool m_funcStaticArg : 1;  // Static argument of a function, moved out of it
     bool m_attrScBv : 1;  // User force bit vector attribute
     bool m_attrScBigUint : 1;  // User force sc_biguint attribute
     bool m_attrSFormat : 1;  // User sformat attribute
@@ -2770,6 +2778,7 @@ class AstVar final : public AstNode {
         m_funcLocal = false;
         m_funcLocalSticky = false;
         m_funcReturn = false;
+        m_funcStaticArg = false;
         m_attrScBv = false;
         m_attrScBigUint = false;
         m_attrSFormat = false;
@@ -3001,6 +3010,7 @@ public:
         if (flag) m_funcLocalSticky = true;
     }
     void funcReturn(bool flag) { m_funcReturn = flag; }
+    void funcStaticArg(bool flag) { m_funcStaticArg = flag; }
     bool gotNansiType() const { return m_gotNansiType; }
     void gotNansiType(bool flag) { m_gotNansiType = flag; }
     bool hasStrengthAssignment() const { return m_hasStrengthAssignment; }
@@ -3197,6 +3207,7 @@ public:
     bool isFuncLocal() const { return m_funcLocal; }
     bool isFuncLocalSticky() const { return m_funcLocalSticky; }
     bool isFuncReturn() const { return m_funcReturn; }
+    bool isFuncStaticArg() const { return m_funcStaticArg; }
     bool isPullup() const { return m_isPullup; }
     bool isPulldown() const { return m_isPulldown; }
     bool attrScBv() const { return m_attrScBv; }
@@ -3235,6 +3246,7 @@ public:
         propagateAttrFrom(fromp);
         lifetime(fromp->lifetime());
         funcLocal(fromp->isFuncLocal());
+        funcStaticArg(fromp->isFuncStaticArg());
         noReset(fromp->noReset());
         noCReset(fromp->noCReset());
         attrSplitVar(fromp->attrSplitVar());
@@ -3260,7 +3272,7 @@ class AstVarScope final : public AstNode {
     // A particular scoped usage of a variable
     // That is, as a module is used under multiple cells, we get a different
     // varscope for each var in the module
-    // Parents: MODULE
+    // Parents: SCOPE, or FORKITEM or CLOCALSCOPE for the local variables of one
     // Children: none
     //
     // @astgen ptr := m_scopep : Optional[AstScope]  // Scope variable is underneath
@@ -3282,7 +3294,8 @@ public:
     }
     ASTGEN_MEMBERS_AstVarScope;
     void cloneRelink() override {
-        if (m_varp && m_varp->clonep()) {
+        // A fork branch variable is cloned with its branch, and its scope is not cloned
+        if (m_varp && m_varp->clonep() && !m_varp->isFuncLocal()) {
             UASSERT(m_scopep->clonep(), "No clone cross link: " << this);
         }
         cloneRelinkGen();
@@ -4033,7 +4046,7 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
-    bool m_userComb = false;  // A user's always_comb, not sensitive to what it writes
+    bool m_userComb = false;  // A user's always_comb, run once per change of its inputs
     bool m_comboStar = false;  // Was 'always @*' or 'always @(*)', see V3WidthCommit
 
 public:

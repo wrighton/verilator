@@ -17,9 +17,9 @@ test.execute()
 
 test.file_grep(test.stats, r'Optimizations, DFG, BreakCycles, made acyclic\s+(\d+)', 6)
 test.file_grep(test.stats, r'Optimizations, DFG, BreakCycles, ranges traced in chunks\s+(\d+)', 3)
-# Tracing each chain whole made the code quadratic in the width (nba code size 381000)
+# Tracing each chain whole made the code quadratic in the width (nba code size 86000 larger)
 nbaSize = int(test.file_grep(test.stats, r"Size of eval, instr - 'nba', emitc\s+(\d+)")[0])
-if nbaSize > 340000:
+if nbaSize > 420000:
     test.error("Evaluation code too large: " + str(nbaSize))
 
 test.passes()

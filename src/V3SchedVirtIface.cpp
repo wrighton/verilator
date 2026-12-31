@@ -58,12 +58,22 @@ private:
     // STATE
     using IfaceMember = std::pair<const AstIface*, std::string>;
     using IfaceCallable = std::pair<AstIface*, AstCFunc*>;
+    // Orders members by the name of their interface, then by their own name, so the order of
+    // the triggers is that of the names. A pair without an interface goes first
+    struct IfaceMemberNameLess final {
+        bool operator()(const IfaceMember& a, const IfaceMember& b) const {
+            if (!a.first || !b.first) {
+                if (a.first != b.first) return !a.first;
+            } else if (a.first->name() != b.first->name()) {
+                return a.first->name() < b.first->name();
+            }
+            return a.second < b.second;
+        }
+    };
 
-    // (iface, member) pairs written through VIF, in the order found -- defines which members need
-    // triggers, and the order of the triggers
-    std::vector<IfaceMember> m_vifWrittenMembers;
-    // Members already added to m_vifWrittenMembers
-    std::set<IfaceMember> m_seenVifWrittenMembers;
+    // Set of (iface, member) pairs written through VIF -- defines which members need triggers,
+    // in the order of their names
+    std::set<IfaceMember, IfaceMemberNameLess> m_vifWrittenMembers;
     // All candidate VarScopes of interface members (keyed by interface type + member name)
     std::map<IfaceMember, std::vector<AstVarScope*>> m_candidateVscps;
     std::set<std::pair<IfaceMember, AstVarScope*>> m_seenCandidateVscps;
@@ -73,11 +83,9 @@ private:
     std::vector<IfaceCallable> m_reachableIfaceCallables;
     // Callables already added to the worklist
     std::set<IfaceCallable> m_seenReachableIfaceCallables;
-    // (iface, member) pairs read through VIF by combinational logic, in the order found. These
-    // need triggers too, as such logic references the VIF variable, not the member.
-    std::vector<IfaceMember> m_vifCombReadMembers;
-    // Members already added to m_vifCombReadMembers
-    std::unordered_set<IfaceMember, PairHash> m_seenVifCombReadMembers;
+    // (iface, member) pairs read through VIF by combinational logic, in the order of their names.
+    // These need triggers too, as such logic references the VIF variable, not the member.
+    std::set<IfaceMember, IfaceMemberNameLess> m_vifCombReadMembers;
     // Interface variables whose VarScopes are already candidates for a combinational VIF read
     std::unordered_set<std::pair<const AstIface*, const AstVar*>, PairHash> m_combReadVars;
     // Worklist of interface callables called through VIF by combinational logic
@@ -185,7 +193,7 @@ private:
             AstIfaceRefDType* const dtypep
                 = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             if (dtypep && dtypep->isVirtual() && !nodep->varp()->isEvent()) {
-                addVifWrittenMember(dtypep->ifacep(), nodep->varp()->name());
+                addVifWrittenMember(dtypep->ifaceViaCellp(), nodep->varp()->name());
             }
         }
         // Detect reads through VIF by combinational logic (IEEE 1800-2023 9.2.2.2.1)
@@ -195,8 +203,8 @@ private:
             // A member that cannot have a trigger, such as a nested VIF, is not tracked
             if (dtypep && dtypep->isVirtual()
                 && TriggerKit::supportsValueChange(nodep->varp()->dtypep()->skipRefp())) {
-                addVifCombReadMember(dtypep->ifacep(), nodep->varp()->name());
-                addCombReadSelect(dtypep->ifacep(), nodep->fromp());
+                addVifCombReadMember(dtypep->ifaceViaCellp(), nodep->varp()->name());
+                addCombReadSelect(dtypep->ifaceViaCellp(), nodep->fromp());
             }
         }
         iterateChildren(nodep);
@@ -259,10 +267,13 @@ private:
         iterateChildren(nodep);
     }
     void visit(AstVar* nodep) override {
-        // Reads through a virtual interface may continue through this variable
-        if (m_ifacep && nodep->isVirtIface()) {
-            m_triggers.m_memberIfaces[m_ifacep].insert(
-                VN_AS(nodep->dtypep()->skipRefp(), IfaceRefDType)->ifacep());
+        // Reads through a virtual interface may continue through this variable, which is a virtual
+        // interface or refers to an instance nested in the interface
+        if (m_ifacep) {
+            if (const AstIfaceRefDType* const dtypep
+                = VN_CAST(nodep->dtypep()->skipRefp(), IfaceRefDType)) {
+                m_triggers.m_memberIfaces[m_ifacep].insert(dtypep->ifaceViaCellp());
+            }
         }
         iterateChildren(nodep);
     }
@@ -277,8 +288,9 @@ private:
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
     void addVifWrittenMember(const AstIface* const ifacep, const std::string& name) {
-        const IfaceMember member{ifacep, name};
-        if (m_seenVifWrittenMembers.emplace(member).second) m_vifWrittenMembers.push_back(member);
+        const auto pair = m_vifWrittenMembers.emplace(ifacep, name);
+        UASSERT_OBJ(pair.first->first == ifacep, ifacep,
+                    "Two interfaces named '" << ifacep->name() << "' written through a VIF");
     }
 
     void addCandidateVscp(const AstIface* const ifacep, AstVarScope* const vscp) {
@@ -299,17 +311,14 @@ private:
         if (m_calleeIfacesp) m_calleeIfacesp->insert(ifacep);
         selp->foreach([&](const AstVarRef* const refp) {
             const AstVar* const varp = refp->varp();
-            // A VIF variable connects by itself, and a formal is selected by the call's arguments
-            if (varp->isVirtIface() || varp->isFuncLocal()) return;
+            // A formal is selected by the call's arguments
+            if (varp->isFuncLocal()) return;
             m_triggers.m_combReadRoots[refp->varScopep()].insert(ifacep);
         });
     }
 
     void addVifCombReadMember(const AstIface* const ifacep, const std::string& name) {
-        const IfaceMember member{ifacep, name};
-        if (m_seenVifCombReadMembers.emplace(member).second) {
-            m_vifCombReadMembers.push_back(member);
-        }
+        m_vifCombReadMembers.emplace(ifacep, name);
     }
 
     void addCombIfaceCallable(AstIface* const ifacep, AstCFunc* const funcp) {
@@ -635,8 +644,7 @@ private:
         const auto it = m_vscpsByVar.find(varp);
         if (it == m_vscpsByVar.end()) return NO_INDEX;  // Interface never instantiated
         m_setsRead.push_back(false);
-        pair.first->second
-            = m_triggers.m_clockedReads.addSet(VirtIfaceClockedReads::VarScopes{it->second});
+        pair.first->second = m_triggers.m_clockedReads.addSet(VarScopes{it->second});
         return pair.first->second;
     }
     // The sets of the given members

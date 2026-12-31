@@ -1,0 +1,15 @@
+%Warning-COVERIGN: t/t_covergroup_fork_var_unsup.v:24:24: Unsupported: 'covergroup' clocking event of an instance held in a variable of a forked process; its coverage may be wrong.
+                                                        : ... note: In instance 't'
+   24 |           automatic cg c = new;
+      |                        ^
+                   ... For warning description see https://verilator.org/warn/COVERIGN?v=latest
+                   ... Use "/* verilator lint_off COVERIGN */" and lint_on around source to disable this message.
+%Warning-COVERIGN: t/t_covergroup_fork_var_unsup.v:36:22: Unsupported: 'covergroup' clocking event of an instance held in a variable of a forked process; its coverage may be wrong.
+                                                        : ... note: In instance 't'
+   36 |         automatic cg c = new;
+      |                      ^
+%Warning-COVERIGN: t/t_covergroup_fork_var_unsup.v:45:18: Unsupported: 'covergroup' clocking event of an instance held in a local variable of a function; its coverage may be wrong.
+                                                        : ... note: In instance 't.Cls'
+   45 |     task show(cg c);
+      |                  ^
+%Error: Exiting due to

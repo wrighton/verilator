@@ -21,8 +21,7 @@ RATIO_MAX = 3  # Linear scaling gives 2x per doubling, quadratic gives 4x
 
 
 def visits(size):
-    test.compile(timing_loop=True,
-                 verilator_flags2=["--timing", "--stats", "-GSize=" + str(size)],
+    test.compile(verilator_flags2=["--timing", "--stats", "-GSize=" + str(size)],
                  verilator_make_gmake=False)
     found = re.search(r"Scheduling, 'act' gated trigger caller visits\s+(\d+)",
                       test.file_contents(test.stats))
@@ -38,7 +37,7 @@ for small, large in zip(counts, counts[1:]):
         test.error(f"Caller visits scaled by {ratio:.3f} ({small} to {large}), " +
                    f"expected {RATIO_MIN}..{RATIO_MAX}")
 
-test.compile(timing_loop=True, verilator_flags2=["--binary"])
+test.compile(verilator_flags2=["--binary"])
 
 test.execute()
 

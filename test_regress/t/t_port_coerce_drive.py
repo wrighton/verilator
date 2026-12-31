@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True, verilator_flags2=['--timing'])
+test.compile(verilator_flags2=['--binary'])
 
 # A top-level port is not driven from a connected port
 test.file_grep(test.obj_dir + "/" + test.vm_prefix + ".h", r'VL_IN8\(&tin,')

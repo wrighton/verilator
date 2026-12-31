@@ -51,6 +51,8 @@
 //                      storage is eliminated in V3LifePost).
 // OrderVarBarrierVertex: Stands for the PRE and POST vertices of an interface member, in every
 //                      instance, read through a virtual interface by sequential logic.
+//                      Likewise for a set of variables that logic accesses in functions it
+//                      calls, or through class handles.
 //
 // Ordering constraints are represented by directed edges, where the source of an edge needs to be
 // ordered before the sink of an edge. A constraint can be either hard (must be satisfied),
@@ -208,24 +210,28 @@ public:
 };
 
 class OrderGraph final : public V3Graph {
-    const V3Sched::TriggerKit& m_trigKit;  // The TriggerKit of the triggers
+    // The TriggerKit of the triggers, nullptr if all logic runs unconditionally
+    const V3Sched::TriggerKit* const m_trigKitp;
     AstVarScope* const m_trigVscp;  // The trigger vector for this graph
     // The interned domains, by the hash of their triggers, only looked up
     std::unordered_map<size_t, std::vector<std::unique_ptr<OrderDomain>>> m_domains;
     size_t m_nDomainTriggers = 0;  // Indices in the interned domains, for complexity statistics
+    uint32_t m_nLogicVertices = 0;  // Number of OrderLogicVertex created
 
 public:
     // CONSTRUCTOR
-    OrderGraph(const V3Sched::TriggerKit& trigKit, AstVarScope* trigVscp)
-        : m_trigKit{trigKit}
+    OrderGraph(const V3Sched::TriggerKit* trigKitp, AstVarScope* trigVscp)
+        : m_trigKitp{trigKitp}
         , m_trigVscp{trigVscp} {}
 
     // METHODS
     AstVarScope* trigVscp() const { return m_trigVscp; }
+    uint32_t nextLogicSeqNum() { return m_nLogicVertices++; }
+    bool isTriggered() const { return m_trigKitp; }
 
     // The AstSenItem the given trigger index stands for, nullptr if none
     const AstSenItem* trigSenItemp(uint32_t index) const {
-        return m_trigKit.trigIdx2SenItem().at(index);
+        return m_trigKitp->trigIdx2SenItem().at(index);
     }
 
     // Get the interned instance of the given domain
@@ -307,6 +313,7 @@ private:
     AstScope* const m_scopep;  // Scope the logic is under
     const OrderDomain* const m_hybridp;  // Additional sensitivities for hybrid combinational logic
     const bool m_comb;  // Is from combinational logic
+    const uint32_t m_seqNum;  // Position in input order
     // Every variable accessed by this logic, in order of first access, at most one record per
     // variable. Only populated for multi-threaded ordering.
     std::vector<VarAccess> m_varAccesses;
@@ -319,7 +326,8 @@ public:
           m_nodep{nodep},
           m_scopep{scopep},
           m_hybridp{hybridp},
-          m_comb{!domainp && !hybridp} {
+          m_comb{!domainp && !hybridp},
+          m_seqNum{graphp->nextLogicSeqNum()} {
         UASSERT_OBJ(scopep, nodep, "Must not be null");
         UASSERT_OBJ(!(domainp && hybridp), nodep, "Cannot have bot domainp and hybridp set");
     }
@@ -333,6 +341,7 @@ public:
     AstScope* scopep() const VL_MT_STABLE { return m_scopep; }
     const OrderDomain* hybridp() const { return m_hybridp; }
     bool comb() const { return m_comb; }
+    uint32_t seqNum() const { return m_seqNum; }
     const std::vector<VarAccess>& varAccesses() const { return m_varAccesses; }
     void addVarAccess(AstVarScope* vscp, VAccess access) {
         m_varAccesses.push_back({vscp, access});

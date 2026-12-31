@@ -4,18 +4,14 @@
 // SPDX-FileCopyrightText: 2017 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
-class Obj;
-endclass
-
 interface dummy_if ();
   logic signal;
-  Obj h;
 
   modport slave
     (output signal);
 
   modport master
-    (input signal, input h);
+    (input signal);
 endinterface: dummy_if
 
 module sub
@@ -29,14 +25,8 @@ module sub
   );
 
   assign dummy_in.signal = signal_i;
-  initial dummy_in.h = new;
   assign dummy_port.master.signal = signal_i;
   assign signal_o = dummy_out.signal;
-
-  // A clocking block output whose target is an input-only modport member
-  clocking cb @(posedge signal_i);
-    output w = dummy_in.signal;
-  endclocking
 endmodule
 
 

@@ -27,9 +27,9 @@ if test.vltmt:
     # The largest MTask cost is normalized to 10,000,000.
     if mtask_total < 10000000 or mtask_total >= 15000000:
         test.error(f"Unexpected MTask total graph cost: {mtask_total}")
-    # The clocked trigger's 32-bit cost table entry saturates instead of wrapping.
+    # The clocked trigger's cost table entry is 64 bits, so does not wrap.
     test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__ConstPool__0__Slow.cpp",
-                   r'IData/\*31:0\*/, \d+> \w+__CONSARRAY_\d+\{\{\s+0xffffffffU\b')
+                   r'QData/\*63:0\*/, \d+> \w+__CONSARRAY_\d+\{\{\s+0x0000010000000000ULL\b')
 
 # final calls dpi_task (70000), dpi_light (1, replacing 50000), and unprofiled
 # dpi_plain (50000), plus one _eval_final CFunc (50000) -> ~170000.

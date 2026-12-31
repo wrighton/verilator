@@ -181,6 +181,16 @@ class EmitCClassIncludes final {
     // The class header of each class and class package, by name, built by needs()
     std::unordered_map<std::string, const AstNodeModule*> m_headerByName;
 
+    // The given headers sorted by name, so the includes are emitted in a stable order
+    static std::vector<const AstNodeModule*>
+    byName(const std::vector<const AstNodeModule*>& headers);
+    // Add to 'textr' the include of 'headerp' unless in 'includedr', after those it needs, so a
+    // header finds the headers it includes already included, and the include depth stays
+    // constant however long a chain of extended classes is
+    void addIncludes(const AstNodeModule* headerp,
+                     std::unordered_set<const AstNodeModule*>& includedr,
+                     std::string& textr) const;
+
 public:
     // The class headers the given class header needs: those of the classes it holds or extends
     const std::vector<const AstNodeModule*>& needs(const AstNodeModule* headerp);
@@ -192,14 +202,15 @@ public:
     }
     // Compute what every class header needs, so neededBy() can be used, also in parallel
     void computeAll();
-    // The '#include' lines of the given class headers and those they need, but for those in
-    // 'includedr', the headers already included, which gains them. Only uses neededBy().
+    // The '#include' lines of the given class headers and those they need, each after those it
+    // needs, but for those in 'includedr', the headers already included, which gains them. Only
+    // uses neededBy().
     std::string includesNotIn(const std::vector<const AstNodeModule*>& headers,
                               std::unordered_set<const AstNodeModule*>& includedr) const;
     // The given class headers and those they need
     std::unordered_set<const AstNodeModule*>
     closure(std::unordered_set<const AstNodeModule*> headers);
-    // The '#include' lines, sorted, of closure()
+    // The '#include' lines of closure(), each after those it needs
     std::string includes(const std::unordered_set<const AstNodeModule*>& headers);
 };
 
@@ -471,7 +482,14 @@ public:
         for (const AstNode* const itemp : modp->stmtspList()) {
             if (const AstCUse* const usep = VN_CAST(itemp, CUse)) {
                 if (usep->useType().containsAny(useType)) {
-                    if (usep->useType().containsAny(VUseType::INT_INCLUDE)) {
+                    const bool headerRequiresFullType
+                        = usep->useType().containsAny(VUseType::INT_INCLUDE);
+                    const bool implRequestedFullType
+                        = usep->useType().containsAny(VUseType::IMP_INCLUDE)
+                          && useType.containsAny(VUseType::IMP_INCLUDE);
+                    // Header already included the file, so implementation doesn't have to
+                    if (headerRequiresFullType && implRequestedFullType) continue;
+                    if (headerRequiresFullType || implRequestedFullType) {
                         action("#include \"" + EmitCUtil::prefixNameProtect(usep) + ".h\"\n");
                         continue;  // Forward declaration is not necessary
                     }

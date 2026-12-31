@@ -339,6 +339,13 @@ class GateBuildVisitor final : public VNVisitorConst {
         if (!m_logicVertexp) return;
 
         AstVarScope* const vscp = nodep->varScopep();
+        // Only this logic uses its local variables. V3Const may delete them with the statements
+        // using them, while the graph is used, so the graph must not refer to them.
+        if (vscp->varp()->isFuncLocal()) {
+            // The object or interface written is visible elsewhere, so keep this logic
+            if (m_inMemberWrite) m_logicVertexp->setConsumed("MemberWrite");
+            return;
+        }
         GateVarVertex* const vVtxp = m_graphp->makeVarVertex(vscp);
 
         if (m_inSampled) vVtxp->setSampledRead();

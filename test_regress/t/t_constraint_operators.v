@@ -6,6 +6,7 @@
 
 // verilog_format: off
 `define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0h exp=%0h\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
@@ -111,6 +112,60 @@ class SignedMod;
   constraint c { r7 == a7 % b7; r33 == a33 % b33; r65 == a65 % b65; }
 endclass
 
+// Negative constant exponents: IEEE 1800-2023 Table 11-4, where x is 0 in 2 states. An unsigned
+// context makes the base unsigned, not the exponent.
+class NegativePower;
+  int base = -7;
+  int zero = 0;
+  int minus_one = -1;
+  bit [6:0] base7 = 5;
+  rand bit [31:0] eq, in, zero_u, big_exp;
+  rand int zero_s, odd, even;
+  rand int rand_base[4];
+  rand int rand_odd[4], rand_even[4];
+  rand bit [31:0] rand_u[4];
+  constraint c_unsigned {
+    eq == base ** 4'shf;
+    in inside {[base ** 3'sb110 : base ** 4'shf]};
+    zero_u == zero ** 4'shf;
+  }
+  constraint c_signed {
+    zero_s == zero ** 4'shf;
+    odd == minus_one ** 4'shf;
+    even == minus_one ** 3'sb110;
+    // An unsigned exponent is never negative
+    big_exp == 32'(base7) ** 32'hffff_ffff;
+  }
+  constraint c_rand {
+    rand_base[0] == -1;
+    rand_base[1] == 0;
+    rand_base[2] == 1;
+    rand_base[3] == 7;
+    foreach (rand_base[i]) {
+      rand_odd[i] == rand_base[i] ** 4'shf;
+      rand_even[i] == rand_base[i] ** 3'sb110;
+      rand_u[i] == rand_base[i] ** 4'shf;
+    }
+  }
+endclass
+
+// An unsigned operand makes a power unsigned also in a signed context
+class UnsignedPower;
+  bit [3:0] u = 4'd15;
+  bit signed [3:0] s = -4'sd1;
+  bit [30:0] u31 = 31'd3;
+  rand bit signed [9:0] eq, in, range;
+  rand bit signed [32:0] in33;
+  rand bit signed [62:0] dst63;
+  constraint c {
+    eq == (s * u) ** 2;
+    in inside {(s * u) ** 2};
+    range inside {[(s * u) ** 2 : (s * u) ** 2]};
+    in33 inside {(s * u31) ** 2};
+    dst63 dist {(s * u31) ** 2 := 1};
+  }
+endclass
+
 // Only -7 and -3 in range leave a remainder of -3 by 4.
 class SignedModOperand;
   rand bit signed [32:0] a;
@@ -137,6 +192,39 @@ module t;
       `checkd(m.r33, m.a33 % m.b33);
       `checkd(m.r65, m.a65 % m.b65);
     end
+  end
+
+  initial begin
+    automatic NegativePower p = new;
+    automatic int ok;
+    ok = p.randomize();
+    `checkd(ok, 1);
+    `checkd(p.eq, 0);
+    `checkd(p.in, 0);
+    `checkd(p.zero_u, 0);
+    `checkd(p.zero_s, 0);
+    `checkd(p.odd, -1);
+    `checkd(p.even, 1);
+    `checkh(p.big_exp, 32'hcccccccd);
+    foreach (p.rand_base[i]) begin
+      `checkd(p.rand_odd[i], i == 0 ? -1 : i == 2 ? 1 : 0);
+      `checkd(p.rand_even[i], i == 0 || i == 2 ? 1 : 0);
+      `checkd(p.rand_u[i], i == 2 ? 1 : 0);
+    end
+  end
+
+  initial begin
+    automatic UnsignedPower p = new;
+    automatic int ok;
+    ok = p.randomize();
+    `checkd(ok, 1);
+    // 225 ** 2 modulo 1024
+    `checkd(p.eq, 449);
+    `checkd(p.in, 449);
+    `checkd(p.range, 449);
+    // The products are 33 and 63 bits wide, unsigned
+    `checkd(p.in33, 33'sd2025);
+    `checkd(p.dst63, 63'sd2025);
   end
 
   initial begin

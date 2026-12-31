@@ -20,13 +20,20 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3CallTargets.h"
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
+#include "V3Graph.h"
 #include "V3Order.h"
 #include "V3Sched.h"
 #include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
 #include "V3Stats.h"
+
+#include <array>
+#include <map>
+#include <memory>
+#include <set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -335,6 +342,301 @@ void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f) {
     const auto actionf
         = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp->varScopep(), access); };
     SchedLogicAccessVisitor<decltype(actionf)>{actionf}.followCall(callp);
+}
+
+namespace {
+
+// Whether the function is one of the wrapper of a library, whose DPI imports call no exports,
+// and whose exports only the library calls, between evaluations
+bool inLibrary(const AstCFunc* funcp) {
+    return funcp->scopep() && funcp->scopep()->modp()->verilatorLib();
+}
+
+// Finds what logic accesses in the functions it calls, and through class handles, as far as it
+// matters to schedule the logic. Clocked logic is only triggered by its explicit sensitivities, so
+// may be ordered before anything reading what it writes, and before all nonblocking updates.
+class CalleeAccessFinder final {
+    // TYPES
+    // Which accesses of a function its caller is ordered for already
+    enum Ordered : uint8_t {
+        NONE,
+        LOGIC_CALLEE,  // All its own (see foreachLogicAccess)
+        VIRT_IFACE,  // Its reads of interface variables, as it is called through a virtual
+                     // interface (see VirtIfaceClockedReads)
+        _ORDERED_END
+    };
+    // Function in the call graph of those that logic may call
+    class FuncVertex final : public V3GraphVertex {
+        VL_RTTI_IMPL(FuncVertex, V3GraphVertex)
+    public:
+        AstCFunc* const m_funcp;  // The function, nullptr if it stands for copying an object
+        const Ordered m_ordered;  // Its accesses ordered already
+        VarScopes m_updates;  // Updated variables it accesses itself, if not ordered already
+        // Whether it, or a function it may call, has any 'm_updates'
+        bool m_mayAccessUpdates = false;
+        FuncVertex(V3Graph* graphp, AstCFunc* funcp, Ordered ordered)
+            : V3GraphVertex{graphp}
+            , m_funcp{funcp}
+            , m_ordered{ordered} {}
+
+        // LCOV_EXCL_START // Debug code
+        string name() const override VL_MT_STABLE { return m_funcp ? m_funcp->name() : ""; }
+        // LCOV_EXCL_STOP
+    };
+    // Logic with the functions it calls
+    struct Caller final {
+        Process* m_processp;  // The logic
+        std::vector<FuncVertex*> m_calleeps;  // The functions it calls itself
+    };
+    using AccessSet = std::shared_ptr<const VarScopes>;
+    enum VarFlag : uint8_t {
+        UPDATED_NBA = 0x1,  // Updated by a nonblocking assignment
+        UPDATED_COMB = 0x2,  // Updated by combinational logic
+        UPDATED = UPDATED_NBA | UPDATED_COMB
+    };
+
+    // NODE STATE
+    //  AstVarScope::user1()   -> VarFlag: How the variable is used
+    //  AstVar::user1p()       -> AstVarScope*: The variable of a class member
+    //  V3GraphVertex::color() -> Its group of functions connected by calls
+    const VNUser1InUse m_inuser1;
+
+    // STATE
+    LogicClasses& m_logicClasses;
+    const std::unique_ptr<V3CallTargets> m_callTargetsp = V3CallTargets::build();
+    V3Graph m_graph;  // Call graph of the functions that logic may call
+    // Stands for copying an object
+    FuncVertex* const m_copyVtxp = new FuncVertex{&m_graph, nullptr, NONE};
+    // Function -> its vertex in the call graph, for each Ordered
+    std::array<std::unordered_map<const AstCFunc*, FuncVertex*>, _ORDERED_END> m_funcVtxps;
+    std::vector<Caller> m_clocked;  // Clocked logic
+    std::vector<Caller> m_comb;  // Combinational logic
+    // The set of each class member accessed through a handle
+    std::unordered_map<const AstVarScope*, AccessSet> m_memberSets;
+
+    // METHODS
+    // The variable the node references, nullptr if none, or not known
+    static AstVarScope* accessedVscp(const AstNode* nodep, VAccess& access) {
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            access = refp->access();
+            return refp->varScopep();
+        }
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (!VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType)) return nullptr;
+            access = refp->access();
+            return refp->varp()->user1u().to<AstVarScope*>();
+        }
+        return nullptr;
+    }
+    FuncVertex* getVertex(AstCFunc* funcp, Ordered ordered) {
+        FuncVertex*& vtxpr = m_funcVtxps[ordered][funcp];
+        if (!vtxpr) vtxpr = new FuncVertex{&m_graph, funcp, ordered};
+        return vtxpr;
+    }
+    // The vertex of the function called, by logic or by a function with 'callerOrdered'
+    FuncVertex* getVertex(const AstNodeCCall* callp, Ordered callerOrdered) {
+        AstCFunc* const funcp = callp->funcp();
+        if (const AstCMethodCall* const methodCallp = VN_CAST(callp, CMethodCall)) {
+            const AstMemberRef* const fromp = VN_CAST(methodCallp->fromp(), MemberRef);
+            const bool virtIface = fromp && VirtIfaceClockedReads::isVirtIfaceRead(fromp);
+            return getVertex(funcp, virtIface ? VIRT_IFACE : NONE);
+        }
+        // Nothing else orders the accesses of constructors
+        if (VN_IS(callp, CNew)) return getVertex(funcp, NONE);
+        // Functions of an interface call others of the same instance
+        if (callerOrdered == VIRT_IFACE) return getVertex(funcp, VIRT_IFACE);
+        // Of a static class method, only the reads are ordered already
+        return getVertex(funcp, callerOrdered == LOGIC_CALLEE && isLogicCallee(funcp)
+                                        && !VN_IS(funcp->scopep()->modp(), ClassPackage)
+                                    ? LOGIC_CALLEE
+                                    : NONE);
+    }
+
+    // Set the flags of the variables
+    void markVariables(AstNetlist* netlistp) {
+        std::vector<AstVarScope*> members;  // Of all classes
+        foreachScope(netlistp, [&](AstScope* scopep) {
+            if (!VN_IS(scopep->modp(), Class)) return;
+            for (AstVarScope* const vscp : scopep->varspList()) {
+                vscp->varp()->user1p(vscp);
+                members.push_back(vscp);
+            }
+        });
+        for (const ProcessList* const listp :
+             {&m_logicClasses.m_comb, &m_logicClasses.m_hybrid, &m_logicClasses.m_changed,
+              &m_logicClasses.m_clocked, &m_logicClasses.m_observed, &m_logicClasses.m_reactive}) {
+            for (const Process& process : *listp) {
+                const bool post = VN_IS(process.m_procp, AlwaysPost);
+                if (!post && process.m_senTreep->hasClocked()) continue;
+                foreachLogicAccess(process.m_procp, [&](AstVarScope* vscp, VAccess access) {
+                    if (!access.isWriteOrRW() || vscp->varp()->ignoreSchedWrite()) return;
+                    vscp->user1Or(post ? UPDATED_NBA : UPDATED_COMB);
+                });
+            }
+        }
+        // Copying an object accesses all members
+        for (AstVarScope* const vscp : members) {
+            if (vscp->user1() & UPDATED) m_copyVtxp->m_updates.push_back(vscp);
+        }
+        m_copyVtxp->m_mayAccessUpdates = !m_copyVtxp->m_updates.empty();
+    }
+
+    // Find the functions the process calls, and what it accesses through class handles itself
+    void findCalls(Process& process) {
+        if (VN_IS(process.m_procp, AlwaysPre) || VN_IS(process.m_procp, AlwaysPost)) return;
+        const bool clocked = process.m_senTreep->hasClocked();
+        Caller caller{&process, {}};
+        std::unordered_set<const AstVarScope*> seenps;
+        process.m_procp->foreach([&](const AstNodeExpr* nodep) {
+            if (const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+                caller.m_calleeps.push_back(getVertex(callp, LOGIC_CALLEE));
+            } else if (VN_IS(nodep, NewCopy)) {
+                caller.m_calleeps.push_back(m_copyVtxp);
+            } else {
+                VAccess access;
+                AstVarScope* const vscp = accessedVscp(nodep, access);
+                if (!vscp) return;
+                if (VN_IS(nodep, MemberRef) && (vscp->user1() & UPDATED)
+                    && seenps.insert(vscp).second) {
+                    AccessSet& setr = m_memberSets[vscp];
+                    if (!setr) setr = std::make_shared<const VarScopes>(1, vscp);
+                    process.m_indirectAccesses.push_back(setr);
+                }
+            }
+        });
+        if (!caller.m_calleeps.empty()) {
+            (clocked ? m_clocked : m_comb).push_back(std::move(caller));
+        }
+    }
+
+    // Build the call graph of the functions logic calls
+    void buildGraph() {
+        FuncVertex* importVtxp
+            = nullptr;  // The first context DPI import, with the calls of exports
+        // This adds vertices while iterating them
+        for (V3GraphVertex& vtx : m_graph.vertices()) {
+            FuncVertex* const vtxp = vtx.as<FuncVertex>();
+            AstCFunc* const funcp = vtxp->m_funcp;
+            if (!funcp) continue;
+            const auto addCall = [&](FuncVertex* calleep) {
+                if (calleep != vtxp) new V3GraphEdge{&m_graph, vtxp, calleep, 1};
+            };
+            if (funcp->dpiImportWrapper()) {
+                // C code called may call any exported function
+                if (!funcp->dpiContext() || inLibrary(funcp)) continue;
+                if (importVtxp) {
+                    addCall(importVtxp);
+                    continue;
+                }
+                importVtxp = vtxp;
+                v3Global.rootp()->foreach([&](AstCFunc* exportp) {
+                    if (exportp->dpiExportImpl() && !inLibrary(exportp)) {
+                        addCall(getVertex(exportp, NONE));
+                    }
+                });
+                continue;
+            }
+            // Any call of a function may call those overriding it, or for one through a virtual
+            // interface, those of the instances
+            const Ordered targetOrdered = vtxp->m_ordered == VIRT_IFACE ? VIRT_IFACE : NONE;
+            for (AstCFunc* const targetp : m_callTargetsp->getTargets(funcp, false)) {
+                if (targetp != funcp) addCall(getVertex(targetp, targetOrdered));
+            }
+            std::unordered_set<const AstVarScope*> seenps;
+            const auto addUpdate = [&](AstVarScope* vscp) {
+                if ((vscp->user1() & UPDATED) && seenps.insert(vscp).second) {
+                    vtxp->m_updates.push_back(vscp);
+                }
+            };
+            funcp->foreach([&](const AstNodeExpr* nodep) {
+                if (const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+                    addCall(getVertex(callp, vtxp->m_ordered));
+                } else if (VN_IS(nodep, NewCopy)) {
+                    addCall(m_copyVtxp);
+                } else {
+                    VAccess access;
+                    AstVarScope* const vscp = accessedVscp(nodep, access);
+                    if (!vscp) return;
+                    const bool ordered = vtxp->m_ordered == LOGIC_CALLEE
+                                         || (vtxp->m_ordered == VIRT_IFACE && access.isReadOnly()
+                                             && VN_IS(vscp->scopep()->modp(), Iface));
+                    if (!ordered || VN_IS(nodep, MemberRef)) addUpdate(vscp);
+                }
+            });
+            vtxp->m_mayAccessUpdates = !vtxp->m_updates.empty();
+        }
+    }
+    // Set 'm_mayAccessUpdates' of the functions that may call one with it set
+    void propagateToCallers() {
+        std::vector<const V3GraphVertex*> stack;
+        for (V3GraphVertex& vtx : m_graph.vertices()) {
+            if (vtx.as<FuncVertex>()->m_mayAccessUpdates) stack.push_back(&vtx);
+        }
+        while (!stack.empty()) {
+            const V3GraphVertex* const vtxp = stack.back();
+            stack.pop_back();
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                FuncVertex* const callerp = edge.fromp()->as<FuncVertex>();
+                if (callerp->m_mayAccessUpdates) continue;
+                callerp->m_mayAccessUpdates = true;
+                stack.push_back(callerp);
+            }
+        }
+    }
+
+    // Find the updated variables the functions logic calls may access. All those of functions
+    // connected by calls make one set, so the size of the sets is linear in the accesses. That a
+    // set also has variables the called functions do not access only costs parallelism.
+    void findUpdateAccesses() {
+        propagateToCallers();
+        m_graph.weaklyConnected([](const V3GraphEdge* edgep) {
+            return edgep->fromp()->as<FuncVertex>()->m_mayAccessUpdates
+                   && edgep->top()->as<FuncVertex>()->m_mayAccessUpdates;
+        });
+        std::unordered_map<uint32_t, std::shared_ptr<VarScopes>> sets;  // By color
+        std::set<std::pair<uint32_t, const AstVarScope*>> seen;
+        for (const V3GraphVertex& vtx : m_graph.vertices()) {
+            for (AstVarScope* const vscp : vtx.as<FuncVertex>()->m_updates) {
+                if (!seen.emplace(vtx.color(), vscp).second) continue;
+                std::shared_ptr<VarScopes>& setr = sets[vtx.color()];
+                if (!setr) setr = std::make_shared<VarScopes>();
+                setr->push_back(vscp);
+            }
+        }
+        for (const std::vector<Caller>* const callersp : {&m_clocked, &m_comb}) {
+            for (const Caller& caller : *callersp) {
+                std::unordered_set<uint32_t> seenColors;
+                for (const FuncVertex* const vtxp : caller.m_calleeps) {
+                    if (!vtxp->m_mayAccessUpdates || !seenColors.insert(vtxp->color()).second) {
+                        continue;
+                    }
+                    caller.m_processp->m_indirectAccesses.push_back(sets.at(vtxp->color()));
+                }
+            }
+        }
+        V3Stats::addStat("Scheduling, sets of updated variables functions access", sets.size());
+        V3Stats::addStat("Scheduling, updated variables in those sets", seen.size());
+    }
+
+public:
+    // CONSTRUCTORS
+    CalleeAccessFinder(AstNetlist* netlistp, LogicClasses& logicClasses)
+        : m_logicClasses{logicClasses} {
+        markVariables(netlistp);
+        for (ProcessList* const listp :
+             {&m_logicClasses.m_comb, &m_logicClasses.m_hybrid, &m_logicClasses.m_changed,
+              &m_logicClasses.m_clocked, &m_logicClasses.m_observed, &m_logicClasses.m_reactive}) {
+            for (Process& process : *listp) findCalls(process);
+        }
+        buildGraph();
+        findUpdateAccesses();
+    }
+};
+
+}  // namespace
+
+void findCalleeAccesses(AstNetlist* netlistp, LogicClasses& logicClasses) {
+    CalleeAccessFinder{netlistp, logicClasses};
 }
 
 namespace {
@@ -716,9 +1018,390 @@ SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
     return soleWriters;
 }
 
+//============================================================================
+// Find variables that combinational logic only reads where it has written them
+
+// Runs through the statements in order of execution, evaluating what depends only on constants,
+// such as the variables of loops, and collects the elements of the variables written so far. So
+// it can tell that a loop filling an array from elements filled before does not depend on what
+// the array held, though the read may come first in the source. If this depends on other values,
+// all variables stay possibly read before written.
+class SchedReadFirstVisitor final : public VNVisitorConst {
+    // TYPES
+    using Grains = VIntervalSet<uint64_t>;
+    using ValueMap = std::unordered_map<const AstVarScope*, V3Number>;
+    using GrainsMap = std::unordered_map<const AstVarScope*, Grains>;
+
+    // CONSTANTS
+    // Statements and expressions outside loops to visit, for each node of the process
+    static constexpr size_t MAX_STEPS_PER_NODE = 100;
+    // Same in loops, besides the part of the steps left for all processes that one may use, so one
+    // with a very long loop leaves enough for others
+    static constexpr size_t MAX_LOOP_STEPS_PER_NODE = 50;
+    static constexpr size_t LOOP_STEPS_DIVISOR = 4;
+
+    // STATE
+    std::unordered_set<const AstVarScope*>& m_varps;  // Variables not read before written so far
+    std::unordered_set<const AstNode*> m_relevant;  // Nodes reading those, writing, or with calls
+    GrainsMap m_written;  // Of the variables above, the grains written for sure
+    GrainsMap m_mayWrite;  // Same, all grains that may be written
+    GrainsMap& m_openReads;  // Same, the grains read before surely written
+    ValueMap m_values;  // Variables with a known value
+    const AstNode* m_leavingp = nullptr;  // Block or loop being left, so skip statements until it
+    const AstLoop* m_anyIterp = nullptr;  // Loop whose body is run through for any iteration
+    bool m_newWritten = false;  // Whether variables above were written where not written before
+    bool m_inLoop = false;  // Under a loop
+    size_t m_steps = 0;  // Statements and expressions left to visit outside loops
+    size_t m_loopSteps = 0;  // Same in loops
+    bool m_outOfSteps = false;  // Gave up for lack of these
+
+    // METHODS
+    void giveUp() { m_varps.clear(); }
+    void countStep() {
+        size_t& stepsr = m_inLoop ? m_loopSteps : m_steps;
+        if (stepsr) {
+            --stepsr;
+        } else {
+            m_outOfSteps = true;
+            giveUp();
+        }
+    }
+    bool skip() {
+        countStep();
+        return m_leavingp || m_varps.empty();
+    }
+    // Evaluate an expression, return if its value is known
+    bool evaluate(AstNodeExpr* exprp, V3Number& result) {
+        countStep();
+        if (m_varps.empty()) return false;
+        if (const AstConst* const constp = VN_CAST(exprp, Const)) {
+            result = constp->num();
+            return !result.isAnyXZ();
+        }
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            const auto it = m_values.find(refp->varScopep());
+            if (it == m_values.end()) return false;
+            result = it->second;
+            return true;
+        }
+        if (!exprp->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+        if (!exprp->isPredictOptimizable()) return false;
+        result = V3Number{exprp, exprp->width()};
+        if (AstNodeUniop* const uniopp = VN_CAST(exprp, NodeUniop)) {
+            V3Number lhs{exprp};
+            if (!evaluate(uniopp->lhsp(), lhs)) return false;
+            uniopp->numberOperate(result, lhs);
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            V3Number cond{exprp};
+            if (!evaluate(condp->condp(), cond)) return false;
+            return evaluate(cond.isNeqZero() ? condp->thenp() : condp->elsep(), result);
+        } else if (AstNodeBiop* const biopp = VN_CAST(exprp, NodeBiop)) {
+            V3Number lhs{exprp};
+            V3Number rhs{exprp};
+            if (!evaluate(biopp->lhsp(), lhs) || !evaluate(biopp->rhsp(), rhs)) return false;
+            biopp->numberOperate(result, lhs, rhs);
+        } else {
+            return false;
+        }
+        return !result.isAnyXZ();
+    }
+    // Same, and visit the expression if not known. Otherwise it only reads what was written
+    // before.
+    bool evaluateOrVisit(AstNodeExpr* exprp, V3Number& result) {
+        if (evaluate(exprp, result)) return true;
+        visitExpr(exprp);
+        return false;
+    }
+    void visitOperands(AstNode* nodep) {
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* np = childp; np; np = np->nextp()) {
+                if (m_relevant.count(np)) iterateConst(np);
+            }
+        }
+    }
+    void visitExpr(AstNodeExpr* exprp) {
+        if (m_relevant.count(exprp)) iterateConst(exprp);
+    }
+    // The variable and the grains an expression selects, nullptr if no select of a variable.
+    // Sets 'exactr' to if they are known to be all of those selected. Visits the indices.
+    const AstVarRef* selected(AstNodeExpr* exprp, Grains& grains, bool& exactr) {
+        uint64_t lo = 0;
+        uint64_t hi = std::numeric_limits<uint64_t>::max();
+        exactr = true;
+        // Given the 'width' grains at 'offset' are selected, or at an unknown one
+        const auto select = [&](AstNodeExpr* indexp, uint64_t scale, uint64_t width) {
+            V3Number index{exprp};
+            const bool known = evaluateOrVisit(indexp, index);
+            if (exactr && known && index.fitsInUInt()) {
+                const uint64_t offset = index.toUInt() * scale;
+                lo = offset + std::min(lo, width);
+                hi = offset + std::min(hi, width);
+            } else {
+                exactr = false;
+                lo = 0;
+                hi = std::numeric_limits<uint64_t>::max();
+            }
+        };
+        while (true) {
+            if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                const uint64_t size = refp->varScopep()->dtypep()->grains();
+                grains = Grains{std::min(lo, size), std::min(hi, size)};
+                return refp;
+            } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+                select(selp->lsbp(), 1, selp->widthConst());
+                exprp = selp->fromp();
+            } else if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                const uint64_t size = selp->dtypep()->grains();
+                select(selp->bitp(), size, size);
+                exprp = selp->fromp();
+            } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+                // As V3Unknown guards a select
+                V3Number cond{exprp};
+                if (!evaluate(condp->condp(), cond)) return nullptr;
+                exprp = cond.isNeqZero() ? condp->thenp() : condp->elsep();
+            } else if (AstExtend* const extendp = VN_CAST(exprp, Extend)) {
+                // The bits above are zero
+                const uint64_t width = extendp->lhsp()->width();
+                lo = std::min(lo, width);
+                hi = std::min(hi, width);
+                exprp = extendp->lhsp();
+            } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+                // Only of the operand selected, if all of the selection is of one
+                const uint64_t rhsWidth = concatp->rhsp()->width();
+                if (hi <= rhsWidth) {
+                    exprp = concatp->rhsp();
+                } else if (lo >= rhsWidth && hi != std::numeric_limits<uint64_t>::max()) {
+                    lo -= rhsWidth;
+                    hi -= rhsWidth;
+                    exprp = concatp->lhsp();
+                } else {
+                    return nullptr;
+                }
+            } else {
+                return nullptr;
+            }
+        }
+    }
+    void readOf(AstNodeExpr* nodep) {
+        if (skip()) return;
+        Grains grains;
+        bool exact;
+        const AstVarRef* const refp = selected(nodep, grains, exact);
+        if (!refp) {
+            visitOperands(nodep);
+            return;
+        }
+        if (refp->access().isWriteOrRW()) return giveUp();
+        if (!m_varps.count(refp->varScopep())) return;
+        const Grains open = grains.minus(m_written[refp->varScopep()]);
+        if (open.empty()) return;
+        m_openReads[refp->varScopep()].add(open);
+        checkOpenReads(refp->varScopep());
+    }
+    // A variable is read before written if this is so for any bit the process ever writes
+    void checkOpenReads(const AstVarScope* vscp) {
+        const Grains& open = m_openReads[vscp];
+        if (open.minus(m_mayWrite[vscp]) == open) return;
+        m_varps.erase(vscp);
+    }
+    // Run through the body of the loop once, for any iteration, so not knowing what the loop
+    // writes. Return if this shows that no iteration reads anything before written, and that they
+    // write nothing new, so there is no need to run through each. Otherwise changes nothing.
+    bool anyIteration(AstLoop* nodep) {
+        const std::unordered_set<const AstVarScope*> varpsBefore = m_varps;
+        const GrainsMap writtenBefore = m_written;
+        const GrainsMap mayWriteBefore = m_mayWrite;
+        const GrainsMap openReadsBefore = m_openReads;
+        const ValueMap valuesBefore = m_values;
+        nodep->foreach([this](const AstVarRef* refp) {
+            countStep();
+            if (refp->access().isWriteOrRW()) m_values.erase(refp->varScopep());
+        });
+        const ValueMap valuesAfter = m_values;
+        bool newWritten;
+        {
+            VL_RESTORER(m_anyIterp);
+            VL_RESTORER(m_newWritten);
+            m_anyIterp = nodep;
+            m_newWritten = false;
+            iterateAndNextConstNull(nodep->stmtsp());
+            newWritten = m_newWritten;
+        }
+        const bool left = m_leavingp && m_leavingp != nodep;
+        m_leavingp = nullptr;
+        const bool shown = !left && !newWritten && m_varps.size() == varpsBefore.size();
+        m_written = writtenBefore;
+        if (!shown) {
+            m_mayWrite = mayWriteBefore;
+            m_openReads = openReadsBefore;
+        }
+        m_values = shown ? valuesAfter : valuesBefore;
+        m_varps = varpsBefore;
+        return shown;
+    }
+    // Keep only what is also in the other maps
+    void intersect(const GrainsMap& written, const ValueMap& values) {
+        for (auto& pair : m_written) {
+            const auto it = written.find(pair.first);
+            const Grains other = it == written.end() ? Grains{} : it->second;
+            pair.second = pair.second.minus(pair.second.minus(other));
+        }
+        for (auto it = m_values.begin(); it != m_values.end();) {
+            const auto otherIt = values.find(it->first);
+            if (otherIt != values.end() && otherIt->second.isCaseEq(it->second)) {
+                ++it;
+            } else {
+                it = m_values.erase(it);
+            }
+        }
+    }
+
+    // VISITORS - statements
+    void visit(AstNodeStmt* nodep) override {
+        if (skip()) return;
+        // Of others with statements, or that write variables, not known what runs in which order
+        const bool simple = nodep->forall([&](const AstNode* childp) {
+            if (childp != nodep && VN_IS(childp, NodeStmt)) return false;
+            const AstVarRef* const refp = VN_CAST(childp, VarRef);
+            return !refp || refp->access().isReadOnly();
+        });
+        if (!simple) return giveUp();
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAssign* nodep) override {
+        if (skip()) return;
+        V3Number value{nodep};
+        const bool known = evaluateOrVisit(nodep->rhsp(), value);
+        Grains grains;
+        bool exact;
+        const AstVarRef* const refp = selected(nodep->lhsp(), grains, exact);
+        if (!refp) return giveUp();
+        const AstVarScope* const vscp = refp->varScopep();
+        m_values.erase(vscp);
+        if (known && VN_IS(nodep->lhsp(), VarRef)) m_values.emplace(vscp, value);
+        if (!m_varps.count(vscp)) return;
+        Grains& written = m_written[vscp];
+        if (exact && grains.minus(written).empty()) return;
+        m_newWritten = true;
+        if (exact) written.add(grains);
+        m_mayWrite[vscp].add(grains);
+        checkOpenReads(vscp);
+    }
+    void visit(AstIf* nodep) override {
+        if (skip()) return;
+        V3Number cond{nodep};
+        if (evaluateOrVisit(nodep->condp(), cond)) {
+            iterateAndNextConstNull(cond.isNeqZero() ? nodep->thensp() : nodep->elsesp());
+            return;
+        }
+        const GrainsMap writtenBefore = m_written;
+        const ValueMap valuesBefore = m_values;
+        iterateAndNextConstNull(nodep->thensp());
+        if (m_leavingp) return giveUp();
+        const GrainsMap written = std::move(m_written);
+        const ValueMap values = std::move(m_values);
+        m_written = writtenBefore;
+        m_values = valuesBefore;
+        iterateAndNextConstNull(nodep->elsesp());
+        if (m_leavingp) return giveUp();
+        intersect(written, values);
+    }
+    void visit(AstLoop* nodep) override {
+        VL_RESTORER(m_inLoop);
+        m_inLoop = true;
+        if (skip() || anyIteration(nodep)) return;
+        while (!skip()) iterateAndNextConstNull(nodep->stmtsp());
+        if (m_leavingp == nodep) m_leavingp = nullptr;
+    }
+    void visit(AstLoopTest* nodep) override {
+        if (skip()) return;
+        V3Number cond{nodep};
+        if (!evaluate(nodep->condp(), cond)) {
+            if (m_anyIterp != nodep->loopp()) return giveUp();
+            iterateConst(nodep->condp());
+            return;
+        }
+        if (cond.isEqZero()) m_leavingp = nodep->loopp();
+    }
+    void visit(AstJumpBlock* nodep) override {
+        iterateAndNextConstNull(nodep->stmtsp());
+        if (m_leavingp == nodep) m_leavingp = nullptr;
+    }
+    void visit(AstJumpGo* nodep) override {
+        if (!skip()) m_leavingp = nodep->blockp();
+    }
+    // VISITORS - expressions
+    void visit(AstCond* nodep) override {
+        if (skip()) return;
+        V3Number cond{nodep};
+        const bool known = evaluateOrVisit(nodep->condp(), cond);
+        if (!known || cond.isNeqZero()) visitExpr(nodep->thenp());
+        if (!known || cond.isEqZero()) visitExpr(nodep->elsep());
+    }
+    void visit(AstVarRef* nodep) override { readOf(nodep); }
+    void visit(AstSel* nodep) override { readOf(nodep); }
+    void visit(AstArraySel* nodep) override { readOf(nodep); }
+    // These might reference variables
+    void visit(AstNodeCCall* nodep) override { giveUp(); }
+    void visit(AstCExprUser*) override { giveUp(); }
+    void visit(AstExprStmt* nodep) override {
+        if (skip()) return;
+        iterateAndNextConstNull(nodep->stmtsp());
+        iterateConst(nodep->resultp());
+    }
+    void visit(AstNode* nodep) override {
+        if (!skip()) visitOperands(nodep);
+    }
+
+    // CONSTRUCTORS
+    SchedReadFirstVisitor(AstNodeProcedure* procp, std::unordered_set<const AstVarScope*>& varps,
+                          GrainsMap& openReads, LoopSteps& loopStepsr)
+        : m_varps{varps}
+        , m_openReads{openReads} {
+        m_relevant.emplace(procp);
+        procp->foreach([this](const AstNode* nodep) {
+            m_steps += MAX_STEPS_PER_NODE;
+            m_loopSteps += MAX_LOOP_STEPS_PER_NODE;
+            const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (refp ? refp->access().isReadOnly() && !m_varps.count(refp->varScopep())
+                     : !VN_IS(nodep, NodeCCall) && !VN_IS(nodep, CExprUser)
+                           && !VN_IS(nodep, ExprStmt)) {
+                return;
+            }
+            // Marks also what is before those in a list, which only costs time
+            while (m_relevant.emplace(nodep).second) nodep = nodep->backp();
+        });
+        const size_t ownSteps = m_loopSteps;
+        const size_t sharedSteps = loopStepsr.m_left / LOOP_STEPS_DIVISOR;
+        m_loopSteps += sharedSteps;
+        iterateAndNextConstNull(procp->stmtsp());
+        const size_t usedSteps = ownSteps + sharedSteps - m_loopSteps;
+        if (usedSteps > ownSteps) loopStepsr.m_left -= usedSteps - ownSteps;
+        if (m_outOfSteps) ++loopStepsr.m_exceeded;
+    }
+    ~SchedReadFirstVisitor() override = default;
+
+public:
+    // Remove from 'varps' the variables of which the process might read a bit it writes before
+    // writing it. Return those of the others of which it also reads bits it never writes.
+    static std::unordered_set<const AstVarScope*>
+    apply(AstNodeProcedure* procp, std::unordered_set<const AstVarScope*>& varps,
+          LoopSteps& loopStepsr) {
+        std::unordered_set<const AstVarScope*> othersRead;
+        if (varps.empty()) return othersRead;
+        GrainsMap openReads;
+        { SchedReadFirstVisitor{procp, varps, openReads, loopStepsr}; }
+        for (const AstVarScope* const vscp : varps) {
+            if (!openReads[vscp].empty()) othersRead.emplace(vscp);
+        }
+        return othersRead;
+    }
+};
+
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
-                             size_t& excludedr, ReadRangesList& triggersr) {
+                             size_t& excludedr, ReadRangesList& triggersr, LoopSteps* loopStepsp) {
     // Dangerous assumption:
     // A variable read after the process assigned it earlier (in tree order, with a read-write
     // reference counting as an assignment) is not an implicit sensitivity, considering it
@@ -749,6 +1432,9 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // Bits in 'readFirst' also read as another variable than the process writes, such as an input
     // port connected to the same net as an output port it writes
     std::unordered_map<const AstVarScope*, BitRanges> foreignReads;
+    // Bits in 'readFirst' not only read to copy them to an 'inout' argument. As upstream, a
+    // process reading what it writes only by that does not settle.
+    std::unordered_map<const AstVarScope*, BitRanges> settlingReads;
     // As such, read after all of them were written, so only if the process may write them again
     std::unordered_map<const AstVarScope*, BitRanges> settledReads;
     // Internal variables whose writes scheduling ignores, such as the pending reports of a
@@ -818,11 +1504,28 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
                 if (assigned[vscp].empty()) readBeforeAssigned.emplace(vscp);
                 for (const BitRange& part : covered[vscp].uncovered(bits)) {
                     readFirst[vscp].add(part);
+                    if (!refp->copyInRead()) settlingReads[vscp].add(part);
                     if (refp->foreignRead()) foreignReads[vscp].add(part);
                 }
             }
         }
     });
+    // Variables the process only reads after writing them are no sensitivities
+    std::unordered_set<const AstVarScope*> othersRead;  // Also read bits others write
+    if (loopStepsp) {
+        std::unordered_set<const AstVarScope*> writtenFirst;
+        for (const auto& pair : assigned) {
+            if (!pair.second.empty() && implicitSensitivities.count(pair.first)) {
+                writtenFirst.emplace(pair.first);
+            }
+        }
+        othersRead = SchedReadFirstVisitor::apply(procp, writtenFirst, *loopStepsp);
+        for (const AstVarScope* const vscp : othersRead) writtenFirst.erase(vscp);
+        for (const AstVarScope* const vscp : writtenFirst) implicitSensitivities.erase(vscp);
+        // If nothing else is left, these count as excluded, so the process still runs once, see
+        // V3Sched
+        if (implicitSensitivities.empty()) excludedr += writtenFirst.size();
+    }
     for (const AstVarScope* const vscp : actionReads) {
         if (!implicitSensitivities.count(vscp)) ++excludedr;
     }
@@ -835,16 +1538,32 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
             unexcluded.insert(internalReads.begin(), internalReads.end());
         }
     }
+    // Whether the process may read a bit it writes, before it surely wrote it. An always_comb
+    // then runs until its result settles. Of a variable without a flat layout it is only known
+    // whether the process reads any of it before writing any.
+    const auto settles = [&](const AstVarScope* vscp) {
+        if (othersRead.count(vscp)) return false;
+        // A static argument keeps its value between calls, so accumulating in it never settles
+        if (vscp->varp()->isFuncStaticArg()) return false;
+        if (!precise || !flatWidthOf(vscp->dtypep())) {
+            return readBeforeAssigned.count(vscp) && settlingReads.count(vscp);
+        }
+        const auto it = settlingReads.find(vscp);
+        return it != settlingReads.end()
+               && it->second.intersects(assigned.at(const_cast<AstVarScope*>(vscp)));
+    };
     // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
     // not wake itself. Only the whole variables it alone writes are excluded, as another process
     // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined. It is
-    // sensitive to what it reads as another variable than it writes (see foreignReads).
+    // sensitive to what it reads as another variable than it writes (see foreignReads). One that
+    // may read what it writes before writing it settles.
     if (userComb) {
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
             if (!pair.second.empty() && it != soleWriters.end() && it->second == procp
-                && !foreignReads.count(vscp) && implicitSensitivities.erase(vscp)) {
+                && !foreignReads.count(vscp) && !settles(vscp)
+                && implicitSensitivities.erase(vscp)) {
                 ++excludedr;
             }
         }
@@ -901,6 +1620,7 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
         if (!precise || !implicitSensitivities.count(vscp) || writtenBits.empty()) continue;
         // One without a flat layout stays sensitive as a whole
         if (!flatWidthOf(vscp->dtypep())) continue;
+        if (userComb && !foreignReads.count(vscp) && settles(vscp)) continue;
         if (readBeforeAssigned.count(vscp)
             && (writtenBits.intersects(readBits)
                 || VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType))) {

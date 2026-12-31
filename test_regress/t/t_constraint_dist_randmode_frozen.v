@@ -952,8 +952,16 @@ module t;
       end
     end
 
-    // Dist on a non-rand member of a rand object, or a non-rand property: the variable is
-    // state, never written; an in-set value succeeds, an out-of-set value fails.
+    // Dist on a non-rand member of a rand object: in-set value succeeds.
+    begin
+      NonRandMember nr;
+      nr = new;
+      nr.m.nf = 5;
+      ok = nr.randomize();
+      `checkd(ok, 1);
+      `checkd(nr.m.nf, 5);
+    end
+    // The variable is state, never written: an out-of-set value fails. So is a non-rand property.
     begin
       NonRandMember nr;
       nr = new;

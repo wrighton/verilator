@@ -139,7 +139,7 @@ private:
         AstAlwaysReactive* runnerp;  // The process
         AstIf* bodyp;  // Its statements, run when something is pending
         AstSenTree* clockp;  // Clock of the assertions it runs the actions of, owned
-        AstNode* lastCheckp;  // Last $assertkill check or count read, before the actions
+        AstAlwaysObserved* checkerp;  // Process of the $assertkill checks, if any
         // The $assertkill counts read once when it runs, before the checks, each with the
         // expression reading it, owned
         std::vector<std::pair<AstNodeExpr*, AstVar*>> killNows;

@@ -536,6 +536,7 @@ class ActiveVisitor final : public VNVisitor {
     // STATE
     ActiveNamer m_namer;  // Tracking of active names
     VDouble0 m_statComb;  // Number of always procedures made combinational
+    std::vector<AstAlways*> m_assertps;  // Processes of assertions in the current scope
     // The blocks writing each variable, until mayChange adds their writes to m_written
     std::unordered_map<AstVarScope*, std::vector<AstNode*>> m_writerps;
     // Grains of each variable the analysed blocks might write
@@ -612,8 +613,16 @@ class ActiveVisitor final : public VNVisitor {
 
     // VISITORS
     void visit(AstScope* nodep) override {
+        VL_RESTORER_CLEAR(m_assertps);
         m_namer.main(nodep);  // Clear last scope's names, and collect this scope's existing names
         iterateChildren(nodep);
+        // IEEE 1800-2023 16.14.1: The action of an assertion runs in the Reactive region. Add the
+        // assertions after the other processes, so ordering prefers to run them last. This is
+        // still not IEEE, but is an approximation.
+        for (AstAlways* const alwaysp : m_assertps) {
+            alwaysp->keyword(VAlwaysKwd::ALWAYS);
+            visit(alwaysp);
+        }
     }
     void visit(AstActive* nodep) override {
         // Actives are being formed, so we can ignore any already made
@@ -622,7 +631,8 @@ class ActiveVisitor final : public VNVisitor {
     void visit(AstInitialStatic* nodep) override {  //
         moveUnderSpecial<AstSenItem::Static>(nodep);
     }
-    void visit(AstInitial* nodep) override {  //
+    void visit(AstInitial* nodep) override {
+        if (nodep->inReactive()) v3Global.setHasProgramInitial();
         moveUnderSpecial<AstSenItem::Initial>(nodep);
     }
     void visit(AstFinal* nodep) override {
@@ -689,9 +699,9 @@ class ActiveVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(sentreep->unlinkFrBack()), sentreep);
             break;
         }
-        case VAlwaysKwd::ASSERT_COVER:  // LCOV_EXCL_START
-            nodep->v3fatalSrc("Assertion process should have been lowered by V3Assert");
-            break;  // LCOV_EXCL_STOP
+        case VAlwaysKwd::ASSERT_COVER:  //
+            m_assertps.push_back(nodep);
+            break;
         }
     }
     void visit(AstAlwaysPostponed* nodep) override {
@@ -859,6 +869,13 @@ class CovergroupInjectVisitor final : public VNVisitor {
                                    "held in a class member; no coverage sampled");
             return;
         }
+        // Nor can it read a local variable of a function
+        if (varp->isFuncLocal()) {
+            varp->v3warn(COVERIGN,
+                         "Unsupported: 'covergroup' clocking event of an instance held "
+                         "in a local variable of a function; its coverage may be wrong.");
+            return;
+        }
 
         // V3Covergroup guarantees every supported-event covergroup has a registered sample CFunc
         AstCFunc* const sampleCFuncp = VN_AS(classp->user1p(), CFunc);
@@ -903,7 +920,20 @@ class CovergroupInjectVisitor final : public VNVisitor {
         }
     }
 
-    void visit(AstActive*) override {}  // Don't iterate into actives
+    void visit(AstForkItem* nodep) override {
+        // A process of the module samples instances. It cannot read a variable of a branch.
+        for (const AstVarScope* const vscp : nodep->varScopespList()) {
+            const AstVar* const varp = vscp->varp();
+            // As in the module, only one whose type is not a typedef samples its instance
+            const AstClassRefDType* const refp = VN_CAST(varp->dtypep(), ClassRefDType);
+            if (!refp || !refp->classp()->user2p()) continue;
+            varp->v3warn(
+                COVERIGN,
+                "Unsupported: 'covergroup' clocking event of an instance held in a variable "
+                "of a forked process; its coverage may be wrong.");
+        }
+        iterateAndNextNull(nodep->stmtsp());
+    }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:

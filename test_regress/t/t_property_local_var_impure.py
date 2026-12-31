@@ -11,9 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True,
-             v_flags2=["t/t_property_local_var_impure.cpp"],
-             verilator_flags2=['--assert', '--timing'])
+test.compile(v_flags2=["t/t_property_local_var_impure.cpp"],
+             verilator_flags2=['--assert', '--binary'])
 
 test.execute()
 

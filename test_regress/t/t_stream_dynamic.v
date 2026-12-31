@@ -7,7 +7,8 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
-`define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
+`define checkp(gotv,expv) do begin string gotv_s, expv_s; gotv_s = $sformatf("%p", gotv); expv_s = $sformatf("%p", expv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
+`define checks(gotv,expv) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv)); `stop; end end while(0);
 // verilog_format: on
 
 typedef enum bit [5:0] {
@@ -21,8 +22,11 @@ module t;
   longint wide = 64'sh1_0000_0000;
   task test1;
     bit arr[];
+    bit exp_arr[];
     bit [1:0] arr2[$];
+    bit [1:0] exp_arr2[$];
     bit [5:0] arr6[$];
+    bit [5:0] exp_arr6[$];
     bit [5:0] bit6;
     bit [5:0] ans;
     bit [3:0] arr4[];
@@ -41,7 +45,8 @@ module t;
     arr160 = '{2{160'h0123456789abcdef0123456789abcdef01234567}};
 
     {>>bit{arr}} = bit6;
-    `checkp(arr, "'{'h1, 'h1, 'h1, 'h0, 'h0, 'h0}");
+    exp_arr = '{'h1, 'h1, 'h1, 'h0, 'h0, 'h0};
+    `checkp(arr, exp_arr);
     ans = {>>bit{arr}};
     `checkh(ans, bit6);
 
@@ -49,7 +54,8 @@ module t;
     `checkh(ans_enum, bit6);
 
     {<<bit{arr}} = bit6;
-    `checkp(arr, "'{'h0, 'h0, 'h0, 'h1, 'h1, 'h1}");
+    exp_arr = '{'h0, 'h0, 'h0, 'h1, 'h1, 'h1};
+    `checkp(arr, exp_arr);
 
     ans = {<<bit{arr}};
     `checkh(ans, bit6);
@@ -60,7 +66,8 @@ module t;
 `ifdef VERILATOR
     // This set flags errors on other simulators
     {>>bit[1:0] {arr2}} = bit6;
-    `checkp(arr2, "'{'h3, 'h2, 'h0}");
+    exp_arr2 = '{'h3, 'h2, 'h0};
+    `checkp(arr2, exp_arr2);
 
     ans = {>>bit[1:0] {arr2}};
     `checkh(ans, bit6);
@@ -69,7 +76,8 @@ module t;
     `checkh(ans_enum, bit6);
 
     {<<bit[1:0] {arr2}} = bit6;
-    `checkp(arr2, "'{'h0, 'h2, 'h3}");
+    exp_arr2 = '{'h0, 'h2, 'h3};
+    `checkp(arr2, exp_arr2);
 
     ans = {<<bit[1:0] {arr2}};
     `checkh(ans, bit6);
@@ -78,7 +86,8 @@ module t;
     `checkh(ans_enum, bit6);
 
     {>>bit[5:0] {arr6}} = bit6;
-    `checkp(arr6, "'{'h38}");
+    exp_arr6 = '{'h38};
+    `checkp(arr6, exp_arr6);
 
     ans = {>>bit[5:0] {arr6}};
     `checkh(ans, bit6);
@@ -87,7 +96,8 @@ module t;
     `checkh(ans_enum, bit6);
 
     {<<bit[5:0] {arr6}} = bit6;
-    `checkp(arr6, "'{'h38}");
+    exp_arr6 = '{'h38};
+    `checkp(arr6, exp_arr6);
 
     ans = {<<bit[5:0] {arr6}};
     `checkh(ans, bit6);
@@ -225,7 +235,7 @@ module t;
     `checkh(dyn8[1], b[15:8]);
     `checkh(dyn8[2], a);
     dyn8 = {>>{8'h12, 16'h3456}};
-    `checkp(dyn8, "'{'h12, 'h34, 'h56}");
+    `checks(dyn8, "'{'h12, 'h34, 'h56}");
 
     q8 = {>>{b}};
     `checkh(q8.size(), 2);
@@ -283,13 +293,13 @@ module t;
     q.push_back(2);
     q.push_back(3);
     up3 = {>>{q}};
-    `checkp(up3, "'{'h1, 'h2, 'h3}");
+    `checks(up3, "'{'h1, 'h2, 'h3}");
     // A narrower stream is zero-filled on the right
     up4 = '{9, 9, 9, 9};
     up4 = {>>{q}};
-    `checkp(up4, "'{'h1, 'h2, 'h3, 'h0}");
+    `checks(up4, "'{'h1, 'h2, 'h3, 'h0}");
     up3 = {<<8{q}};
-    `checkp(up3, "'{'h3000000, 'h2000000, 'h1000000}");
+    `checks(up3, "'{'h3000000, 'h2000000, 'h1000000}");
     desc = {>>{q}};
     `checkh(desc[4], 1);
     `checkh(desc[3], 2);
@@ -311,7 +321,7 @@ module t;
     // A longer stream is truncated on the right, also within an element
     q.push_back(4);
     up3 = {>>{q}};
-    `checkp(up3, "'{'h1, 'h2, 'h3}");
+    `checks(up3, "'{'h1, 'h2, 'h3}");
     q = '{32'h11223344, 32'h55667788};
     up24 = {>>{q}};
     `checkh(up24[0], 24'h112233);
@@ -389,30 +399,30 @@ module t;
 
     arr = '{8'h11, 8'h22, 8'h33, 8'h44};
     q8 = {>>{arr}};
-    `checkp(q8, "'{'h11, 'h22, 'h33, 'h44}");
+    `checks(q8, "'{'h11, 'h22, 'h33, 'h44}");
     q8 = {>>8{arr}};
-    `checkp(q8, "'{'h11, 'h22, 'h33, 'h44}");
+    `checks(q8, "'{'h11, 'h22, 'h33, 'h44}");
     dyn8 = {>>{arr}};
-    `checkp(dyn8, "'{'h11, 'h22, 'h33, 'h44}");
+    `checks(dyn8, "'{'h11, 'h22, 'h33, 'h44}");
     q8 = {<<8{arr}};
-    `checkp(q8, "'{'h44, 'h33, 'h22, 'h11}");
+    `checks(q8, "'{'h44, 'h33, 'h22, 'h11}");
     dyn8 = {<<16{arr}};
-    `checkp(dyn8, "'{'h33, 'h44, 'h11, 'h22}");
+    `checks(dyn8, "'{'h33, 'h44, 'h11, 'h22}");
     arr2 = '{'{8'h55, 8'h66}, '{8'h77, 8'h88}};
     q8 = {>>{arr2}};
-    `checkp(q8, "'{'h55, 'h66, 'h77, 'h88}");
+    `checks(q8, "'{'h55, 'h66, 'h77, 'h88}");
     // Zero-filled on the right to a whole number of elements
     arr11 = '{11'h5bc, 11'h7ef, 11'h123};
     q16 = {>>{arr11}};
-    `checkp(q16, "'{'hb79f, 'hbc91, 'h8000}");
+    `checks(q16, "'{'hb79f, 'hbc91, 'h8000}");
     sarr = '{'{4'h9, 3'h5}, '{4'hb, 3'h2}};
     q8 = {>>{sarr}};
-    `checkp(q8, "'{'h9b, 'h68}");
+    `checks(q8, "'{'h9b, 'h68}");
     earr = '{7'h11, 7'h22, 7'h33};
     eq7 = {>>{earr}};
-    `checkp(eq7, "'{'h11, 'h22, 'h33}");
+    `checks(eq7, "'{'h11, 'h22, 'h33}");
     edyn7 = {<<7{earr}};
-    `checkp(edyn7, "'{'h33, 'h22, 'h11}");
+    `checks(edyn7, "'{'h33, 'h22, 'h11}");
   endtask
 
   task test8;
@@ -452,74 +462,74 @@ module t;
     // A range past the end of the array streams it, then the default value for the items it lacks
     q = '{8'h11, 8'h22};
     data = {>>{q with [0:3]}};
-    `checkp(data, "'{'h11, 'h22, 'h0, 'h0}");
+    `checks(data, "'{'h11, 'h22, 'h0, 'h0}");
     data = {>>{q with [$-3:$]}};
-    `checkp(data, "'{'h0, 'h0, 'h11, 'h22}");
+    `checks(data, "'{'h0, 'h0, 'h11, 'h22}");
     data = {>>{q with [-1:$]}};
-    `checkp(data, "'{'h0, 'h11, 'h22}");
+    `checks(data, "'{'h0, 'h11, 'h22}");
     data = {>>{q with [0:$-(-2)]}};
-    `checkp(data, "'{'h11, 'h22, 'h0, 'h0}");
+    `checks(data, "'{'h11, 'h22, 'h0, 'h0}");
     data = {>>{q with [big+:2]}};
-    `checkp(data, "'{'h0, 'h0}");
+    `checks(data, "'{'h0, 'h0}");
     data = {>>{q with [big-1+:2]}};
-    `checkp(data, "'{'h0, 'h0}");
+    `checks(data, "'{'h0, 'h0}");
     data = {>>{q with [wide+:2]}};
-    `checkp(data, "'{'h0, 'h0}");
+    `checks(data, "'{'h0, 'h0}");
     data = {>>{q with [64'sh1_0000_0000:64'sh1_0000_0001]}};
-    `checkp(data, "'{'h0, 'h0}");
+    `checks(data, "'{'h0, 'h0}");
     // A range with an unknown position selects no element
     data = {>>{q with [4'bx000:$]}};
-    `checkp(data, "'{}");
+    `checks(data, "'{}");
     // verilator lint_off WIDTHEXPAND
     data = {>>{q with [$:$-4'bx001]}};
     // verilator lint_on WIDTHEXPAND
-    `checkp(data, "'{}");
+    `checks(data, "'{}");
     // Too large to read padded, so the whole array
     data = {>>{q with [0:64'sh1_0000_0000]}};
-    `checkp(data, "'{'h11, 'h22}");
+    `checks(data, "'{'h11, 'h22}");
     data = {>>{q with [0:wide]}};
-    `checkp(data, "'{'h11, 'h22}");
+    `checks(data, "'{'h11, 'h22}");
     // Also with positions known only at runtime
     data = {>>{q with [0:n+3]}};
-    `checkp(data, "'{'h11, 'h22, 'h0, 'h0, 'h0, 'h0}");
+    `checks(data, "'{'h11, 'h22, 'h0, 'h0, 'h0, 'h0}");
     data = {>>{q with [n-1+:3]}};
-    `checkp(data, "'{'h22, 'h0, 'h0}");
+    `checks(data, "'{'h22, 'h0, 'h0}");
     data = {>>{q with [n:n]}};
-    `checkp(data, "'{'h0}");
+    `checks(data, "'{'h0}");
     data = {>>{q with [n+1:n+1]}};
-    `checkp(data, "'{'h0}");
+    `checks(data, "'{'h0}");
     data = {>>{q with [n-1:n]}};
-    `checkp(data, "'{'h22, 'h0}");
+    `checks(data, "'{'h22, 'h0}");
     data = {>>{q with [2:2]}};
-    `checkp(data, "'{'h0}");
+    `checks(data, "'{'h0}");
     data = {>>{q with [n:n-1]}};
-    `checkp(data, "'{}");
+    `checks(data, "'{}");
     // A width known only at runtime, as a packet's length
     data = {>>{q with [0+:n]}};
-    `checkp(data, "'{'h11, 'h22}");
+    `checks(data, "'{'h11, 'h22}");
     data = {>>{q with [1+:n]}};
-    `checkp(data, "'{'h22, 'h0}");
+    `checks(data, "'{'h22, 'h0}");
     data = {>>{q with [n-:n+1]}};
-    `checkp(data, "'{'h11, 'h22, 'h0}");
+    `checks(data, "'{'h11, 'h22, 'h0}");
     q = {>>{data with [n-1+:n]}};
-    `checkp(q, "'{'h22, 'h0}");
+    `checks(q, "'{'h22, 'h0}");
     // A dynamic array streamed into a queue
     data = '{8'ha3, 8'hc5};
     q = {>>{data}};
-    `checkp(q, "'{'ha3, 'hc5}");
+    `checks(q, "'{'ha3, 'hc5}");
     q = {>>{data with [n:n]}};
-    `checkp(q, "'{'h0}");
+    `checks(q, "'{'h0}");
     q = {>>{data with [n-1:n]}};
-    `checkp(q, "'{'hc5, 'h0}");
+    `checks(q, "'{'hc5, 'h0}");
     data = '{8'h11, 8'h22, 8'h33};
     data = {>>{data with [1:5]}};
-    `checkp(data, "'{'h22, 'h33, 'h0, 'h0, 'h0}");
+    `checks(data, "'{'h22, 'h33, 'h0, 'h0, 'h0}");
     begin
       // Not limited by the bound of the queue
       byte unsigned bq[$:3];
       bq = '{8'h11, 8'h22};
       data = {>>{bq with [0:5]}};
-      `checkp(data, "'{'h11, 'h22, 'h0, 'h0, 'h0, 'h0}");
+      `checks(data, "'{'h11, 'h22, 'h0, 'h0, 'h0, 'h0}");
     end
   endtask
 
@@ -536,22 +546,22 @@ module t;
     dd[0] = '{8'h01, 8'h02};
     dd[1] = '{8'h03};
     data = {>>{dd}};
-    `checkp(data, "'{'h1, 'h2, 'h3}");
+    `checks(data, "'{'h1, 'h2, 'h3}");
     q = {<<8{dd}};
-    `checkp(q, "'{'h3, 'h2, 'h1}");
+    `checks(q, "'{'h3, 'h2, 'h1}");
     p24 = {>>{dd}};
     `checkh(p24, 24'h010203);
     qq.push_back('{8'haa});
     qq.push_back('{});
     qq.push_back('{8'hbb, 8'hcc});
     data = {>>{qq}};
-    `checkp(data, "'{'haa, 'hbb, 'hcc}");
+    `checks(data, "'{'haa, 'hbb, 'hcc}");
     q3 = '{'{'{4'h1, 4'h2}}, '{'{4'h3}}};
     p12 = {>>{q3}};
     `checkh(p12, 12'h123);
     dd.delete();
     data = {>>{dd}};
-    `checkp(data, "'{}");
+    `checks(data, "'{}");
   endtask
 
   initial begin

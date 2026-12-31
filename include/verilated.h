@@ -518,6 +518,9 @@ private:
 
     // Runs 'final' blocks at the end of the simulation
     virtual void evalFinal() = 0;
+
+    // Computes combinational values only read via the RTMD
+    virtual void evalRtmdcomb() = 0;
 };
 
 //=========================================================================
@@ -725,6 +728,8 @@ protected:
         // A worker queues $finish before the main thread callback can set m_gotFinish.
         std::atomic<uint32_t> m_finishPending{0};  // Number of queued $finish callbacks
         std::atomic<uint64_t> m_finishPendingTime{TIME_UNSET};  // Time of the first callback
+        // Running program initial blocks + models not yet initial
+        std::atomic<uint32_t> m_programPending{0};
         std::atomic<bool> m_assertCtlsLocked{false};  // All assertion-control updates are ignored
         int m_stopReserved = 0;  // Posted $stop requests not yet executed
         bool m_stopHeld = false;  // Held a $stop that came before any $finish, see holdStop
@@ -1064,6 +1069,16 @@ public:
     uint64_t finishPendingTime() const VL_MT_SAFE {
         const uint64_t stamped = m_ns.m_finishPendingTime.load();
         return stamped == TIME_UNSET ? time() : stamped;
+    }
+    // Internal: Program initial block running or blocking
+    void programPendingAdd() VL_MT_SAFE { ++m_ns.m_programPending; }
+    // Internal: Release count, finishing if it was the last
+    void programPendingEnd() VL_MT_SAFE;
+    // Internal: Release count without finishing; initial or model was destroyed
+    uint32_t programPendingRelease() VL_MT_SAFE {
+        const uint32_t previous = m_ns.m_programPending.fetch_sub(1);
+        assert(previous > 0);
+        return previous;
     }
     // Internal: Reserve a posted $stop, returning true if it reaches the termination limit
     bool stopRequestReserve(bool maybe) VL_MT_SAFE;

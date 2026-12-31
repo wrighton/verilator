@@ -1,0 +1,10 @@
+%Error: t/t_modport_dir_class_bad.v:21:13: Attempt to drive input-only modport: 'h'
+                                         : ... note: In instance 't.u_sub'
+   21 |   initial m.h = new;   
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_modport_dir_class_bad.v:25:18: Attempt to drive input-only modport: 'signal'
+                                         : ... note: In instance 't.u_sub'
+   25 |     output w = m.signal;   
+      |                  ^~~~~~
+%Error: Exiting due to

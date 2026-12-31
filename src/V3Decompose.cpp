@@ -859,6 +859,7 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
     // STATE
     V3SharedTmps m_tmps{"__VdecompHoisted", VVarType::MODULETEMP};  // Temporaries of hoisted terms
     bool m_foreignRead = false;  // The reference replaced is an AstNodeVarRef::foreignRead
+    bool m_copyInRead = false;  // The reference replaced is an AstNodeVarRef::copyInRead
     VDouble0 m_statHoisted;  // Terms assigned to temporaries
     VDouble0 m_statSliced;  // Terms sliced instead of hoisted
     VDouble0 m_statRhsReadsLhs;  // RHSs reading the LHS assigned to temporaries
@@ -870,7 +871,10 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
     AstVarRef* newRef(FileLine* flp, const Place* placep, VAccess access) const {
         UASSERT(placep->vscp, "Place without AstVarScope");
         AstVarRef* const newp = new AstVarRef{flp, placep->vscp, access};
-        if (access.isReadOnly()) newp->foreignRead(m_foreignRead);
+        if (access.isReadOnly()) {
+            newp->foreignRead(m_foreignRead);
+            newp->copyInRead(m_copyInRead);
+        }
         return newp;
     }
 
@@ -901,6 +905,7 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
         }();
         FileLine* const flp = exprp->fileline();
         m_foreignRead = rootRefp->foreignRead();
+        m_copyInRead = rootRefp->copyInRead();
         AstNodeExpr* newp = newRef(flp, selectp->placep, rootRefp->access());
         if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
             const int width = selp->widthConst();
@@ -1319,6 +1324,9 @@ class DecomposeRewrite final : public VNDeleter, public DecomposeBase {
         AstNodeAssign* const origp = assignment.assp;
         m_foreignRead = rSplit && origp->rhsp()->exists([](const AstVarRef* refp) {
             return refp->foreignRead();
+        });
+        m_copyInRead = rSplit && origp->rhsp()->exists([](const AstVarRef* refp) {
+            return refp->copyInRead();
         });
 
         // If the RHS expression reads components of the LHS, e.g. 's = {s.b, s.a}', expanding

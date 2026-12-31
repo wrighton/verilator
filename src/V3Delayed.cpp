@@ -455,8 +455,8 @@ public:
         bool userCpp = false;  // Whether user C++ code may run during the evaluation
         std::unordered_set<const AstVarScope*> userCppArgps;  // Variables passed to user '$c'
         std::vector<AstVar*> nbaVarps;  // Members updated by NBAs via a handle, in any instance
-        // Variables of each member of an interface, in all instances
-        std::unordered_map<const AstVar*, std::vector<AstVarScope*>> ifaceVscps;
+        // Variables of each member of an interface, in all instances, or of a class
+        std::unordered_map<const AstVar*, std::vector<AstVarScope*>> handleVscps;
         std::vector<NBA> nbas;  // NBAs to lower
         V3Graph graph;  // The call graph
     };
@@ -647,9 +647,12 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         iterateChildrenConst(nodep);
     }
     void visit(AstVarScope* nodep) override {
-        // A virtual interface may select any instance of an interface, record for consideration
+        // A virtual interface may select any instance of an interface, and the variable of a class
+        // member stands for that of any object, record for consideration
         const AstIface* const ifacep = VN_CAST(m_scopep->modp(), Iface);
-        if (ifacep && ifacep->hasVirtualRef()) m_state.ifaceVscps[nodep->varp()].push_back(nodep);
+        if ((ifacep && ifacep->hasVirtualRef()) || VN_IS(m_scopep->modp(), Class)) {
+            m_state.handleVscps[nodep->varp()].push_back(nodep);
+        }
     }
     void visit(AstActive* nodep) override {
         UASSERT_OBJ(!m_activep, nodep, "Should not nest");
@@ -1566,8 +1569,9 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
             commitp->addTargetsp(new AstVarRef{vscp->fileline(), vscp, VAccess::WRITE});
             return;
         }
-        // A MemberRef via a virtual interface may select any instance of that interface
-        for (AstVarScope* const vscp : m_state.ifaceVscps[VN_AS(targetp, Var)]) {
+        // A MemberRef via a virtual interface may select any instance of that interface, and one
+        // via a class handle any object
+        for (AstVarScope* const vscp : m_state.handleVscps[VN_AS(targetp, Var)]) {
             // Avoid adding it twice if the instance is also the target of an explicit NBA,
             // which adds it to the commits of its own NBAs
             const TargetInfo* const infop = m_state.targetInfo.tryGet(vscp);

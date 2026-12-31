@@ -1,0 +1,18 @@
+%Error-UNSUPPORTED: t/t_alias_net_unsup.v:9:14: Unsupported: Forceable net in alias: 'b'
+                                              : ... note: In instance 't'
+    9 |   wire [1:0] b  /*verilator forceable*/;   
+      |              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_alias_net_unsup.v:14:17: Unsupported: Net delay of net in alias: 'd'
+                                               : ... note: In instance 't'
+   14 |   wire [7:0] #5 d;   
+      |                 ^
+%Error-UNSUPPORTED: t/t_alias_net_unsup.v:23:5: Unsupported: Force/release of net joined to parts of nets in alias
+                                              : ... note: In instance 't'
+   23 |     force f = 4'h1;   
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_alias_net_unsup.v:24:5: Unsupported: Force/release of net joined to parts of nets in alias
+                                              : ... note: In instance 't'
+   24 |     release f[1:0];   
+      |     ^~~~~~~
+%Error: Exiting due to

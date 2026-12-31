@@ -1,0 +1,5 @@
+%Error: t/t_class_extern_arg_bad.v:12:6: extern not found that declares 'noproto'
+   12 | task Base1::noproto(int a);   
+      |      ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

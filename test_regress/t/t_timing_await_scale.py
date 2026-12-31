@@ -24,9 +24,7 @@ RATIO_MAX = 6  # Linear scaling gives 4x, quadratic gives 16x
 
 # Returns the number of assignments and of method calls in the written model
 def verilation(size, **kwargs):
-    test.compile(timing_loop=True,
-                 verilator_flags2=["--timing", "--stats", "-GSize=" + str(size)],
-                 **kwargs)
+    test.compile(verilator_flags2=["--binary", "--stats", "-GSize=" + str(size)], **kwargs)
     counts = []
     for node in ("ASSIGN", "CMETHODHARD"):
         found = re.search(r'Node count, ' + node + r' .*\s(\d+)\s+\d+\n',

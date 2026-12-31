@@ -255,13 +255,15 @@ class SliceVisitor final : public VNVisitor {
         AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
                                         "__VsliceLocal_" + std::to_string(m_localNum++), dtypep};
         varp->funcLocal(true);
+        AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
         if (m_forkItemp) {
             m_forkItemp->addDeclsp(varp);
+            // Not under the scope, as a pass deleting the branch deletes the variable
+            m_forkItemp->addVarScopesp(vscp);
         } else {
             m_cfuncp->addVarsp(varp);
+            m_scopep->addVarsp(vscp);
         }
-        AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
-        m_scopep->addVarsp(vscp);
         return vscp;
     }
 

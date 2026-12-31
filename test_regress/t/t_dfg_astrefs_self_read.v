@@ -1108,7 +1108,9 @@ module t;
   end
   // verilator lint_on LATCH
   // verilator lint_off ALWCOMBORDER
+  // verilator lint_off UNOPTFLAT
   logic [7:0] q37;
+  // verilator lint_on UNOPTFLAT
   logic [7:0] z37;
   logic [7:0] y37;
   always_comb begin
@@ -1184,9 +1186,9 @@ module t;
   // verilator lint_off UNOPTFLAT
   logic [7:0] u42;
   wire [7:0] x42 = u42 + 8'd1;
-  // verilator lint_on UNOPTFLAT
   // verilator lint_off ALWCOMBORDER
   logic [7:0] q42;
+  // verilator lint_on UNOPTFLAT
   logic [7:0] z42;
   logic [7:0] y42;
   always_comb begin

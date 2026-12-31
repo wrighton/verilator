@@ -58,7 +58,61 @@ class queue_plan;
   endfunction
 endclass
 
+package pkg;
+  int offset = 7;
+  function automatic int lowest();
+    return offset;
+  endfunction
+  function automatic int get(int added);
+    int value;
+    int randomize_result;
+    randomize_result = std::randomize(value) with {value == lowest() + added;};
+    `checkd(randomize_result, 1);
+    return value;
+  endfunction
+endpackage
+
+module repeated;
+  int offset;
+  int value;
+  function automatic int lowest();
+    return offset + 5;
+  endfunction
+  function automatic void check();
+    int randomize_result;
+    randomize_result = std::randomize(value) with {value == lowest();};
+    `checkd(randomize_result, 1);
+    `checkd(value, offset + 5);
+    value = pkg::get(offset);
+    `checkd(value, offset + 7);
+  endfunction
+endmodule
+
+module not_inlined;
+  // verilator no_inline_module
+  repeated i_repeated ();
+endmodule
+
 module t;
+  // Test: In a module instantiated more than once
+  repeated i_repeated1 ();
+  repeated i_repeated2 ();
+  initial begin
+    i_repeated1.offset = 1;
+    i_repeated2.offset = 2;
+    i_repeated1.check();
+    i_repeated2.check();
+    i_repeated1.check();
+  end
+  not_inlined i_not_inlined1 ();
+  not_inlined i_not_inlined2 ();
+  initial begin
+    i_not_inlined1.i_repeated.offset = 3;
+    i_not_inlined2.i_repeated.offset = 4;
+    i_not_inlined1.i_repeated.check();
+    i_not_inlined2.i_repeated.check();
+  end
+
   initial begin
     int a, b;
     automatic int limit = 10;

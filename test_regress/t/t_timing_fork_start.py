@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing', '--stats'])
+test.compile(verilator_flags2=['--assert', '--binary', '--main-clk', '--stats'])
 
 if test.vltmt:
     test.file_grep(test.stats, r'Scheduling, MTasks with process control\s+(\d+)', 7)

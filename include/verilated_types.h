@@ -1397,7 +1397,7 @@ public:
     // cppcheck-suppress operatorEqVarError
     VlRefList& operator=(const VlRefList&) { return *this; }
     ~VlRefList();
-    bool any() const { return hasPins() | hasSlots(); }
+    bool any() const { return hasPins() || hasSlots(); }
     bool hasPins() const { return m_pinsp; }
     bool hasSlots() const { return m_slots; }
     // The container functions of the pins or slots, if any()

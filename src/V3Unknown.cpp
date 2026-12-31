@@ -296,6 +296,8 @@ class UnknownVisitor final : public VNVisitor {
         // Scan back to put the condlvalue above all selects (IE top of the lvalue)
         while (VN_IS(prep->backp(), NodeSel) || VN_IS(prep->backp(), Sel)
                || VN_IS(prep->backp(), MemberRef) || VN_IS(prep->backp(), StructSel)) {
+            // V3Task needs the select that narrows an actual to its formal, to invert it
+            if (VN_IS(prep->backp()->backp(), ResizeLValue)) break;
             prep = VN_AS(prep->backp(), NodeExpr);
         }
         if (VN_IS(prep->backp(), AssignForce) || VN_IS(prep->backp(), Release)) {

@@ -54,6 +54,6 @@ def verilation(kind, n):
 
 for kind in ("or_rhs", "or_lhs", "cat"):
     test.op_count_ok(verilation(kind, SIZE_SMALL), verilation(kind, SIZE_LARGE), RATIO_MIN,
-                     RATIO_MAX, r'dfg-peephole')
+                     RATIO_MAX, r'dfg-main-peephole')
 
 test.passes()

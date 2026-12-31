@@ -1,0 +1,19 @@
+%Warning-SELRANGE: t/t_select_bad_wide.v:12:11: Selection index out of range: 127979077512822:127979077512822 outside 7:0
+                                              : ... note: In instance 't'
+   12 |   assign y[48'h746573742e76] = 1'b1;
+      |           ^
+                   ... For warning description see https://verilator.org/warn/SELRANGE?v=latest
+                   ... Use "/* verilator lint_off SELRANGE */" and lint_on around source to disable this message.
+%Warning-SELRANGE: t/t_select_bad_wide.v:13:11: Selection index out of range: 107075202213222:107075202213222 outside 7:0
+                                              : ... note: In instance 't'
+   13 |   assign y["abcdef"] = 1'b1;
+      |           ^
+%Warning-SELRANGE: t/t_select_bad_wide.v:14:11: Selection index out of range: 4294967296:4294967296 outside 7:0
+                                              : ... note: In instance 't'
+   14 |   assign y[48'h1_0000_0000] = 1'b1;
+      |           ^
+%Warning-SELRANGE: t/t_select_bad_wide.v:15:16: Selection index out of range: 127979077512822:127979077512822 outside 7:0
+                                              : ... note: In instance 't'
+   15 |   assign x = in[48'h746573742e76];
+      |                ^
+%Error: Exiting due to

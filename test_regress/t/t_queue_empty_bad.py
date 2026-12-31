@@ -13,6 +13,8 @@ test.scenarios('vlt')
 # Instances that form a cycle are walked once
 test.timeout(30 if not test.have_dev_asan else 60)
 
-test.lint(fails=True, expect_filename=test.golden_filename)
+test.lint(verilator_flags2=["--error-limit", "100"],
+          fails=True,
+          expect_filename=test.golden_filename)
 
 test.passes()

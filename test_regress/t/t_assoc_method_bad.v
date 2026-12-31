@@ -35,6 +35,8 @@ module t;
   class Derived extends Base;
   endclass
 
+  localparam real REAL_KEY = 2.5;
+
   initial begin
     typedef bit [31:0] data_t;
     typedef enum int {
@@ -50,6 +52,8 @@ module t;
     Base base_handle;
     Derived derived_handle;
     int int_value;
+    int int_array[2];
+    struct {int a;} int_struct;
     int unsigned unsigned_value;
     integer four_state_value;
     color_t enum_value;
@@ -62,6 +66,19 @@ module t;
     void'(by_enum.first(int_value));  // Bad: not an enum
     void'(by_int.first(unsigned_value));  // Bad: unsigned
     void'(by_int.first(four_state_value));  // Bad: 4-state
+    by_int[REAL_KEY] = 1;  // Bad: real key
+    void'(by_int.exists(REAL_KEY));  // Bad: real key
+    by_int.delete(REAL_KEY);  // Bad: real key
+    by_int = '{1.5: 1};  // Bad: real key
+    by_int[int_array] = 1;  // Bad: unpacked array key
+    by_int[int_struct] = 1;  // Bad: unpacked struct key
+    by_int[{>>{int_value}}] = 1;  // Bad: stream key
+    void'(by_int.exists(int_array));  // Bad: unpacked array key
+    by_int.delete({>>{int_value}});  // Bad: stream key
+    by_enum[REAL_KEY] = 1;  // Bad: real key
+    void'(by_enum.exists(REAL_KEY));  // Bad: real key
+    by_enum.delete(REAL_KEY);  // Bad: real key
+    by_enum = '{REAL_KEY: 1};  // Bad: real key
   end
 
   initial begin

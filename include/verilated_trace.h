@@ -281,6 +281,9 @@ private:
         return dtype.isPackedStruct() || dtype.isPackedUnion();
     }
 
+    bool dumpvarsMatch(const std::string& name, bool isScope) const;
+    // Whether any dumpvars entry can reach the current hierarchy level
+    bool dumpvarsReachable() const;
     // Whether the signal 'namep' in the current hierarchy level is selected by 'dumpvars'
     bool dumpvarsSelected(const char* namep) const;
     // Declare a value reported by 'onVar' or 'onComponent', which is not split further
@@ -340,6 +343,7 @@ private:
                        HierFlags flags) override final {
         if (!flags.hasTracedVars()) return false;  // Nothing to trace in it
         if (hidden(namep)) return false;
+        if (!dumpvarsReachable()) return false;
         instanceOpen(kind, namep, modNamep);
         return true;
     }
@@ -349,6 +353,7 @@ private:
     bool enterIfaceRef(const char* namep, const char* modNamep, HierFlags flags) override final {
         if (!flags.hasTracedVars()) return false;  // Nothing to trace in it
         if (hidden(namep)) return false;
+        if (!dumpvarsReachable()) return false;
         ifaceRefOpen(namep, modNamep);
         return true;
     }
@@ -358,6 +363,7 @@ private:
     bool enterScope(ScopeKind kind, const char* namep, HierFlags flags) override final {
         if (!flags.hasTracedVars()) return false;  // Nothing to trace in it
         if (hidden(namep)) return false;
+        if (!dumpvarsReachable()) return false;
         // The root IO of a named model is in the root scope, otherwise in a scope of its own
         if (kind == ScopeKind::ROOTIO && m_namedRoot) return true;
         scopeOpen(kind, namep);
@@ -398,6 +404,14 @@ private:
     void exitUnpackedStruct(const char*, const VlRtmdDataType&) override final {
         unpackedStructClose();
     }
+    // LCOV_EXCL_START - Variables containing an unpacked union are never traced
+    void enterUnpackedUnion(const char*, const VlRtmdDataType&) override final {
+        VL_FATAL_MT(__FILE__, __LINE__, "", "Unpacked unions are not traced");
+    }
+    void exitUnpackedUnion(const char*, const VlRtmdDataType&) override final {
+        VL_FATAL_MT(__FILE__, __LINE__, "", "Unpacked unions are not traced");
+    }
+    // LCOV_EXCL_STOP
     void enterPackedArray(const char* namep, const VlRtmdDataType& dtype) override final {
         packedArrayOpen(namep, dtype.left(), dtype.right());
     }

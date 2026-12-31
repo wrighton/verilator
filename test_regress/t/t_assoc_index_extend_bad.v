@@ -31,7 +31,7 @@ module t;
     value = byteMap.exists({>>{wide}});
   end
 
-  // An integral index is not implicitly converted to an enum index type (IEEE 1800-2023 6.19.3)
+  // An integral index is cast to an enum index type, a real one is not (IEEE 1800-2023 7.8.4)
   typedef enum {A, B, C} enum_t;
   typedef enum logic [3:0] {D, E} enum4_t;
   int enumMap[enum_t];

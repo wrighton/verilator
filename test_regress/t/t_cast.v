@@ -11,6 +11,12 @@ interface intf;
   word [1:0] words;
 endinterface
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkr(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
 module t;
 
   typedef logic [3:0] mc_t;
@@ -80,6 +86,29 @@ module t;
 
   logic [31:0] thirty_two_bits;
   two_dee_t two_dee_sig;
+
+  // Size cast of a signed operation beside an unsigned operand, in an operand made real
+  class Identity;
+    function real of(real x);
+      return x;
+    endfunction
+  endclass
+  initial begin
+    automatic Identity identity = new;
+    automatic bit signed [3:0] neg_three = -3;
+    automatic real result;
+    `checkr((9'(neg_three / 8'sd2) + 9'd3) / 2.0, 1.0);
+    `checkr(4.0 - (9'(neg_three % 8'sd2) + 9'd3), 2.0);
+    `checkr(-((9'(neg_three >>> 1) + 9'd3) * 1.0), -1.0);
+    `checkd((9'(neg_three / 8'sd2) + 9'd3) > 2.5, 1'b0);
+    `checkd((9'(neg_three / 8'sd2) + 9'd3) == 2.0, 1'b1);
+    `checkr(real'(9'(neg_three / 8'sd2) + 9'd3), 2.0);
+    result = identity.of(9'(neg_three / 8'sd2) + 9'd3);
+    `checkr(result, 2.0);
+    result = identity.of(real'(9'(neg_three / 8'sd2) + 9'd3));
+    `checkr(result, 2.0);
+    `checkr(-real'(9'(neg_three / 8'sd2) + 9'd3), -2.0);
+  end
 
   int i;
   real r;

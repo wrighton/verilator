@@ -64,84 +64,138 @@
                                    : ... note: In instance 't'
    29 |     a.bad_not_defined();
       |       ^~~~~~~~~~~~~~~
-%Error: t/t_assoc_method_bad.v:57:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:61:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]' (2-state)
                                     : ... Argument data type: 'logic[63:0]' (4-state)
-   57 |     void'(by_data.first(wider_four_state));   
+   61 |     void'(by_data.first(wider_four_state));   
       |                   ^~~~~
-%Error: t/t_assoc_method_bad.v:58:19: Associative array method 'next' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:62:19: Associative array method 'next' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]'
                                     : ... Argument data type: 'bit[7:0]'
-   58 |     void'(by_data.next(narrower));   
+   62 |     void'(by_data.next(narrower));   
       |                   ^~~~
-%Error: t/t_assoc_method_bad.v:59:19: Associative array method 'last' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:63:19: Associative array method 'last' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]'
                                     : ... Argument data type: 'class Base'
-   59 |     void'(by_data.last(base_handle));   
+   63 |     void'(by_data.last(base_handle));   
       |                   ^~~~
-%Error: t/t_assoc_method_bad.v:60:20: Associative array method 'prev' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:64:20: Associative array method 'prev' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'class Base'
                                     : ... Argument data type: 'class Derived'
-   60 |     void'(by_class.prev(derived_handle));   
+   64 |     void'(by_class.prev(derived_handle));   
       |                    ^~~~
-%Error: t/t_assoc_method_bad.v:61:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:65:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int'
                                     : ... Argument data type: 'enum t.color_t'
-   61 |     void'(by_int.first(enum_value));   
+   65 |     void'(by_int.first(enum_value));   
       |                  ^~~~~
-%Error: t/t_assoc_method_bad.v:62:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:66:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'enum t.color_t'
                                     : ... Argument data type: 'int'
-   62 |     void'(by_enum.first(int_value));   
+   66 |     void'(by_enum.first(int_value));   
       |                   ^~~~~
-%Error: t/t_assoc_method_bad.v:63:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:67:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int'
                                     : ... Argument data type: 'int'
-   63 |     void'(by_int.first(unsigned_value));   
+   67 |     void'(by_int.first(unsigned_value));   
       |                  ^~~~~
-%Error: t/t_assoc_method_bad.v:64:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:68:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int' (2-state)
                                     : ... Argument data type: 'integer' (4-state)
-   64 |     void'(by_int.first(four_state_value));   
+   68 |     void'(by_int.first(four_state_value));   
       |                  ^~~~~
-%Error: t/t_assoc_method_bad.v:73:17: Array method 'sort' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:69:12: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
                                     : ... note: In instance 't'
-   73 |     result = mm.sort();
+   69 |     by_int[REAL_KEY] = 1;   
+      |            ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:70:25: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   70 |     void'(by_int.exists(REAL_KEY));   
+      |                         ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:71:19: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   71 |     by_int.delete(REAL_KEY);   
+      |                   ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:72:16: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   72 |     by_int = '{1.5: 1};   
+      |                ^~~
+%Error: t/t_assoc_method_bad.v:73:11: Operator ASSOCSEL expects a numeric Associative select operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                    : ... note: In instance 't'
+   73 |     by_int[int_array] = 1;   
+      |           ^
+%Error: t/t_assoc_method_bad.v:74:11: Operator ASSOCSEL expects a numeric Associative select operand, but it has data type 'struct t.__typeimpmod1' (IEEE 1800-2023 11.3)
+                                    : ... note: In instance 't'
+   74 |     by_int[int_struct] = 1;   
+      |           ^
+%Error: t/t_assoc_method_bad.v:75:13: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                    : ... note: In instance 't'
+                                    : ... Suggest use a cast
+   75 |     by_int[{>>{int_value}}] = 1;   
+      |             ^~
+%Error: t/t_assoc_method_bad.v:76:18: Operator METHODCALL 'exists' expects a numeric argument operand, but it has data type 'int$[0:1]' (IEEE 1800-2023 11.3)
+                                    : ... note: In instance 't'
+   76 |     void'(by_int.exists(int_array));   
+      |                  ^~~~~~
+%Error: t/t_assoc_method_bad.v:77:20: Streaming concatenation cannot be used in an implicitly cast context (IEEE 1800-2023 11.4.14)
+                                    : ... note: In instance 't'
+                                    : ... Suggest use a cast
+   77 |     by_int.delete({>>{int_value}});   
+      |                    ^~
+%Error: t/t_assoc_method_bad.v:78:13: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   78 |     by_enum[REAL_KEY] = 1;   
+      |             ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:79:26: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   79 |     void'(by_enum.exists(REAL_KEY));   
+      |                          ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:80:20: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   80 |     by_enum.delete(REAL_KEY);   
+      |                    ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:81:17: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   81 |     by_enum = '{REAL_KEY: 1};   
+      |                 ^~~~~~~~
+%Error: t/t_assoc_method_bad.v:90:17: Array method 'sort' not legal on associative arrays
+                                    : ... note: In instance 't'
+   90 |     result = mm.sort();
       |                 ^~~~
-%Error: t/t_assoc_method_bad.v:74:17: Array method 'rsort' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:91:17: Array method 'rsort' not legal on associative arrays
                                     : ... note: In instance 't'
-   74 |     result = mm.rsort();
+   91 |     result = mm.rsort();
       |                 ^~~~~
-%Error: t/t_assoc_method_bad.v:75:17: Array method 'reverse' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:92:17: Array method 'reverse' not legal on associative arrays
                                     : ... note: In instance 't'
-   75 |     result = mm.reverse();
+   92 |     result = mm.reverse();
       |                 ^~~~~~~
-%Error: t/t_assoc_method_bad.v:76:17: Array method 'shuffle' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:93:17: Array method 'shuffle' not legal on associative arrays
                                     : ... note: In instance 't'
-   76 |     result = mm.shuffle();
+   93 |     result = mm.shuffle();
       |                 ^~~~~~~
-%Error: t/t_assoc_method_bad.v:85:17: Array method 'sort' not legal on associative arrays
-                                    : ... note: In instance 't'
-   85 |     result = mm.sort();
+%Error: t/t_assoc_method_bad.v:102:17: Array method 'sort' not legal on associative arrays
+                                     : ... note: In instance 't'
+  102 |     result = mm.sort();
       |                 ^~~~
-%Error: t/t_assoc_method_bad.v:86:17: Array method 'rsort' not legal on associative arrays
-                                    : ... note: In instance 't'
-   86 |     result = mm.rsort();
+%Error: t/t_assoc_method_bad.v:103:17: Array method 'rsort' not legal on associative arrays
+                                     : ... note: In instance 't'
+  103 |     result = mm.rsort();
       |                 ^~~~~
-%Error: t/t_assoc_method_bad.v:87:17: Array method 'reverse' not legal on associative arrays
-                                    : ... note: In instance 't'
-   87 |     result = mm.reverse();
+%Error: t/t_assoc_method_bad.v:104:17: Array method 'reverse' not legal on associative arrays
+                                     : ... note: In instance 't'
+  104 |     result = mm.reverse();
       |                 ^~~~~~~
-%Error: t/t_assoc_method_bad.v:88:17: Array method 'shuffle' not legal on associative arrays
-                                    : ... note: In instance 't'
-   88 |     result = mm.shuffle();
+%Error: t/t_assoc_method_bad.v:105:17: Array method 'shuffle' not legal on associative arrays
+                                     : ... note: In instance 't'
+  105 |     result = mm.shuffle();
       |                 ^~~~~~~
 %Error: Exiting due to

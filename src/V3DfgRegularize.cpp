@@ -496,8 +496,7 @@ class DfgRegularize final {
     static bool isUnused(const DfgVertex& vtx) {
         if (vtx.hasSinks()) return false;
         if (const DfgVertexVar* const varp = vtx.cast<DfgVertexVar>()) {
-            // There is only one Dfg when running this pass
-            UASSERT_OBJ(!varp->hasDfgRefs(), varp, "Should not have refs in other DfgGraph");
+            if (varp->hasDfgRefs()) return false;
             if (varp->hasModWrRefs()) return false;
             if (varp->hasExtRefs()) return false;
             if (varp->hasPrev()) return false;
@@ -585,10 +584,6 @@ class DfgRegularize final {
                 workList.push_front(src);
                 return false;
             });
-            // Delete corresponsing Ast variable at the end
-            if (const DfgVertexVar* const varp = vtx.cast<DfgVertexVar>()) {
-                if (!varp->hasPrev()) m_ctx.m_deleteps.push_back(varp->vscp());
-            }
             // Remove the unused vertex
             vtx.unlinkDelete(m_dfg);
         };
@@ -615,8 +610,8 @@ class DfgRegularize final {
             // Can't eliminate if written in the module - the write needs to go somewhere, and
             // we need to observe the write in this graph if the variable has sinks
             if (varp->hasModWrRefs()) return;
-            // There is only one Dfg when running this pass
-            UASSERT_OBJ(!varp->hasDfgRefs(), varp, "Should not have refs in other DfgGraph");
+            // Can't eliminate if read in another graph
+            if (varp->hasDfgRefs()) return;
 
             // Do not eliminate circular variables - need to preserve UNOPTFLAT traces
             if (varp->hasPrev()) return;
@@ -626,6 +621,11 @@ class DfgRegularize final {
             if (varp->defaultp()) return;
             if (srcp->is<DfgVertexSplice>()) return;
             if (srcp->is<DfgUnitArray>()) return;
+
+            // Keep it if its driver has other sinks and is not cheap to recompute. This was cheap
+            // when choosing which variables to keep, but not since eliminating one it reads,
+            // which was kept only for logic in another scope that was then optimized away.
+            if (!srcp->isCheaperThanLoad() && srcp->hasMultipleSinks()) return;
 
             // Do not eliminate variables that are driven from a vertex that needs a temporary
             if (!srcp->is<DfgVertexVar>() && needsTemporary(*srcp, *varp)) return;

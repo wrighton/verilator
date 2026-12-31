@@ -29,6 +29,11 @@ module t;
     } unu;
     int unsigned uns_int;
     logic [2:3]  ascending_packed;
+    typedef enum bit [1:0]{
+        BIT_LOW = 1'h0,
+        BIT_HIGH = 1'h1
+    } enum_pair_t;
+    localparam int LP_ENUM_PAIR_BITS = 32'h2;
     typedef int queue_t[$];
     int queue_of_t[$];
     typedef struct {
@@ -95,11 +100,11 @@ module t;
                     enum logic [2:0] {
                         ZERO = 3'h0,
                         ONE = 3'h1
-                    } __Venum_h9255aa58__0;
-                    __Venum_h9255aa58__0 = capture_enum(
+                    } __Venum_h0245de76__0;
+                    __Venum_h0245de76__0 = capture_enum(
                                                         in);
                 end
-                , __Venum_h9255aa58__0);
+                , __Venum_h0245de76__0);
         );
         ;
     end
@@ -132,10 +137,10 @@ module t;
                         enum logic [2:0] {
                             ZERO = 3'h0,
                             ONE = 3'h1
-                        } __Venum_ha0f458d3__0;
-                        __Venum_ha0f458d3__0 = in;
+                        } __Venum_ha0f466e8__0;
+                        __Venum_ha0f466e8__0 = in;
                     end
-                    , __Venum_ha0f458d3__0);
+                    , __Venum_ha0f466e8__0);
             );
             if ((| $value$plusargs("TEST=%d", i1))) begin
                 $display("value was %d", i1);
@@ -413,6 +418,14 @@ module t;
                     end
                 end
             end
+            begin : unnamedblk4
+                int i;
+                i = 32'sh0;
+                while ((i < 32'sh64)) begin
+                    sum = (sum + i);
+                    i = (i + 32'h1);
+                end
+            end
             if ((cyc == 32'sh63)) begin
                 $finish;
             end
@@ -496,7 +509,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1e1, SUB_B, 2'h1);
+                               32'sh1ea, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1773,7 +1786,7 @@ module t;
     cg_live_cross cg_live_cross_inst;
     cg_live_cross_inst = new();
     initial begin
-        begin : unnamedblk4
+        begin : unnamedblk5
             Cls obj;
             obj = /*CRESET*/;
             obj = new();
@@ -1788,7 +1801,7 @@ module t;
         end
     end
     initial begin
-        begin : unnamedblk5
+        begin : unnamedblk6
             IfcRng ifc;
             ImplRng impl;
             string state;
@@ -1810,7 +1823,7 @@ module t;
         endtask
     endclass
     initial begin
-        begin : unnamedblk6
+        begin : unnamedblk7
             ProcessKiller killer;
             killer = /*CRESET*/;
             killer = new(self());
@@ -1820,7 +1833,7 @@ module t;
         begin
             fork
             begin
-                begin : unnamedblk7
+                begin : unnamedblk8
                     int snapshot;
                     snapshot = 32'sh1;
                     #1;
@@ -1855,7 +1868,7 @@ module t;
                                                                  32'h1);
     end
     initial begin
-        begin : unnamedblk8
+        begin : unnamedblk9
             string repl;
             repl = /*CRESET*/;
             repl = {sum{"x"}};
@@ -1941,7 +1954,7 @@ module t;
     end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
-    QData __VstreamWarned_288__0;
+    QData __VstreamWarned_295__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
     time __Vpropvar_hb95cf39f__0;

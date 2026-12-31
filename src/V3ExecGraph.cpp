@@ -80,7 +80,7 @@ class ThreadSchedule final {
     uint32_t m_id;  // Unique ID of a schedule
     static uint32_t s_nextId;  // Next ID number to use
     std::unordered_set<const ExecMTask*> mtasks;  // Mtasks in this schedule
-    uint32_t m_endTime = 0;  // Latest task end time in this schedule
+    uint64_t m_endTime = 0;  // Latest task end time in this schedule
 
 public:
     // CONSTANTS
@@ -88,9 +88,9 @@ public:
 
     // TYPES
     struct MTaskState final {
-        uint32_t completionTime = 0;  // Estimated time this mtask will complete
-        uint32_t threadId = UNASSIGNED;  // Thread id this MTask is assigned to
+        uint64_t completionTime = 0;  // Estimated time this mtask will complete
         const ExecMTask* nextp = nullptr;  // Next MTask on same thread after this
+        uint32_t threadId = UNASSIGNED;  // Thread id this MTask is assigned to
         uint32_t threadPos = 0;  // Position of this MTask on its thread, counted from 1
     };
 
@@ -147,7 +147,7 @@ private:
         // MTask nodes
         *logp << "\n  // MTasks\n";
 
-        uint32_t maxCost = 0;
+        uint64_t maxCost = 0;
         for (const auto& state : ThreadSchedule::s_mtaskState) {
             const ExecMTask* const mtaskp = state.first;
             maxCost = std::max(maxCost, mtaskp->cost());
@@ -155,7 +155,7 @@ private:
         // To avoid segments getting too large, limit maximal mtask length.
         // Based on the mtask cost, normalize it using segment cost
         constexpr uint32_t segmentsPerLongestMtask = 4;
-        const uint32_t segmentCost = maxCost / segmentsPerLongestMtask;
+        const uint64_t segmentCost = maxCost / segmentsPerLongestMtask;
 
         // Create columns of tasks whose execution intervals overlaps.
         // Keep offset for each column for correctly aligned tasks.
@@ -248,7 +248,7 @@ private:
     }
     static void dumpDotFileEmitMTask(const std::unique_ptr<std::ofstream>& logp,
                                      const ExecMTask* const mtaskp, const ThreadSchedule& schedule,
-                                     uint32_t segmentCost, std::vector<double>& offsets) {
+                                     uint64_t segmentCost, std::vector<double>& offsets) {
         for (int i = 0; i < mtaskp->threads(); ++i) {
             // Keep original name for the original thread of hierarchical task to keep
             // dependency tracking, add '_' for the rest to differentiate them.
@@ -261,6 +261,7 @@ private:
                 = std::max(s_threadBoxWidth,
                            s_threadBoxWidth * static_cast<double>(mtaskp->cost()) / segmentCost);
             const uint32_t mtaskThreadId = threadId(mtaskp) + i * schedule.m_threads.size();
+            UASSERT(mtaskThreadId < offsets.size(), "Thread row out of range");
             const double xPos = width / 2 + offsets[mtaskThreadId];
             offsets[mtaskThreadId] += width + s_horizontalGap;
             const double yPos = -s_threadBoxHeight * static_cast<double>(mtaskThreadId);
@@ -286,10 +287,10 @@ public:
         const auto& it = s_mtaskState.find(mtaskp);
         return it != s_mtaskState.end() ? it->second.threadId : UNASSIGNED;
     }
-    static uint32_t startTime(const ExecMTask* mtaskp) {
+    static uint64_t startTime(const ExecMTask* mtaskp) {
         return s_mtaskState.at(mtaskp).completionTime - mtaskp->cost();
     }
-    static uint32_t endTime(const ExecMTask* mtaskp) {
+    static uint64_t endTime(const ExecMTask* mtaskp) {
         return s_mtaskState.at(mtaskp).completionTime;
     }
     static uint32_t threadPos(const ExecMTask* mtaskp) {
@@ -299,7 +300,7 @@ public:
     uint32_t id() const { return m_id; }
     uint32_t scheduleOn(const ExecMTask* mtaskp, uint32_t bestThreadId) {
         mtasks.emplace(mtaskp);
-        const uint32_t bestEndTime = mtaskp->predictStart() + mtaskp->cost();
+        const uint64_t bestEndTime = mtaskp->predictStart() + mtaskp->cost();
         m_endTime = std::max(m_endTime, bestEndTime);
         s_mtaskState[mtaskp].completionTime = bestEndTime;
         s_mtaskState[mtaskp].threadId = bestThreadId;
@@ -314,7 +315,7 @@ public:
         return bestEndTime;
     }
     bool contains(const ExecMTask* mtaskp) const { return mtasks.count(mtaskp); }
-    uint32_t endTime() const { return m_endTime; }
+    uint64_t endTime() const { return m_endTime; }
 };
 
 uint32_t ThreadSchedule::s_nextId = 0;
@@ -350,13 +351,13 @@ class PackThreads final {
     // MEMBERS
     const uint32_t m_nThreads;  // Number of threads
     const uint32_t m_nHierThreads;  // Number of threads used for hierarchical tasks
-    const uint32_t m_sandbagNumerator;  // Numerator padding for est runtime
-    const uint32_t m_sandbagDenom;  // Denominator padding for est runtime
+    const uint64_t m_sandbagNumerator;  // Numerator padding for est runtime
+    const uint64_t m_sandbagDenom;  // Denominator padding for est runtime
 
     // CONSTRUCTORS
     explicit PackThreads(uint32_t nThreads = v3Global.opt.threads(),
                          uint32_t nHierThreads = v3Global.opt.hierThreads(),
-                         unsigned sandbagNumerator = 30, unsigned sandbagDenom = 100)
+                         uint64_t sandbagNumerator = 30, uint64_t sandbagDenom = 100)
         : m_nThreads{nThreads}
         , m_nHierThreads{nHierThreads}
         , m_sandbagNumerator{sandbagNumerator}
@@ -365,7 +366,7 @@ class PackThreads final {
     VL_UNCOPYABLE(PackThreads);
 
     // METHODS
-    uint32_t completionTime(const ThreadSchedule& schedule, const ExecMTask* mtaskp,
+    uint64_t completionTime(const ThreadSchedule& schedule, const ExecMTask* mtaskp,
                             uint32_t threadId) {
         // Ignore tasks that were scheduled on a different schedule
         if (!schedule.contains(mtaskp)) return 0;
@@ -378,7 +379,7 @@ class PackThreads final {
 
         // Add some padding to the estimated runtime when looking from
         // another thread
-        uint32_t sandbaggedEndTime
+        uint64_t sandbaggedEndTime
             = state.completionTime + (m_sandbagNumerator * mtaskp->cost()) / m_sandbagDenom;
 
         // If task B is packed after task A on thread 0, don't let thread 1
@@ -386,7 +387,7 @@ class PackThreads final {
         // finishes, otherwise we get priority inversions and fail the self
         // test.
         if (state.nextp) {
-            const uint32_t successorEndTime
+            const uint64_t successorEndTime
                 = completionTime(schedule, state.nextp, state.threadId);
             if ((sandbaggedEndTime >= successorEndTime) && (successorEndTime > 1)) {
                 sandbaggedEndTime = successorEndTime - 1;
@@ -428,7 +429,7 @@ class PackThreads final {
         SchedulingMode mode = SchedulingMode::SCHEDULING;
 
         // Time each thread is occupied until
-        std::vector<uint32_t> busyUntil(std::max(m_nThreads, m_nHierThreads), 0);
+        std::vector<uint64_t> busyUntil(std::max(m_nThreads, m_nHierThreads), 0);
 
         // MTasks ready to be assigned next. All their dependencies are already assigned.
         std::set<ExecMTask*, MTaskCmp> readyMTasks;
@@ -446,7 +447,7 @@ class PackThreads final {
         while (!readyMTasks.empty()) {
             // For each task in the ready set, compute when it might start
             // on each thread (in that thread's local time frame.)
-            uint32_t bestTime = 0xffffffff;
+            uint64_t bestTime = std::numeric_limits<uint64_t>::max();
             uint32_t bestThreadId = 0;
             ExecMTask* bestMtaskp = nullptr;  // Todo: const ExecMTask*
             ThreadSchedule& schedule = result.back();
@@ -462,7 +463,7 @@ class PackThreads final {
                     if (mode == SchedulingMode::WIDE_TASK_SCHEDULING && mtaskp->threads() <= 1)
                         continue;
 
-                    uint32_t timeBegin = busyUntil[threadId];
+                    uint64_t timeBegin = busyUntil[threadId];
                     if (timeBegin > bestTime) {
                         UINFO(6, "th " << threadId << " busy until " << timeBegin
                                        << ", later than bestTime " << bestTime
@@ -471,7 +472,7 @@ class PackThreads final {
                     }
                     for (const V3GraphEdge& edge : mtaskp->inEdges()) {
                         const ExecMTask* const priorp = edge.fromp()->as<ExecMTask>();
-                        const uint32_t priorEndTime = completionTime(schedule, priorp, threadId);
+                        const uint64_t priorEndTime = completionTime(schedule, priorp, threadId);
                         if (priorEndTime > timeBegin) timeBegin = priorEndTime;
                     }
                     UINFO(6, "Task " << mtaskp->name() << " start at " << timeBegin
@@ -487,7 +488,7 @@ class PackThreads final {
                 }
             }
 
-            const uint32_t endTime = schedule.endTime();
+            const uint64_t endTime = schedule.endTime();
 
             if (!bestMtaskp && mode == SchedulingMode::WIDE_TASK_DISCOVERED) {
                 mode = SchedulingMode::WIDE_TASK_SCHEDULING;
@@ -511,7 +512,7 @@ class PackThreads final {
             UASSERT(bestMtaskp, "Should have found some task");
 
             bestMtaskp->predictStart(bestTime);
-            const uint32_t bestEndTime = schedule.scheduleOn(bestMtaskp, bestThreadId);
+            const uint64_t bestEndTime = schedule.scheduleOn(bestMtaskp, bestThreadId);
             busyUntil[bestThreadId] = bestEndTime;
 
             // Update the ready list
@@ -533,8 +534,10 @@ class PackThreads final {
         }
 
         // All schedules are combined on a single graph
-        if (dumpGraphLevel() >= 4)
-            ThreadSchedule::dumpDotFilePrefixedAlways(result, "schedule", m_nThreads);
+        if (dumpGraphLevel() >= 4) {
+            ThreadSchedule::dumpDotFilePrefixedAlways(result, "schedule",
+                                                      std::max(m_nThreads, m_nHierThreads));
+        }
 
         return result;
     }
@@ -789,7 +792,7 @@ void normalizeCosts(Costs& costs) {
         for (auto& est : estimates) est.second = std::trunc(scaleCost(est.second, estToProfile));
     }
 
-    // COSTS can overflow a uint32.  Using maximum value of costs, scale all down
+    // Using maximum value of costs, scale all down to keep later cost sums well within range
     double maxCost = 0;
     for (const auto& est : costs) {
         const double costEstimate = estimates.at(est.first);
@@ -801,8 +804,7 @@ void normalizeCosts(Costs& costs) {
     constexpr uint64_t scaleDownTo = 10000000;  // Extra room for future algorithms to add costs
     if (maxCost > scaleDownTo) {
         const double scaleup = static_cast<double>(scaleDownTo) / maxCost;
-        UINFO(5, "Scaling data to within 32-bits by multiply by=" << scaleup
-                                                                  << ", maxCost=" << maxCost);
+        UINFO(5, "Scaling data by multiply by=" << scaleup << ", maxCost=" << maxCost);
         for (auto& est : costs) {
             est.second.first = static_cast<uint64_t>(scaleCost(estimates.at(est.first), scaleup));
             est.second.second = static_cast<uint64_t>(
@@ -842,7 +844,6 @@ void fillinCosts(V3Graph* execMTaskGraphp) {
 
     for (V3GraphVertex& vtx : execMTaskGraphp->vertices()) {
         ExecMTask* const mtp = vtx.as<ExecMTask>();
-        // This estimate is 64 bits, but the final mtask graph algorithm needs 32 bits
         const uint64_t costEstimate = V3InstrCount::count(mtp->funcp(), false);
         const uint64_t costProfiled
             = V3Control::getProfileData(v3Global.opt.prefix(), mtp->hashName());
@@ -859,14 +860,11 @@ void fillinCosts(V3Graph* execMTaskGraphp) {
     int missingProfiles = 0;
     for (V3GraphVertex& vtx : execMTaskGraphp->vertices()) {
         ExecMTask* const mtp = vtx.as<ExecMTask>();
-        const uint32_t costEstimate = costs[mtp->id()].first;
+        const uint64_t costEstimate = costs[mtp->id()].first;
         const uint64_t costProfiled = costs[mtp->id()].second;
         UINFO(9, "ce = " << costEstimate << " cp=" << costProfiled);
-        UASSERT(costEstimate <= (1UL << 31), "cost scaling math would overflow uint32");
-        UASSERT(costProfiled <= (1UL << 31), "cost scaling math would overflow uint32");
-        const uint64_t costProfiled32 = static_cast<uint32_t>(costProfiled);
-        uint32_t costToUse = costProfiled32;
-        if (!costProfiled32) {
+        uint64_t costToUse = costProfiled;
+        if (!costProfiled) {
             costToUse = costEstimate;
             if (costEstimate != 0) ++missingProfiles;
         }
@@ -1245,16 +1243,14 @@ void addTriggerCosts(AstExecGraph* const execGraphp) {
     }
     AstNetlist* const netlistp = v3Global.rootp();
     AstUnpackArrayDType* const dtypep
-        = new AstUnpackArrayDType{flp, netlistp->findBitDType(32, 32, VSigning::UNSIGNED),
+        = new AstUnpackArrayDType{flp, netlistp->findBitDType(64, 64, VSigning::UNSIGNED),
                                   new AstRange{flp, static_cast<int>(nTriggers - 1), 0}};
     netlistp->typeTablep()->addTypesp(dtypep);
-    AstConsArray* const consp = new AstConsArray{flp, dtypep, new AstConst{flp, 0}};
+    AstConsArray* const consp
+        = new AstConsArray{flp, dtypep, new AstConst{flp, AstConst::Unsized64{}, 0}};
     for (uint32_t index = 0; index < nTriggers; ++index) {
-        if (costs[index]) {
-            const uint32_t clamped = static_cast<uint32_t>(
-                std::min<uint64_t>(costs[index], std::numeric_limits<uint32_t>::max()));
-            consp->valuep(index, new AstConst{flp, clamped});
-        }
+        if (costs[index])
+            consp->valuep(index, new AstConst{flp, AstConst::Unsized64{}, costs[index]});
     }
     execGraphp->triggerCostsp(V3ConstPool::find(consp));
     VL_DO_DANGLING(consp->deleteTree(), consp);

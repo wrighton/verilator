@@ -224,6 +224,17 @@ module t;
       end
       `checkd(cnt, cnt0 + 15);
     end
+    // Shifted terms of an OR
+    cnt = 15;
+    u = 8'h0f & ((f() << 4) | f());
+    `checkd(u, 8'd3);
+    `checkd(cnt, 17);
+    u = 8'h0f & (f() | (f() << 4));
+    `checkd(u, 8'd3);
+    `checkd(cnt, 19);
+    u = 8'h0f & ((f() << 4) | (f() << 5));
+    `checkd(u, 8'd0);
+    `checkd(cnt, 21);
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -1338,15 +1338,14 @@ class TaskVisitor final : public VNVisitor {
     // METHODS
 
     // Create a variable local to a function or fork item, for the caller to declare there
-    AstVarScope* createLocalVarScope(FileLine* flp, const string& name, AstNodeDType* dtypep) {
+    AstVarScope* newLocalVarScope(FileLine* flp, const string& name, AstNodeDType* dtypep) {
         AstVar* const newvarp = new AstVar{flp, VVarType::BLOCKTEMP, name, dtypep};
         newvarp->funcLocal(true);
-        AstVarScope* const newvscp = new AstVarScope{flp, m_scopep, newvarp};
-        m_scopep->addVarsp(newvscp);
-        return newvscp;
+        return new AstVarScope{flp, m_scopep, newvarp};
     }
     AstVarScope* createFuncVar(AstCFunc* funcp, const string& name, AstNodeDType* dtypep) {
-        AstVarScope* const newvscp = createLocalVarScope(funcp->fileline(), name, dtypep);
+        AstVarScope* const newvscp = newLocalVarScope(funcp->fileline(), name, dtypep);
+        m_scopep->addVarsp(newvscp);
         funcp->addVarsp(newvscp->varp());
         return newvscp;
     }
@@ -1371,9 +1370,11 @@ class TaskVisitor final : public VNVisitor {
         if (m_forkItemp) {
             // Each process the fork item starts, such as in a loop, has its own automatic
             // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item
-            AstVarScope* const newvscp = createLocalVarScope(
+            AstVarScope* const newvscp = newLocalVarScope(
                 flp, "__Vforkitem_" + name + "_" + std::to_string(m_forkVarNum++), dtypep);
             m_forkItemp->addDeclsp(newvscp->varp());
+            // Not under the scope, as a pass deleting the branch deletes the variable
+            m_forkItemp->addVarScopesp(newvscp);
             ++m_statForkItemVars;
             return newvscp;
         }
@@ -1480,18 +1481,20 @@ class TaskVisitor final : public VNVisitor {
         // Create input assignment to go in FRONT of function call
         AstNodeExpr* inPinp = pinp;
         if (AstResizeLValue* sinPinp = VN_CAST(inPinp, ResizeLValue)) inPinp = sinPinp->lhsp();
-        // Copied in as a value (IEEE 1800-2023 13.5.1), by a read, which does not insert an
-        // element of a queue or an associative array that the actual selects
         AstNodeExpr* inPinClonep = inPinp->cloneTree(true);
-        inPinClonep->foreach([](AstNodeExpr* exprp) {
-            if (AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
-                refp->access(VAccess::READ);
-            } else if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
-                refp->access(VAccess::READ);
-            }
-        });
-        // Evaluated again by the copy-out
-        if (pureCheck) inPinClonep->foreach([](AstNode* nodep) { nodep->purityCheck(); });
+        if (pureCheck) {  // An inout
+            // Copied in as a value (IEEE 1800-2023 13.5.1), by a read, which does not insert an
+            // element of a queue or an associative array that the actual selects. What the actual
+            // writes otherwise, as in an index or a temporary of a position, stays a write.
+            inPinClonep->foreach(
+                [](AstNodeVarRef* refp) { refp->copyInRead(refp->access().isWriteOrRW()); });
+            V3LinkLValue::linkLValueSet(inPinClonep, VAccess::READ);
+            inPinClonep->foreach([](AstNodeVarRef* refp) {
+                if (!refp->access().isReadOnly()) refp->copyInRead(false);
+            });
+            // Evaluated again by the copy-out
+            inPinClonep->foreach([](AstNode* nodep) { nodep->purityCheck(); });
+        }
         if (unpackedStreamArg(pinp, newvscp->dtypep())) {
             // An unpacked operand of the stream gives it its bits, as for a stream source
             AstNodeStream* const streamp = VN_AS(inPinClonep, NodeStream);
@@ -1772,8 +1775,11 @@ class TaskVisitor final : public VNVisitor {
                 // Put input assignment in FRONT of all other statements
                 AstAssign* const preassp = connectPortMakeInAssign(pinp, newvscp, true);
                 beginp->addNextHere(preassp);
+                // Only the output assignment writes the pin
+                V3LinkLValue::linkLValueSet(pinp, VAccess::READ);
 
                 AstAssign* const postassp = connectPortMakeOutAssign(portp, pinp, newvscp);
+                V3LinkLValue::linkLValueSet(postassp->lhsp(), VAccess::WRITE);
                 beginp->addNext(postassp);
                 // if (debug() >= 9) beginp->dumpTreeAndNext(cout, "-pinrsize-out- ");
             } else if (portp->isWritable()) {

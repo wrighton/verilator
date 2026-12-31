@@ -16,7 +16,6 @@ if not test.have_solver:
 
 test.compile()
 
-# StateSizeTest is deliberately unsatisfiable at first; its warnings are not of interest here
-test.execute(all_run_flags=['+verilator+wno+unsatconstr+1'])
+test.execute()
 
 test.passes()

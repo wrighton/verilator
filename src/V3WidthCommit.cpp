@@ -1397,6 +1397,11 @@ private:
             // Such values are added to function calls in V3Width so can be removed, see below
             m_portDefaultps.emplace_back(nodep, m_ftaskp ? m_ftaskp->name() : "");
         }
+        // V3Width replaced the references, so the value of '$' no longer matters
+        if (nodep->isParam() && VN_IS(nodep->valuep(), Unbounded)) {
+            pushDeletep(nodep->valuep()->unlinkFrBack());
+            nodep->valuep(new AstConst{nodep->fileline(), 0});
+        }
     }
     void visit(AstNodePreSel* nodep) override {  // LCOV_EXCL_LINE
         // This check could go anywhere after V3Param
@@ -1465,6 +1470,8 @@ private:
     void visit(AstSel* nodep) override {
         // V3Width kept a constant position as written; later passes read it as an integer
         if (AstConst* const constp = nodep->narrowLsbConst()) {
+            // V3Width reported a position beyond an integer, so do not report what replaces it
+            if (!constp->num().fitsInUInt()) nodep->declRange(VNumRange{});
             VL_DO_DANGLING(pushDeletep(constp), constp);
         }
         {
@@ -1478,6 +1485,9 @@ private:
     }
     void visit(AstClassOrPackageRef* nodep) override {
         // Reference must have been resolved, can delete these
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+    }
+    void visit(AstNotFoundModule* nodep) override {
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
     void visit(AstNode* nodep) override {

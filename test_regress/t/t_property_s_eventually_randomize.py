@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = "t/t_property_s_eventually_cg.v"
 
-test.compile(timing_loop=True, verilator_flags2=['--timing', '+define+T_RANDOMIZE'])
+test.compile(verilator_flags2=['--binary', '+define+T_RANDOMIZE'])
 
 test.execute()
 

@@ -568,6 +568,223 @@ public:
         , m_ctx{ctx} {}
 };
 
+// Finds whether a synthesized process computes a bit of a variable from the value it left there
+class DfgFeedbackFinder final {
+    // TYPES
+    static constexpr uint64_t ALL_INPUTS = ~0ULL;
+    // A bit of a vertex, with those of the elements of an array one after the other, or
+    // ALL_INPUTS for all bits of all its inputs
+    using Bit = std::pair<const DfgVertex*, uint64_t>;
+    struct BitHash final {
+        size_t operator()(const Bit& bit) const {
+            return (reinterpret_cast<size_t>(bit.first) >> 4) * 0x9E3779B97F4A7C15ULL
+                   ^ (bit.second * 0xC2B2AE3D27D4EB4FULL);
+        }
+    };
+    // Drivers of a splice, by their lowest bit
+    using Drivers = std::vector<std::pair<uint64_t, const DfgVertex*>>;
+
+    // STATE
+    // Resulting values of the variables the process writes
+    const std::unordered_map<const AstVarScope*, const DfgVertexVar*>& m_results;
+    size_t& m_stepsr;  // Bits left to visit, for all processes
+    std::unordered_map<Bit, bool, BitHash> m_visited;  // Bits visited, and if done
+    std::unordered_map<const DfgVertex*, Drivers> m_drivers;  // Drivers of splices visited
+
+    // METHODS
+    static uint64_t bitsOf(const DfgDataType& dtype) {
+        return dtype.isArray() ? dtype.size() * bitsOf(dtype.elemDtype()) : dtype.size();
+    }
+
+    // The amount if this is a shift by a constant
+    static const DfgConst* shiftAmount(const DfgVertex* vtxp) {
+        if (!vtxp->is<DfgShiftL>() && !vtxp->is<DfgShiftR>() && !vtxp->is<DfgShiftRS>()) {
+            return nullptr;
+        }
+        return vtxp->as<DfgVertexBinary>()->rhsp()->cast<DfgConst>();
+    }
+
+    const Drivers& driversOf(const DfgVertexSplice* splicep) {
+        const auto pair = m_drivers.emplace(splicep, Drivers{});
+        Drivers& drivers = pair.first->second;
+        if (pair.second) {
+            const DfgDataType& dtype = splicep->dtype();
+            const uint64_t width = dtype.isArray() ? bitsOf(dtype.elemDtype()) : 1;
+            splicep->foreachDriver([&](const DfgVertex& src, uint32_t lo, FileLine*) {
+                drivers.emplace_back(lo * width, &src);
+                return false;
+            });
+            std::sort(drivers.begin(), drivers.end(),
+                      [](const std::pair<uint64_t, const DfgVertex*>& a,
+                         const std::pair<uint64_t, const DfgVertex*>& b) {  //
+                          return a.first < b.first;
+                      });
+        }
+        return drivers;
+    }
+
+    // Add what drives the bit, following splices, returns false if nothing does
+    bool addDriver(std::vector<Bit>& sources, const DfgVertex* vtxp, uint64_t bit) {
+        while (true) {
+            if (const DfgUnitArray* const unitp = vtxp->cast<DfgUnitArray>()) {
+                vtxp = unitp->srcp();
+                continue;
+            }
+            const DfgVertexSplice* const splicep = vtxp->cast<DfgVertexSplice>();
+            if (!splicep) break;
+            const Drivers& drivers = driversOf(splicep);
+            const auto it = std::upper_bound(
+                drivers.begin(), drivers.end(), bit,
+                [](uint64_t value, const std::pair<uint64_t, const DfgVertex*>& driver) {
+                    return value < driver.first;
+                });
+            if (it == drivers.begin()) return false;
+            const std::pair<uint64_t, const DfgVertex*>& driver = *std::prev(it);
+            bit -= driver.first;
+            vtxp = driver.second;
+            if (bit >= bitsOf(vtxp->dtype())) return false;
+        }
+        sources.emplace_back(vtxp, bit);
+        return true;
+    }
+
+    void addAll(std::vector<Bit>& sources, const DfgVertex* vtxp) {
+        for (uint64_t bit = bitsOf(vtxp->dtype()); bit--;) sources.emplace_back(vtxp, bit);
+    }
+
+    // The bits that the value of the given bit is computed from
+    std::vector<Bit> sourcesOf(const DfgVertex* vtxp, uint64_t bit) {
+        std::vector<Bit> sources;
+        if (bit == ALL_INPUTS) {
+            vtxp->foreachSource([&](const DfgVertex& src) {
+                addAll(sources, &src);
+                return false;
+            });
+        } else if (const DfgVertexVar* const varp = vtxp->cast<DfgVertexVar>()) {
+            if (!varp->tmpForp()) {
+                // The value of a variable when the process starts, which the process left there
+                const auto it = m_results.find(varp->vscp());
+                if (it != m_results.end()) addDriver(sources, it->second->srcp(), bit);
+            } else if (!varp->srcp() || !addDriver(sources, varp->srcp(), bit)) {
+                if (varp->defaultp()) sources.emplace_back(varp->defaultp(), bit);
+            }
+        } else if (vtxp->is<DfgVertexSplice>() || vtxp->is<DfgUnitArray>()) {
+            addDriver(sources, vtxp, bit);
+        } else if (const DfgSel* const selp = vtxp->cast<DfgSel>()) {
+            sources.emplace_back(selp->fromp(), selp->lsb() + bit);
+        } else if (const DfgConcat* const concatp = vtxp->cast<DfgConcat>()) {
+            const uint32_t width = concatp->rhsp()->width();
+            if (bit < width) {
+                sources.emplace_back(concatp->rhsp(), bit);
+            } else {
+                sources.emplace_back(concatp->lhsp(), bit - width);
+            }
+        } else if (const DfgExtend* const extendp = vtxp->cast<DfgExtend>()) {
+            if (bit < extendp->srcp()->width()) sources.emplace_back(extendp->srcp(), bit);
+        } else if (const DfgExtendS* const extendp = vtxp->cast<DfgExtendS>()) {
+            sources.emplace_back(extendp->srcp(),
+                                 std::min<uint64_t>(bit, extendp->srcp()->width() - 1));
+        } else if (const DfgRep* const repp = vtxp->cast<DfgRep>()) {
+            sources.emplace_back(repp->srcp(), bit % repp->srcp()->width());
+        } else if (vtxp->is<DfgNot>() || vtxp->is<DfgAnd>() || vtxp->is<DfgOr>()
+                   || vtxp->is<DfgXor>()) {
+            vtxp->foreachSource([&](const DfgVertex& src) {
+                sources.emplace_back(&src, bit);
+                return false;
+            });
+        } else if (vtxp->is<DfgAdd>() || vtxp->is<DfgSub>() || vtxp->is<DfgMul>()
+                   || vtxp->is<DfgNegate>()) {
+            // Also from the bits below
+            vtxp->foreachSource([&](const DfgVertex& src) {
+                sources.emplace_back(&src, bit);
+                return false;
+            });
+            if (bit) sources.emplace_back(vtxp, bit - 1);
+        } else if (const DfgCond* const condp = vtxp->cast<DfgCond>()) {
+            addAll(sources, condp->condp());
+            sources.emplace_back(condp->thenp(), bit);
+            sources.emplace_back(condp->elsep(), bit);
+        } else if (const DfgArraySel* const selp = vtxp->cast<DfgArraySel>()) {
+            const DfgConst* const constp = selp->bitp()->cast<DfgConst>();
+            const uint64_t width = bitsOf(vtxp->dtype());
+            const uint64_t lsb = constp ? constp->toU32Sat() * width : 0;
+            if (!constp) {
+                sources.emplace_back(vtxp, ALL_INPUTS);
+            } else if (lsb < bitsOf(selp->fromp()->dtype())) {
+                sources.emplace_back(selp->fromp(), lsb + bit);
+            }
+        } else if (const DfgConst* const constp = shiftAmount(vtxp)) {
+            const DfgVertex* const lhsp = vtxp->as<DfgVertexBinary>()->lhsp();
+            const uint64_t by = constp->toU32Sat();
+            const uint64_t msb = vtxp->width() - 1;
+            if (vtxp->is<DfgShiftL>()) {
+                if (bit >= by) sources.emplace_back(lhsp, bit - by);
+            } else if (bit + by <= msb) {
+                sources.emplace_back(lhsp, bit + by);
+            } else if (vtxp->is<DfgShiftRS>()) {
+                sources.emplace_back(lhsp, msb);
+            }
+        } else if (vtxp->nInputs()) {
+            sources.emplace_back(vtxp, ALL_INPUTS);
+        }
+        return sources;
+    }
+
+    // Returns true if the bit is computed from itself
+    bool isFedBack(const Bit& start) {
+        struct Frame final {
+            Bit m_bit;  // The bit visited
+            std::vector<Bit> m_sources;  // Those left to visit
+        };
+        std::vector<Frame> stack;
+        const auto enter = [&](const Bit& bit) {
+            m_visited.emplace(bit, false);
+            stack.push_back({bit, sourcesOf(bit.first, bit.second)});
+        };
+        if (m_visited.count(start)) return false;
+        enter(start);
+        while (!stack.empty()) {
+            Frame& frame = stack.back();
+            if (frame.m_sources.empty()) {
+                m_visited[frame.m_bit] = true;
+                stack.pop_back();
+                continue;
+            }
+            const Bit bit = frame.m_sources.back();
+            frame.m_sources.pop_back();
+            if (!m_stepsr) return false;
+            --m_stepsr;
+            const auto it = m_visited.find(bit);
+            if (it == m_visited.end()) {
+                enter(bit);
+            } else if (!it->second) {
+                return true;  // On the stack
+            }
+        }
+        return false;
+    }
+
+    DfgFeedbackFinder(const std::unordered_map<const AstVarScope*, const DfgVertexVar*>& results,
+                      size_t& stepsr)
+        : m_results{results}
+        , m_stepsr{stepsr} {}
+
+public:
+    // Returns true if this is so, given the resulting values of the variables written, and those
+    // of them read before written. Visits at most 'stepsr' bits, and returns false if more.
+    static bool apply(const std::unordered_map<const AstVarScope*, const DfgVertexVar*>& results,
+                      const std::vector<const DfgVertexVar*>& inputs, size_t& stepsr) {
+        DfgFeedbackFinder finder{results, stepsr};
+        for (const DfgVertexVar* const varp : inputs) {
+            for (uint64_t bit = bitsOf(varp->dtype()); bit--;) {
+                if (!stepsr) return false;
+                if (finder.isFedBack({varp, bit})) return true;
+            }
+        }
+        return false;
+    }
+};
+
 // Debug aid - outisde 'AstToDfgSynthesize' as it is a template, but want one instance
 V3DebugBisect s_dfgSynthDebugBisect{"DfgSynthesize"};
 
@@ -627,6 +844,8 @@ class AstToDfgSynthesize final {
     CfgDominatorTree m_domTree;  // The dominator tree of the current CFG
     // Variable -> its bits whose drivers were dropped at a join, see addDrivenBits
     std::unordered_map<AstVarScope*, VIntervalSet<uint64_t>> m_dropped;
+
+    size_t m_feedbackSteps = 2000000;  // Bits left to visit in DfgFeedbackFinder
 
     // STATE - Some debug aid
     // We stop after synthesizing s_dfgSynthDebugLimit vertices (if non-zero).
@@ -1186,10 +1405,12 @@ class AstToDfgSynthesize final {
         return true;
     }
 
-    // True if every path to 'bbp' goes through 'edgep'. A join block can be reached
-    // without going through 'edgep', so then neither it nor the blocks it dominates are.
-    bool dominates(const CfgEdge* edgep, const CfgBlock* bbp) {
-        return !edgep->dstp()->isJoin() && m_domTree.dominates(edgep->dstp(), bbp);
+    // Returns true if all paths through 'edgep' go through 'branchp', an out-edge of a branch
+    bool branchDominates(const CfgEdge* const branchp, const CfgEdge* const edgep) {
+        if (branchp == edgep) return true;
+        // The CFG is acyclic, so a join can also be reached without going through 'branchp'
+        if (branchp->dstp()->isJoin()) return false;
+        return m_domTree.dominates(branchp->dstp(), edgep->srcp());
     }
 
     // Given two joining control flow edges, compute how to join their symbols.
@@ -1214,14 +1435,14 @@ class AstToDfgSynthesize final {
         // it's as if there was an empty block on that critical edge which
         // is dominated by that path.
 
-        if (takenEdgep == ap || dominates(takenEdgep, ap->srcp())) {
-            if (untknEdgep == bp || dominates(untknEdgep, bp->srcp())) {
+        if (branchDominates(takenEdgep, ap)) {
+            if (branchDominates(untknEdgep, bp)) {
                 // Taken path dominates 'ap' and untaken dominates 'bp', use the branch condition
                 ++m_ctx.m_synt.joinUsingBranchCondition;
                 return std::make_tuple(m_bbToCondp[domp], ap->srcp(), bp->srcp());
             }
-        } else if (takenEdgep == bp || dominates(takenEdgep, bp->srcp())) {
-            if (untknEdgep == ap || dominates(untknEdgep, ap->srcp())) {
+        } else if (branchDominates(takenEdgep, bp)) {
+            if (branchDominates(untknEdgep, ap)) {
                 // Taken path dominates 'bp' and untaken dominates 'ap', use the branch condition
                 ++m_ctx.m_synt.joinUsingBranchCondition;
                 return std::make_tuple(m_bbToCondp[domp], bp->srcp(), ap->srcp());
@@ -1627,6 +1848,22 @@ class AstToDfgSynthesize final {
         });
     }
 
+    // Returns true if the process computes a bit from the value it left there, so keeps state
+    bool keepsState(const SymTab& oSymTab) {
+        // Variables read before written, that are also written
+        std::unordered_map<const AstVarScope*, const DfgVertexVar*> results;
+        for (const auto& pair : oSymTab) {
+            if (pair.second->tmpForp()) results.emplace(pair.first, pair.second);
+        }
+        std::vector<const DfgVertexVar*> inputs;
+        m_logicp->foreachSource([&](const DfgVertex& src) {
+            const DfgVertexVar* const varp = src.as<DfgVertexVar>();
+            if (varp->hasSinks() && results.count(varp->vscp())) inputs.push_back(varp);
+            return false;
+        });
+        return !inputs.empty() && DfgFeedbackFinder::apply(results, inputs, m_feedbackSteps);
+    }
+
     // Returns true if all external updates to volatile variables are observed correctly
     bool checkExtWrites() {
         for (const DfgVertex* const vtxp : m_logicp->synth()) {
@@ -1779,6 +2016,13 @@ class AstToDfgSynthesize final {
         // Check bits dropped at a join are driven again
         if (!checkDroppedDriven(oSymTab)) {
             ++m_ctx.m_synt.nonSynLatch;
+            return false;
+        }
+
+        // Keep a process that uses the value it left in a variable, such as one that ORs bits into
+        // it. As a cycle it might read a temporary not holding that value yet. No cycle is broken.
+        if (keepsState(oSymTab)) {
+            ++m_ctx.m_synt.nonSynState;
             return false;
         }
 

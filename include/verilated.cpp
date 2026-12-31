@@ -156,12 +156,13 @@ void vl_print_warn_error(const char* prefix, const char* filename, int linenum,
                 "%s-%.*s: %s\n", prefix, codeWidth, msg, msgNoCp);
         }
     } else {
+        const char* colon = (0 == strcmp(prefix, "-")) ? "" : ":";  // Not %Error/%Warn
         if (filename && filename[0]) {
             VL_PRINTF(  // Not VL_PRINTF_MT, already on main thread
-                "%s: %s:%d: %s\n", prefix, filename, linenum, msg);
+                "%s%s %s:%d: %s\n", prefix, colon, filename, linenum, msg);
         } else {
             VL_PRINTF(  // Not VL_PRINTF_MT, already on main thread
-                "%s: %s\n", prefix, msg);
+                "%s%s %s\n", prefix, colon, msg);
         }
     }
 }
@@ -174,8 +175,7 @@ void vl_print_warn_error(const char* prefix, const char* filename, int linenum,
 #ifndef VL_USER_FINISH  ///< Define this to override the vl_finish function
 void vl_finish(const char* filename, int linenum, const char* hier) VL_MT_UNSAFE {
     (void)hier;  // hier is unused in the default implementation.
-    VL_PRINTF(  // Not VL_PRINTF_MT, already on main thread
-        "- %s:%d: Verilog $finish\n", filename, linenum);
+    vl_print_warn_error("-", filename, linenum, "Verilog $finish");
     Verilated::threadContextp()->gotFinish(true);
 }
 #endif
@@ -4013,6 +4013,17 @@ void VerilatedContext::assertCtlApplyMixedTable(uint32_t effect, VerilatedAssert
     for (; nextLocal != local.m_targets.end(); ++nextLocal) apply(*nextLocal);
 }
 void VerilatedContext::calcUnusedSigs(bool flag) VL_MT_SAFE {
+    // Sequential logic computing values only observable via the RTMD does not run with this off.
+    // Its state would be wrong if this changed after the first evaluation.
+    if (flag != calcUnusedSigs()) {
+        for (const auto& pair : models()) {
+            if (pair.second->m_didInit) {
+                VL_FATAL_MT("", 0, "",
+                            "VerilatedContext::calcUnusedSigs / VerilatedContext::traceEverOn "
+                            "cannot be changed after the first model evaluation.");
+            }
+        }
+    }
     const VerilatedLockGuard lock{m_mutex};
     m_s.m_calcUnusedSigs = flag;
 }
@@ -4131,6 +4142,15 @@ void VerilatedContext::gotFinish(bool flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     m_s.m_gotFinish = flag;
 }
+
+void VerilatedContext::programPendingEnd() VL_MT_SAFE {
+    const bool last = programPendingRelease() == 1;
+    // An explicit $finish in the initial may already be pending
+    if (VL_UNLIKELY(last && !gotFinish() && !finishPending())) {
+        VL_FINISH_MT("*program-initials-done*", 0, "");
+    }
+}
+
 bool VerilatedContext::stopRequestReserve(bool maybe) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     const int reserved = ++m_ns.m_stopReserved;
@@ -4259,9 +4279,8 @@ void VerilatedContext::threads(unsigned n) {
     if (n == 0) VL_FATAL_MT(__FILE__, __LINE__, "", "Simulation threads must be >= 1");
 
     if (m_threadPool) {
-        VL_FATAL_MT(
-            __FILE__, __LINE__, "",
-            "%Error: Cannot set simulation threads after the thread pool has been created.");
+        VL_FATAL_MT(__FILE__, __LINE__, "",
+                    "Cannot set simulation threads after the thread pool has been created.");
     }
 
     m_useNumaAssign = true;
@@ -4437,7 +4456,7 @@ std::string VerilatedContextImp::argPlusMatch(const char* prefixp)
     if (VL_UNLIKELY(!m_args.m_argVecLoaded)) {
         m_args.m_argVecLoaded = true;  // Complain only once
         VL_FATAL_MT("unknown", 0, "",
-                    "%Error: Verilog called $test$plusargs or $value$plusargs without"
+                    "Verilog called $test$plusargs or $value$plusargs without"
                     " testbench C first calling Verilated::commandArgs(argc,argv).");
     }
     for (const auto& i : m_args.m_argVec) {
@@ -5207,7 +5226,7 @@ void Verilated::scTimePrecisionError(int sc_prec, int vl_prec) VL_MT_SAFE {
 void Verilated::scTraceBeforeElaborationError() VL_MT_SAFE {
     // Slowpath - Called only when trace file opened before SystemC elaboration
     vl_fatal_noreturn("unknown", 0, "",
-                      "%Error: Verilated*Sc::open(...) was called before sc_core::sc_start(). "
+                      "Verilated*Sc::open(...) was called before sc_core::sc_start(). "
                       "Run sc_core::sc_start(sc_core::SC_ZERO_TIME) before opening a wave file.");
 }
 

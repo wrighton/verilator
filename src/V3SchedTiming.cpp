@@ -356,6 +356,11 @@ class TransformForksVisitor final : public VNVisitor {
     }
     void visit(AstForkItem* nodep) override {
         UASSERT_OBJ(m_forkp, nodep, "ForkItem outside of a fork");
+        // The variables become those of a function, so move their scopes to where those of others
+        // are
+        if (AstVarScope* const vscsp = nodep->varScopesp()) {
+            vscsp->scopep()->addVarsp(vscsp->unlinkFrBackWithNext());
+        }
         const std::string name = m_forkp->name() + "__" + std::to_string(m_forkItemIdx++);
         // Start with children, so later we only find awaits that are actually in this fork item
         m_itemHasAwaits = false;

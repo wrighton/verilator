@@ -50,6 +50,6 @@ def verilation(n):
 
 
 test.op_count_ok(verilation(SIZE_SMALL), verilation(SIZE_LARGE), RATIO_MIN, RATIO_MAX,
-                 r'dfg-peephole')
+                 r'dfg-main-peephole')
 
 test.passes()

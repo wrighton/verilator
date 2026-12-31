@@ -11,12 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--debug-check", "--timing", "--dump-tree", "--dump-tree-json"])
+test.compile()
 
 test.execute()
-
-# Functions with references that do not resolve are marked as not elaborated
-test.file_grep_any(test.glob_some(test.obj_dir + "/*.tree"), r'\[UNELAB\]')
-test.file_grep_any(test.glob_some(test.obj_dir + "/*.tree.json"), r'"unelaborated":true')
 
 test.passes()

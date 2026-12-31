@@ -153,6 +153,11 @@ double dpii_sum_real(const svOpenArrayHandle i) {
 }
 
 void dpii_double(const svOpenArrayHandle io) {
+    double* const datap = static_cast<double*>(svGetArrayPtr(io));
+    for (int k = 0; k < svSize(io, 1); ++k) datap[k] *= 2;
+}
+
+void dpii_double1(const svOpenArrayHandle io) {
     for (int k = svLow(io, 1); k <= svHigh(io, 1); ++k) {
         *static_cast<double*>(svGetArrElemPtr1(io, k)) *= 2;
     }

@@ -13,7 +13,7 @@ test.scenarios('simulator')
 
 test.top_filename = 't/t_assert_match_item_cover.v'
 
-test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing', '--coverage-user'])
+test.compile(verilator_flags2=['--assert', '--binary', '--coverage-user'])
 
 test.execute()
 

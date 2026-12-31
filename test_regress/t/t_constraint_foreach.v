@@ -235,7 +235,7 @@ class CaptureMatrix;
 endclass
 
 // Foreach over ranges ending at an end of the range of int, also too long to unroll
-class K;
+class KG;
   rand bit [6:0] top1[32'sh7fffffff:32'sh7fffffff];
   rand bit [6:0] top100[32'sh7fffff9c:32'sh7fffffff];
   rand bit [6:0] bot100[-2147483549:(-2147483647 - 1)];
@@ -283,7 +283,7 @@ class HQ;  // H with a queue
   }
 endclass
 
-class KS;  // foreach over a packed struct, which iterates its bits
+class K;  // foreach over a packed struct, which iterates its bits
   typedef struct packed {logic flag; logic [2:0] count;} value_t;
   rand value_t s;
   constraint k {
@@ -304,7 +304,7 @@ module t;
     automatic J j = new;
     automatic GQ gq = new;
     automatic HQ hq = new;
-    automatic KS ks = new;
+    automatic K k = new;
 
     `check_rand(c, c.x, 4 < c.x && c.x < 7);
     `check_rand(d, d.posit, (d.posit ? 4 : -3) < d.x && d.x < (d.posit ? 7 : 0));
@@ -339,11 +339,11 @@ module t;
     end
     `check_rand(i, i.a, (i.arr.sum() + i.a == 200));
     foreach (i.arr[it]) begin
-      `check_rand(i, i.arr[it], (i.arr[it] inside {[10 : 200]}));
+        `check_rand(i, i.arr[it], (i.arr[it] inside {[10 : 200]}));
     end
     `check_rand(j, j.a, (j.arr.sum() + j.a == 200));
     foreach (j.arr[i]) begin
-      `check_rand(j, j.arr[i], (j.arr[i] inside {[10 : 200]}));
+        `check_rand(j, j.arr[i], (j.arr[i] inside {[10 : 200]}));
     end
     begin
       automatic CaptureMatrix c = new;
@@ -380,7 +380,7 @@ module t;
       foreach (matrix[i, j]) `checkd(matrix[i][j], 16 * i + j + offset);
     end
     begin
-      automatic K k = new;
+      automatic KG k = new;
       automatic int ok = k.randomize();
       `checkd(ok, 1);
       `checkd(k.top1[32'sh7fffffff], 9);
@@ -395,7 +395,7 @@ module t;
     foreach (hq.a[i]) begin
       `check_rand(hq, hq.a[i], (hq.a[i] != hq.b));
     end
-    `check_rand(ks, ks.s, ks.s[3] == 1);
+    `check_rand(k, k.s, k.s[3] == 1);
     $write("*-* All Finished *-*\n");
     $finish;
   end

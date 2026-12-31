@@ -4,14 +4,15 @@
 // SPDX-FileCopyrightText: 2025 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 
-module t (
-    input clk
-);
+module t;
+
+  bit clk;
+  always #5 clk = ~clk;
 
   bit [3:0] val = 0;
   event e1;
   event e2;
-  integer cyc = 1;
+  int cyc = 1;
 
   always @(negedge clk) begin
     val <= 4'(cyc % 4);

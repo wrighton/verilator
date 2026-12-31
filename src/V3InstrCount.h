@@ -51,6 +51,10 @@ public:
     static uint64_t addCounts(uint64_t a, uint64_t b) VL_PURE {
         return (a >= MAX_COUNT || b >= MAX_COUNT - a) ? MAX_COUNT : a + b;
     }
+    // Instruction count times a number of iterations, saturating at MAX_COUNT
+    static uint64_t mulCounts(uint64_t count, uint64_t iterations) VL_PURE {
+        return iterations && count > MAX_COUNT / iterations ? MAX_COUNT : count * iterations;
+    }
 };
 
 #endif  // guard

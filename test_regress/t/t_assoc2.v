@@ -17,7 +17,7 @@ module t (
     input clk
 );
 
-  integer cyc = 0;
+  int cyc;
 
   int imap[int];
 

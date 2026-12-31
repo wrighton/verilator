@@ -21,6 +21,7 @@
 //  - Schedule static, initial and final logic classes in source order
 //  - Break combinational cycles by introducing hybrid logic
 //  - Create 'settle' region that restores the combinational invariant
+//  - Create 'rtmdcomb' region, computing the combinational logic only read by the RTMD
 //  - Partition the clocked and combinational (including hybrid) logic into pre/act/nba.
 //    All clocks (signals referenced in an AstSenTree) generated via a blocking assignment
 //    (including combinationally generated signals) are computed within the act region.
@@ -222,6 +223,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
     LogicClasses result;
     VNDeleter deleter;  // Deletes the AstActives once their processes are moved
     const util::SoleWriterMap soleWriters = util::computeSoleWriters(netlistp);
+    util::LoopSteps loopSteps;
     size_t selfWritten = 0;  // Variables excluded from the sensitivity of their always_comb
     size_t searchSteps = 0;  // Nodes examined to find the logic, for complexity
     SenTreeFinder finder{netlistp};
@@ -275,7 +277,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                 if (senTreep->hasCombo()) {
                     const size_t excludedBefore = selfWritten;
                     implicitSensitivities = util::computeImplicitSensitivities(
-                        procp, soleWriters, selfWritten, triggers);
+                        procp, soleWriters, selfWritten, triggers, &loopSteps);
                     const AstAlways* const alwaysp = VN_CAST(procp, Always);
                     if (alwaysp && alwaysp->comboStar() && selfWritten != excludedBefore) {
                         // An 'always @*' leaving out its pending reports waits for a change of
@@ -317,13 +319,22 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                     continue;
                 }
                 for (const auto& pair : triggers) implicitSensitivities.emplace(pair.first);
-                logicClassp->add({scopep, senTreep, procp, std::move(implicitSensitivities)});
+                // Logic without sensitivities runs once, with the rest of the model
+                const bool rtmdComb = logicClassp == &result.m_comb && procp->rtmdOnlyComb()
+                                      && !implicitSensitivities.empty();
+                (rtmdComb ? result.m_rtmdComb : *logicClassp)
+                    .add({scopep, senTreep, procp, std::move(implicitSensitivities)});
             }
             VL_DO_DANGLING(deleter.pushDeletep(activep->unlinkFrBack()), activep);
         }
     });
 
+    util::findCalleeAccesses(netlistp, result);
+
     V3Stats::addStat("Scheduling, always_comb self-written sensitivities", selfWritten);
+    V3Stats::addStat("Scheduling, steps through loops of always_comb left", loopSteps.m_left);
+    V3Stats::addStat("Scheduling, always_comb with too many steps through loops",
+                     loopSteps.m_exceeded);
     V3Stats::addStatSum("Scheduling, logic search steps", searchSteps);
 
     return result;
@@ -362,6 +373,8 @@ void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
                 subFuncp = createNewSubFuncp(scopep, funcp);
                 subFuncp->name(subFuncp->name() + "__Vtiming__" + cvtToStr(scopep->user2Inc()));
                 subFuncp->rtnType("VlCoroutine");
+                const AstInitial* const initialp = VN_CAST(procp, Initial);
+                if (initialp && initialp->inReactive()) subFuncp->isProgramInitial(true);
             } else if (procp->needsVlProcess() && VN_IS(procp, Initial)) {
                 // An initial block seen as a std::process gets its own function too, not to be
                 // one process with the others. Called from theirs, so all run in order.
@@ -640,6 +653,16 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
         }(),
         // Work statements: Invoke the 'stl' function
         util::callVoidFunc(stlFuncp));
+}
+
+// Order the combinational logic computing values observable only via the RTMD.
+void createRtmdcombRegion(AstNetlist* netlistp, LogicClasses& logicClasses,
+                          const CovergroupRefBindings& cgRefBindings,
+                          const VirtIfaceClockedReads& vifReads) {
+    AstCFunc* const bodyp = V3Order::orderUntriggered({&logicClasses.m_rtmdComb}, cgRefBindings,
+                                                      vifReads, "rtmdcomb");
+    util::splitCheck(bodyp);
+    netlistp->evalFuncp(VEval::RTMDCOMB)->addStmtsp(util::callVoidFunc(bodyp));
 }
 
 //============================================================================
@@ -5828,6 +5851,7 @@ void schedule(AstNetlist* netlistp) {
         addSizeStat("size of class: clocked", logicClasses.m_clocked);
         addSizeStat("size of class: combinational", logicClasses.m_comb);
         addSizeStat("size of class: hybrid", logicClasses.m_hybrid);
+        addSizeStat("size of class: rtmd combinational", logicClasses.m_rtmdComb);
         V3Stats::statsStage("sched-break-cycles");
     }
 
@@ -5837,6 +5861,10 @@ void schedule(AstNetlist* netlistp) {
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-settle");
     for (Process& process : logicClasses.m_changed) logicClasses.m_hybrid.add(std::move(process));
     logicClasses.m_changed = ProcessList{};
+
+    // Step 6b: Create 'rtmdcomb' region computing the combinational logic only read by the RTMD
+    createRtmdcombRegion(netlistp, logicClasses, cgRefBindings, virtIfaceTriggers.m_clockedReads);
+    if (v3Global.opt.stats()) V3Stats::statsStage("sched-rtmdcomb");
 
     // Step 7: Partition the clocked and combinational (including hybrid) logic into pre/act/nba.
     // All clocks (signals referenced in an AstSenTree) generated via a blocking assignment

@@ -163,6 +163,19 @@ AstNode* AstNode::aboveLoopp() const {
     return nodep->backp();
 }
 
+string AstNode::declScopeLoop() const {
+    string scope;
+    for (const AstNode* nodep = aboveLoopp(); nodep; nodep = nodep->aboveLoopp()) {
+        if (VN_IS(nodep, NodeModule) || VN_IS(nodep, GenBlock) || VN_IS(nodep, NodeFTask)
+            || VN_IS(nodep, NodeBlock)) {
+            scope = nodep->name() + "." + scope;
+        }
+        // Stop at the design unit, as only the list of other modules is above it
+        if (VN_IS(nodep, NodeModule) && !VN_IS(nodep, Class)) break;
+    }
+    return scope;
+}
+
 string AstNode::encodeName(const string& namein) {
     // Encode signal name raw from parser, then not called again on same signal
     string out;
@@ -713,7 +726,10 @@ AstNode* AstNode::unlinkFrBackWithNext(VNRelinker* linkerp) {
         if (!oldtailp) {
             // We are in the middle of a list; we have no way to find head or tail in O(1)
             oldtailp = oldp;
-            while (oldtailp->m_nextp) oldtailp = oldtailp->m_nextp;
+            while (oldtailp->m_nextp) {
+                V3Global::opCountInc();
+                oldtailp = oldtailp->m_nextp;
+            }
         }
         // Create new head/tail of old list
         AstNode* const oldheadp = oldtailp->m_headtailp;
@@ -817,7 +833,7 @@ AstNode* AstNode::unlinkFrBack(VNRelinker* linkerp) {
 }
 
 void AstNode::relink(VNRelinker* linkerp) {
-    if (debug() > 8) {
+    if (VL_UNLIKELY(debug() > 8)) {
         UINFO_PREFIX(" EDIT:      relink: ");
         dumpPtrs();
     }
@@ -826,7 +842,7 @@ void AstNode::relink(VNRelinker* linkerp) {
     UASSERT_OBJ(!newp->m_backp, newp, "New node already linked?");
     newp->editCountInc();
 
-    if (debug() > 8) {
+    if (VL_UNLIKELY(debug() > 8)) {
         linkerp->dump(cout);
         cout << endl;
     }
@@ -1559,7 +1575,7 @@ void AstNode::dumpTree(std::ostream& os, const string& indent, int maxDepth) con
     static int s_debugFileline = v3Global.opt.debugSrcLevel("fileline");  // --debugi-fileline 9
     os << indent << " " << this << '\n';
     if (VN_DELETED(this)) return;
-    if (debug() > 8) {
+    if (VL_UNLIKELY(debug() > 8)) {
         os << indent << "     ";
         dumpPtrs(os);
     }
@@ -1888,6 +1904,10 @@ static VCastable computeCastableImp(const AstNodeDType* toDtp, const AstNodeDTyp
     fromDtp = fromDtp->skipRefToEnump(true);
     if (toDtp->matchingDType(fromDtp)) return VCastable::MATCHING;
     if (toDtp->similarDType(fromDtp)) return VCastable::SAMEISH;
+    if (VN_IS(fromDtp, EmptyQueueDType)
+        && (VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType))) {
+        return VCastable::COMPATIBLE;
+    }
     // UNSUP unpacked struct/unions (treated like BasicDType)
     const AstNodeDType* fromBaseDtp = computeCastableBase(fromDtp);
 

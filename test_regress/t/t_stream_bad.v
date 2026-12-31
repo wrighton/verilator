@@ -144,6 +144,24 @@ module t;
     byte_qq.sort() with ({<<8{item}});
   end
 
+  // Slice sizes wider than 32 bits
+  initial begin
+    localparam longint LongintNeg = -1;
+    localparam longint LongintZero = 0;
+    localparam bit signed [70:0] WideNeg = -5;
+    localparam bit [70:0] WideZero = 0;
+    localparam bit [70:0] WideLarge = 71'h1_0000_0000;
+    localparam logic [63:0] Unknown = 'x;
+    packed_data_32 = {<<LongintNeg{byte_in}};
+    packed_data_32 = {<<LongintZero{byte_in}};
+    packed_data_32 = {<<WideNeg{byte_in}};
+    packed_data_32 = {<<WideZero{byte_in}};
+    packed_data_32 = {<<WideLarge{byte_in}};
+    packed_data_32 = {<<Unknown{byte_in}};
+    packed_data_32 = {>>LongintNeg{byte_in}};
+    {<<WideZero{byte_in}} = packed_data_32;
+  end
+
 endmodule
 
 module sub_inout (

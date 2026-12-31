@@ -11,6 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
+test.leak_check_disable()  # unreachable join is expected to leak
 test.compile(verilator_flags2=['--binary'])
 
 test.execute()

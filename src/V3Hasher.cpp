@@ -140,14 +140,14 @@ class HasherVisitor final : public VNVisitorConst {
         // A constant in the hash just ends the recursion; the function still has its own hash.
         if (AstCFunc* const funcp = VN_CAST(nodep, CFunc)) {
             return hashNodeAndIterate(funcp, HASH_DTYPE, HASH_CHILDREN, [this, funcp]() {  //
-                if (m_cacheInUser4) funcp->user4(V3Hash{1}.value());
+                if (m_cacheInUser4) funcp->user4(V3Hash{1}.combined());
                 m_hash += funcp->isLoose();
             });
         }
         AstNodeFTask* const ftaskp = VN_AS(nodep, NodeFTask);
         return hashNodeAndIterate(ftaskp, HASH_DTYPE, HASH_CHILDREN, [this, ftaskp]() {  //
             m_hash += ftaskp->name();
-            if (m_cacheInUser4) ftaskp->user4(V3Hash{1}.value());
+            if (m_cacheInUser4) ftaskp->user4(V3Hash{1}.combined());
         });
     }
 
@@ -187,7 +187,7 @@ class HasherVisitor final : public VNVisitorConst {
                 iterateConstNull(nodep->dtypep());  // Node dtype
             if (hashChildren) iterateChildrenConst(nodep);  // Children
             // Not cached when reaching a function not hashed yet, to hash again later
-            if (m_cacheInUser4 && !m_incomplete) nodep->user4(m_hash.value());
+            if (m_cacheInUser4 && !m_incomplete) nodep->user4(m_hash.combined());
             m_incomplete |= outerIncomplete;
             return m_hash;
         }
@@ -732,6 +732,9 @@ class HasherVisitor final : public VNVisitorConst {
         });
     }
     void visit(AstRtmdDTUnpackedStruct* nodep) override {
+        m_hash += hashNodeAndIterate(nodep, false, HASH_CHILDREN, []() {});
+    }
+    void visit(AstRtmdDTUnpackedUnion* nodep) override {
         m_hash += hashNodeAndIterate(nodep, false, HASH_CHILDREN, []() {});
     }
 

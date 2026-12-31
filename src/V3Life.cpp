@@ -396,6 +396,8 @@ class LifeVisitor final : public VNVisitor {
     LifeState* const m_statep;  // Current state
     bool m_containsTiming = false;  // Statement contains timing control
     bool m_sideEffect = false;  // Side effects discovered in assign RHS
+    bool m_keepAssign = false;  // Never delete the assignment, but maybe the one it overwrites
+    const AstVarRef* m_tempRefp = nullptr;  // Temporary written by the current assignment
     bool m_noopt = false;  // Disable optimization of variables in this block
     bool m_tracingCall = false;  // Iterating into a CCall to a CFunc
     bool m_inSampled = false;  // Under AstSampled
@@ -426,11 +428,29 @@ class LifeVisitor final : public VNVisitor {
         m_lifep->noopt();
     }
 
+    // Whether nodep has a side effect itself. Those of the nodes under it, and the writes of
+    // variables, are found at these. So don't ask isPure() of those that ask their operands.
+    static bool hasOwnSideEffect(AstNode* nodep) {
+        if (nodep->isOutputter()) return true;
+        if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+            return !callp->method().isPure();
+        }
+        if (const AstCFuncHard* const callp = VN_CAST(nodep, CFuncHard)) {
+            return !callp->function().isPure();
+        }
+        return (VN_IS(nodep, FEof) || VN_IS(nodep, FError) || VN_IS(nodep, FGetC)
+                || VN_IS(nodep, FGetS) || VN_IS(nodep, FUngetC) || VN_IS(nodep, URandomRange)
+                || VN_IS(nodep, NodeDistBiop) || VN_IS(nodep, NodeDistTriop)
+                || VN_IS(nodep, CvtQueueToUnpack))
+               && !nodep->isPure();
+    }
     void processAssignment(AstNodeStmt* nodep, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
         // Collect any used variables first, as lhs may also be on rhs
         // Similar code in V3Dead
         VL_RESTORER(m_sideEffect);
         m_sideEffect = false;
+        const bool outerKeepAssign = m_keepAssign;
+        m_keepAssign = false;
         m_lifep->clearReplaced();
         rhsp = VN_AS(iterateSubtreeReturnEdits(rhsp), NodeExpr);
         if (m_lifep->replaced()) {
@@ -445,9 +465,19 @@ class LifeVisitor final : public VNVisitor {
             UASSERT_OBJ(vscp, nodep, "Scope lost on variable");
             if (vscp->varp()->isRef()) m_lifep->aliasWrite();  // See visit(AstVarRef)
             m_lifep->simpleAssign(vscp, nodep);
+            if (m_keepAssign) m_lifep->complexAssign(vscp);
+            if (!vscp->varp()->isTemp()) m_keepAssign = true;
         } else {
+            VL_RESTORER(m_tempRefp);
+            const AstVarRef* const refp = VN_CAST(lhsp->baseFromp(true), VarRef);
+            m_tempRefp = refp && refp->varp()->isTemp() ? refp : nullptr;
+            // Otherwise it may be through a handle, which is only read
+            if (!m_tempRefp) m_keepAssign = true;
             iterateAndNextNull(lhsp);
         }
+        // Might be Assign(..., ExprStmt(Assign), ...). The outer one then has the side effects of
+        // this one, except for the write of a temporary, which is only for that value.
+        if (outerKeepAssign || m_sideEffect) m_keepAssign = true;
     }
 
     // VISITORS
@@ -461,7 +491,8 @@ class LifeVisitor final : public VNVisitor {
         // An argument passed by reference may alias other variables (IEEE 1800-2023 13.5.2)
         const bool aliasing = nodep->varp()->isRef() || nodep->varp()->isConstRef();
         if (nodep->access().isWriteOrRW()) {
-            m_sideEffect = true;  // $sscanf etc may have RHS vars that are lvalues
+            // $sscanf etc may have RHS vars that are lvalues
+            if (nodep != m_tempRefp) m_sideEffect = true;
             // A read and write in one access, as of a seed or a popped queue, reads first
             if (aliasing && nodep->access().isRW()) m_lifep->aliasRead();
             if (aliasing) m_lifep->aliasWrite();
@@ -687,6 +718,7 @@ class LifeVisitor final : public VNVisitor {
     }
     void visit(AstVar*) override {}  // Don't want varrefs under it
     void visit(AstNode* nodep) override {
+        if (!m_keepAssign && hasOwnSideEffect(nodep)) m_keepAssign = true;
         if (nodep->isTimingControl()) {
             // V3Life doesn't understand time sense - don't optimize
             setNoopt("timing");

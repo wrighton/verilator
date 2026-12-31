@@ -947,7 +947,7 @@ public:
         uint64_t cost = 0;
         for (int i = 0; i < VEval::_ENUM_END; ++i) {
             const VEval eval{i};
-            if (eval.slow()) continue;
+            if (eval.slow() || eval == VEval::RTMDCOMB) continue;  // RTMDCOMB is for a dump
             cost += V3InstrCount::count(netlistp->evalFuncp(eval), false);
         }
         UINFO(9, "Evaluating cost: " << cost);

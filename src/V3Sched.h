@@ -198,14 +198,22 @@ void foreachScope(AstNetlist* netlistp, T_Callable&& f) {
 // The only process writing each variable, or nullptr if it has other writers
 using SoleWriterMap = std::unordered_map<const AstVarScope*, const AstNodeProcedure*>;
 SoleWriterMap computeSoleWriters(AstNetlist* netlistp);
-// Compute the implicit sensitivities of the given combinational process. 'excludedr' counts
+// Limit on running through the loops of processes, see SchedReadFirstVisitor
+struct LoopSteps final {
+    size_t m_left = 20000000;  // Steps left for all processes, about a second
+    size_t m_exceeded = 0;  // Processes this was not enough for
+};
+// Compute the implicit sensitivities of the given combinational process. If 'loopStepsp' is given,
+// not those of variables proven to be only read after written, for which it limits running
+// through loops. Without, these may be among them. 'excludedr' counts
 // the variables excluded as written by a user's always_comb. A variable the process writes bits
 // of, but of which it reads only bits it does not write, would be a combinational cycle through
 // the process itself that is not one: it goes in 'triggersr' instead, with the bits read, and
 // the process is to be run by changes of those bits.
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
-                             size_t& excludedr, ReadRangesList& triggersr);
+                             size_t& excludedr, ReadRangesList& triggersr,
+                             LoopSteps* loopStepsp = nullptr);
 // Whether the node accesses state of the runtime that processes share, other than variables:
 // output streams and files ($display, $fopen, $fgets, ...), the time format ($timeformat, and
 // '%t' formatting reading it), random number generators, the command line arguments (C code
@@ -243,6 +251,8 @@ bool addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign,
 
 }  // namespace util
 
+using VarScopes = std::vector<AstVarScope*>;
+
 //============================================================================
 // A process being scheduled, with the AstScope it is under, and its sensitivities
 
@@ -252,6 +262,9 @@ struct Process final {
     AstNodeProcedure* m_procp;  // The process
     // Variables m_procp is implicitly sensitive to
     std::unordered_set<const AstVarScope*> m_implicitSen;
+    // Variables updated by other than clocked logic that m_procp may access in the functions it
+    // calls, or through class handles (see util::findCalleeAccesses)
+    std::vector<std::shared_ptr<const VarScopes>> m_indirectAccesses{};
 };
 
 //============================================================================
@@ -338,6 +351,7 @@ struct LogicClasses final {
     ProcessList m_postponed;  // Postponed logic ($strobe)
     ProcessList m_observed;  // Observed logic (contains AstAlwaysObserved)
     ProcessList m_reactive;  // Reactive logic (contains AstAlwaysReactive)
+    ProcessList m_rtmdComb;  // Combinational logic only read by the RTMD (rtmdOnlyComb)
 };
 
 // Combinational (including hybrid) logic, and clocked logic in partitioned to compute all clock
@@ -722,7 +736,6 @@ public:
 // assignments to them (IEEE 1800-2023 4.9.4), as it does a direct read.
 class VirtIfaceClockedReads final {
 public:
-    using VarScopes = std::vector<AstVarScope*>;
     using Sets = std::vector<size_t>;  // Indices of sets of VarScopes
 
 private:
@@ -894,6 +907,9 @@ LogicReplicas replicateLogic(LogicRegions&) VL_MT_DISABLED;
 
 // Utility functions used by various steps in scheduling
 namespace util {
+// Find what logic accesses in the functions it calls, and through class handles, to order it
+// against the updates of that by nonblocking assignments
+void findCalleeAccesses(AstNetlist* netlistp, LogicClasses& logicClasses);
 // Create a new sub function (not an entry point)
 AstCFunc* makeSubFunction(AstNetlist* netlistp, const string& name, bool slow);
 // Add an argument of the given type to the given function

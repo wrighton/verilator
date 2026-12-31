@@ -4,6 +4,7 @@
 // after it, or on a type parameter, is named from every pin's folded value,
 // so specializations with equal values are one class, and others are not.
 // A pin equal to a default naming a package parameter is the default's class.
+// Equal values given in any order, or by default, are also one class.
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Michael Bedford Taylor
@@ -52,7 +53,7 @@ endpackage
 localparam int EIGHT = 8;
 
 // Defaults naming parameters outside the class
-class cld #(
+class clo #(
     parameter int A = EIGHT,
     parameter int C = pkg::FIVE
 );
@@ -107,12 +108,12 @@ module t;
   clta_t clta;
   cltb_t cltb;
 
-  typedef cld#() clda_t;
-  typedef cld#(EIGHT, pkg::FIVE) cldb_t;  // Equal to the defaults
-  typedef cld#(.A(8), .C(5)) cldc_t;
-  typedef cld#(.A(), .C(5)) cldd_t;
-  typedef cld#(.C(6)) clde_t;  // Differ from the defaults
-  typedef cld#(.A(9)) cldf_t;
+  typedef clo#() clda_t;
+  typedef clo#(EIGHT, pkg::FIVE) cldb_t;  // Equal to the defaults
+  typedef clo#(.A(8), .C(5)) cldc_t;
+  typedef clo#(.A(), .C(5)) cldd_t;
+  typedef clo#(.C(6)) clde_t;  // Differ from the defaults
+  typedef clo#(.A(9)) cldf_t;
   clda_t clda;
   cldb_t cldb;
   cldc_t cldc;
@@ -120,6 +121,15 @@ module t;
   sub #(.W(8), .D(8)) u_sub8 ();  // The default of D is 16
   sub #(.W(8)) u_sub16 ();
   sub_untyped #(.P(4'd5)) u_untyped ();
+
+  // B's default is A
+  class cld #(
+      parameter type A = int,
+      parameter type B = A,
+      parameter type C = int
+  );
+    static int count;
+  endclass
 
   initial begin
     `checkh(clw81_t::value(), 'h81);
@@ -129,6 +139,17 @@ module t;
     clw4a_t::count = 7;
     `checkd(clw4b_t::count, 7);
     `checkh(clw4b_t::value(), 'h1);
+
+    begin
+      typedef clw#(.N(TWO * 4), .P(8'h81)) clw81o_t;  // As clw81_t, in declaration order
+      clw81_t clw81;
+      clw81o_t clw81o;
+      clw81 = new;
+      clw81o = clw81;  // One specialization, so one type
+      clw81_t::count = 5;
+      `checkd(clw81o_t::count, 5);
+      `checkd(clw#(.P(8'h81), .N(TWO * 4))::count, 5);
+    end
 
     clta = new;
     cltb = clta;  // One specialization, so one type
@@ -159,6 +180,17 @@ module t;
     `checkd(u_sub8.D, 8);
     `checkd(u_sub16.D, 16);
     `checkd($bits(u_untyped.P), 4);
+
+    begin
+      typedef cld#(.C(byte), .A(shortint)) clda_t;  // Equal to cldb_t once B is defaulted
+      typedef cld#(.A(shortint), .B(shortint), .C(byte)) cldb_t;
+      clda_t clda;
+      cldb_t cldb;
+      clda = new;
+      cldb = clda;  // One specialization, so one type
+      clda_t::count = 4;
+      `checkd(cldb_t::count, 4);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

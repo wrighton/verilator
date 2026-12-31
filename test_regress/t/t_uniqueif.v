@@ -13,9 +13,9 @@ module t (
     input clk
 );
 
-  integer cyc = 1;
-  integer a, b, c, d, e, f, g, h, i, j, k, l, m, o;
-
+  int cyc = 1;
+  integer a, b, c, d, e, f, g, h, i, j, k, l;
+  integer m, o;
   always @(posedge clk) begin
     cyc <= cyc + 1;
 

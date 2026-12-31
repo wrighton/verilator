@@ -92,10 +92,8 @@ module t (
   ArrayFormatter formatter;
   bit [6:0] cyc = 0;
 
-  initial begin
-    c = new;
-    formatter = new;
-  end
+  initial c = new;
+  initial formatter = new;
 
 `ifdef VERILATOR
   // An event prints as an event, also of a type defined as an event

@@ -1,0 +1,146 @@
+//      // verilator_coverage annotation
+        // DESCRIPTION: Verilator: Verilog Test module
+        //
+        // This file ONLY is placed under the Creative Commons Public Domain.
+        // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+        // SPDX-License-Identifier: CC0-1.0
+        
+        // Expression coverage of function calls in combinational logic, evaluated or not
+        
+        // verilog_format: off
+        `define stop $stop
+        `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0)
+        // verilog_format: on
+        
+        module t;
+          bit enable = 0;
+          int value = 0;
+          function automatic bit above(int limit);
+            int doubled;
+            doubled = value * 2;
+            return doubled > limit;
+          endfunction
+        
+          // Calls that are evaluated only if the operand before them does not decide the result
+          bit o_and;
+~000012   always @* o_and = enable && above(4);
+-000005  point: type=expr comment=(above(32'sh4)==0) => 0 hier=t
++000011  point: type=expr comment=(enable==0) => 0 hier=t
++000012  point: type=expr comment=(enable==1 && above(32'sh4)==1) => 1 hier=t
+          bit o_or;
+~000018   assign o_or = enable || above(6);
++000018  point: type=expr comment=(above(32'sh6)==1) => 1 hier=t
+-000003  point: type=expr comment=(enable==0 && above(32'sh6)==0) => 0 hier=t
++000014  point: type=expr comment=(enable==1) => 1 hier=t
+          bit o_nested;
+~000014   always_comb o_nested = (enable && above(2)) || (!enable && above(8) && above(10));
+-000003  point: type=expr comment=(above(32'sh2)==0 && above(32'sh8)==0) => 0 hier=t
+-000003  point: type=expr comment=(above(32'sh2)==0 && above(32'sha)==0) => 0 hier=t
+-000000  point: type=expr comment=(above(32'sh2)==0 && enable==1) => 0 hier=t
+-000005  point: type=expr comment=(enable==0 && above(32'sh8)==0) => 0 hier=t
+-000004  point: type=expr comment=(enable==0 && above(32'sh8)==1 && above(32'sha)==1) => 1 hier=t
+-000007  point: type=expr comment=(enable==0 && above(32'sha)==0) => 0 hier=t
++000014  point: type=expr comment=(enable==1 && above(32'sh2)==1) => 1 hier=t
+        
+          // Also in the body of a function
+          function automatic bit gated(bit on, int limit);
+ 000013     return on && above(limit);
++000013  point: type=expr comment=(above(limit)==0) => 0 hier=t
++000011  point: type=expr comment=(on==0) => 0 hier=t
++000012  point: type=expr comment=(on==1 && above(limit)==1) => 1 hier=t
+          endfunction
+          function static bit gated_static(bit on, int limit);
+ 000015     gated_static = on && above(limit);
++000015  point: type=expr comment=(above(limit)==0) => 0 hier=t
++000011  point: type=expr comment=(on==0) => 0 hier=t
++000010  point: type=expr comment=(on==1 && above(limit)==1) => 1 hier=t
+          endfunction
+          bit o_gated;
+          always @* o_gated = gated(enable, 4);
+          bit o_static;
+          assign o_static = gated_static(enable, 6);
+        
+          // Loops that settle, with a call within them
+          logic [7:0] mask = '1;
+          logic start = 0;
+          function automatic bit same(bit x);
+            return x;
+          endfunction
+          // verilator lint_off UNOPTFLAT
+          logic [7:0] ripple;
+~000028   assign ripple = !(enable && same(1'b1)) ? 8'd0 : {ripple[6:0] & mask[6:0], start};
+-000009  point: type=expr comment=(enable==0) => 1 hier=t
++000028  point: type=expr comment=(enable==1 && same(1'h1)==1) => 0 hier=t
+-000003  point: type=expr comment=(same(1'h1)==0) => 1 hier=t
+          logic [7:0] ripple_calls;
+~000049   assign ripple_calls = (same(ripple_calls[0] | start) && same(start))
+-000007  point: type=expr comment=(same((ripple_calls[0] | start))==0) => 0 hier=t
++000049  point: type=expr comment=(same((ripple_calls[0] | start))==1 && same(start)==1) => 1 hier=t
++000012  point: type=expr comment=(same(start)==0) => 0 hier=t
+              ? {ripple_calls[6:0] & mask[6:0], start} : 8'd0;
+          // verilator lint_on UNOPTFLAT
+          function automatic logic [7:0] settled(logic [7:0] m, logic s);
+            settled = 0;
+            settled[0] = s;
+ 000046     for (int i = 1; i < 8; ++i) settled[i] = settled[i-1] & m[i-1];
++000020  point: type=expr comment=(m[(i - 32'sh1)+:1]==0) => 0 hier=t
++000030  point: type=expr comment=(settled[(i - 32'sh1)+:1]==0) => 0 hier=t
++000046  point: type=expr comment=(settled[(i - 32'sh1)+:1]==1 && m[(i - 32'sh1)+:1]==1) => 1 hier=t
+          endfunction
+        
+          initial begin
+            for (int i = 0; i < 12; ++i) begin
+              enable = i[1];
+              value = i;
+              mask = 8'(255 >> (i % 5));
+              start = i[0];
+              #1;
+%000000       `checkh(o_and, i[1] && i * 2 > 4);
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh4)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh4)==1) => 1 hier=t
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh4)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh4)==1) => 1 hier=t
+%000000       `checkh(o_or, i[1] || i * 2 > 6);
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh6)==1) => 1 hier=t
+-000000  point: type=expr comment=(i[1]==0 && ((i * 32'sh2) > 32'sh6)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh6)==1) => 1 hier=t
+-000000  point: type=expr comment=(i[1]==0 && ((i * 32'sh2) > 32'sh6)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+%000000       `checkh(o_nested, i[1] ? i * 2 > 2 : i * 2 > 10);
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+%000000       `checkh(o_gated, i[1] && i * 2 > 4);
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh4)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh4)==1) => 1 hier=t
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh4)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh4)==1) => 1 hier=t
+%000000       `checkh(o_static, i[1] && i * 2 > 6);
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh6)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh6)==1) => 1 hier=t
+-000000  point: type=expr comment=(((i * 32'sh2) > 32'sh6)==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1 && ((i * 32'sh2) > 32'sh6)==1) => 1 hier=t
+%000000       `checkh(ripple, i[1] ? settled(mask, start) : 8'd0);
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+-000000  point: type=expr comment=(i[1]==0) => 0 hier=t
+-000000  point: type=expr comment=(i[1]==1) => 1 hier=t
+%000000       `checkh(ripple_calls, start ? settled(mask, start) : 8'd0);
+-000000  point: type=expr comment=(start==0) => 0 hier=t
+-000000  point: type=expr comment=(start==1) => 1 hier=t
+-000000  point: type=expr comment=(start==0) => 0 hier=t
+-000000  point: type=expr comment=(start==1) => 1 hier=t
+            end
+            $write("*-* All Finished *-*\n");
+            $finish;
+          end
+        endmodule
+        

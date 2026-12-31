@@ -15,6 +15,106 @@ module t (
     input clk
 );
 
+  // An index is evaluated as a cast to the key type, which takes the signedness of its operand
+  // and is computed in the wider of the two widths before being sized to the key
+  // (IEEE 1800-2023 7.8.4, 6.24.1)
+  initial begin
+    automatic int counts[int];
+    automatic int wide_counts[longint];
+    automatic int unsigned_counts[bit [63:0]];
+    automatic int byte_counts[byte];
+    automatic bit [31:0] u = 32'hf000_0001;
+    automatic int s = -100;
+    automatic int key;
+    ++counts[u % 16];
+    `checkh(counts[1], 1);
+    `checkh(counts[u % 16], 1);
+    void'(counts.first(key));
+    `checkh(key, 1);
+    counts.delete(u % 16);
+    `checkh(counts.exists(1), 0);
+    counts[u / 2] = 2;
+    `checkh(counts.exists(32'h7800_0000), 1);
+    counts[s / 2] = 5;
+    `checkh(counts.exists(-50), 1);
+    counts[s >>> 2] = 6;
+    `checkh(counts.exists(-25), 1);
+    // verilator lint_off WIDTHEXPAND
+    wide_counts[u + s] = 7;
+    unsigned_counts[s % 7] = 8;
+    // verilator lint_on WIDTHEXPAND
+    `checkh(wide_counts.exists(64'h0000_0001_efff_ff9d), 1);
+    `checkh(unsigned_counts.exists(64'hffff_ffff_ffff_fffe), 1);
+    // verilator lint_off WIDTHTRUNC
+    byte_counts[u % 200] = 9;
+    // verilator lint_on WIDTHTRUNC
+    `checkh(byte_counts.exists(8'h29), 1);
+    begin
+      automatic int sext_counts[bit [63:0]];
+      automatic int unsigned_int_counts[int unsigned];
+      automatic int narrow_counts[bit [7:0]];
+      automatic byte sb = -3;
+      automatic bit [6:0] u7 = 7'h41;
+      // verilator lint_off WIDTHEXPAND
+      sext_counts[sb] = 1;
+      unsigned_int_counts[sb] = 2;
+      // verilator lint_on WIDTHEXPAND
+      `checkh(sext_counts.exists(64'hffff_ffff_ffff_fffd), 1);
+      `checkh(unsigned_int_counts.exists(32'hffff_fffd), 1);
+      begin
+        automatic int short_counts[shortint];
+        automatic byte unsigned ub = 200;
+        // verilator lint_off WIDTHEXPAND
+        // verilator lint_off WIDTHTRUNC
+        short_counts[(~ub) % 32'd100] = 4;
+        // verilator lint_on WIDTHTRUNC
+        // verilator lint_on WIDTHEXPAND
+        `checkh(short_counts.exists(16'sd95), 1);
+      end
+      narrow_counts[8'h83] = 3;
+      // An index is typed as an assignment to the key is, so warns as one
+      // verilator lint_off WIDTHEXPAND
+      `checkh(narrow_counts[(u7 << 1) + 1], 3);
+      // verilator lint_on WIDTHEXPAND
+    end
+    begin
+      automatic int pattern_counts[bit [63:0]];
+      automatic bit [63:0] key64;
+      automatic bit [99:0] wide = '1;
+      // verilator lint_off WIDTHEXPAND
+      pattern_counts = '{(-100 % 7): 42};
+      `checkh(pattern_counts.exists(-100 % 7), 1);
+      // verilator lint_on WIDTHEXPAND
+      `checkh(pattern_counts[64'hffff_ffff_ffff_fffe], 42);
+      void'(pattern_counts.first(key64));
+      `checkh(key64, 64'hffff_ffff_ffff_fffe);
+      // verilator lint_off WIDTHTRUNC
+      counts[wide % 7] = 10;
+      // verilator lint_on WIDTHTRUNC
+      `checkh(counts.exists(int'(wide % 7)), 1);
+      begin
+        automatic int pattern_q[$];
+        automatic int pattern_d[];
+        pattern_q = '{(64'hf000_0000_0000_0001 % 16): 5, default: 0};
+        pattern_d = '{(64'hf000_0000_0000_0001 % 16): 6, default: 0};
+        `checkh(pattern_q.size(), 2);
+        `checkh(pattern_q[1], 5);
+        `checkh(pattern_d.size(), 2);
+        `checkh(pattern_d[1], 6);
+        // Also of a key of a signed operand
+        // verilator lint_off WIDTHEXPAND
+        pattern_q = '{(-8'sd4 % 8'd200): 5, default: 0};
+        pattern_d = '{(-8'sd4 % 8'd200): 6, default: 0};
+        // verilator lint_on WIDTHEXPAND
+        `checkh(pattern_q.size(), 13);
+        `checkh(pattern_q[12], 5);
+        `checkh(pattern_d.size(), 13);
+        `checkh(pattern_d[12], 6);
+      end
+    end
+  end
+
+
   class Base;
   endclass
 
@@ -33,7 +133,7 @@ module t (
     QueueMembers inner;
   endclass
 
-  integer cyc = 0;
+  int cyc;
 
   integer i;
 

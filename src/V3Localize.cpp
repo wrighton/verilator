@@ -429,6 +429,7 @@ bool V3Localize::isCandidate(const AstVarScope* vscp) {
         || varp->isClassMember()  // Statically exists in design hierarchy
         || varp->sensIfacep()  // Sensitive to an interface
         || varp->isVirtIface()  // Interface pointer
+        || varp->isEvent()  // An event; the runtime retains its address once fired
         || varp->constPoolEntry()  // A const pool entry
         || varp == v3Global.rootp()->activityp()  // Read by the runtime
         || varp->valuep()) {  // Has an initializer

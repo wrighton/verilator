@@ -33,6 +33,8 @@
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
 
+#include <limits>
+
 class V3DfgContext;
 
 //######################################################################
@@ -47,8 +49,8 @@ protected:
     explicit V3DfgSubContext(const std::string& name)
         : m_name{name} {}
 
-    void addStat(const std::string& what, double value) {
-        V3Stats::addStat("Optimizations, DFG, " + m_name + ", " + what, value);
+    void addStat(const std::string& what, double value, unsigned precision = 0) {
+        V3Stats::addStat("Optimizations, DFG, " + m_name + ", " + what, value, precision);
     }
 };
 
@@ -167,7 +169,8 @@ public:
     // Count of applications for each optimization (for statistics)
     std::array<VDouble0, VDfgPeepholePattern::_ENUM_END> m_count;
     VDouble0 m_chainOperands;  // Operands looked at to rearrange chains (for statistics)
-    std::vector<AstNode*> m_deleteps;  // AstVar/AstVarScope that can be deleted at the end
+    // Lowest hash table uniformity of the vertex caches measured, with --debug-check
+    double m_hashTableUniformity = std::numeric_limits<double>::max();
 
 private:
     V3DfgPeepholeContext()
@@ -184,9 +187,6 @@ private:
 #undef OPTIMIZATION_CHECK_ENABLED
     }
     ~V3DfgPeepholeContext() {
-        for (AstNode* const nodep : m_deleteps) {
-            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
-        }
         const auto emitStat = [this](VDfgPeepholePattern id) {
             std::string str{id.ascii()};
             std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {  //
@@ -198,6 +198,9 @@ private:
         FOR_EACH_DFG_PEEPHOLE_OPTIMIZATION(OPTIMIZATION_EMIT_STATS)
 #undef OPTIMIZATION_EMIT_STATS
         addStat("chain operands looked at", m_chainOperands);
+        if (m_hashTableUniformity < std::numeric_limits<double>::max()) {
+            addStat("hash table uniformity ratio", m_hashTableUniformity, 3);
+        }
     }
 };
 class V3DfgPushDownSelsContext final : public V3DfgSubContext {
@@ -222,7 +225,6 @@ class V3DfgRegularizeContext final : public V3DfgSubContext {
 
 public:
     // STATE
-    std::vector<AstNode*> m_deleteps;  // AstVar/AstVarScope that can be deleted at the end
     std::vector<AstCFunc*> m_funcps;  // All functions
     // Virtual methods by name, as a call of one can call any of them
     std::unordered_map<std::string, std::vector<AstCFunc*>> m_virtualps;
@@ -236,9 +238,6 @@ private:
     V3DfgRegularizeContext()
         : V3DfgSubContext{"Regularize"} {}
     ~V3DfgRegularizeContext() {
-        for (AstNode* const nodep : m_deleteps) {
-            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
-        }
         addStat("used variables inlined", m_usedVarsInlined);
         addStat("unused vertices removed", m_unusedRemoved);
         addStat("temporaries introduced", m_temporariesIntroduced);
@@ -271,7 +270,6 @@ class V3DfgRemoveUnobservableContext final : public V3DfgSubContext {
 public:
     // STATE
     VDouble0 m_varsRemoved;  // Number of variables removed from the Dfg
-    VDouble0 m_varsDeleted;  // Number of variables removed from the Dfg and the Ast
     VDouble0 m_logicRemoved;  // Number of logic blocks removed from the Dfg
     VDouble0 m_logicDeleted;  // Number of logic blocks removed from the Dfg and the Ast
 
@@ -280,9 +278,25 @@ private:
         : V3DfgSubContext{"RemoveUnobservable"} {}
     ~V3DfgRemoveUnobservableContext() {
         addStat("variables removed", m_varsRemoved);
-        addStat("variables deleted", m_varsDeleted);
         addStat("logic removed", m_logicRemoved);
         addStat("logic deleted", m_logicDeleted);
+    }
+};
+class V3DfgRtmdSeparateContext final : public V3DfgSubContext {
+    // Only V3DfgContext can create an instance
+    friend class V3DfgContext;
+
+public:
+    // STATE
+    VDouble0 m_varsCopied;  // Number of variables copied
+    VDouble0 m_varsReused;  // Number of copied variables read from the main graph instead
+
+private:
+    V3DfgRtmdSeparateContext()
+        : V3DfgSubContext{"RtmdSeparate"} {}
+    ~V3DfgRtmdSeparateContext() {
+        addStat("variables copied", m_varsCopied);
+        addStat("variables reused", m_varsReused);
     }
 };
 class V3DfgSynthesisContext final : public V3DfgSubContext {
@@ -325,6 +339,7 @@ public:
         VDouble0 nonSynMultidrive;  // Non-synthesizable: multidriven value within statement
         VDouble0 nonSynArray;  // Non-synthesizable: array type unhandled
         VDouble0 nonSynLatch;  // Non-synthesizable: maybe latch
+        VDouble0 nonSynState;  // Non-synthesizable: uses the value it left in a variable
         VDouble0 nonSynJoinInput;  // Non-synthesizable: needing to join input variable
         VDouble0 nonSynFalseWrite;  // Non-synthesizable: does not write output
         // Reverted
@@ -381,6 +396,7 @@ private:
         addStat("synt / non-synthesizable (multidrive)", m_synt.nonSynMultidrive);
         addStat("synt / non-synthesizable (array)", m_synt.nonSynArray);
         addStat("synt / non-synthesizable (latch)", m_synt.nonSynLatch);
+        addStat("synt / non-synthesizable (state)", m_synt.nonSynState);
         addStat("synt / non-synthesizable (join input)", m_synt.nonSynJoinInput);
         addStat("synt / non-synthesizable (false write)", m_synt.nonSynFalseWrite);
         addStat("synt / reverted (non-synthesizable)", m_synt.revertNonSyn);
@@ -394,6 +410,7 @@ private:
         nSyntNonSyn += m_synt.nonSynMultidrive;
         nSyntNonSyn += m_synt.nonSynArray;
         nSyntNonSyn += m_synt.nonSynLatch;
+        nSyntNonSyn += m_synt.nonSynState;
         nSyntNonSyn += m_synt.nonSynJoinInput;
         nSyntNonSyn += m_synt.nonSynFalseWrite;
         VDouble0 nSyntExpect;
@@ -434,6 +451,7 @@ public:
     V3DfgRemoveSelectsContext m_removeSelectsContext;  // Stats context for V3DfgRemoveSelects
     V3DfgRemoveUnobservableContext
         m_removeUnobservableContext;  // Stats context for V3DfgRemoveUnobservable
+    V3DfgRtmdSeparateContext m_rtmdSeparateContext;  // Statistics context for -fdfg-rtmd-separate
     V3DfgSynthesisContext m_synthContext;  // Statistics context for V3DfgSynthesize
 
     // Temporary variables created by all algorithms, shared by instances

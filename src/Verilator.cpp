@@ -509,6 +509,11 @@ static void process() {
             // Remove what runs the actions of assertions whose evaluation was optimized away
             V3AssertReactive::dropUnreached(v3Global.rootp());
 
+            // Run the logic only computing values read by the run time model descriptors on demand
+            if (v3Global.opt.rtmd() && v3Global.opt.fRtmdOnDemand()) {
+                V3Rtmd::onDemandAll(v3Global.rootp());
+            }
+
             if (v3Global.opt.stats()) V3Stats::statsStageAll(v3Global.rootp(), "PreOrder");
 
             // Schedule the logic

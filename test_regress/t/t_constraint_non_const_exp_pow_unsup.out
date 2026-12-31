@@ -1,6 +1,31 @@
-%Warning-CONSTRAINTIGN: t/t_constraint_non_const_exp_pow_unsup.v:11:25: Unsupported: Power (**) expression with non-constant exponent in constraint
-   11 |   constraint c_power {x ** y < 10000;}
+%Warning-CONSTRAINTIGN: t/t_constraint_non_const_exp_pow_unsup.v:15:25: Unsupported: Power (**) expression with non-constant exponent in constraint
+   15 |   constraint c_power {x ** y < 10000;}
       |                         ^~
                         ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
                         ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Warning-CONSTRAINTIGN: t/t_constraint_non_const_exp_pow_unsup.v:17:31: Unsupported: Power (**) expression with x or z in constraint
+   17 |   constraint c_exp_xz {y != x ** 4'bx01;}
+      |                               ^~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:18:36: Constraint expression has 4-state value '4'bx01' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   18 |   constraint c_base2_xz {y != 2 ** 4'bx01;}
+      |                                    ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:19:48: Constraint expression has 4-state value '4'sb10x0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   19 |   constraint c_base2_signed_xz {z inside {2 ** 4'sb10x0, [1 : 32'd2 ** 4'bz]};}
+      |                                                ^~~~~~~~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:19:72: Constraint expression has 4-state value '4'bz' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   19 |   constraint c_base2_signed_xz {z inside {2 ** 4'sb10x0, [1 : 32'd2 ** 4'bz]};}
+      |                                                                        ^~~~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:20:41: Constraint expression has 4-state value '4'bx' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   20 |   constraint c_base2_dist {z dist {2 ** 4'bx := 1};}
+      |                                         ^~~~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:21:30: Constraint expression has 4-state value '32'bx0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   21 |   constraint c_base_xz {y != 32'bx0 ** 4'bx01;}
+      |                              ^~~~~~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:21:40: Constraint expression has 4-state value '4'bx01' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   21 |   constraint c_base_xz {y != 32'bx0 ** 4'bx01;}
+      |                                        ^~~~~~
+%Error: t/t_constraint_non_const_exp_pow_unsup.v:22:36: Constraint expression has 4-state value '32'bx0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   22 |   constraint c_base_xz_state {y != 32'bx0 ** e;}
+      |                                    ^~~~~~
 %Error: Exiting due to

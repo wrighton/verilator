@@ -64,6 +64,13 @@ static std::string expandFilename(const char* filenamep, const char* formatp) VL
     return filename;
 }
 
+// Must match a whole prefix of hierarchy levels, e.g. "t" does not match "top"
+static bool isHierPrefix(const std::string& hier, const std::string& name) VL_PURE {
+    if (name.compare(0, hier.size(), hier) != 0) return false;
+    if (name.size() > hier.size() && name[hier.size()] != '.') return false;
+    return true;
+}
+
 static double timescaleToDouble(const char* unitp) VL_PURE {
     char* endp = nullptr;
     double value = std::strtod(unitp, &endp);
@@ -136,23 +143,34 @@ void VerilatedTrace<VL_SUB_T, VL_BUF_T>::addSignal(const char* namep, const VlRt
 }
 
 template <>
+bool VerilatedTrace<VL_SUB_T, VL_BUF_T>::dumpvarsMatch(const std::string& name,
+                                                       bool isScope) const {
+    for (const auto& item : m_dumpvars) {
+        const int dumpvarsLevel = item.first;
+        const std::string& hier = item.second;
+        if (isScope && isHierPrefix(name, hier)) return true;
+        if (!isHierPrefix(hier, name)) continue;
+        // A signal inside a scope needs one more level
+        const int levels = std::count(name.begin() + hier.size(), name.end(), '.');
+        if (levels + isScope > dumpvarsLevel) continue;
+        return true;
+    }
+    return false;
+}
+
+template <>
+bool VerilatedTrace<VL_SUB_T, VL_BUF_T>::dumpvarsReachable() const {
+    if (m_dumpvars.empty()) return true;  // Everything is selected
+    const std::string path = pathName();
+    return path.empty() || dumpvarsMatch(path, true);
+}
+
+template <>
 bool VerilatedTrace<VL_SUB_T, VL_BUF_T>::dumpvarsSelected(const char* namep) const {
     if (m_dumpvars.empty()) return true;  // Everything is selected
     const std::string path = pathName();
     const std::string name = path.empty() ? namep : path + '.' + namep;
-    // To keep it simple, this is O(dumpvars * signals), but we expect few dumpvars
-    for (const auto& item : m_dumpvars) {
-        const int dumpvarsLevel = item.first;
-        const std::string& hier = item.second;
-        // Must match a whole prefix of hierarchy levels, e.g. "t" does not match "top"
-        if (name.compare(0, hier.size(), hier) != 0) continue;
-        if (name.size() > hier.size() && name[hier.size()] != '.') continue;
-        // Must not be too deep below it
-        const int levels = std::count(name.begin() + hier.size(), name.end(), '.');
-        if (levels > dumpvarsLevel) continue;
-        return true;
-    }
-    return false;
+    return dumpvarsMatch(name, false);
 }
 
 template <>
@@ -816,6 +834,28 @@ void VerilatedTrace<VL_SUB_T, VL_BUF_T>::dump(uint64_t timeui) VL_MT_SAFE_EXCLUD
     // Not really VL_MT_SAFE but more VL_MT_UNSAFE_ONE.
     // This does get the mutex, but if multiple threads are trying to dump
     // chances are the data being dumped will have other problems
+
+    if (VL_UNLIKELY(m_contextp && m_modelsRemoved != m_contextp->modelsRemoved())) {
+        const VerilatedLockGuard lock{m_mutex};
+        removeDeadModels();
+    }
+
+    // Compute the values only read via the descriptors from the current state. That state is
+    // only valid after the first evaluation. A model might be dumped before its own, as the end
+    // of the evaluation of another one dumps all of them. Not under the lock, as an error
+    // flushes the trace.
+    bool evaluated = m_models.empty();
+    for (const TracedModel& model : m_models) {
+        if (VL_UNLIKELY(!model.m_modelp->m_didInit)) continue;
+        evaluated = true;
+        model.m_modelp->evalRtmdcomb();
+    }
+    if (VL_UNLIKELY(!evaluated)) {
+        VL_FATAL_MT("", 0, "",
+                    "Testbench C call to 'VerilatedTrace*::dump()' must not be called before "
+                    "the first evaluation of a traced model");
+    }
+
     const VerilatedLockGuard lock{m_mutex};
     if (VL_UNCOVERABLE(m_didSomeDump && timeui <= m_timeLastDump)) {  // LCOV_EXCL_START
         VL_PRINTF_MT("%%Warning: previous dump at t=%" PRIu64 ", requesting t=%" PRIu64
@@ -839,8 +879,6 @@ void VerilatedTrace<VL_SUB_T, VL_BUF_T>::dump(uint64_t timeui) VL_MT_SAFE_EXCLUD
     } else {
         if (!preChangeDump()) return;
     }
-
-    if (VL_UNLIKELY(m_modelsRemoved != m_contextp->modelsRemoved())) removeDeadModels();
 
     // Update time point
     emitTimeChange(timeui);

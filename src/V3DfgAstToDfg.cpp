@@ -402,7 +402,9 @@ public:
             });
         }
         for (DfgAstRd* const astRdp : astRdps) {
-            DfgVertexVar::setHasExtRdRefs(astRdp->srcp()->as<DfgVertexVar>()->vscp());
+            AstVarScope* const vscp = astRdp->srcp()->as<DfgVertexVar>()->vscp();
+            DfgVertexVar::setHasExtRdRefs(vscp);
+            DfgVertexVar::clearHasOnlyRtmdExtRdRefs(vscp);  // Now also read by this logic
             VL_DO_DANGLING(astRdp->unlinkDelete(dfg), astRdp);
         }
     }

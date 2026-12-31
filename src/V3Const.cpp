@@ -1446,6 +1446,7 @@ class ConstVisitor final : public VNVisitor {
     const AstNode* m_pureBitwisep = nullptr;
     uint64_t m_pureBitwiseEditCnt = 0;  // AstNode::editCountGbl() when m_pureBitwisep was made
     AstNodeModule* m_modp = nullptr;  // Current module
+    AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     const AstArraySel* m_selp = nullptr;  // Current select
     // Types made for converting a value, by its type and the type of the element
     using ConvertedDTypes
@@ -1605,9 +1606,7 @@ class ConstVisitor final : public VNVisitor {
             FileLine* const flp = srcp->fileline();
             AstVar* const tempp
                 = new AstVar{flp, VVarType::BLOCKTEMP, m_concswapNames.get(srcp), srcp->dtypep()};
-            // Static, as read right after written, also in a fork
-            tempp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(tempp);
+            addConcatTemp(tempp);
             nodep->addHereThisAsNext(
                 new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, srcp});
             srcp = new AstVarRef{flp, tempp, VAccess::READ};
@@ -2458,17 +2457,20 @@ class ConstVisitor final : public VNVisitor {
         return false;  // input node is still valid, keep going
     }
     bool operandBiExtendConstOver(const AstNodeBiop* nodep) {
-        // EQ(const{width32}, EXTEND(xx{width3})) -> constant
-        // When the constant has non-zero bits above the extend it's a constant.
-        // Avoids compiler warning
+        // A known one opposite a zero-extension bit proves inequality, even with X/Z elsewhere.
+        // An ordering comparison needs the whole constant to be known.
         const AstExtend* const extendp = VN_CAST(nodep->rhsp(), Extend);
         if (!extendp) return false;
         const AstNode* const smallerp = extendp->lhsp();
         const int subsize = smallerp->width();
         const AstConst* const constp = VN_CAST(nodep->lhsp(), Const);
         if (!constp) return false;
-        if (constp->num().isBitsZero(constp->width() - 1, subsize)) return false;
-        return true;
+        if (VN_IS(nodep, Eq) || VN_IS(nodep, Neq) || !constp->num().isFourState()) {
+            for (int bit = subsize; bit < constp->width(); ++bit) {
+                if (constp->num().bitIs1(bit)) return true;
+            }
+        }
+        return false;
     }
 
     // Extraction checks
@@ -2599,6 +2601,9 @@ class ConstVisitor final : public VNVisitor {
         if (!thensp || thensp->nextp()) return false;  // Must be SINGLE statement
         if (!elsesp || elsesp->nextp()) return false;
         if (thensp->type() != elsesp->type()) return false;  // Can't mix an assigndly with assign
+        // An 'if' tests its condition only when it executes, but an assign/force RHS is
+        // reevaluated whenever its operands change (IEEE 1800-2023 10.6)
+        if (VN_IS(thensp, AssignForce) || VN_IS(thensp, AssignCont)) return false;
         // The merged assignment would keep only the 'then' intra-assignment timing control
         if (!AstNode::sameGateTree(thensp->timingControlp(), elsesp->timingControlp()))
             return false;
@@ -3187,9 +3192,9 @@ class ConstVisitor final : public VNVisitor {
     void replacePowShift(AstNodeBiop* nodep) {  // Pow or PowS
         UINFO(5, "POW(2,b)->SHIFTL(1,b) " << nodep);
         AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
-        AstShiftL* const newp
-            = new AstShiftL{nodep->fileline(), new AstConst{nodep->fileline(), 1}, rhsp};
-        newp->lhsp()->dtypeFrom(nodep);
+        AstConst* const onep
+            = new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->width(), 1};
+        AstShiftL* const newp = new AstShiftL{nodep->fileline(), onep, rhsp};
         nodep->replaceWithKeepDType(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
@@ -3404,6 +3409,18 @@ class ConstVisitor final : public VNVisitor {
                 && varNotReferenced(nodep->op4p(), varp, level + 1));
     }
 
+    // Declare a temporary for splitting an assignment. In functions and tasks it is automatic, as
+    // several threads might run these at once
+    void addConcatTemp(AstVar* varp) {
+        if (m_ftaskp) {
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            varp->funcLocal(true);
+            m_ftaskp->prependDeclsp(varp);
+        } else {
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(varp);
+        }
+    }
     // Whether evaluating the destination 'nodep' has a side effect, as an index that calls a
     // function, other than its writes, e.g. of an element of a queue. Only impure nodes, whose
     // purity is cached, are descended into.
@@ -3483,9 +3500,7 @@ class ConstVisitor final : public VNVisitor {
                 AstVar* const tempPurep
                     = new AstVar{rhsp->fileline(), VVarType::BLOCKTEMP, m_concswapNames.get(rhsp),
                                  dynamicStream ? nodep->lhsp()->dtypep() : rhsp->dtypep()};
-                // Static, as read right after written, also in a fork
-                tempPurep->lifetime(VLifetime::STATIC_EXPLICIT);
-                m_modp->addStmtsp(tempPurep);
+                addConcatTemp(tempPurep);
                 AstVarRef* const tempPureRefp
                     = new AstVarRef{rhsp->fileline(), tempPurep, VAccess::WRITE};
                 AstNodeAssign* const asnp
@@ -3521,9 +3536,8 @@ class ConstVisitor final : public VNVisitor {
                 AstNodeExpr* const valuep = delayp->lhsp()->unlinkFrBack();
                 AstVar* const tempp = new AstVar{flp, VVarType::BLOCKTEMP,
                                                  m_concswapNames.get(valuep), valuep->dtypep()};
-                // Static, as read right after written, when the NBAs to the parts start waiting
-                tempp->lifetime(VLifetime::STATIC_EXPLICIT);
-                m_modp->addStmtsp(tempp);
+                // Read right after written, when the NBAs to the parts start waiting
+                addConcatTemp(tempp);
                 nodep->addHereThisAsNext(
                     new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, valuep});
                 delayp->lhsp(new AstVarRef{flp, tempp, VAccess::READ});
@@ -3594,8 +3608,8 @@ class ConstVisitor final : public VNVisitor {
                 AstVar* const temp2p
                     = new AstVar{sel2p->fileline(), VVarType::BLOCKTEMP,
                                  m_concswapNames.get(sel2p), VFlagLogicPacked{}, msb2 - lsb2 + 1};
-                m_modp->addStmtsp(temp1p);
-                m_modp->addStmtsp(temp2p);
+                addConcatTemp(temp1p);
+                addConcatTemp(temp2p);
                 AstNodeAssign* const asn1ap = nodep->cloneType(
                     new AstVarRef{sel1p->fileline(), temp1p, VAccess::WRITE}, sel1p);
                 AstNodeAssign* const asn2ap = nodep->cloneType(
@@ -6101,6 +6115,8 @@ class ConstVisitor final : public VNVisitor {
         }
     }
     void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
         VL_RESTORER(m_underRecFunc);
         if (nodep->recursive()) m_underRecFunc = true;
         iterateChildren(nodep);
@@ -6336,6 +6352,7 @@ class ConstVisitor final : public VNVisitor {
     // Where "what_to_call" is:
     //          "function to call"
     //          "AstREPLACEMENT_TYPE{ $accessor }"
+    //          "keepDType(AstREPLACEMENT_TYPE{ $accessor })"  # Replacement gets old node's dtype
     //          "!              # Print line number when matches, so can see operations
     //          "NEVER"         # Print error message
     //          "DONE"          # Process of matching did the transform already
@@ -6593,6 +6610,9 @@ class ConstVisitor final : public VNVisitor {
     TREEOPC("AstAnd {$lhsp.castConst, $rhsp.castRedXor, matchBitOpTree(nodep)}", "DONE");
     TREEOPV("AstOneHot{$lhsp.width1}",          "replaceWLhs(nodep)");
     TREEOPV("AstOneHot0{$lhsp.width1}",         "replaceValChkPure(nodep, 1)");
+    // Optimizations for case pattern ((a ^ b) & mask)
+    TREEOP ("AstAnd{!nodep->isFourstateOrNoDtype(), $rhsp.castXor, VN_IS(VN_AS($rhsp,,Xor)->lhsp(),,Const), operandIsTwostate($lhsp)}", "keepDType(AstXor{AstAnd{$rhsp->castXor()->lhsp(), nodep->lhsp()->cloneTree(false)}, AstAnd{$rhsp->castXor()->rhsp(), nodep->lhsp()->cloneTree(false)}})");
+    TREEOP ("AstRedOr{$lhsp.castXor}", "AstNeq{$lhsp->castXor()->lhsp(), $lhsp->castXor()->rhsp()}");
     // Binary AND/OR is faster than logical and/or (usually)
     TREEOPV("AstLogAnd{matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
     TREEOPV("AstLogOr {matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");

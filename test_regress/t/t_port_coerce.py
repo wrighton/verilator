@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(timing_loop=True, verilator_flags2=['--timing', '--debug-check', '--dump-tree'])
+test.compile(verilator_flags2=['--binary', '--debug-check', '--dump-tree'])
 
 # Select indices in clocking output expressions remain read-only inputs.
 test.file_grep(test.glob_one(test.obj_dir + '/*_width.tree'), r'VAR .* sel_index INPUT')

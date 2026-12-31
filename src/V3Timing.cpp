@@ -1849,7 +1849,7 @@ class TimingControlVisitor final : public VNVisitor {
             // The new vars are locals of the function or fork item, as each of its runs needs its
             // own, and only a process is not re-entered. They are passed to forked processes by
             // value.
-            localizeVars(m_procp, {newvscp->varp()});
+            localizeVars(m_procp, {newvscp});
         } else if (pending) {
             newvscp->forkByValue(true);
         }
@@ -2563,17 +2563,18 @@ class TimingControlVisitor final : public VNVisitor {
                             AstNodeDType* const dtypep, AstCLocalScope* const cscopep = nullptr,
                             AstScope* scopep = nullptr) {
         if (!scopep) scopep = m_scopep;
-        AstVar* varp;
+        AstVar* const varp
+            = new AstVar{flp, cscopep ? VVarType::BLOCKTEMP : VVarType::MODULETEMP, name, dtypep};
+        AstVarScope* const vscp = new AstVarScope{flp, scopep, varp};
         if (cscopep) {
-            varp = new AstVar{flp, VVarType::BLOCKTEMP, name, dtypep};
             varp->funcLocal(true);
             cscopep->addVarsp(varp);
+            // Not under the scope, as a pass deleting the statements deletes the variable
+            cscopep->addVarScopesp(vscp);
         } else {
-            varp = new AstVar{flp, VVarType::MODULETEMP, name, dtypep};
             scopep->modp()->addStmtsp(varp);
+            scopep->addVarsp(vscp);
         }
-        AstVarScope* const vscp = new AstVarScope{flp, scopep, varp};
-        scopep->addVarsp(vscp);
         return vscp;
     }
     // Add a done() call on the fork sync
@@ -2648,21 +2649,23 @@ class TimingControlVisitor final : public VNVisitor {
         forkp->addNextHere(new AstCAwait{flp, joinp});
     }
 
-    // `procp` shall be a NodeProcedure/CFunc/ForkItem, in which the vars from `varsp` are placed.
-    // `varsp` vector of vars which shall be localized.
-    static void localizeVars(AstNode* const procp, const std::vector<AstVar*>& varsp) {
+    // `procp` shall be a NodeProcedure/CFunc/ForkItem, in which the vars of `vscps` are placed.
+    // `vscps` vector of variable scopes of vars which shall be localized.
+    static void localizeVars(AstNode* const procp, const std::vector<AstVarScope*>& vscps) {
         UASSERT(procp, "procp is nullptr");
         // A process is not re-entered, so its vars can stay in the module
         if (VN_IS(procp, NodeProcedure)) return;
         AstVar* newVarsp = nullptr;
-        for (AstVar* const varp : varsp) {
-            varp->funcLocal(true);
-            newVarsp = AstNode::addNextNull(newVarsp, varp->unlinkFrBack());
+        for (AstVarScope* const vscp : vscps) {
+            vscp->varp()->funcLocal(true);
+            newVarsp = AstNode::addNextNull(newVarsp, vscp->varp()->unlinkFrBack());
         }
         if (AstCFunc* const cfuncp = VN_CAST(procp, CFunc)) {
             cfuncp->prependVarsp(newVarsp);
         } else if (AstForkItem* const itemp = VN_CAST(procp, ForkItem)) {
             itemp->addDeclsp(newVarsp);
+            // Not under the scope, as a pass deleting the branch deletes the variables
+            for (AstVarScope* const vscp : vscps) itemp->addVarScopesp(vscp->unlinkFrBack());
         } else {
             procp->v3fatalSrc(
                 procp->prettyNameQ()
@@ -3028,7 +3031,7 @@ class TimingControlVisitor final : public VNVisitor {
             // cycle delay of a pending synchronous drive runs in parallel with others
             AstVarScope* const cntVscp
                 = createTemp(flp, m_eventCountNames.get(nodep), countp->dtypep());
-            localizeVars(m_procp, {cntVscp->varp()});
+            localizeVars(m_procp, {cntVscp});
             AstNode* const stmtsp
                 = nodep->stmtsp() ? nodep->stmtsp()->unlinkFrBackWithNext() : nullptr;
             AstAssign* const initp = new AstAssign{
@@ -3069,7 +3072,7 @@ class TimingControlVisitor final : public VNVisitor {
             // Create the trigger variable and init it with 0
             AstVarScope* const trigvscp
                 = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findBitDType());
-            localizeVars(m_procp, {trigvscp->varp()});
+            localizeVars(m_procp, {trigvscp});
             auto* const initp = new AstAssign{flp, new AstVarRef{flp, trigvscp, VAccess::WRITE},
                                               new AstConst{flp, AstConst::BitFalse{}}};
             // Await the eval step with the dynamic trigger scheduler. First, create the method
@@ -3090,7 +3093,7 @@ class TimingControlVisitor final : public VNVisitor {
                                                 m_senExprBuilderp->build(sentreep).first};
             // Get the SenExprBuilder results
             const SenExprBuilder::Results senResults = m_senExprBuilderp->getAndClearResults();
-            localizeVars(m_procp, senResults.m_vars);
+            localizeVars(m_procp, senResults.m_vscps);
             // A wait on events takes the wait sequence when it starts and each time it evaluates
             // its trigger (see VlEvent::firedSince)
             AstVarScope* const consumedSeqp = senResults.m_consumedSeqp;
@@ -3130,19 +3133,19 @@ class TimingControlVisitor final : public VNVisitor {
                 loopp->addStmtsp(createHandleEventWait(sentreep, handleEventRefp, awaitEvalp));
             } else if (!linkps.empty() && !watched) {
                 evaluatedVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findBitDType());
-                localizeVars(m_procp, {evaluatedVscp->varp()});
+                localizeVars(m_procp, {evaluatedVscp});
                 if (skippable.selects()) {
                     // Carried over to the next wait here of the process, as are 'polls'
                     missesVscp
                         = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findUInt32DType());
-                    localizeVars(m_procp, {missesVscp->varp()});
+                    localizeVars(m_procp, {missesVscp});
                 }
                 loopp->addStmtsp(createSkippableWait(sentreep, linkps, skippable.handles(),
                                                      skippable.selects(), evaluatedVscp,
                                                      missesVscp, awaitEvalp->cloneTree(false)));
             } else if (watched) {
                 pollsVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findUInt32DType());
-                localizeVars(m_procp, {pollsVscp->varp()});
+                localizeVars(m_procp, {pollsVscp});
                 // Shared by the processes waiting here, as each may wait here once
                 siteVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findUInt64DType(),
                                       nullptr, v3Global.rootp()->topScopep()->scopep());
@@ -3375,7 +3378,7 @@ class TimingControlVisitor final : public VNVisitor {
             = m_assignWGens.make(flp, m_scopep, alwaysp->findUInt64DType());
         AstVarScope* const genLocalVarp = createTemp(
             flp, generationVarp->varp()->name() + "__local", alwaysp->findUInt64DType());
-        localizeVars(itemp, {genLocalVarp->varp()});
+        localizeVars(itemp, {genLocalVarp});
         preAssignp->addHereThisAsNext(
             new AstAssign{flp, new AstVarRef{flp, generationVarp, VAccess::WRITE},
                           new AstAdd{flp, new AstVarRef{flp, generationVarp, VAccess::READ},
@@ -3976,13 +3979,13 @@ class TimingReactiveVisitor final : public VNVisitor {
                                             valuep->dtypep()};
             varp->funcLocal(true);
             AstVarScope* const vscp = new AstVarScope{flp, scopep, varp};
-            scopep->addVarsp(vscp);
             VNRelinker handle;
             awaitp->unlinkFrBack(&handle);
             valuep->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
             AstCLocalScope* const cscopep = new AstCLocalScope{
                 flp, new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, valuep}};
             cscopep->addVarsp(varp);
+            cscopep->addVarScopesp(vscp);
             AstNodeExpr* const zerop
                 = new AstEq{flp, new AstVarRef{flp, vscp, VAccess::READ},
                             new AstConst{flp, AstConst::WidthedValue{}, valuep->width(), 0}};

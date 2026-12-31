@@ -38,7 +38,7 @@ def cse_seconds(stages):
                  verilator_make_gmake=False)
     with open(test.stats, "r", encoding="utf8") as fh:
         stats = fh.read()
-    times = re.findall(r'Stage, Elapsed time \(sec\), \d+_dfg-cse\S*\s+(\S+)', stats)
+    times = re.findall(r'Stage, Elapsed time \(sec\), \d+_dfg-main-cse\S*\s+(\S+)', stats)
     if not times:
         test.error("Dfg CSE time not found in " + test.stats)
     return sum(float(t) for t in times)

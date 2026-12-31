@@ -150,8 +150,7 @@ module t;
 
   // The indices selecting the target are evaluated as the NBA executes, each as a whole, also the
   // functions they call, which select with their arguments. Also in the parts of a concatenation,
-  // and through handles in arrays and in classes. So are the class handles and virtual interfaces
-  // the target goes through, also when assigned others before the update.
+  // and through handles in arrays and in classes.
   class TgtHolder;
     virtual tgt_if vifs[2];
     TgtHolder next;
@@ -182,7 +181,7 @@ module t;
     tgt_a[bit_of(tgt_v, tgt_i)] <= #1 42;
     tgt_vifs[bit_of(tgt_v, tgt_i)].x <= #1 99;
     tgt_p[bit_of(tgt_v, tgt_i)*4+:4] <= #1 4'hf;
-    {tgt_c[bit_of(tgt_v, tgt_i)], tgt_d[tgt_i]} <= #1{32'd3, 32'd4};
+    {tgt_c[bit_of(tgt_v, tgt_i)], tgt_d[tgt_i]} <= #1 {32'd3, 32'd4};
     {>>{tgt_sa[tgt_i], tgt_sb[tgt_i]}} <= #1 16'h1234;
     tgt_vaa[tgt_keys[tgt_i]].y <= #1 10;
     tgt_vwa[tgt_keys[tgt_i]].z <= #1 20;

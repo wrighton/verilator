@@ -35,4 +35,12 @@
       |          ^~~
    70 |     $readmemh("t_lint_always_comb_order_force_bad.mem", mem);
       |                                                         ^~~
+%Warning-UNOPTFLAT: t/t_lint_always_comb_order_force_bad.v:67:15: Signal unoptimizable: Circular combinational logic: 't.mem'
+   67 |   logic [7:0] mem[4];
+      |               ^~~
+                    ... For warning description see https://verilator.org/warn/UNOPTFLAT?v=latest
+                    ... Use "/* verilator lint_off UNOPTFLAT */" and lint_on around source to disable this message.
+                    t/t_lint_always_comb_order_force_bad.v:67:15:      Example path: t.mem
+                    t/t_lint_always_comb_order_force_bad.v:68:3:      Example path: ALWAYS
+                    t/t_lint_always_comb_order_force_bad.v:67:15:      Example path: t.mem
 %Error: Exiting due to

@@ -15,7 +15,7 @@ if not test.have_solver:
     test.skip("No constraint solver installed")
 
 # The memory-safety profile catches a read of the freed original's state
-test.compile(timing_loop=True, verilator_flags2=['--timing', '--runtime-debug'])
+test.compile(verilator_flags2=['--binary', '--runtime-debug'])
 
 test.execute()
 

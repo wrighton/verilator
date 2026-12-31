@@ -20,6 +20,6 @@ test.compile(verilator_flags2=['--binary', '--stats', '-fdispatch-skip'], thread
 test.execute()
 
 # Tests are grouped within the MTasks
-test.file_grep(test.stats, r'Scheduling, dispatch skip, \'nba\' groups\s+(\d+)', 36)
+test.file_grep(test.stats, r'Scheduling, dispatch skip, \'nba\' groups\s+(\d+)', 35)
 
 test.passes()

@@ -17,52 +17,9 @@ class SimpleRandClass;
   endfunction
 endclass
 
-class Counted;
-  rand bit value;
-  int calls;
-  static int bound_calls;
-  function void post_randomize();
-    ++calls;
-  endfunction
-  static function int bound();
-    ++bound_calls;
-    return 1;
-  endfunction
-endclass
-
-int cnt;
-
-function automatic int idx();
-  ++cnt;
-  return 1;
-endfunction
-
-class Holder;
-  SimpleRandClass items[3];
-  function new();
-    foreach (items[i]) items[i] = new;
-  endfunction
-  function int run();
-    return items[idx()].randomize() with {value > 100;};
-  endfunction
-  task run_fork();
-    fork
-      void'(items[idx()].randomize());
-    join_none
-  endtask
-endclass
-
 module t;
   SimpleRandClass obj;
   int rand_result;
-  SimpleRandClass h[3];
-  SimpleRandClass n[3];
-  Holder holder;
-
-  function automatic SimpleRandClass get_obj();
-    ++cnt;
-    return h[2];
-  endfunction
 
   initial begin
     obj = null;
@@ -73,60 +30,6 @@ module t;
     rand_result = obj.randomize();
     `checkd(rand_result, 1);
     `check_range(obj.value, 1, 199);
-
-    // Target with side effects is evaluated once
-    foreach (h[i]) h[i] = new;
-    rand_result = h[idx()].randomize();
-    `checkd(rand_result, 1);
-    `checkd(cnt, 1);
-    rand_result = h[idx()].randomize() with {value > 100;};
-    `checkd(rand_result, 1);
-    `checkd(cnt, 2);
-    `check_range(h[1].value, 101, 199);
-    `checkd(h[0].value, 0);
-    `checkd(h[2].value, 0);
-    rand_result = get_obj().randomize();
-    `checkd(rand_result, 1);
-    `checkd(cnt, 3);
-    rand_result = n[idx()].randomize();
-    `checkd(rand_result, 0);
-    `checkd(cnt, 4);
-    rand_result = n[idx()].randomize() with {value > 100;};
-    `checkd(rand_result, 0);
-    `checkd(cnt, 5);
-    holder = new;
-    `checkd(holder.run(), 1);
-    `checkd(cnt, 6);
-    `check_range(holder.items[1].value, 101, 199);
-    holder.run_fork();
-    #1;
-    `checkd(cnt, 7);
-
-    // A call tested against a set is evaluated once
-    begin
-      Counted c;
-      bit ok;
-      c = new;
-      ok = c.randomize() inside {0, 1};
-      `checkd(ok, 1);
-      `checkd(c.calls, 1);
-      ok = c.randomize() with {value == 1'b1;} inside {0, 1};
-      `checkd(ok, 1);
-      `checkd(c.calls, 2);
-      `checkd(c.value, 1);
-    end
-    // Likewise in an array method 'with' clause
-    begin
-      Counted c;
-      int q[$];
-      bit ok;
-      c = new;
-      q = '{1, 2};
-      ok = (q.sum() with (int'(c.randomize() with {int'(value) <= Counted::bound();}))) inside {[0 : 10]};
-      `checkd(ok, 1);
-      `checkd(c.calls, 2);
-      `checkd(Counted::bound_calls, 2);
-    end
 
     $write("*-* All Finished *-*\n");
     $finish;

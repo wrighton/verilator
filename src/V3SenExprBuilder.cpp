@@ -448,7 +448,7 @@ AstVarScope* SenExprBuilder::createTemp(const string& name, AstNodeDType* dtypep
     m_scopep->modp()->addStmtsp(varp);
     AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
     m_scopep->addVarsp(vscp);
-    m_results.m_vars.push_back(varp);
+    m_results.m_vscps.push_back(vscp);
     return vscp;
 }
 

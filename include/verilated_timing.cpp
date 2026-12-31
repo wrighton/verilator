@@ -180,8 +180,8 @@ void VlDelayScheduler::resume() {
 
     if (!resumed) {
         VL_FATAL_MT(__FILE__, __LINE__, "",
-                    "%Error: Encountered process that should've been resumed at an "
-                    "earlier simulation time. Missed a time slot?\n");
+                    "Encountered process that should've been resumed at an "
+                    "earlier simulation time. Missed a time slot?");
     }
 }
 

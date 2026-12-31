@@ -12,7 +12,7 @@ import vltest_bootstrap
 # With threads, a $finish takes effect at the end of the evaluation
 test.scenarios('vlt')
 
-test.compile(timing_loop=True, verilator_flags2=['--timing'])
+test.compile(verilator_flags2=['--binary'])
 
 test.execute()
 

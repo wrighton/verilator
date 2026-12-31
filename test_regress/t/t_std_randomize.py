@@ -16,6 +16,6 @@ if not test.have_solver:
 
 test.compile()
 
-test.execute(all_run_flags=['+verilator+wno+unsatconstr+1'])
+test.execute()
 
 test.passes()

@@ -1,8 +1,7 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
 // Sizes of a type from a parameterized interface must use the specialized
-// parameter, not the value the interface was declared with, also through an
-// interface port of a module specialized.
+// parameter, not the value the interface was declared with.
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Wilson Snyder

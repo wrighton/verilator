@@ -50,161 +50,22 @@
                                                        : ... note: In instance 't'
    31 |     value = byteMap.exists({>>{wide}});
       |                     ^~~~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:42:13: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   42 |     enumMap[narrowByte] = 1;
-      |             ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:38:3: ... Source data type: 'byte'
-   38 |   byte narrowByte;
-      |   ^~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:42:13: Implicit conversion to enum 'enum t.enum_t' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   42 |     enumMap[narrowByte] = 1;
-      |             ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:17:9: ... Source data type: 'bit[31:0]'
-   17 |     map[ustruct] = 1;
-      |         ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:43:28: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   43 |     value = enumMap.exists(narrowByte);
-      |                            ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:38:3: ... Source data type: 'byte'
-   38 |   byte narrowByte;
-      |   ^~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:44:20: Implicit conversion to enum 'enum t.enum_t' from 'byte' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   44 |     enumMap.delete(narrowByte);
-      |                    ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:38:3: ... Source data type: 'byte'
-   38 |   byte narrowByte;
-      |   ^~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:45:13: Implicit conversion to enum 'enum t.enum_t' from 'int' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   45 |     enumMap[sameInt] = 1;
-      |             ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:39:3: ... Source data type: 'int'
-   39 |   int sameInt;
-      |   ^~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:46:28: Implicit conversion to enum 'enum t.enum_t' from 'int' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   46 |     value = enumMap.exists(sameInt);
-      |                            ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:39:3: ... Source data type: 'int'
-   39 |   int sameInt;
-      |   ^~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:47:20: Implicit conversion to enum 'enum t.enum_t' from 'int' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   47 |     enumMap.delete(sameInt);
-      |                    ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:39:3: ... Source data type: 'int'
-   39 |   int sameInt;
-      |   ^~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:48:21: Implicit conversion to enum 'enum t.enum_t' from 'enum t.enum4_t' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   48 |     value = enumMap[narrowEnum];
-      |                     ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:40:3: ... Source data type: 'enum t.enum4_t'
-   40 |   enum4_t narrowEnum;
-      |   ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:48:21: Implicit conversion to enum 'enum t.enum_t' from 'logic[31:0]' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   48 |     value = enumMap[narrowEnum];
-      |                     ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:48:21: ... Source data type: 'logic[31:0]'
-   48 |     value = enumMap[narrowEnum];
-      |                     ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:49:28: Implicit conversion to enum 'enum t.enum_t' from 'enum t.enum4_t' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   49 |     value = enumMap.exists(narrowEnum);
-      |                            ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:40:3: ... Source data type: 'enum t.enum4_t'
-   40 |   enum4_t narrowEnum;
-      |   ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:50:20: Implicit conversion to enum 'enum t.enum_t' from 'enum t.enum4_t' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
-   50 |     enumMap.delete(narrowEnum);
-      |                    ^~~~~~~~~~
-                  t/t_assoc_index_extend_bad.v:40:3: ... Source data type: 'enum t.enum4_t'
-   40 |   enum4_t narrowEnum;
-      |   ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:51:21: Implicit conversion to enum 'enum t.enum_t' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
+%Error: t/t_assoc_index_extend_bad.v:51:21: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                          : ... note: In instance 't'
    51 |     value = enumMap[1.0];
       |                     ^~~
-                  t/t_assoc_index_extend_bad.v:17:9: ... Source data type: 'bit[31:0]'
-   17 |     map[ustruct] = 1;
-      |         ^~~~~~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:52:28: Implicit conversion to enum 'enum t.enum_t' from 'real' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
+%Error: t/t_assoc_index_extend_bad.v:52:28: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                          : ... note: In instance 't'
    52 |     value = enumMap.exists(1.0);
       |                            ^~~
-                  t/t_assoc_index_extend_bad.v:51:21: ... Source data type: 'real'
-   51 |     value = enumMap[1.0];
-      |                     ^~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
-%Error-ENUMVALUE: t/t_assoc_index_extend_bad.v:53:20: Implicit conversion to enum 'enum t.enum_t' from 'real' (IEEE 1800-2023 6.19.3)
-                                                    : ... note: In instance 't'
-                                                    : ... Suggest use enum's mnemonic, or static cast
+%Error: t/t_assoc_index_extend_bad.v:53:20: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                          : ... note: In instance 't'
    53 |     enumMap.delete(1.0);
       |                    ^~~
-                  t/t_assoc_index_extend_bad.v:51:21: ... Source data type: 'real'
-   51 |     value = enumMap[1.0];
-      |                     ^~~
-                  t/t_assoc_index_extend_bad.v:35:11: ... Target enum data type: 'enum t.enum_t'
-   35 |   typedef enum {A, B, C} enum_t;
-      |           ^~~~
+%Error: t/t_assoc_index_extend_bad.v:57:9: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                         : ... note: In instance 't'
+   57 |         2.0);
+      |         ^~~
 %Error: t/t_assoc_index_extend_bad.v:62:34: Assignment pattern key used multiple times (IEEE 1800-2023 10.9.1)
    62 |   initial uintMap = '{8'shff: 1, 32'hffff_ffff: 2};
       |                                  ^~~~~~~~~~~~~

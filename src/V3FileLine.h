@@ -311,7 +311,7 @@ public:
         , m_lastLinenoAdder{fromp->m_lastLinenoAdder}
         , m_contentp{fromp->m_contentp}
         , m_parent{fromp->m_parent} {
-        if (m_contentp) m_contentp->refInc();
+        if (VL_LIKELY(m_contentp)) m_contentp->refInc();
     }
     void applyIgnores();
     FileLine* copyOrSameFileLine();

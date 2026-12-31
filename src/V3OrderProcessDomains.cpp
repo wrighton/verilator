@@ -167,8 +167,11 @@ class V3OrderProcessDomains final {
             // Set the domain of the vertex
             vtxp->domainp(domainp);
 
-            // If nothing triggers this vertex, we can delete the corresponding logic
-            if (domainp->triggers().empty() && lvtxp) m_untriggeredps.push_back(lvtxp);
+            // If nothing triggers this vertex, we can delete the corresponding logic,
+            // unless all logic runs unconditionally
+            if (m_graph.isTriggered() && domainp->triggers().empty() && lvtxp) {
+                m_untriggeredps.push_back(lvtxp);
+            }
         }
         m_statDomainTriggers += m_graph.nDomainTriggers() - nDomainTriggersBefore;
     }

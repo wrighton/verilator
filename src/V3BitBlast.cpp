@@ -324,7 +324,7 @@ class BitBlastVisitor final : public VNVisitorConst, public VNDeleter {
     void rewriteRead(const RdRef& ref, const VscpInfo& info) {
         FileLine* const flp = ref.exprp->fileline();
         const AstSel* const selp = VN_CAST(ref.exprp, Sel);
-        const bool foreign = VN_AS(selp ? selp->fromp() : ref.exprp, VarRef)->foreignRead();
+        const AstVarRef* const origp = VN_AS(selp ? selp->fromp() : ref.exprp, VarRef);
         AstNodeExpr* resultp = nullptr;
         for (size_t i = fragmentIndex(info, ref.lsb); i < info.fragments.size(); ++i) {
             const Fragment& fragment = info.fragments[i];
@@ -332,7 +332,8 @@ class BitBlastVisitor final : public VNVisitorConst, public VNDeleter {
             const int partLsb = std::max(ref.lsb, fragment.lsb);
             const int partMsb = std::min(ref.msb, fragment.msb);
             AstVarRef* const refp = new AstVarRef{flp, fragment.vscp, VAccess::READ};
-            refp->foreignRead(foreign);
+            refp->foreignRead(origp->foreignRead());
+            refp->copyInRead(origp->copyInRead());
             AstNodeExpr* bitsp = refp;
             if (partLsb != fragment.lsb || partMsb != fragment.msb) {
                 bitsp = new AstSel{flp, bitsp, partLsb - fragment.lsb, partMsb - partLsb + 1};

@@ -130,6 +130,20 @@ class OrderGraphBuilder final : public VNVisitorConst {
     // Barrier vertices the current logic already points to
     std::unordered_set<const OrderVarVertex*> m_logicVifBarrierps;
 
+    // The barrier vertices of each set of variables that logic accesses indirectly (see
+    // V3Sched::util::findCalleeAccesses), for clocked and for combinational logic
+    struct IndirectBarrier final {
+        std::shared_ptr<const V3Sched::VarScopes> m_vscpsp;  // The variables
+        OrderVarVertex* m_vtxp;  // The barrier vertex
+    };
+    std::array<std::unordered_map<const V3Sched::VarScopes*, OrderVarVertex*>, 2>
+        m_indirectBarrierps;
+    std::array<std::vector<IndirectBarrier>, 2> m_indirectBarriers;  // In order of creation
+    // Clocked logic and a variable it writes by blocking assignment
+    std::vector<std::pair<OrderLogicVertex*, AstVarScope*>> m_clockedWrites;
+    // Variable -> The commits of nonblocking assignments to it, see commitsOf()
+    std::unordered_map<const AstVarScope*, std::vector<OrderLogicVertex*>> m_commitps;
+
     std::unique_ptr<V3CallTargets> m_callTargetsp;  // Functions each call may call
     std::unordered_map<const AstCFunc*, bool> m_usesC;  // Whether a function may run user C code
 
@@ -276,6 +290,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
             = new OrderLogicVertex{m_graphp, m_processp->m_scopep, m_domainp, m_hybridp, nodep};
         // Gather variable dependencies based on usage
         iterateChildrenConst(nodep);
+        accountIndirectAccesses();
         if (m_parallel) {
             // Emit one access record for each variable this logic block accessed
             for (AstVarScope* const vscp : m_accessedVscps) {
@@ -383,6 +398,84 @@ class OrderGraphBuilder final : public VNVisitorConst {
         V3Stats::addStatSum("Scheduling, virtual interface read barriers", m_vifBarriers.size());
         V3Stats::addStatSum("Scheduling, virtual interface read barrier edges", nEdges);
     }
+    // Clocked logic accessing a variable, in a function it calls or through a class handle, is
+    // ordered before the commit of nonblocking assignments to it, as one accessing it directly is:
+    // it reads the value from before, and the commit overwrites what it assigns (IEEE 1800-2023
+    // 4.4.2, 4.9.4). Combinational logic is ordered after the commit, as for virtual interfaces.
+    // One barrier vertex for each set of variables makes the edges linear in the accesses.
+    void accountIndirectAccesses() {
+        if (m_inPre || m_inPost) return;
+        for (const std::shared_ptr<const V3Sched::VarScopes>& vscpsp :
+             m_processp->m_indirectAccesses) {
+            OrderVarVertex*& barrierp = m_indirectBarrierps[m_inClocked][vscpsp.get()];
+            if (!barrierp) {
+                barrierp = new OrderVarBarrierVertex{m_graphp, vscpsp->front()};
+                m_indirectBarriers[m_inClocked].push_back({vscpsp, barrierp});
+            }
+            if (m_inClocked) {
+                m_graphp->addHardEdge(m_logicVxp, barrierp, WEIGHT_POST);
+            } else {
+                m_graphp->addSoftEdge(barrierp, m_logicVxp, WEIGHT_POST);
+            }
+        }
+    }
+    // The commits of nonblocking assignments to the variable. Found once, as many processes may
+    // write the same variable.
+    const std::vector<OrderLogicVertex*>& commitsOf(AstVarScope* vscp) {
+        const auto pair = m_commitps.emplace(vscp, std::vector<OrderLogicVertex*>{});
+        std::vector<OrderLogicVertex*>& commitps = pair.first->second;
+        if (!pair.second) return commitps;
+        if (const OrderVarVertex* const vtxp
+            = m_orderUser(vscp).findVarVertex(VarVertexType::STD)) {
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                OrderLogicVertex* const logicp = edge.fromp()->as<OrderLogicVertex>();
+                if (VN_IS(logicp->nodep(), AlwaysPost)) commitps.push_back(logicp);
+            }
+        }
+        return commitps;
+    }
+    void connectIndirectBarriers() {
+        size_t nEdges = 0;
+        for (const IndirectBarrier& barrier : m_indirectBarriers[false]) {
+            std::unordered_set<const OrderLogicVertex*> seenps;
+            for (AstVarScope* const vscp : *barrier.m_vscpsp) {
+                for (OrderLogicVertex* const logicp : commitsOf(vscp)) {
+                    if (!seenps.insert(logicp).second) continue;
+                    m_graphp->addSoftEdge(logicp, barrier.m_vtxp, WEIGHT_POST);
+                    ++nEdges;
+                }
+            }
+            for (const V3GraphEdge& edge VL_ATTR_UNUSED : barrier.m_vtxp->outEdges()) ++nEdges;
+        }
+        for (const IndirectBarrier& barrier : m_indirectBarriers[true]) {
+            for (AstVarScope* const vscp : *barrier.m_vscpsp) {
+                for (const VarVertexType type : {VarVertexType::PRE, VarVertexType::POST}) {
+                    const OrderVarVertex* const vtxp = m_orderUser(vscp).findVarVertex(type);
+                    if (!vtxp) continue;
+                    for (const V3GraphEdge& edge : vtxp->outEdges()) {
+                        OrderLogicVertex* const logicp = edge.top()->as<OrderLogicVertex>();
+                        if (edge.cutable()) {
+                            m_graphp->addSoftEdge(barrier.m_vtxp, logicp, edge.weight());
+                        } else {
+                            m_graphp->addHardEdge(barrier.m_vtxp, logicp, edge.weight());
+                        }
+                        ++nEdges;
+                    }
+                }
+            }
+            for (const V3GraphEdge& edge VL_ATTR_UNUSED : barrier.m_vtxp->inEdges()) ++nEdges;
+        }
+        // Likewise blocking assignments clocked logic makes itself, which the commit overwrites
+        for (const auto& pair : m_clockedWrites) {
+            if (commitsOf(pair.second).empty()) continue;
+            m_graphp->addHardEdge(pair.first, getVarVertex(pair.second, VarVertexType::POST),
+                                  WEIGHT_POST);
+            ++nEdges;
+        }
+        V3Stats::addStatSum("Scheduling, indirect access barriers",
+                            m_indirectBarriers[false].size() + m_indirectBarriers[true].size());
+        V3Stats::addStatSum("Scheduling, indirect access barrier edges", nEdges);
+    }
     void visit(AstMemberRef* nodep) override {
         iterateChildrenConst(nodep);
         if (nodep->access().isReadOrRW()) accountVirtIfaceReads(m_vifReads.forMemberRef(nodep));
@@ -474,6 +567,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 // Add edge from producing LogicVertex-> to produced VarStdVertex
                 OrderVarVertex* const varVxp = getVarVertex(varscp, VarVertexType::STD);
                 m_graphp->addHardEdge(m_logicVxp, varVxp, WEIGHT_NORMAL);
+                m_clockedWrites.emplace_back(m_logicVxp, varscp);
             }
         }
 
@@ -638,7 +732,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
 
     //--- Ignored nodes
     void visit(AstVar*) override {}
-    void visit(AstVarScope* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
+    void visit(AstVarScope* nodep) override {
+        // Only those of local variables are under logic
+        UASSERT_OBJ(nodep->varp()->isFuncLocal(), nodep, "Should not reach V3Order");
+    }
     void visit(AstCell* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
     void visit(AstTypeTable* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
     void visit(AstClass* nodep) override { nodep->v3fatalSrc("Should not reach V3Order"); }
@@ -653,10 +750,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
 
     // CONSTRUCTOR
     OrderGraphBuilder(const std::vector<V3Sched::ProcessList*>& coll,
-                      const V3Sched::TriggerKit& trigKit, AstVarScope* trigVscp,
+                      const V3Sched::TriggerKit* trigKitp, AstVarScope* trigVscp,
                       const V3Sched::CovergroupRefBindings& cgRefBindings,
                       const V3Sched::VirtIfaceClockedReads& vifReads, bool parallel)
-        : m_graphp{new OrderGraph{trigKit, trigVscp}}
+        : m_graphp{new OrderGraph{trigKitp, trigVscp}}
         , m_parallel{parallel}
         , m_cgRefBindings{cgRefBindings}
         , m_vifReads{vifReads} {
@@ -686,6 +783,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
                 iterateConst(process.m_procp);
             }
         }
+        connectIndirectBarriers();
         connectVirtIfaceBarriers();
         connectAssertCtlBarrier(trigVscp);
         if (m_parallel) connectLibraryStateBarriers(trigVscp);
@@ -696,21 +794,21 @@ public:
     // Process the netlist and return the constructed ordering graph. It's 'process' because
     // this visitor does change the tree (removes some nodes related to DPI export trigger).
     static std::unique_ptr<OrderGraph>
-    apply(const std::vector<V3Sched::ProcessList*>& coll, const V3Sched::TriggerKit& trigKit,
+    apply(const std::vector<V3Sched::ProcessList*>& coll, const V3Sched::TriggerKit* trigKitp,
           AstVarScope* trigVscp, const V3Sched::CovergroupRefBindings& cgRefBindings,
           const V3Sched::VirtIfaceClockedReads& vifReads, bool parallel) {
         return std::unique_ptr<OrderGraph>{
-            OrderGraphBuilder{coll, trigKit, trigVscp, cgRefBindings, vifReads, parallel}
+            OrderGraphBuilder{coll, trigKitp, trigVscp, cgRefBindings, vifReads, parallel}
                 .m_graphp};
     }
 };
 
 std::unique_ptr<OrderGraph>
-V3Order::buildOrderGraph(const V3Sched::TriggerKit& trigKit,  //
+V3Order::buildOrderGraph(const V3Sched::TriggerKit* trigKitp,  //
                          AstVarScope* trigVscp,  //
                          const std::vector<V3Sched::ProcessList*>& coll,  //
                          const V3Sched::CovergroupRefBindings& cgRefBindings,  //
                          const V3Sched::VirtIfaceClockedReads& vifReads,  //
                          bool parallel) {
-    return OrderGraphBuilder::apply(coll, trigKit, trigVscp, cgRefBindings, vifReads, parallel);
+    return OrderGraphBuilder::apply(coll, trigKitp, trigVscp, cgRefBindings, vifReads, parallel);
 }

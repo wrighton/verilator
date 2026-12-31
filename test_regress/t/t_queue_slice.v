@@ -197,6 +197,8 @@ module t;
       `checkh(res.size, 2);
       res = q3[-3 : -1];
       `checkh(res.size, 0);
+      q3[5 : 6] = '{9, 9};
+      `checkh(q3[2], 3);
       q3[1 : 5] = '{7, 8};
       `checkh(q3[1], 7);
       `checkh(q3[2], 8);

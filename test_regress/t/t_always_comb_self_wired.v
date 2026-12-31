@@ -74,9 +74,8 @@ interface bus;
   modport sink(input value);
 endinterface
 
-// Both ports are the same instance, so what is read is the variable written. Its only change is
-// made by the always_comb itself, which is not waiting for one then, so 'result' is the value
-// before the last change of 'data'
+// Both ports are the same instance, so what is read is the variable written. The always_comb reads
+// it before writing it, so runs until 'result' settles
 module ports (
     input logic [7:0] data,
     bus.sink back,
@@ -160,7 +159,6 @@ endmodule
 
 module t;
   logic [7:0] data = 0;
-  logic [7:0] prev;
 
   wire [7:0] net_plain;
   wire [7:0] res_plain;
@@ -264,7 +262,6 @@ module t;
   initial begin
     for (int i = 1; i < 20; ++i) begin
       #1;
-      prev = data;
       data = 8'(i * 37);
       #1;
       `checkh(res_plain, data);
@@ -273,12 +270,12 @@ module t;
       `checkh(res_func, data);
       `checkh(res_wrapper, data);
       `checkh(res_port_iface, data);
-      `checkh(res_ports, prev);
-      `checkh(res_ports_task, prev);
-      `checkh(res_refs, prev);
+      `checkh(res_ports, data);
+      `checkh(res_ports_task, data);
+      `checkh(res_refs, data);
       `checkh(net_own, data);
-      `checkh(res_own, prev);
-      `checkh(res_own_iface, prev);
+      `checkh(res_own, data);
+      `checkh(res_own_iface, data);
     end
     $write("*-* All Finished *-*\n");
     $finish;

@@ -100,18 +100,20 @@ void V3Order::orderOrderGraph(OrderGraph& graph, const std::string& tag) {
 
 //######################################################################
 
-AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
-                         const V3Sched::TriggerKit& trigKit,  //
-                         AstVarScope* trigVscp,  //
-                         const V3Sched::CovergroupRefBindings& cgRefBindings,
-                         const V3Sched::VirtIfaceClockedReads& vifReads,  //
-                         const string& tag,  //
-                         bool parallel,  //
-                         bool slow,  //
-                         const ExternalTriggersProvider& externalTriggers) {
+namespace V3Order {
+
+static AstCFunc* orderImpl(const std::vector<V3Sched::ProcessList*>& logic,  //
+                           const V3Sched::TriggerKit* trigKitp,  //
+                           AstVarScope* trigVscp,  //
+                           const V3Sched::CovergroupRefBindings& cgRefBindings,
+                           const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                           const string& tag,  //
+                           bool parallel,  //
+                           bool slow,  //
+                           const ExternalTriggersProvider& externalTriggers) {
     // Build the OrderGraph
     const std::unique_ptr<OrderGraph> graph
-        = buildOrderGraph(trigKit, trigVscp, logic, cgRefBindings, vifReads, parallel);
+        = buildOrderGraph(trigKitp, trigVscp, logic, cgRefBindings, vifReads, parallel);
     if (v3Global.opt.stats()) {
         size_t nVarVertices = 0;
         for (const V3GraphVertex& vtx : graph->vertices()) {
@@ -171,4 +173,28 @@ AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
 
     // Done
     return funcp;
+}
+
+}  // namespace V3Order
+
+AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
+                         const V3Sched::TriggerKit& trigKit,  //
+                         AstVarScope* trigVscp,  //
+                         const V3Sched::CovergroupRefBindings& cgRefBindings,
+                         const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                         const string& tag,  //
+                         bool parallel,  //
+                         bool slow,  //
+                         const ExternalTriggersProvider& externalTriggers) {
+    return orderImpl(logic, &trigKit, trigVscp, cgRefBindings, vifReads, tag, parallel, slow,
+                     externalTriggers);
+}
+
+AstCFunc* V3Order::orderUntriggered(const std::vector<V3Sched::ProcessList*>& logic,  //
+                                    const V3Sched::CovergroupRefBindings& cgRefBindings,
+                                    const V3Sched::VirtIfaceClockedReads& vifReads,  //
+                                    const string& tag) {
+    const std::set<uint32_t> noTriggers;
+    return orderImpl(logic, nullptr, nullptr, cgRefBindings, vifReads, tag, false, false,
+                     [&noTriggers](const AstVarScope*) { return &noTriggers; });
 }

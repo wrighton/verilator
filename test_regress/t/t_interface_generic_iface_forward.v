@@ -202,7 +202,6 @@ endmodule
 module t;
   ifc #(.PARAM(5)) a ();
   mid1 mid1_i (.b(a));
-  initial a.v = 13;
 
   ifc #(.PARAM(7)) n7 ();
   ifc #(.PARAM(15)) n15 ();
@@ -278,6 +277,7 @@ module t;
   end
 
   initial begin
+    a.v = 13;
     #10;
     $write("*-* All Finished *-*\n");
     $finish;

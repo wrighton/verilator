@@ -8,9 +8,9 @@
                                                : ... note: In instance 't'
    73 |   localparam UNRANGED = 'h1_0000_0005;
       |                         ^~~~~~~~~~~~~
-%Warning-WIDTHEXPAND: t/t_lint_width_bad.v:88:18: Operator ASSIGNW expects 5 bits on the Assign RHS, but Assign RHS's VARREF 'in' generates 4 bits.
-                                                : ... note: In instance 't.p4'
-   88 |   wire [4:0] out = in;
+%Warning-WIDTHEXPAND: t/t_lint_width_bad.v:111:18: Operator ASSIGNW expects 5 bits on the Assign RHS, but Assign RHS's VARREF 'in' generates 4 bits.
+                                                 : ... note: In instance 't.p4'
+  111 |   wire [4:0] out = in;
       |                  ^
                       ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
                       ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
@@ -111,4 +111,28 @@
                                                 : ... note: In instance 't'
    70 |   initial $display("%0d", int'(type(6'd45 == 5'd25)'(1'b1)));
       |                                           ^~
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:97:12: Operator ASSOCSEL expects 8 bits on the Associative select, but Associative select's VARREF 'wide_index' generates 16 bits.
+                                               : ... note: In instance 't'
+   97 |     by_byte[wide_index] = 1;
+      |            ^
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:98:13: Operator METHODCALL 'exists' expects 8 bits on the argument, but argument's VARREF 'wide_index' generates 16 bits.
+                                               : ... note: In instance 't'
+   98 |     by_byte.exists(wide_index);
+      |             ^~~~~~
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:99:13: Operator METHODCALL 'delete' expects 8 bits on the argument, but argument's VARREF 'wide_index' generates 16 bits.
+                                               : ... note: In instance 't'
+   99 |     by_byte.delete(wide_index);
+      |             ^~~~~~
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:100:12: Operator ASSOCSEL expects 2 bits on the Associative select, but Associative select's VARREF 'wide_index' generates 16 bits.
+                                                : ... note: In instance 't'
+  100 |     by_enum[wide_index] = 1;
+      |            ^
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:101:13: Operator METHODCALL 'exists' expects 2 bits on the argument, but argument's VARREF 'wide_index' generates 16 bits.
+                                                : ... note: In instance 't'
+  101 |     by_enum.exists(wide_index);
+      |             ^~~~~~
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:102:13: Operator METHODCALL 'delete' expects 2 bits on the argument, but argument's VARREF 'wide_index' generates 16 bits.
+                                                : ... note: In instance 't'
+  102 |     by_enum.delete(wide_index);
+      |             ^~~~~~
 %Error: Exiting due to

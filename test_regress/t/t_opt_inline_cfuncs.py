@@ -12,14 +12,14 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=[
-    "--stats", "--timing", "--inline-cfuncs-product", "200", "--dumpi-V3InlineCFuncs", "9"
+    "--stats", "--binary", "--inline-cfuncs-product", "200", "--dumpi-V3InlineCFuncs", "9"
 ])
 
 test.execute()
 
 if test.vlt:
-    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, calls inlined\s+(\d+)', 5)
-    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, functions inlined\s+(\d+)', 5)
-    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, functions removed\s+(\d+)', 6)
+    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, calls inlined\s+(\d+)', 4)
+    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, functions inlined\s+(\d+)', 4)
+    test.file_grep(test.stats, r'Optimizations, Inline CFuncs, functions removed\s+(\d+)', 5)
 
 test.passes()

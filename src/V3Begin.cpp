@@ -381,6 +381,8 @@ class BeginVisitor final : public VNVisitor {
                 if (m_ftaskp->fvarp() == nodep) {
                     m_ftaskp->fvarp(portp);
                     nodep->funcReturn(false);
+                } else {
+                    nodep->funcStaticArg(true);
                 }
                 // A default value V3WidthCommit kept stays with the port
                 if (nodep->valuep()) pushDeletep(nodep->valuep()->unlinkFrBack());

@@ -18,7 +18,7 @@ module t (
 
   string s;
 
-  integer cyc = 0;
+  int cyc;
 
   // Check constification
   // verilog_format: off

@@ -8,7 +8,7 @@ module t (
     input clk
 );
 
-  integer cyc = 0;
+  int cyc;
 
   string s, s2;
   logic [11:0] w = 12'h041;

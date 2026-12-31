@@ -335,6 +335,15 @@ private:
             dontDump(nodep->thenp());
         }
     }
+    void visit(AstLoop* nodep) override {
+        if (m_ignoreRemaining) return;
+        const VisitBase vb{this, nodep};
+        iterateChildrenConst(nodep);
+        // An await in the body ends the count there, so no later iteration is counted
+        if (!m_ignoreRemaining) {
+            m_instrCount = V3InstrCount::mulCounts(m_instrCount, nodep->iterationsEst());
+        }
+    }
     void visit(AstCAwait* nodep) override {
         if (m_ignoreRemaining) return;
         iterateChildrenConst(nodep);

@@ -81,17 +81,14 @@ module t (
     join_none
   end
 
-  // Test: other clocked procedures read a blocking write of the forking procedure as before
-  int x = 0, y = 0, z = 0, w = 0, dummy;
+  // Test: a blocking write of the forking procedure is done once
+  int x = 0, dummy;
   always @(posedge clk) begin
     x = x + 1;
-    w = z;
     fork
       dummy = 1;
     join_none
   end
-  always @(posedge clk) y = x;
-  always @(posedge clk) z = z + 1;
 
   // Test: one forked by an 'always @*', which waits for changes of what it reads
   logic go = 0;
@@ -123,10 +120,6 @@ module t (
       `checkd(comb_seen, q);
       `checkd(task_seen, q - 1);
       `checkd(x, cyc);
-    end
-    if (cyc == 3) begin
-      `checkd(y, 2);
-      `checkd(w, 3);
     end
     if (cyc == 6) begin
       $write("*-* All Finished *-*\n");

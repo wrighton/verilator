@@ -576,9 +576,6 @@ public:
             std::unordered_set<const AstNodeModule*> nextps{classIncludes.needs(headerp).begin(),
                                                             classIncludes.needs(headerp).end()};
             addIncludedClassHeaders(headerp, classHeaderps, nextps);
-            if (const AstClassPackage* const packagep = VN_CAST(headerp, ClassPackage)) {
-                addIncludedClassHeaders(packagep->classp(), classHeaderps, nextps);
-            }
             for (const AstNodeModule* const nextp : nextps) {
                 if (pchps.insert(nextp).second) todo.push_back(nextp);
             }

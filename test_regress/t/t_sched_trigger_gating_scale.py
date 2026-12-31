@@ -22,8 +22,7 @@ RATIO_MAX = 3  # Linear scaling gives 2x per doubling, quadratic gives 4x
 
 
 def marks(size):
-    test.compile(timing_loop=True,
-                 verilator_flags2=["--timing", "--stats", "-GSize=" + str(size)],
+    test.compile(verilator_flags2=["--binary", "--stats", "-GSize=" + str(size)],
                  verilator_make_gmake=False)
     found = re.search(r"Scheduling, 'act' gated trigger marks\s+(\d+)",
                       test.file_contents(test.stats))
