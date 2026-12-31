@@ -1014,7 +1014,14 @@ private:
         iterateChildren(nodep);
         editDType(nodep);
         UINFO(6, " Replace " << nodep << " w/ " << nodep->lhsp());
-        nodep->replaceWith(nodep->lhsp()->unlinkFrBack());
+        AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
+        // A cast to the other signedness around this one made only this one's type so
+        if (nodep->dtypep()->skipRefToEnump()->isIntegralOrPacked()
+            && lhsp->dtypep()->skipRefToEnump()->isIntegralOrPacked()
+            && lhsp->width() == nodep->width() && lhsp->isSigned() != nodep->isSigned()) {
+            lhsp->dtypeFrom(nodep);
+        }
+        nodep->replaceWith(lhsp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstConstraint* nodep) override {

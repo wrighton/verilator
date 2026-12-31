@@ -5028,17 +5028,41 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         if (m_vup->final()) {
-            // CastSize not needed once sizes determined, but a stream stays the operand of a cast
+            // CastSize not needed once sizes determined, but a stream stays the operand of a cast.
+            // So does a signed operator whose unsigned one gives another result, as sizing the
+            // expression around the cast again would otherwise make it unsigned with that
+            // expression (IEEE 1800-2023 6.24.1, 11.8.1).
             AstNodeExpr* underp = nodep->lhsp()->unlinkFrBack();
-            if (VN_IS(underp, NodeStream)) underp = new AstCastWrap{underp->fileline(), underp};
+            const bool signMatters
+                = nodep->isSigned() && underp->exists([](const AstNodeBiop* const opp) {
+                      return VN_IS(opp, DivS) || VN_IS(opp, ModDivS) || VN_IS(opp, ShiftRS);
+                  });
+            if (VN_IS(underp, NodeStream) || signMatters) {
+                underp = new AstCastWrap{underp->fileline(), underp};
+            }
             nodep->replaceWithKeepDType(underp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
         // UINFOTREE(1, nodep, "", "CastSizeOut");
     }
     void visit(AstCastWrap* nodep) override {
-        // Inserted by V3Width only so we know has been resolved
-        userIterateAndNext(nodep->lhsp(), WidthVP{nodep->dtypep(), BOTH, STREAM_USE_CAST}.p());
+        // Inserted by V3Width only so we know has been resolved. What is around it changes neither
+        // the operand's size nor its signedness, so size the operand in the first stage alone;
+        // doing so in both doubles the time with each nested cast.
+        if (!m_vup->prelim()) return;
+        AstNodeDType* dtypep = nodep->dtypep();
+        userIterateAndNext(nodep->lhsp(), WidthVP{dtypep, PRELIM, STREAM_USE_CAST}.p());
+        // A cast to the other signedness doesn't change the operand's arithmetic
+        // (IEEE 1800-2023 6.24.1, 11.8.1)
+        const AstNodeExpr* const lhsp = nodep->lhsp();
+        if (dtypep->skipRefToEnump()->isIntegralOrPacked()
+            && lhsp->dtypep()->skipRefToEnump()->isIntegralOrPacked()
+            && lhsp->isSigned() != nodep->isSigned()) {
+            dtypep = nodep->findBitOrLogicDType(nodep->width(), nodep->widthMin(),
+                                                lhsp->dtypep()->numeric(),
+                                                nodep->isFourstateOrNoDtype());
+        }
+        userIterateAndNext(nodep->lhsp(), WidthVP{dtypep, FINAL, STREAM_USE_CAST}.p());
     }
     void castSized(AstNode* nodep, AstNode* underp, int width) {
         const AstBasicDType* underDtp = VN_CAST(underp->dtypep(), BasicDType);
