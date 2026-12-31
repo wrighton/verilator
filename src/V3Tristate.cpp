@@ -12499,6 +12499,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Whether a driver of value exprp drives all bits or none, by an enable which is no constant
     static bool isEnabledDriver(const AstNodeExpr* exprp) {
         const auto isAllZ = [](const AstNodeExpr* valuep) {
+            // Branch coverage counts in the value
+            if (const AstExprStmt* const stmtp = VN_CAST(valuep, ExprStmt))
+                valuep = stmtp->resultp();
             const AstConst* const constp = VN_CAST(valuep, Const);
             return constp && constp->num().isAllZ();
         };
