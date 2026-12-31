@@ -1,0 +1,42 @@
+%Warning-MULTIDRIVEN: t/t_tri_iface_port_conflict_bad.v:17:16: Variable driven by multiple module output ports: 'p'
+                                                             : ... note: In instance 't.u_tied_if'
+                      t/t_tri_iface_port_conflict_bad.v:63:19: ... Location of output port connection
+   63 |       .o(u_two_if.p),
+      |                   ^
+                      t/t_tri_iface_port_conflict_bad.v:75:20: ... Location of other output port connection
+   75 |       .o(u_tied_if.p),
+      |                    ^
+   17 |     inout wire p,
+      |                ^
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
+%Warning-MULTIDRIVEN: t/t_tri_iface_port_conflict_bad.v:57:8: Signal 'm' has more than one driver, which may conflict, some through port 'p' of an interface
+                                                            : ... note: In instance 't'
+                      t/t_tri_iface_port_conflict_bad.v:17:16: ... Location of interface port
+   57 |   wire m;
+      |        ^
+   17 |     inout wire p,
+      |                ^
+%Warning-MULTIDRIVEN: t/t_tri_iface_port_conflict_bad.v:69:8: Signal 'k' has more than one driver, which may conflict, some through port 'p' of an interface
+                                                            : ... note: In instance 't'
+                      t/t_tri_iface_port_conflict_bad.v:17:16: ... Location of interface port
+   69 |   wire k;
+      |        ^
+   17 |     inout wire p,
+      |                ^
+%Warning-MULTIDRIVEN: t/t_tri_iface_port_conflict_bad.v:44:8: Bit [0] of signal 't.n' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_tri_iface_port_conflict_bad.v:10:16: ... Location of offending driver
+   10 |     inout wire p,
+      |                ^
+                      t/t_tri_iface_port_conflict_bad.v:44:8: ... Location of offending driver
+   44 |   wire n;
+      |        ^
+%Warning-MULTIDRIVEN: t/t_tri_iface_port_conflict_bad.v:10:16: Bit [0] of signal 't.u_if.p__en' have multiple combinational drivers. This can cause performance degradation.
+                                                             : ... note: In instance 't.u_if'
+                      t/t_tri_iface_port_conflict_bad.v:10:16: ... Location of offending driver
+   10 |     inout wire p,
+      |                ^
+                      t/t_tri_iface_port_conflict_bad.v:10:16: ... Location of offending driver
+   10 |     inout wire p,
+      |                ^
+%Error: Exiting due to

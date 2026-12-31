@@ -3996,6 +3996,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength outStrength1 = VStrength::STRONG;  // Its strength for 1s, if unequal
         bool strongDrivers = true;  // A port whose own drivers all drive with strong strength
         bool wiredConnection = false;  // A port an instance connects to a wired net
+        bool unequalNet = false;  // On a net with drivers that are no equals, see markUnequalNets
         AstAssignW* resolvedAssignp = nullptr;  // Assignment of its resolved value or enable
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
@@ -4317,6 +4318,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool converted = false;  // Its own drivers were made contributions
     };
     std::unordered_map<const AstVar*, IfaceOwn> m_ifaceOwn;  // Per interface net
+    // Of ports of interfaces driven through references, the nets with more than one driver
+    std::unordered_map<const AstVar*, std::vector<AstVar*>> m_multiDriverNets;
     // Case equalities and case statements reading interface variables, by the variable they
     // read, to compare its enable when it is resolved (compareIfaceCaseEnables)
     std::unordered_map<const AstNode*, AstVar*> m_ifaceCaseVarps;
@@ -12376,6 +12379,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
             });
         }
+        std::unordered_set<const AstVar*> warnedNetps;
         for (AstVar* const invarp : m_ifaceContribVarps) {
             std::vector<IfaceContribution>& contribs = m_ifaceContribs.at(invarp);
             AstNodeModule* const ifaceModp = findParentModule(invarp);
@@ -12440,9 +12444,23 @@ class TristateVisitor final : public TristateBaseVisitor {
             const auto ownIt = m_ifaceOwn.find(invarp);
             if (outVarp && m_varAux(invarp).strongDrivers && !invarp->isWiredNet()
                 && !m_varAux(invarp).wiredConnection
-                && (ownIt == m_ifaceOwn.end() || !ownIt->second.pinContrib)) {
+                && (ownIt == m_ifaceOwn.end() || !ownIt->second.pinContrib
+                    || !m_varAux(invarp).unequalNet)) {
                 mergePortContribs(outVarp, envarp, enp, orp);
                 ++m_statIfacePortContribs;
+                if (ownIt == m_ifaceOwn.end() || !ownIt->second.pinContrib) continue;
+                for (AstVar* const netp : m_multiDriverNets[invarp]) {
+                    if (!warnedNetps.emplace(netp).second) continue;
+                    netp->v3warn(MULTIDRIVEN,
+                                 "Signal " << netp->prettyNameQ()
+                                           << " has more than one driver, which may conflict, "
+                                              "some through port "
+                                           << invarp->prettyNameQ() << " of an interface\n"
+                                           << invarp->warnOther()
+                                           << "... Location of interface port\n"
+                                           << netp->warnContextPrimary() << '\n'
+                                           << invarp->warnContextSecondary());
+                }
                 continue;
             }
 
@@ -12478,6 +12496,229 @@ class TristateVisitor final : public TristateBaseVisitor {
                                            new AstNot{fl, enp->cloneTreePure(false)}}});
         enAssp->rhsp(new AstOr{fl, enp, enAssp->rhsp()->unlinkFrBack()});
     }
+    // Whether a driver of value exprp drives all bits or none, by an enable which is no constant
+    static bool isEnabledDriver(const AstNodeExpr* exprp) {
+        const auto isAllZ = [](const AstNodeExpr* valuep) {
+            const AstConst* const constp = VN_CAST(valuep, Const);
+            return constp && constp->num().isAllZ();
+        };
+        if (const AstCond* const condp = VN_CAST(exprp, Cond)) {
+            return isAllZ(condp->thenp()) != isAllZ(condp->elsep())
+                   && !VN_IS(condp->condp(), Const);
+        }
+        const AstBufIf1* const bufp = VN_CAST(exprp, BufIf1);
+        return bufp && !VN_IS(bufp->lhsp(), Const);
+    }
+    // The nets with more than one driver, over all modules they are connected through. Of the
+    // drivers of an interface's net through instances of that in one module, those of the
+    // instance with the most count.
+    class DriverCounter final {
+        // TYPES
+        struct Driver final {
+            const AstVar* portp;  // Port of an instance, or nullptr for an assignment or pull
+            std::string instance;  // Interface instance of the net it is through, if any
+            bool local;  // In the module declaring the net
+        };
+        // STATE
+        std::unordered_map<const AstVar*, std::vector<Driver>> m_drivers;  // By net
+        std::unordered_map<const AstVar*, std::vector<AstVar*>> m_outerps;  // Nets ports are on
+        std::unordered_map<const AstVar*, size_t> m_counts;  // Results of count
+        std::unordered_map<const AstNode*, std::string> m_instances;  // Of references through one
+        std::unordered_set<const AstVar*> m_readps;  // Variables read
+
+        // METHODS
+        void addDrivers(const AstNode* nodep, const AstVar* portp) {
+            nodep->foreach([&](const AstNodeVarRef* refp) {
+                if (!refp->access().isWriteOrRW()) return;
+                const auto it = m_instances.find(refp);
+                m_drivers[refp->varp()].push_back(
+                    {portp, it == m_instances.end() ? "" : it->second, VN_IS(refp, VarRef)});
+            });
+        }
+        // The number of drivers of net varp in its module and below, and through interfaces
+        size_t count(const AstVar* varp) {
+            const auto pair = m_counts.emplace(varp, 0);
+            if (!pair.second) return pair.first->second;
+            size_t sum = 0;
+            std::map<std::string, size_t> sums;  // Of each instance
+            size_t most = 0;  // Of these
+            const auto it = m_drivers.find(varp);
+            if (it != m_drivers.end()) {
+                for (const Driver& driver : it->second) {
+                    const size_t drivers = !driver.portp
+                                               ? 1
+                                               : std::max<size_t>(count(driver.portp),
+                                                                  driver.portp->isInout() ? 0 : 1);
+                    if (driver.instance.empty()) {
+                        sum += drivers;
+                    } else {
+                        most = std::max(most, sums[driver.instance] += drivers);
+                    }
+                }
+            }
+            return m_counts[varp] = sum + most;
+        }
+
+        // Whether net varp is driven in its module, or else assigned through a reference
+        bool hasAssignment(const AstVar* varp, bool local) const {
+            const auto it = m_drivers.find(varp);
+            return it != m_drivers.end()
+                   && std::any_of(it->second.begin(), it->second.end(), [&](const Driver& driver) {
+                          return driver.local == local && (local || !driver.portp);
+                      });
+        }
+        // Whether net varp, or a port on it, is read
+        bool isRead(const AstVar* varp) const {
+            std::unordered_set<const AstVar*> visited{varp};
+            std::vector<const AstVar*> netps{varp};
+            for (size_t i = 0; i < netps.size(); ++i) {
+                if (m_readps.count(netps[i])) return true;
+                const auto it = m_drivers.find(netps[i]);
+                if (it == m_drivers.end()) continue;
+                for (const Driver& driver : it->second) {
+                    if (driver.portp && visited.emplace(driver.portp).second) {
+                        netps.push_back(driver.portp);
+                    }
+                }
+            }
+            return false;
+        }
+
+    public:
+        explicit DriverCounter(const TristateNodeIndex& nodes) {
+            for (const AstNode* modp = v3Global.rootp()->modulesp(); modp; modp = modp->nextp()) {
+                std::unordered_set<std::string> cells;
+                modp->foreach([&](const AstCell* cellp) { cells.emplace(cellp->name()); });
+                modp->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isReadOnly()) m_readps.emplace(refp->varp());
+                    const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef);
+                    if (xrefp && cells.count(xrefp->dotted())) {
+                        m_instances.emplace(xrefp, modp->name() + "." + xrefp->dotted());
+                    }
+                });
+            }
+            nodes.foreach(
+                [this](const AstNodeAssign* assignp) { addDrivers(assignp->lhsp(), nullptr); });
+            nodes.foreach([this](const AstPull* pullp) { addDrivers(pullp->lhsp(), nullptr); });
+            nodes.foreach([this](const AstPin* pinp) {
+                const AstVar* const portp = pinp->modVarp();
+                if (!portp || !portp->isWritable() || !pinp->exprp()) return;
+                addDrivers(pinp->exprp(), portp);
+                pinp->exprp()->foreach(
+                    [&](const AstNodeVarRef* refp) { m_outerps[portp].push_back(refp->varp()); });
+            });
+        }
+        // The outermost nets port varp is on that have more than one driver, and which V3Dfg
+        // warned of where the port was not resolved with them (see dfgAllowMultidriveTri). That
+        // did not of a net not read. Where nothing in its interface drives the port, nor did it of
+        // a wire of an interface, nor of a net of a tristate type, unless the port is on that
+        // through another one, not driven by an assignment through a reference, and one is read.
+        std::vector<AstVar*> findMultiDriverNets(AstVar* varp) {
+            std::vector<AstVar*> multiDriverps;
+            const bool local = hasAssignment(varp, true);
+            struct Net final {
+                AstVar* varp;
+                size_t ports;  // Number of ports before it
+                bool read;  // One of these is read
+                bool assigned;  // The last of these is assigned through a reference
+            };
+            std::unordered_set<const AstVar*> visited{varp};
+            std::vector<Net> nets{{varp, 0, false, false}};
+            for (size_t i = 0; i < nets.size(); ++i) {
+                const Net net = nets[i];
+                const auto it = m_outerps.find(net.varp);
+                if (it == m_outerps.end()) {
+                    bool warned = local;
+                    if (!warned && net.varp->varType() == VVarType::WIRE) {
+                        warned = !VN_IS(findParentModule(net.varp), Iface);
+                    } else if (!warned) {
+                        warned = net.ports > 1 && net.read && !net.assigned;
+                    }
+                    if (warned && isRead(net.varp) && count(net.varp) > 1) {
+                        multiDriverps.push_back(net.varp);
+                    }
+                    continue;
+                }
+                const bool read = net.read || m_readps.count(net.varp);
+                // With several instances, which one is assigned isn't known
+                const bool assigned = it->second.size() == 1 && hasAssignment(net.varp, false);
+                for (AstVar* const outerp : it->second) {
+                    if (visited.emplace(outerp).second) {
+                        nets.push_back({outerp, net.ports + 1, read, assigned});
+                    }
+                }
+            }
+            return multiDriverps;
+        }
+    };
+    // Mark the nets, over all modules they are connected through, which are wired, or have a pull,
+    // or a driver of other than strong strength, or one not enabled as a whole. Drivers of these
+    // can't be resolved as equals, or conflict, which MULTIDRIVEN might tell of.
+    void markUnequalNets(const TristateNodeIndex& nodes) {
+        // Only looked at for ports of interfaces connected to ports of modules writing them
+        std::vector<AstVar*> portps;
+        nodes.foreach([&](const AstPin* pinp) {
+            if (!pinp->modVarp() || !pinp->modVarp()->isWritable() || !pinp->exprp()) return;
+            pinp->exprp()->foreach([&](const AstVarXRef* refp) {
+                if (refp->varp()->isIO()) portps.push_back(refp->varp());
+            });
+        });
+        if (portps.empty()) return;
+        // Warn of these, as V3Dfg does of the drivers of such a port where not resolved here, as
+        // whether more than one is on at a time isn't known
+        if (v3Global.opt.fDfg()) {
+            DriverCounter counter{nodes};
+            for (AstVar* const portp : portps) {
+                std::vector<AstVar*>& multiDriverps = m_multiDriverNets[portp];
+                if (multiDriverps.empty()) multiDriverps = counter.findMultiDriverNets(portp);
+            }
+        }
+        std::vector<AstVar*> varps;  // Marked
+        const auto mark = [&](AstVar* varp) {
+            bool& marked = m_varAux(varp).unequalNet;
+            if (!marked) varps.push_back(varp);
+            marked = true;
+        };
+        nodes.foreach([&](AstNodeAssign* assignp) {
+            bool equal = isEnabledDriver(assignp->rhsp());
+            if (AstAssignW* const assignWp = VN_CAST(assignp, AssignW)) {
+                if (AstStrengthSpec* const specp = assignWp->strengthSpecp()) {
+                    equal &= specp->strength0() == VStrength::STRONG
+                             && specp->strength1() == VStrength::STRONG;
+                }
+            }
+            if (equal) return;
+            assignp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW()
+                    && (refp->varp()->isNet() || refp->varp()->isIO())) {
+                    mark(refp->varp());
+                }
+            });
+        });
+        nodes.foreach([&](const AstPull* pullp) {
+            pullp->lhsp()->foreach([&](const AstNodeVarRef* refp) { mark(refp->varp()); });
+        });
+        std::unordered_map<const AstVar*, std::vector<AstVar*>> outerps;  // By port
+        std::unordered_map<const AstVar*, std::vector<AstVar*>> innerps;  // Ports, by connection
+        nodes.foreach([&](const AstPin* pinp) {
+            AstVar* const portp = pinp->modVarp();
+            if (!portp || !pinp->exprp()) return;
+            if (portp->isWiredNet()) mark(portp);
+            pinp->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->varp()->isWiredNet()) mark(refp->varp());
+                if (portp->isWritable()) outerps[portp].push_back(refp->varp());
+                innerps[refp->varp()].push_back(portp);
+            });
+        });
+        // To the outermost nets, then from these to all ports on them
+        for (const auto* const mapp : {&outerps, &innerps}) {
+            for (size_t i = 0; i < varps.size(); ++i) {
+                const auto it = mapp->find(varps[i]);
+                if (it == mapp->end()) continue;
+                for (AstVar* const varp : it->second) mark(varp);
+            }
+        }
+    }
     // An input port driven across hierarchy, driven by its connection, is a strong driver of
     // the net it resolves to, enabled where the connection's enable is, if it has one (see
     // m_zInputs)
@@ -12508,6 +12749,7 @@ public:
         // added, and the analyses reading variables pass over those, as neither ports nor
         // initialized
         const TristateNodeIndex nodes{netlistp};
+        markUnequalNets(nodes);
         // Resolve an enable in the variable's own module even when its first observer is
         // a case comparison in a module processed later. Do not make ordinary variables
         // tristate merely because they are compared with Z.
