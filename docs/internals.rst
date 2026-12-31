@@ -500,6 +500,10 @@ regions as defined in the standard:
   variable that is used in the explicit sensitivity list of some clocked or
   hybrid logic, is assigned to the 'act' region.
 
+- If a part ``V3Split`` made of a clocked block is assigned to the 'act'
+  region by this, so are the other parts of that block. The part might
+  trigger a process, which then runs after all of the block.
+
 - All other logic is assigned to the 'nba' region.
 
 For completeness, note that a subset of the 'act' region logic,

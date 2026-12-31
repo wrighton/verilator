@@ -80,6 +80,7 @@
 #include "V3Sched.h"
 #include "V3Stats.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -185,6 +186,7 @@ class SplitVisitor final : public VNVisitor {
     // The variables a fire of each event variable reads, see V3Sched::eventIffReads
     const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
     bool m_clocked = false;  // Under a clocked AstActive
+    uint32_t m_lastSplitId = 0;  // The last AstAlways::splitId() given
     // Nonblocking assignments in the block with an intra-assignment timing control
     std::vector<AstAssignDly*> m_delayedNbaps;
     VDouble0 m_statSplits;  // Statistic tracking
@@ -458,6 +460,10 @@ class SplitVisitor final : public VNVisitor {
             VL_DO_DANGLING(restp->unlinkFrBackWithNext()->deleteTree(), restp);
         }
 
+        // The parts must run in one scheduling region, see V3SchedPartition. This includes those
+        // an earlier run of this pass made of the same block.
+        if (m_clocked && !nodep->splitId()) nodep->splitId(++m_lastSplitId);
+
         // Every color has a statement in it. Reuse the original block for the
         // first color, and add a new block after it for each of the rest.
         nodep->addStmtsp(lists.begin()->second);
@@ -471,6 +477,7 @@ class SplitVisitor final : public VNVisitor {
         for (auto it = std::next(lists.begin()); it != lists.end(); ++it) {
             AstAlways* const newp = new AstAlways{flp, kwd, nullptr, it->second};
             newp->userComb(nodep->userComb());
+            newp->splitId(nodep->splitId());
             newp->user3(1);  // Do not split again
             lastp->addNextHere(newp);
             lastp = newp;
@@ -609,6 +616,10 @@ class SplitVisitor final : public VNVisitor {
     // CONSTRUCTORS
     explicit SplitVisitor(AstNetlist* nodep)
         : m_eventIffReads{V3Sched::eventIffReads(nodep)} {
+        // Do not give one that an earlier run of this pass gave
+        nodep->foreach([this](const AstAlways* alwaysp) {
+            m_lastSplitId = std::max(m_lastSplitId, alwaysp->splitId());
+        });
         iterate(nodep);
     }
     ~SplitVisitor() override {

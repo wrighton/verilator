@@ -830,11 +830,13 @@ void AstAlways::dump(std::ostream& str) const {
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
     if (userComb()) str << " [UCOMB]";
     if (comboStar()) str << " [COMBOSTAR]";
+    if (splitId()) str << " [SPLIT" << splitId() << "]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, userComb);
     dumpJsonBoolFuncIf(str, comboStar);
+    if (splitId()) dumpJsonNum(str, "splitId", splitId());
     dumpJsonGen(str);
 }
 void AstAlwaysReactive::dump(std::ostream& str) const {

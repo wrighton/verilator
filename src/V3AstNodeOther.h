@@ -4052,6 +4052,7 @@ class AstAlways final : public AstNodeProcedure {
     VAlwaysKwd m_keyword;
     bool m_userComb = false;  // A user's always_comb, run once per change of its inputs
     bool m_comboStar = false;  // Was 'always @*' or 'always @(*)', see V3WidthCommit
+    uint32_t m_splitId = 0;  // Same for all parts V3Split made of a clocked block, else 0
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -4071,6 +4072,8 @@ public:
     void userComb(bool flag) { m_userComb = flag; }
     bool comboStar() const { return m_comboStar; }
     void comboStar(bool flag) { m_comboStar = flag; }
+    uint32_t splitId() const { return m_splitId; }
+    void splitId(uint32_t id) { m_splitId = id; }
     bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
         const AstAlways* const asamep = VN_DBG_AS(samep, Always);
         return m_userComb == asamep->m_userComb && m_comboStar == asamep->m_comboStar;

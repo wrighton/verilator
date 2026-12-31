@@ -118,6 +118,21 @@ public:
     // LCOV_EXCL_STOP
 };
 
+// The parts V3Split made of one block. If one is in the 'act' region, as it may trigger a process,
+// all must be, as that process then runs after all of the block, not only after that part.
+class SchedSplitVertex final : public V3GraphVertex {
+    VL_RTTI_IMPL(SchedSplitVertex, V3GraphVertex)
+
+public:
+    explicit SchedSplitVertex(V3Graph* graphp)
+        : V3GraphVertex{graphp} {}
+
+    // LCOV_EXCL_START // Debug code
+    string name() const override VL_MT_STABLE { return "SPLIT"; }
+    string dotShape() const override { return "diamond"; }
+    // LCOV_EXCL_STOP
+};
+
 class SchedGraphBuilder final {
     // NODE STATE
     // AstVarScope::user1p() -> SchedVarVertex
@@ -131,6 +146,8 @@ class SchedGraphBuilder final {
     V3Graph* const m_graphp = new V3Graph;  // The dataflow graph being built
     // The vertices associated with a unique AstSenItem
     std::unordered_map<VNRef<AstSenItem>, SchedSenVertex*> m_senVertices;
+    // The vertices associated with the parts of a split block, by AstAlways::splitId()
+    std::unordered_map<uint32_t, SchedSplitVertex*> m_splitVertices;
     // Predicate for whether a read of the given variable triggers this block
     std::function<bool(AstVarScope*)> m_readTriggersThisLogic;
     // The DPI export trigger variable, if any
@@ -185,6 +202,15 @@ class SchedGraphBuilder final {
         AstSenTree* const senTreep = process.m_senTreep;
 
         SchedLogicVertex* const logicVtxp = new SchedLogicVertex{m_graphp, process};
+
+        // Add edge to what connects the parts of a split block
+        if (const AstAlways* const alwaysp = VN_CAST(nodep, Always)) {
+            if (const uint32_t splitId = alwaysp->splitId()) {
+                SchedSplitVertex*& vtxpr = m_splitVertices[splitId];
+                if (!vtxpr) vtxpr = new SchedSplitVertex{m_graphp};
+                new V3GraphEdge{m_graphp, logicVtxp, vtxpr, 1};
+            }
+        }
 
         // Clocked or hybrid logic has explicit sensitivity, so add edge from sensitivity vertex
         if (!senTreep->hasCombo()) {
@@ -576,8 +602,9 @@ private:
     }
     // Mark the logic whose move to 'act' would also move logic evaluating a library with effects
     // after the 'inact' region, or with unknown effects: what is moved with logic
-    // (see traceActiveRegion) is what feeds it, and the other writers of what it writes, so walk
-    // the other way from such logic, to what it feeds and to what writes alongside it
+    // (see traceActiveRegion) is what feeds it, the other writers of what it writes, and the
+    // other parts of its block, so walk the other way from such logic, to what it feeds, to what
+    // writes alongside it, and to the other parts
     void markMovesLate(size_t nLogic,
                        const std::unordered_map<const AstVarScope*, V3GraphVertex*>& varVtxps) {
         std::unordered_set<const V3GraphVertex*> marked;
@@ -594,7 +621,7 @@ private:
             queue.pop_back();
             if (!marked.emplace(vtxp).second) continue;
             for (const V3GraphEdge& edge : vtxp->outEdges()) queue.push_back(edge.top());
-            if (!vtxp->is<SchedVarVertex>()) continue;
+            if (!vtxp->is<SchedVarVertex>() && !vtxp->is<SchedSplitVertex>()) continue;
             for (const V3GraphEdge& edge : vtxp->inEdges()) {
                 if (edge.fromp()->is<SchedLogicVertex>()) queue.push_back(edge.fromp());
             }
@@ -843,7 +870,10 @@ public:
     size_t nVisits() const { return m_nVisits; }
 };
 
-void traceActiveRegion(std::vector<V3GraphVertex*>& queue, const bool markClocks) {
+// Mark what is in the active region, from the vertices in 'queue', with color 1. If 'withSplits',
+// also the other parts of split blocks, and with color 2.
+void traceActiveRegion(std::vector<V3GraphVertex*>& queue, const bool markClocks,
+                       const bool withSplits) {
     // Depth first traversal
     while (!queue.empty()) {
         // Pop next work item
@@ -853,7 +883,7 @@ void traceActiveRegion(std::vector<V3GraphVertex*>& queue, const bool markClocks
         if (vtx.color() != 0) continue;
 
         // Mark vertex as being in active region
-        vtx.color(1);
+        vtx.color(withSplits ? 2 : 1);
 
         // Enqueue all parent vertices that feed this vertex.
         for (V3GraphEdge& edge : vtx.inEdges()) queue.push_back(edge.fromp());
@@ -869,6 +899,10 @@ void traceActiveRegion(std::vector<V3GraphVertex*>& queue, const bool markClocks
         // settings of that variable will be in the active region.
         if (vtx.is<SchedLogicVertex>()) {
             for (V3GraphEdge& edge : vtx.outEdges()) {
+                if (edge.top()->is<SchedSplitVertex>()) {
+                    if (withSplits) queue.push_back(edge.top());
+                    continue;
+                }
                 UASSERT(edge.top()->is<SchedVarVertex>(), "Should be var vertex");
                 queue.push_back(edge.top());
             }
@@ -899,18 +933,40 @@ std::pair<size_t, size_t> colorActiveRegion(V3Graph& graph,
                 if (senVtxp->senItemp()->forceUpdate() == forceUpdate) queue.push_back(&vtx);
             }
         }
-        traceActiveRegion(queue, !forceUpdate);
+        traceActiveRegion(queue, !forceUpdate, false);
     }
-    if (seeds.empty()) return {0, 0};
-    // Then from the logic pinned for #0 delays, which drives no clock
-    const size_t nBefore = countActiveLogic(graph);
-    size_t nSeeds = 0;
-    for (V3GraphVertex* const vtxp : seeds) {
-        if (vtxp->is<SchedLogicVertex>() && !vtxp->color()) ++nSeeds;
+    std::pair<size_t, size_t> moved{0, 0};
+    if (!seeds.empty()) {
+        // Then from the logic pinned for #0 delays, which drives no clock
+        const size_t nBefore = countActiveLogic(graph);
+        size_t nSeeds = 0;
+        for (V3GraphVertex* const vtxp : seeds) {
+            if (vtxp->is<SchedLogicVertex>() && !vtxp->color()) ++nSeeds;
+        }
+        queue = seeds;
+        traceActiveRegion(queue, false, false);
+        moved = {nSeeds, countActiveLogic(graph) - nBefore - nSeeds};
     }
-    queue = seeds;
-    traceActiveRegion(queue, false);
-    return {nSeeds, countActiveLogic(graph) - nBefore - nSeeds};
+    // Then from the split blocks with a part in the active region. This drives no clock.
+    for (V3GraphVertex& vtx : graph.vertices()) {
+        if (!vtx.is<SchedSplitVertex>()) continue;
+        for (const V3GraphEdge& edge : vtx.inEdges()) {
+            if (!edge.fromp()->color()) continue;
+            queue.push_back(&vtx);
+            break;
+        }
+    }
+    traceActiveRegion(queue, false, true);
+    size_t nMoved = 0;
+    for (const V3GraphVertex& vtx : graph.vertices()) {
+        const SchedLogicVertex* const logicVtxp = vtx.cast<const SchedLogicVertex>();
+        if (!logicVtxp || vtx.color() != 2) continue;
+        ++nMoved;
+        UINFO(4, "Moved to 'act' to keep split blocks in one region: " << logicVtxp->procp());
+    }
+    V3Stats::addStat("Scheduling, logic moved to 'act' to keep split blocks in one region",
+                     nMoved);
+    return moved;
 }
 
 }  // namespace
