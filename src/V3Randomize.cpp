@@ -3659,7 +3659,6 @@ class RandomizeVisitor final : public VNVisitor {
     //  AstNodeFTask::user2p()  -> AstNodeModule*. Pointer to containing module
     //  AstEnumDType::user2()   -> AstVarRef*. Reference to table with enum values, to clone
     //  AstClass::user2p()      -> AstVar*.  Rand mode state variable
-    //  AstVar::user3()         -> bool. Handled in constraints (skipped by __VBasicRand)
     //  AstClass::user4p()      -> AstVar*.  Constraint mode state variable
     //  AstNodeFTaskRef::user4() -> bool.  Processed
     //  Other user3/user4 fields are used by the solver back-end, see V3SolverSmt.cpp
@@ -3797,6 +3796,8 @@ class RandomizeVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, bool> m_classesConstrainArrays;
     // Classes declaring constraints on arrays, found before the constraints are lowered
     std::unordered_set<const AstClass*> m_arrayConstrainers;
+    // Of each randomized class, the variables its solve sets, which its __VBasicRand leaves out
+    std::unordered_map<const AstClass*, std::unordered_set<const AstVar*>> m_solvedps;
     // Classes 'randomize() with' calls through a handle of which lowerInlineDelegated lowered
     std::vector<AstClass*> m_inlineSetupClassps;
     std::unordered_set<const AstClass*> m_inlineSetupClassSet;  // As m_inlineSetupClassps
@@ -5662,7 +5663,7 @@ class RandomizeVisitor final : public VNVisitor {
                 // randomized without their callbacks
                 const auto it = pre ? m_walkedVarps.end() : m_walkedVarps.find(memberVarp);
                 AstVar* const walkedVarp = it == m_walkedVarps.end() ? nullptr : it->second;
-                UASSERT_OBJ(pre || walkedVarp || memberVarp->user3()
+                UASSERT_OBJ(pre || walkedVarp || isSolved(classp, memberVarp)
                                 || !classInRandHandleCycle(handleArrayClassp(memberVarp)),
                             memberVarp, "Array of a cycle with no record of its walk");
                 AstNodeStmt* stmtp;
@@ -7271,9 +7272,7 @@ class RandomizeVisitor final : public VNVisitor {
     bool hasSolvedElems(const AstVar* const memberVarp) {
         if (!RandomizeUtil::isClassHandleArray(memberVarp)) return false;
         // Also one that only the constraints of an object holding objects of the class read
-        if (!memberVarp->user3() && !m_solverp->constraintReadps().count(memberVarp)) {
-            return false;
-        }
+        if (!m_solverp->constraintReadps().count(memberVarp)) return false;
         AstClass* const elemClassp = handleArrayClassp(memberVarp);
         return classInRandHandleCycle(elemClassp)
                || elemClassp->existsMember([&](const AstClass*, const AstVar* varp) {
@@ -7311,7 +7310,7 @@ class RandomizeVisitor final : public VNVisitor {
         if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
         // Objects of a cycle that its own randomization walks, for the post-randomize phase,
         // which takes them as that walk keeps them (see m_walkedVarps)
-        if (!memberVarp->user3() && classInRandHandleCycle(elemClassp)
+        if (!isSolved(classp, memberVarp) && classInRandHandleCycle(elemClassp)
             && isRandTarget(elemClassp)) {
             AstVar* const walkedVarp = getCreateWalkedVarp(ownerClassp, memberVarp);
             loopp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
@@ -7391,10 +7390,16 @@ class RandomizeVisitor final : public VNVisitor {
         return wrapIfRandMode(classp, memberVarp,
                               new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), loopp, false});
     }
+    // Whether the solve of an object of classp sets its variable varp
+    bool isSolved(const AstClass* const classp, const AstVar* const varp) const {
+        const auto it = m_solvedps.find(classp);
+        return it != m_solvedps.end() && it->second.count(varp);
+    }
     // Build __VBasicRand. If split (basicRandSplit), it is __VBasicRandVars, __VBasicRandElems
     // then __VBasicRandObjs.
     void addBasicRandomizeBody(AstFunc* const basicRandomizep, AstClass* const nodep,
                                AstVar* randModeVarp) {
+        m_solvedps[nodep] = m_solverp->solvedVars(nodep);
         // __VBasicRandVars runs no callback, __VBasicRandElems the randomization of the objects
         // the solve may constrain (__VBasicRandElemsFailPre the pre_randomize of those of a
         // cycle), __VBasicRandObjs that of the others, __VBasicRandObjsPre the pre_randomize of
@@ -7455,7 +7460,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (!memberVarp->rand().isRandomizable()) return;
             // Of the objects of an array of handles handled in constraints, the solve sets only
             // the value members
-            if (memberVarp->user3() && RandomizeUtil::isClassHandleArray(memberVarp)
+            if (isSolved(nodep, memberVarp) && RandomizeUtil::isClassHandleArray(memberVarp)
                 && !classInRandHandleCycle(handleArrayClassp(memberVarp))) {
                 elemsFuncp->addStmtsp(newElemObjectsRandp(fl, classp, memberVarp, elemsFuncp));
             }
@@ -7474,7 +7479,7 @@ class RandomizeVisitor final : public VNVisitor {
                 setp->dtypeSetUInt32();
                 newp->addStmtsp(new AstAssign{fl, setp, new AstConst{fl, 0}});
             }
-            if (memberVarp->user3()) {
+            if (isSolved(nodep, memberVarp)) {
                 // Handled in constraints, but for the objects of class handles in it
                 addSolvedHandleRandStmts(varsFuncp, classp, memberVarp);
                 return;
@@ -8294,8 +8299,10 @@ class RandomizeVisitor final : public VNVisitor {
             randomizep->addStmtsp(
                 newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
         }
-        AstNodeExpr* const beginValp
-            = m_solverp->lowerClassRandomize(nodep, randomizep, randModeVarp, globalOwner);
+        // Also in a cycle of rand class handles, as the constraints of an object of the cycle may
+        // set the variables of this one through its handle.
+        AstNodeExpr* const beginValp = m_solverp->lowerClassRandomize(
+            nodep, randomizep, randModeVarp, globalOwner || classInRandHandleCycle(nodep));
 
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
@@ -9078,12 +9085,6 @@ public:
         m_hasStaticRandc = nodep->exists([](const AstVar* const varp) {
             return varp->isRandC() && varp->lifetime().isStatic();
         });
-        // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
-        // Runs before any class is lowered. Only a randomized class counts, and
-        // only a leaf owned by the constraint's own class: a leaf reached through
-        // a global constraint stays basic-randomized so a standalone randomize()
-        // of its type still randomizes it (issue #7833); a class-typed sub-object
-        // is skipped so its own members are still basic-randomized.
         nodep->foreach([&](AstClass* const classp) {
             if (!classp->user1()) return;
             // Before any class unlinks the member-selects of the constraints it shares
@@ -9093,14 +9094,6 @@ public:
                 // class inherits
                 if (constraintsReadMemberObjs(classp)) m_readsMemberObjsClassps.insert(classp);
             }
-            classp->foreachMember([&](AstClass* const ownerClassp, AstConstraint* const constrp) {
-                constrp->foreach([&](AstMemberRef* const memberRefp) {
-                    AstVar* const varp = memberRefp->varp();
-                    if (VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)) return;
-                    if (VN_AS(varp->user2p(), NodeModule) != ownerClassp) return;
-                    if (!varp->user3()) varp->user3(true);
-                });
-            });
         });
 
         // The objects of rand handles, of the handle's class or a class extending or implementing

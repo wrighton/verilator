@@ -31,10 +31,10 @@
 //    of the class, the rand_mode/constraint_mode state (RandomizeMode in
 //    user1() of the variables and constraints, the mode arrays in
 //    RandModeVars), and, for inline sites, the captured 'with' items.
-//  * Variable ownership: __VBasicRand skips variables with AstVar::user3()
-//    set. The front end sets it on variables named in a class's own
-//    constraints; a back-end sets it on any other variable it assigns, before
-//    the front end emits __VBasicRand for the class.
+//  * Variable ownership: __VBasicRand of a class skips the variables that
+//    solvedVars() returns for it, those the solve of its objects sets, asked
+//    for once the class is lowered. A class with the variable but not the
+//    constraint still randomizes it.
 //  * Output: a site hook either returns the solver result for the front end
 //    to assign, or for inline sites assigns the function's return value
 //    itself. __VBasicRand runs only after a successful solve (IEEE 1800-2023

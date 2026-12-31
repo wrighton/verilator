@@ -425,6 +425,8 @@ class RandSetupTasks final {
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     std::vector<std::pair<AstClass*, AstTask*>> m_taskps;  // Per class, in the order made
     std::unordered_map<const AstClass*, AstTask*> m_taskOf;  // As m_taskps
+    // The variables of an object that each task registers, or the setup of a constraint
+    std::unordered_map<const AstNodeFTask*, std::unordered_set<const AstVar*>> m_registeredps;
 
 public:
     explicit RandSetupTasks(VMemberMap& memberMap)
@@ -436,6 +438,14 @@ public:
         return it == m_taskOf.end() ? nullptr : it->second;
     }
     const std::vector<std::pair<AstClass*, AstTask*>>& all() const { return m_taskps; }
+    void addRegistered(const AstNodeFTask* taskp, const AstVar* varp) {
+        m_registeredps[taskp].insert(varp);
+    }
+    // Add the variables of an object that taskp registers to varps
+    void getRegistered(const AstNodeFTask* taskp, std::unordered_set<const AstVar*>& varps) const {
+        const auto it = m_registeredps.find(taskp);
+        if (it != m_registeredps.end()) varps.insert(it->second.begin(), it->second.end());
+    }
 };
 
 class V3SolverLowering VL_NOT_FINAL {
@@ -557,6 +567,8 @@ public:
     virtual AstNodeExpr* lowerClassRandomize(AstClass* classp, AstFunc* randomizep,
                                              AstVar* randModeVarp, bool keepSolution)
         = 0;
+    // The variables of an object of classp that its solve sets, once classp is lowered
+    virtual std::unordered_set<const AstVar*> solvedVars(AstClass* classp) = 0;
     // Class randomize(): add statements that must follow the solver result,
     // after the front end has emitted the assignment that evaluates it
     virtual void addAfterClassSolve(AstClass* classp, AstFunc* randomizep) = 0;

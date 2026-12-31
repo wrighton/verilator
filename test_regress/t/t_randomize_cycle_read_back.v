@@ -150,8 +150,12 @@ module t;
     DHolder dh;
     Der d;
     P p;
+    P p2;
+    P p3;
     int res;
     int moved;
+    int p2_moved;
+    int p3_moved;
     bit [3:0] v;
     h = new;
     ah = new;
@@ -159,7 +163,12 @@ module t;
     nh = new;
     dh = new;
     p = newPair();
+    p2 = new;
+    p3 = newPair();
+    p3.q.p = new;
     moved = 0;
+    p2_moved = 0;
+    p3_moved = 0;
     repeat (20) begin
       v = h.s.v;
       h.s.pres = 0;
@@ -190,8 +199,20 @@ module t;
       res = p.q.randomize();
       `checkd(res, 1);
       `checkd(p.q.v > p.v, 1'b1);
+      // As one whose 'v' no constraint reads, for lack of an object holding it
+      v = p2.v;
+      res = p2.randomize();
+      `checkd(res, 1);
+      if (p2.v != v) ++p2_moved;
+      v = p3.v;
+      res = p3.randomize();
+      `checkd(res, 1);
+      `checkd(p3.q.v > p3.q.p.v, 1'b1);
+      if (p3.v != v) ++p3_moved;
     end
     `checkd(moved > 5, 1'b1);
+    `checkd(p2_moved > 5, 1'b1);
+    `checkd(p3_moved > 5, 1'b1);
     // A failed call changes none
     h.bad = 1;
     v = h.s.q.v;
