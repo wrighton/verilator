@@ -17,6 +17,6 @@ test.execute()
 
 # The copy of the signal written by a non-blocking assignment is still substituted
 test.file_grep(test.stats, r'Optimizations, DFG, DfgToAst, expressions inlined\s+(\d+)', 1)
-test.file_grep(test.stats, r'Optimizations, Gate signals inlined\s+(\d+)', 18)
+test.file_grep(test.stats, r'Optimizations, Gate signals inlined\s+(\d+)', 30)
 
 test.passes()

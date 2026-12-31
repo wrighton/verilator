@@ -18,9 +18,6 @@
 %Warning-UNUSEDLOOP: t/t_lint_unusedloop_removed_bad.v:158:5: Loop is not used and will be optimized out
   158 |     while (always_false);
       |     ^~~~~
-%Warning-UNUSEDLOOP: t/t_lint_unusedloop_removed_bad.v:291:7: Loop is not used and will be optimized out
-  291 |       while (m_2_ticked);
-      |       ^~~~~
 %Warning-UNUSEDLOOP: t/t_lint_unusedloop_removed_bad.v:185:5: Loop condition is always false
   185 |     while (always_zero) begin
       |     ^~~~~

@@ -18,6 +18,6 @@ test.execute()
 if test.vlt_all:
     test.file_grep(
         test.stats,
-        r"Scheduling, logic moved to 'act' to keep split blocks in one region\s+(\d+)", 15)
+        r"Scheduling, logic moved to 'act' to keep split blocks in one region\s+(\d+)", 13)
 
 test.passes()
