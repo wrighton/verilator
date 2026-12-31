@@ -1283,6 +1283,11 @@ Summary:
    Rarely needed. Disable on-demand evaluation of state only observable
    via the run time model descriptors.
 
+.. option:: -fno-skip-unchanged
+
+   Rarely needed. Disable skipping large combinational logic while the
+   variables it reads keep the values they had when it last ran.
+
 .. option:: -fno-slice
 
    Rarely needed. Disable converting assignments of whole unpacked arrays into

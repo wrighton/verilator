@@ -1615,6 +1615,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-freloop", FOnOff, &m_fReloop);
     DECL_OPTION("-freorder", FOnOff, &m_fReorder);
     DECL_OPTION("-frtmd-ondemand", FOnOff, &m_fRtmdOnDemand);
+    DECL_OPTION("-fskip-unchanged", FOnOff, &m_fSkipUnchanged);
     DECL_OPTION("-fslice", FOnOff, &m_fSlice);
     DECL_OPTION("-fslice-element-limit", CbVal, [this, fl](const char* valp) {
         m_fSliceElementLimit = std::atoi(valp);
@@ -2533,6 +2534,7 @@ void V3Options::optimize(int level) {
     m_fReloop = flag;
     m_fReorder = flag;
     m_fRtmdOnDemand = flag;
+    m_fSkipUnchanged = flag;
     m_fSplit = flag;
     m_fSubst = flag;
     m_fSubstConst = flag;

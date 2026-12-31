@@ -249,12 +249,29 @@ inline bool accessesRuntimeState(AstNode* nodep) {
 bool addDpiImportEffects(const AstCFunc* funcp, bool& sideEffect, bool& foreign, bool& contextDpi,
                          bool& isPublic, bool& endsTimeStep, bool& late, bool& assertCtl);
 
+// Remove from 'varps' the variables 'procp' may read a bit of before writing it. 'loopStepsr' is
+// the steps left to run through loops, see computeImplicitSensitivities.
+void keepOnlyWrittenFirst(AstNodeProcedure* procp, std::unordered_set<const AstVarScope*>& varps,
+                          LoopSteps& loopStepsr);
+// The number of bits of a value of the data type, or 0 if it is not packed or an unpacked array
+// of packed elements
+int flatWidth(const AstNodeDType* dtypep);
+
 }  // namespace util
 
 using VarScopes = std::vector<AstVarScope*>;
 
 //============================================================================
 // A process being scheduled, with the AstScope it is under, and its sensitivities
+
+// What it takes to skip a large process computing variables from others while the ones it reads
+// keep their values, see markSkippable. All copies of the process write the same variables, so
+// share this.
+struct UnchangedSkip final {
+    AstVarScope* m_ranp;  // Set once the process ran
+    // Each variable read, with the variable holding its value when the process last ran
+    std::vector<std::pair<AstVarScope*, AstVarScope*>> m_prevps;
+};
 
 struct Process final {
     AstScope* m_scopep;  // The scope the process is under
@@ -265,6 +282,8 @@ struct Process final {
     // Variables updated by other than clocked logic that m_procp may access in the functions it
     // calls, or through class handles (see util::findCalleeAccesses)
     std::vector<std::shared_ptr<const VarScopes>> m_indirectAccesses{};
+    // Set if the process is to be skipped while what it reads is unchanged, else nullptr
+    std::shared_ptr<const UnchangedSkip> m_skipp{};
 };
 
 //============================================================================

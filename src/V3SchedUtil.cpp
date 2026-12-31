@@ -1399,6 +1399,15 @@ public:
     }
 };
 
+int flatWidth(const AstNodeDType* dtypep) { return flatWidthOf(dtypep); }
+
+void keepOnlyWrittenFirst(AstNodeProcedure* procp, std::unordered_set<const AstVarScope*>& varps,
+                          LoopSteps& loopStepsr) {
+    const std::unordered_set<const AstVarScope*> othersRead
+        = SchedReadFirstVisitor::apply(procp, varps, loopStepsr);
+    for (const AstVarScope* const vscp : othersRead) varps.erase(vscp);
+}
+
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
                              size_t& excludedr, ReadRangesList& triggersr, LoopSteps* loopStepsp) {

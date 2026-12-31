@@ -49,6 +49,7 @@
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
 #include "V3Hasher.h"
+#include "V3InstrCount.h"
 #include "V3Order.h"
 #include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
@@ -663,6 +664,39 @@ void createRtmdcombRegion(AstNetlist* netlistp, LogicClasses& logicClasses,
                                                       vifReads, "rtmdcomb");
     util::splitCheck(bodyp);
     netlistp->evalFuncp(VEval::RTMDCOMB)->addStmtsp(util::callVoidFunc(bodyp));
+}
+
+// Skip the processes marked by markSkippable if nothing they read changed since they last ran
+void applySkips(ProcessList& processes) {
+    for (const Process& process : processes) {
+        if (!process.m_skipp) continue;
+        AstNodeProcedure* const procp = process.m_procp;
+        FileLine* const flp = procp->fileline();
+        AstNodeStmt* const bodyp = procp->stmtsp()->unlinkFrBackWithNext();
+        const auto newRefp = [&](AstVarScope* vscp, const VAccess& access) {
+            return new AstVarRef{flp, vscp, access};
+        };
+        AstNodeExpr* condp = new AstNot{flp, newRefp(process.m_skipp->m_ranp, VAccess::READ)};
+        AstNodeStmt* stmtsp = util::setVar(process.m_skipp->m_ranp, 1);
+        for (const auto& pair : process.m_skipp->m_prevps) {
+            AstNodeExpr* changedp;
+            if (VN_IS(pair.first->dtypep()->skipRefp(), UnpackArrayDType)) {
+                changedp = new AstCMethodHard{flp, newRefp(pair.second, VAccess::READ),
+                                              VCMethod::UNPACKED_NEQ,
+                                              newRefp(pair.first, VAccess::READ)};
+                changedp->dtypeSetBit();
+            } else {
+                changedp = new AstNeq{flp, newRefp(pair.first, VAccess::READ),
+                                      newRefp(pair.second, VAccess::READ)};
+            }
+            condp = new AstLogOr{flp, condp, changedp};
+            stmtsp->addNext(new AstAssign{flp, newRefp(pair.second, VAccess::WRITE),
+                                          newRefp(pair.first, VAccess::READ)});
+        }
+        AstIf* const ifp = new AstIf{flp, condp, stmtsp};
+        ifp->addThensp(bodyp);
+        procp->addStmtsp(ifp);
+    }
 }
 
 //============================================================================
@@ -1945,6 +1979,8 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     };
     // Each distinct set of external triggers, stored once
     std::set<std::set<uint32_t>> icoTriggerSets;
+
+    applySkips(logic);
 
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
@@ -5616,6 +5652,166 @@ static bool libComboHasSelfState(AstNode* procp,
 
 // Whether an input port is integral or packed, or an unpacked array of those, with
 // at most MAX_WORDS words of storage, so a byte comparison detects any change
+// Skipping large combinational processes while what they read is unchanged
+
+// Whether the process only computes variables from other variables, so gives the same results if
+// run again with those unchanged. If so, returns the variables it reads and writes.
+bool onlyComputesVariables(AstNodeProcedure* procp, std::vector<AstVarScope*>& reads,
+                           std::vector<AstVarScope*>& writes) {
+    if (procp->isSuspendable() || procp->needsVlProcess()) return false;
+    std::unordered_set<const AstVarScope*> seenReads;
+    std::unordered_set<const AstVarScope*> seenWrites;
+    return procp->forall([&](AstNode* nodep) {
+        if (nodep == procp) return true;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            AstVarScope* const vscp = refp->varScopep();
+            if (vscp->varp()->ignoreSchedWrite()) return false;
+            if (refp->access().isReadOrRW() && seenReads.emplace(vscp).second) {
+                reads.push_back(vscp);
+            }
+            if (refp->access().isWriteOrRW() && seenWrites.emplace(vscp).second) {
+                writes.push_back(vscp);
+            }
+            return true;
+        }
+        if (VN_IS(nodep, NodeStmt)) {
+            return VN_IS(nodep, Assign) || VN_IS(nodep, AssignW) || VN_IS(nodep, If)
+                   || VN_IS(nodep, Loop) || VN_IS(nodep, LoopTest) || VN_IS(nodep, JumpBlock)
+                   || VN_IS(nodep, JumpGo) || VN_IS(nodep, StmtExpr) || VN_IS(nodep, Comment);
+        }
+        // Not pure as it holds statements, but those are considered as such
+        if (VN_IS(nodep, ExprStmt)) return true;
+        // Only expressions known to compute their value from their operands. Others may also use
+        // state that is not in the variables referenced, such as members of objects, variables
+        // of called functions, the time, assertion controls, or variables of C++ code.
+        if (VN_IS(nodep, NodeExpr)) {
+            const bool computes
+                = VN_IS(nodep, Const) || VN_IS(nodep, CReset) || VN_IS(nodep, NodeUniop)
+                  || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop) || VN_IS(nodep, NodeQuadop)
+                  || VN_IS(nodep, StructSel) || VN_IS(nodep, ConsArray) || VN_IS(nodep, ConsStruct)
+                  || VN_IS(nodep, MatchMasked) || VN_IS(nodep, CvtArrayToArray)
+                  || VN_IS(nodep, CvtArrayToPacked) || VN_IS(nodep, CvtPackedToArray)
+                  || VN_IS(nodep, CvtUnpackToUnpack);
+            if (!computes) return false;
+        }
+        return !icoReadsHiddenState(nodep);
+    });
+}
+
+// Whether only processes may write the variable, so not C++ code, a 'force', or a write through
+// a virtual interface or a class handle
+bool onlyWrittenByProcesses(const AstVar* varp) {
+    return !varp->isSigUserRWPublic() && !varp->isWrittenByDpi() && !varp->isPrimaryInish()
+           && !varp->sensIfacep() && !varp->isVirtIface() && !varp->isForced()
+           && !varp->isClassMember() && !varp->isWrittenBySuspendable();
+}
+
+// Find large combinational processes to skip while the variables they read are unchanged, as
+// their results still hold then. A process runs on a change of anything in its fan-in, though
+// often what it reads itself stays the same, for example if that selects among many values.
+void markSkippable(AstNetlist* netlistp, LogicClasses& logicClasses) {
+    constexpr uint64_t MIN_COST = 2000;  // Of a process worth considering
+    constexpr uint64_t MIN_COST_PER_WORD = 40;  // Per word it reads, to compare and to copy
+    struct Candidate final {
+        Process& m_process;  // The process
+        std::vector<AstVarScope*> m_inputs;  // Variables read, other than those it writes
+        std::vector<AstVarScope*> m_writes;  // Variables written
+    };
+    std::vector<Candidate> candidates;
+    std::map<std::string, size_t> kept;  // Number of large processes not skipped, by reason
+    util::LoopSteps loopSteps;  // To run through loops, see util::keepOnlyWrittenFirst
+    for (Process& process : logicClasses.m_comb) {
+        Candidate candidate{process, {}, {}};
+        std::vector<AstVarScope*> reads;
+        if (!onlyComputesVariables(process.m_procp, reads, candidate.m_writes)) continue;
+        const uint64_t cost = V3InstrCount::count(process.m_procp, false);
+        if (cost < MIN_COST) continue;
+        const std::unordered_set<const AstVarScope*> writes{candidate.m_writes.begin(),
+                                                            candidate.m_writes.end()};
+        std::unordered_set<const AstVarScope*> writtenFirst;  // Results it also reads
+        uint64_t words = 0;
+        bool packed = true;
+        for (AstVarScope* const vscp : reads) {
+            if (writes.count(vscp)) {
+                writtenFirst.emplace(vscp);
+            } else {
+                const int width = util::flatWidth(vscp->dtypep());
+                if (!width) packed = false;
+                words += VL_WORDS_I(width);
+                candidate.m_inputs.push_back(vscp);
+            }
+        }
+        const size_t nReadResults = writtenFirst.size();
+        if (!packed) {
+            ++kept["reads unpacked types"];
+        } else if (cost < MIN_COST_PER_WORD * words) {
+            ++kept["reads much for its cost"];
+        } else if (!std::all_of(writes.begin(), writes.end(), [](const AstVarScope* vscp) {
+                       return onlyWrittenByProcesses(vscp->varp());
+                   })) {
+            ++kept["results written other than by processes"];
+        } else if (util::keepOnlyWrittenFirst(process.m_procp, writtenFirst, loopSteps),
+                   writtenFirst.size() != nReadResults) {
+            // Its results depend on what they were
+            ++kept["may read a result before writing it"];
+        } else {
+            candidates.push_back(std::move(candidate));
+        }
+    }
+    size_t nSkipped = 0;
+    if (!candidates.empty()) {
+        // The only process writing each result, or nullptr if there are others
+        std::unordered_map<const AstVarScope*, const AstNode*> writerps;
+        for (const Candidate& candidate : candidates) {
+            for (const AstVarScope* const vscp : candidate.m_writes) {
+                const auto pair = writerps.emplace(vscp, candidate.m_process.m_procp);
+                if (!pair.second) pair.first->second = nullptr;
+            }
+        }
+        const auto addWriter = [&](const AstNode* writerp) {
+            writerp->foreach([&](const AstVarRef* refp) {
+                if (!refp->access().isWriteOrRW()) return;
+                const auto it = writerps.find(refp->varScopep());
+                if (it != writerps.end() && it->second != writerp) it->second = nullptr;
+            });
+        };
+        for (const ProcessList* const listp :
+             {&logicClasses.m_comb, &logicClasses.m_clocked, &logicClasses.m_hybrid,
+              &logicClasses.m_changed, &logicClasses.m_postponed, &logicClasses.m_observed,
+              &logicClasses.m_reactive, &logicClasses.m_rtmdComb}) {
+            for (const Process& process : *listp) addWriter(process.m_procp);
+        }
+        netlistp->foreach([&](const AstCFunc* funcp) { addWriter(funcp); });
+        // Create the variables
+        V3UniqueNames ranNames{"__VskipRan"};
+        V3UniqueNames prevNames{"__VskipPrev"};
+        AstTopScope* const topScopep = netlistp->topScopep();
+        for (const Candidate& candidate : candidates) {
+            if (!std::all_of(candidate.m_writes.begin(), candidate.m_writes.end(),
+                             [&](const AstVarScope* vscp) { return writerps.at(vscp); })) {
+                ++kept["results also written elsewhere"];
+                continue;
+            }
+            const auto skipp = std::make_shared<UnchangedSkip>();
+            skipp->m_ranp = topScopep->createTemp(ranNames.get(""), 1);
+            for (AstVarScope* const vscp : candidate.m_inputs) {
+                skipp->m_prevps.emplace_back(
+                    vscp,
+                    topScopep->createTemp(prevNames.get(vscp->varp()->name()), vscp->dtypep()));
+            }
+            candidate.m_process.m_skipp = skipp;
+            ++nSkipped;
+        }
+    }
+    V3Stats::addStat("Scheduling, large combinational processes skipped if unchanged", nSkipped);
+    for (const auto& pair : kept) {
+        V3Stats::addStat("Scheduling, large combinational processes always run, " + pair.first,
+                         pair.second);
+    }
+}
+
+//============================================================================
+
 static bool libComboGuardablePort(const AstNodeDType* dtypep) {
     static constexpr uint64_t MAX_WORDS = 1024;
     uint64_t elements = 1;
@@ -5855,6 +6051,9 @@ void schedule(AstNetlist* netlistp) {
         V3Stats::statsStage("sched-break-cycles");
     }
 
+    // Step 5b: Find the combinational logic to skip while what it reads is unchanged
+    if (v3Global.opt.fSkipUnchanged()) markSkippable(netlistp, logicClasses);
+
     // Step 6: Create 'settle' region that restores the combinational invariant
     createSettle(netlistp, staticp, senExprBuilder, logicClasses, cgRefBindings,
                  virtIfaceTriggers.m_clockedReads);
@@ -5897,6 +6096,15 @@ void schedule(AstNetlist* netlistp) {
         && libGuardable) {
         v3Global.libComboGuard(true);
         V3Stats::addStat("Scheduling, library combo eval guard enabled", 1);
+    }
+
+    // Step 8b: Apply this, after the analysis above of what the logic reads. For the input
+    // combinational logic, this is after the further analysis when creating it.
+    for (ProcessList* const listp :
+         {&logicRegions.m_pre, &logicRegions.m_act, &logicRegions.m_nba, &logicRegions.m_obs,
+          &logicRegions.m_react, &logicReplicas.m_act, &logicReplicas.m_nba, &logicReplicas.m_obs,
+          &logicReplicas.m_react}) {
+        applySkips(*listp);
     }
 
     // Step 9: Create the input combinational logic
