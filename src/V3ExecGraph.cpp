@@ -298,7 +298,7 @@ public:
     }
 
     uint32_t id() const { return m_id; }
-    uint32_t scheduleOn(const ExecMTask* mtaskp, uint32_t bestThreadId) {
+    uint64_t scheduleOn(const ExecMTask* mtaskp, uint32_t bestThreadId) {
         mtasks.emplace(mtaskp);
         const uint64_t bestEndTime = mtaskp->predictStart() + mtaskp->cost();
         m_endTime = std::max(m_endTime, bestEndTime);
@@ -553,6 +553,7 @@ public:
         AstVarScope* const trigVscp = new AstVarScope{flp, scopep, varp};
         selfTestHierFirst(trigVscp);
         selfTestNormalFirst(trigVscp);
+        selfTestCostOver32Bits(trigVscp);
         VL_DO_DANGLING(trigVscp->deleteTree(), trigVscp);
         VL_DO_DANGLING(scopep->deleteTree(), scopep);
         VL_DO_DANGLING(varp->deleteTree(), varp);
@@ -735,6 +736,45 @@ public:
 
         UASSERT_SELFTEST(packer.completionTime(scheduled[1], t1p, 0), 1100);
         UASSERT_SELFTEST(packer.completionTime(scheduled[1], t1p, 1), 1130);
+
+        for (V3GraphVertex& vtx : graph.vertices()) vtx.as<ExecMTask>()->funcp()->deleteTree();
+        VL_DO_DANGLING(execGraphp->deleteTree(), execGraphp);
+        ThreadSchedule::s_mtaskState.clear();
+    }
+
+    static void selfTestCostOver32Bits(AstVarScope* trigVscp) {
+        FileLine* const flp = v3Global.rootp()->fileline();
+        AstExecGraph* const execGraphp = new AstExecGraph{flp, "test", trigVscp};
+        V3Graph& graph = *execGraphp->depGraphp();
+        const auto makeBody = [&]() -> AstNodeStmt* { return new AstComment{flp, ""}; };
+        // Independent tasks, the first of them ending at a time that is 0 in 32 bits
+        constexpr uint64_t longCost = 1ULL << 32;
+        ExecMTask* const t0p = new ExecMTask{execGraphp, nullptr, makeBody()};
+        t0p->cost(longCost);
+        t0p->priority(longCost);
+        ExecMTask* const t1p = new ExecMTask{execGraphp, nullptr, makeBody()};
+        t1p->cost(100);
+        t1p->priority(100);
+        ExecMTask* const t2p = new ExecMTask{execGraphp, nullptr, makeBody()};
+        t2p->cost(50);
+        t2p->priority(50);
+
+        PackThreads packer{2,  // Threads
+                           0,  // Threads for hierarchical tasks
+                           3,  // Sandbag numerator
+                           10};  // Sandbag denom
+
+        const std::vector<ThreadSchedule> scheduled = packer.pack(graph);
+        UASSERT_SELFTEST(scheduled.size(), 1);
+        UASSERT_SELFTEST(scheduled[0].endTime(), longCost);
+
+        // The thread of the first task is busy, so the others go to the other thread
+        UASSERT_SELFTEST(ThreadSchedule::threadId(t0p), 0);
+        UASSERT_SELFTEST(ThreadSchedule::threadId(t1p), 1);
+        UASSERT_SELFTEST(ThreadSchedule::threadId(t2p), 1);
+        UASSERT_SELFTEST(ThreadSchedule::endTime(t0p), longCost);
+        UASSERT_SELFTEST(ThreadSchedule::startTime(t1p), 0);
+        UASSERT_SELFTEST(ThreadSchedule::startTime(t2p), 100);
 
         for (V3GraphVertex& vtx : graph.vertices()) vtx.as<ExecMTask>()->funcp()->deleteTree();
         VL_DO_DANGLING(execGraphp->deleteTree(), execGraphp);
