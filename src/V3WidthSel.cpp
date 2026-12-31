@@ -349,6 +349,12 @@ class WidthSelVisitor final : public VNVisitor {
         if (!isOperator(indexp) || indexp->width() >= VL_IDATASIZE) return indexp;
         return newWidenedIndex(indexp, VL_IDATASIZE, indexp->isSigned());
     }
+    // Return index 'indexp' of a queue or dynamic array, extended to an integer as it is signed,
+    // as later passes may replace it with an expression of another signedness
+    static AstNodeExpr* newQueueIndex(AstNodeExpr* indexp) {
+        if (indexp->width() >= VL_IDATASIZE) return indexp;
+        return newWidenedIndex(indexp, VL_IDATASIZE, indexp->isSigned());
+    }
     // Whether index 'indexp' is read as signed. An index of up to 32 bits is an integer, so a
     // 32-bit unsigned index with its top bit set is negative, as other simulators take it.
     static bool indexSigned(const AstNodeExpr* indexp) {
@@ -723,7 +729,8 @@ class WidthSelVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (VN_IS(ddtypep, DynArrayDType)) {
             // SELBIT(array, index) -> DYNARRAYSEL(array, index)
-            AstDynArraySel* const newp = new AstDynArraySel{nodep->fileline(), fromp, rhsp};
+            AstDynArraySel* const newp
+                = new AstDynArraySel{nodep->fileline(), fromp, newQueueIndex(rhsp)};
             UINFOTREE(9, newp, "", "SELBTq");
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -731,9 +738,9 @@ class WidthSelVisitor final : public VNVisitor {
             // SELBIT(queue, index) -> QUEUESEL(queue, index)
             AstQueueSel* newp;
             if (AstNodeExpr* const backnessp = selQueueBackness(rhsp)) {
-                newp = new AstQueueSel{nodep->fileline(), fromp, backnessp, true};
+                newp = new AstQueueSel{nodep->fileline(), fromp, newQueueIndex(backnessp), true};
             } else {
-                newp = new AstQueueSel{nodep->fileline(), fromp, rhsp};
+                newp = new AstQueueSel{nodep->fileline(), fromp, newQueueIndex(rhsp)};
             }
             UINFOTREE(9, newp, "", "SELBTq");
             nodep->replaceWith(newp);
