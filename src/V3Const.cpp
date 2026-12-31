@@ -2766,6 +2766,10 @@ class ConstVisitor final : public VNVisitor {
         UASSERT_OBJ(!(VN_IS(oldp, Const) && !VN_AS(oldp, Const)->num().isFourState()), oldp,
                     "Already constant??");
         AstConst* const newp = new AstConst{oldp->fileline(), num};
+        // A value given as a signed number is not negative in an unsigned type
+        if (num.isSigned() && !oldp->isSigned() && num.width() == oldp->width()) {
+            newp->num().isSigned(false);
+        }
         if (!origParamName.empty()) newp->origParamName(origParamName);
         if (oldp->dtypep()) {
             oldp->replaceWithKeepDType(newp);
