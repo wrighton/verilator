@@ -1904,6 +1904,20 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    // Put the number of a constant bound in its data type, as AstRange reads it, since the type is
+    // made unsigned later, and all must read the same bound
+    static void commitBound(AstNodeExpr* boundp) {
+        AstConst* const constp = VN_CAST(boundp, Const);
+        if (!constp || constp->num().width() < constp->width()) return;
+        const AstNodeDType* const typep = constp->dtypep()->skipRefOrNullp();
+        if (!typep || !typep->isIntegralOrPacked()) return;
+        if (constp->num().width() > constp->width()) {
+            V3Number num{constp, constp->width()};
+            num.opAssign(constp->num());
+            constp->num() = num;
+        }
+        constp->num().isSigned(constp->isSigned());
+    }
     void visit(AstRange* nodep) override {
         // Real: Not allowed
         // Signed: unsigned output, input either
@@ -1917,6 +1931,8 @@ class WidthVisitor final : public VNVisitor {
         checkConstantOrReplace(nodep->rightp(), true,
                                "right side of bit range isn't a two-state constant"
                                " (IEEE 1800-2023 6.9.1)");
+        commitBound(nodep->leftp());
+        commitBound(nodep->rightp());
         if (m_vup->prelim()) {
             // Don't need to iterate because V3Const already constified
             const int width = nodep->elementsConst();
@@ -2675,6 +2691,23 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->didWidthAndSet()) return;
         userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH}.p());
     }
+    // Put the value of a parameter, given as a constant of another width, in the parameter's type,
+    // that 'nodep' has, as its width is otherwise taken from the number, but its sign from the
+    // type
+    static void sizeParamValue(AstConst* nodep) {
+        const V3Number& num = nodep->num();
+        if (nodep->origParamName().empty() || num.width() == nodep->width()) return;
+        const AstNodeDType* const typep = nodep->dtypep()->skipRefOrNullp();
+        if (!nodep->width() || !typep || !typep->isIntegralOrPacked()) return;
+        V3Number sized{nodep, nodep->width()};
+        if (num.isSigned() && num.width() < nodep->width()) {
+            sized.opExtendS(num, num.width());
+        } else {
+            sized.opAssign(num);
+        }
+        sized.isSigned(nodep->isSigned());
+        nodep->num() = sized;
+    }
     void visit(AstConst* nodep) override {
         // The node got setup with the signed/real state of the node.
         // However a later operation may have changed the node->signed w/o changing
@@ -2704,6 +2737,7 @@ class WidthVisitor final : public VNVisitor {
                                                                ? nodep->num().width()
                                                                : nodep->num().widthToFit());
             } else {
+                sizeParamValue(nodep);
                 nodep->dtypeSetBitOrLogicUnsized(
                     nodep->num().width(),
                     nodep->num().sized() ? nodep->num().width() : nodep->num().widthToFit(),

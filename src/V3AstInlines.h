@@ -104,11 +104,11 @@ AstRange::AstRange(FileLine* fl, const VNumRange& range)
 }
 int AstRange::leftConst() const VL_MT_STABLE {
     const AstConst* const constp = VN_CAST(leftp(), Const);
-    return (constp ? constp->toSInt() : 0);
+    return (constp ? constp->toSIntBound() : 0);
 }
 int AstRange::rightConst() const VL_MT_STABLE {
     const AstConst* const constp = VN_CAST(rightp(), Const);
-    return (constp ? constp->toSInt() : 0);
+    return (constp ? constp->toSIntBound() : 0);
 }
 
 AstPackArrayDType::AstPackArrayDType(FileLine* fl, VFlagChildDType, AstNodeDType* dtp,

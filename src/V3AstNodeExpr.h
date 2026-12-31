@@ -1393,6 +1393,29 @@ public:
     void origParamName(const string& name);
     uint32_t toUInt() const { return num().toUInt(); }
     int32_t toSInt() const VL_MT_SAFE { return num().toSInt(); }
+    // The value of a constant bound in its data type, which a number folded from an expression, or
+    // given to a parameter, may not be in. A narrower number is of the value it has as is.
+    int32_t toSIntBound() const VL_MT_STABLE {
+        const AstNodeDType* const typep = dtypep() ? dtypep()->skipRefOrNullp() : nullptr;
+        const int typeWidth = typep && typep->isIntegralOrPacked() ? width() : 0;
+        AstConst* const thisp = const_cast<AstConst*>(this);
+        V3Number boundNum{num()};
+        if (typeWidth && boundNum.width() >= typeWidth) {
+            if (boundNum.width() > typeWidth) boundNum = V3Number{thisp, typeWidth, num()};
+            boundNum.isSigned(isSigned());
+        }
+        if (boundNum.isSigned() && boundNum.width() > 32 && !boundNum.isFourState()) {
+            // Of a wider number, the integer it fits in, if all bits from 31 up are its sign
+            const bool negative = boundNum.bitIs1(boundNum.width() - 1);
+            int bit = 31;
+            while (bit < boundNum.width() && boundNum.bitIs1(bit) == negative) ++bit;
+            if (bit == boundNum.width()) {
+                boundNum = V3Number{thisp, 32, num()};
+                boundNum.isSigned(true);
+            }
+        }
+        return boundNum.toSInt();
+    }
     uint64_t toUQuad() const { return num().toUQuad(); }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
