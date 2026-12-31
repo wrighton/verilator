@@ -185,6 +185,8 @@ private:
         puts("contextp->statsPrintSummary();\n");
         puts("\n");
 
+        puts("// End with an error, if one came in the time step of the $finish\n");
+        puts("contextp->stopOnFinishError();\n");
         puts("return 0;\n");
         puts("}\n");
 

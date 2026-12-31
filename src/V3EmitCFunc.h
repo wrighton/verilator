@@ -1795,7 +1795,8 @@ public:
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
         puts(", \"\"");
-        if (nodep->isFatal()) puts(", false");
+        if (nodep->isFatal() || nodep->process()) puts(nodep->isFatal() ? ", false" : ", true");
+        if (nodep->process()) puts(", " + cvtToStr(nodep->process()) + "U");
         puts(");\n");
     }
     void visit(AstFinish* nodep) override {
@@ -1805,7 +1806,9 @@ public:
         putsQuoted(protect(nodep->fileline()->filename()));
         puts(", ");
         puts(cvtToStr(nodep->fileline()->lineno()));
-        puts(", \"\");\n");
+        puts(", \"\"");
+        if (nodep->process()) puts(", " + cvtToStr(nodep->process()) + "U");
+        puts(");\n");
     }
     void visit(AstFinishFork* nodep) override {
         // Disable all the forks so they don't operate after simulation is finished.

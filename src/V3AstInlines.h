@@ -187,6 +187,7 @@ bool AstVar::sameNode(const AstNode* samep) const {
            && libInoutEnable() == asamep->libInoutEnable()
            && ignoreSchedRead() == asamep->ignoreSchedRead()
            && isAssertActionPending() == asamep->isAssertActionPending()
+           && isAssertEvent() == asamep->isAssertEvent()
            && clockvarOutput() == asamep->clockvarOutput();
 }
 bool AstVar::sameVar(const AstVar* samep) const {

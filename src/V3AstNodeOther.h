@@ -2742,6 +2742,7 @@ class AstVar final : public AstNode {
     bool m_sequenceEvent : 1;  // Event triggered at the end points of a sequence
     bool m_ignoreSchedRead : 1;  // Ignore reads in ordering, its readers' regions order them
     bool m_isAssertActionPending : 1;  // Counts pending concurrent assertion actions (V3Assert)
+    bool m_isAssertEvent : 1;  // Event running what an assertion found (V3Assert)
     bool m_dfgTriLowered : 1;  // Signal/temporary introduced by tristate lowering
     bool m_clockvarOutput : 1;  // Clockvar of a clocking block output (V3AssertPre)
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
@@ -2834,6 +2835,7 @@ class AstVar final : public AstNode {
         m_sequenceEvent = false;
         m_ignoreSchedRead = false;
         m_isAssertActionPending = false;
+        m_isAssertEvent = false;
         m_dfgTriLowered = false;
         m_clockvarOutput = false;
         m_dfgAllowMultidriveTri = false;
@@ -3093,6 +3095,8 @@ public:
     void setIgnoreSchedRead() { m_ignoreSchedRead = true; }
     bool isAssertActionPending() const { return m_isAssertActionPending; }
     void setAssertActionPending() { m_isAssertActionPending = true; }
+    bool isAssertEvent() const { return m_isAssertEvent; }
+    void setAssertEvent() { m_isAssertEvent = true; }
     bool dfgTriLowered() const { return m_dfgTriLowered; }
     void setDfgTriLowered() { m_dfgTriLowered = true; }
     bool clockvarOutput() const { return m_clockvarOutput; }

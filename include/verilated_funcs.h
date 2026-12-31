@@ -65,11 +65,13 @@ extern void vl_warn(const char* filename, int linenum, const char* hier,
 //=========================================================================
 // Extern functions -- Slow path
 
-/// Multithread safe wrapper for calls to $finish
-extern void VL_FINISH_MT(const char* filename, int linenum, const char* hier) VL_MT_SAFE;
-/// Multithread safe wrapper for calls to $stop
-extern void VL_STOP_MT(const char* filename, int linenum, const char* hier,
-                       bool maybe = true) VL_MT_SAFE;
+/// Multithread safe wrapper for calls to $finish, by the process 'process', see
+/// VerilatedContext::finishedBy
+extern void VL_FINISH_MT(const char* filename, int linenum, const char* hier,
+                         uint32_t process = 0) VL_MT_SAFE;
+/// Multithread safe wrapper for calls to $stop, by the process 'process', as above
+extern void VL_STOP_MT(const char* filename, int linenum, const char* hier, bool maybe = true,
+                       uint32_t process = 0) VL_MT_SAFE;
 /// Multithread safe wrapper to call for fatal messages
 extern void VL_FATAL_MT(const char* filename, int linenum, const char* hier,
                         const char* msg) VL_MT_SAFE;

@@ -2612,6 +2612,14 @@ void AstFScanF::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "timeunit", timeunit().ascii());
     dumpJsonGen(str);
 }
+void AstFinish::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (process()) str << " process=" << process();
+}
+void AstFinish::dumpJson(std::ostream& str) const {
+    if (process()) dumpJsonNum(str, "process", process());
+    dumpJsonGen(str);
+}
 void AstFireEvent::dump(std::ostream& str) const {
     Super::dump(str);
     dumpTreeBoolIf(str, "DLY", isDelayed());
@@ -5560,9 +5568,11 @@ void AstSliceSel::dumpJson(std::ostream& str) const {
 void AstStop::dump(std::ostream& str) const {
     Super::dump(str);
     dumpTreeBoolIf(str, "FATAL", isFatal());
+    if (process()) str << " process=" << process();
 }
 void AstStop::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFatal);
+    if (process()) dumpJsonNum(str, "process", process());
     dumpJsonGen(str);
 }
 void AstStreamCheck::dump(std::ostream& str) const {
@@ -6171,6 +6181,7 @@ void AstVar::dump(std::ostream& str) const {
     dumpTreeBoolIf(str, "IGNWR", ignoreSchedWrite());
     dumpTreeBoolIf(str, "IGNRD", ignoreSchedRead());
     dumpTreeBoolIf(str, "ASSERTPEND", isAssertActionPending());
+    dumpTreeBoolIf(str, "ASSERTEVENT", isAssertEvent());
     dumpTreeBoolIf(str, "STDRANDARG", isStdRandomizeArg());
     dumpTreeBoolIf(str, "RANDSIZE", isRandSizeVar());
     dumpTreeBoolIf(str, "SOLVERNATIVE", solverNative());
@@ -6252,6 +6263,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedRead);
     dumpJsonBoolFuncIf(str, isAssertActionPending);
+    dumpJsonBoolFuncIf(str, isAssertEvent);
     if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
     dumpJsonGen(str);
 }

@@ -254,7 +254,8 @@ void vl_warn(const char* filename, int linenum, const char* hier, const char* ms
 //===========================================================================
 // Wrapper to call certain functions via messages when multithreaded
 
-void VL_FINISH_MT(const char* filename, int linenum, const char* hier) VL_MT_SAFE {
+void VL_FINISH_MT(const char* filename, int linenum, const char* hier,
+                  uint32_t process) VL_MT_SAFE {
     // Put pointer arguments onto stack so know char* won't change before post executes
     const std::string filenameStr{filename ? filename : ""};
     const std::string hierStr{hier ? hier : ""};
@@ -263,11 +264,13 @@ void VL_FINISH_MT(const char* filename, int linenum, const char* hier) VL_MT_SAF
     VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
         vl_finish(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
                   hierStr.empty() ? nullptr : hierStr.c_str());
+        contextp->finishedByAdd(process);
         contextp->finishPendingDec();
     }});
 }
 
-void VL_STOP_MT(const char* filename, int linenum, const char* hier, bool maybe) VL_MT_SAFE {
+void VL_STOP_MT(const char* filename, int linenum, const char* hier, bool maybe,
+                uint32_t process) VL_MT_SAFE {
     // Put pointer arguments onto stack so know char* won't change before post executes
     const std::string filenameStr{filename ? filename : ""};
     const std::string hierStr{hier ? hier : ""};
@@ -276,14 +279,23 @@ void VL_STOP_MT(const char* filename, int linenum, const char* hier, bool maybe)
     const bool stop = contextp->stopRequestReserve(maybe);
     if (stop) contextp->finishPendingInc();
     const bool ends = stop && contextp->fatalOnError();  // Otherwise only sets gotFinish
+    const bool late = Verilated::lateAssertAction();
     VerilatedThreadMsgQueue::post(VerilatedMsg{
         [=]() {  //
             // A $finish since a $stop was held must not cancel it
-            const bool finished = ends && contextp->takeHeldStop() && contextp->gotFinish();
+            const bool held = ends && contextp->takeHeldStop();
+            // One of the time step does not cancel a failure in it either, unless the same process
+            // made both. As the simulation is ending, only note it for the main program.
+            const bool failed = !held && contextp->gotFinish() && !late && contextp->finishedNow()
+                                && !contextp->gotError() && !contextp->finishedBy(process);
+            const bool finished = held && contextp->gotFinish();
             if (finished) contextp->gotFinish(false);
             vl_stop_maybe(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
                           hierStr.empty() ? nullptr : hierStr.c_str(), maybe);
             if (finished) contextp->gotFinish(true);
+            if (failed && (!maybe || contextp->errorCount() >= contextp->errorLimit())) {
+                contextp->finishErrorSet(filenameStr, linenum, hierStr);
+            }
             contextp->stopRequestRelease();
             if (stop) contextp->finishPendingDec();
         },
@@ -4160,6 +4172,49 @@ void VerilatedContext::stopRequestRelease() VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     --m_ns.m_stopReserved;
 }
+void VerilatedContext::finishedByAdd(uint32_t process) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    std::vector<uint32_t>& processes = m_ns.m_finishProcesses;
+    if (std::find(processes.begin(), processes.end(), process) == processes.end()) {
+        processes.push_back(process);
+    }
+}
+bool VerilatedContext::finishedBy(uint32_t process) const VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    for (const uint32_t other : m_ns.m_finishProcesses) {
+        if (!process && !other) return true;
+        // Code of an unknown process may be called by any that calls such code
+        if (!process || !other) {
+            if ((process | other) & PROCESS_CALLS) return true;
+        } else if (process == other && (process >> 2U)) {
+            return true;
+        }
+    }
+    return false;
+}
+void VerilatedContext::finishErrorSet(const std::string& filename, int linenum,
+                                      const std::string& hier) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    if (m_ns.m_finishErrorp) return;  // Only the first
+    m_ns.m_finishErrorp.reset(new FinishError{filename, linenum, hier});
+    m_s.m_gotError = true;  // So a main program that returns it needs no change
+}
+bool VerilatedContext::gotFinishError() const VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    return static_cast<bool>(m_ns.m_finishErrorp);
+}
+void VerilatedContext::stopOnFinishError() VL_MT_SAFE {
+    std::unique_ptr<FinishError> errorp;
+    {
+        const VerilatedLockGuard lock{m_mutex};
+        errorp.swap(m_ns.m_finishErrorp);
+    }
+    if (!errorp) return;
+    gotFinish(false);
+    vl_stop(errorp->m_filename.empty() ? nullptr : errorp->m_filename.c_str(), errorp->m_linenum,
+            errorp->m_hier.empty() ? nullptr : errorp->m_hier.c_str());
+    gotFinish(true);
+}
 void VerilatedContext::holdStop() VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     if (!m_s.m_gotFinish) m_ns.m_stopHeld = true;
@@ -4674,7 +4729,9 @@ void VerilatedContext::statsPrintSummary() VL_MT_UNSAFE {
     if (quiet()) return;
     VL_PRINTF("- S i m u l a t i o n   R e p o r t: %s %s\n", Verilated::productName(),
               Verilated::productVersion());
-    const std::string endwhy = gotError() ? "$stop" : gotFinish() ? "$finish" : "end";
+    const std::string endwhy = gotError() && !gotFinishError() ? "$stop"
+                               : gotFinish()                   ? "$finish"
+                                                               : "end";
     const double simtimeInUnits = VL_TIME_Q() * vl_time_multiplier(timeunit())
                                   * vl_time_multiplier(timeprecision() - timeunit());
     const std::string simtime = timeWithUnitString();
@@ -5417,6 +5474,7 @@ void VerilatedEvalLoop::evalImpl() {
     }
 
     m_model.evalEnd();
+    if (VL_UNLIKELY(m_model.contextp()->gotFinish())) m_model.contextp()->finishEvaluated();
 
     if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // eval
 }

@@ -24,3 +24,5 @@
 [5] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 3
 [6] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 3
 *-* All Finished *-*
+[6] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 3
+[6] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 3

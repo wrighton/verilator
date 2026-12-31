@@ -1052,6 +1052,20 @@ static bool actionRunsReactive(const AstNode* actionsp) {
     });
 }
 
+// Return the current time
+static AstCExpr* newTimep(FileLine* flp) {
+    return new AstCExpr{flp, "vlSymsp->_vm_contextp__->time()", 64};
+}
+
+// Return a statement noting whether actions of an assertion that follow are late: those of one its
+// process came to only after a $finish of its own, whose errors do not count
+static AstCStmt* newLateActionp(FileLine* flp, AstNodeExpr* latep) {
+    AstCStmt* const stmtp = new AstCStmt{flp, "Verilated::lateAssertAction("};
+    stmtp->add(latep);
+    stmtp->add(");");
+    return stmtp;
+}
+
 // Find a timing control of a procedure
 
 class AssertProcSuspendsVisitor final : public VNVisitorConst {
@@ -1252,8 +1266,16 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
             new AstAssign{flp, newPendingRefp(VAccess::WRITE),
                           new AstSub{flp, newPendingRefp(VAccess::READ), new AstConst{flp, 1}}});
     }
+    if (site.ownFinishp) {
+        loopp->addStmtsp(
+            newLateActionp(flp, new AstEq{flp, new AstVarRef{flp, site.ownFinishp, VAccess::READ},
+                                          newTimep(flp)}));
+    }
     loopp->addStmtsp(V3AssertCommon::newSpawnedAction(actionsp));
     runnerr.bodyp->addThensp(loopp);
+    if (site.ownFinishp) {
+        runnerr.bodyp->addThensp(newLateActionp(flp, new AstConst{flp, AstConst::BitFalse{}}));
+    }
     AstNodeExpr* const condp = runnerr.bodyp->condp()->unlinkFrBack();
     AstVarRef* const pendingRefp = newPendingRefp(VAccess::READ);
     if (VN_IS(condp, Const)) {
@@ -2804,6 +2826,8 @@ class AssertVisitor final : public VNVisitor {
     AstVar* m_strongFailOnp = nullptr;  // Strong property's active attempts started FailOn
     std::unordered_map<std::string, AstVar*> m_pexprStartVarps;  // Controls read at its start
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
+    AstVar* m_ownFinishp = nullptr;  // Time of the last $finish of the procedure or task
+    AstVar* m_afterFinishp = nullptr;  // Beginning attempts it came to after that
     // What the current always_comb reads outside the action blocks of immediate assertions
     std::unordered_set<const AstVar*> m_combReads;
     AstAlways* m_assertCoverp = nullptr;  // Process of the current concurrent assertion
@@ -3593,6 +3617,7 @@ class AssertVisitor final : public VNVisitor {
             if (!m_obsEventp) {
                 m_obsEventp = newModuleTemp(flp, m_obsNames.get("Event"),
                                             m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
+                m_obsEventp->setAssertEvent();
                 v3Global.setHasEvents();
                 v3Global.setUsesTiming();
                 const auto newEventSenTreep = [&]() {
@@ -3618,6 +3643,12 @@ class AssertVisitor final : public VNVisitor {
         reactLoopp->addStmtsp(new AstAssign{
             flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
             new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
+        if (AstVar* const ownFinishp = ownFinishTimep()) {
+            queuesp = AstNode::addNext(
+                queuesp,
+                noteLateActions(flp, reactLoopp, m_obsNames,
+                                new AstEq{flp, refp(ownFinishp, VAccess::READ), newTimep(flp)}));
+        }
         reactLoopp->addStmtsp(callsp);
         if (runnerp == m_obsReactivep) {
             // A report pending in the Observed region matures there, so a later kill, as by an
@@ -3812,8 +3843,59 @@ class AssertVisitor final : public VNVisitor {
         if (m_procSuspends) return actionsp;
         std::string scope;
         for (const AstBegin* const beginp : m_namedBeginps) scope += "__DOT__" + beginp->name();
-        return m_reactive.newPending({assertp, m_modp, m_containerp, senTreep, scope}, actionsp,
-                                     m_actionNames);
+        return m_reactive.newPending(
+            {assertp, m_modp, m_containerp, senTreep, scope, false, ownFinishTimep()}, actionsp,
+            m_actionNames);
+    }
+
+    // Return the variable with the time of the last $finish of the current procedure or task, or
+    // nullptr if it has none, or for an assertion outside of one
+    AstVar* ownFinishTimep() {
+        AstNode* const nodep = m_ftaskp ? static_cast<AstNode*>(m_ftaskp) : m_procedurep;
+        if (!nodep || m_assertCoverp || m_ownFinishp) return m_ownFinishp;
+        std::vector<AstFinish*> finishps;
+        nodep->foreach([&](AstFinish* finishp) { finishps.push_back(finishp); });
+        if (finishps.empty()) return nullptr;
+        FileLine* const flp = nodep->fileline();
+        const auto newVarp = [&](const char* namep, AstNodeDType* dtypep) {
+            AstVar* const varp = newModuleTemp(flp, m_actionNames.get(namep), dtypep, m_modp);
+            varp->setIgnoreSchedWrite();
+            return varp;
+        };
+        m_ownFinishp = newVarp("OwnFinish", m_modp->findUInt64DType());
+        m_afterFinishp = newVarp("AfterFinish", m_modp->findBitDType());
+        m_modp->addStmtsp(newNeverTimep(flp, m_ownFinishp));
+        for (AstFinish* const finishp : finishps) {
+            finishp->addHereThisAsNext(new AstAssign{
+                flp, new AstVarRef{flp, m_ownFinishp, VAccess::WRITE}, newTimep(flp)});
+        }
+        return m_ownFinishp;
+    }
+    // Have a loop that runs pending actions, whose test is its only statement yet, note whether
+    // they are late: if 'latep' was true whenever one was queued. Return a statement for where one
+    // is.
+    AstNodeStmt* noteLateActions(FileLine* flp, AstLoop* loopp, V3UniqueNames& names,
+                                 AstNodeExpr* latep) {
+        AstVar* const varp
+            = newModuleTemp(flp, names.get("OnTime"), m_modp->findBitDType(), m_modp);
+        varp->setIgnoreSchedWrite();
+        const auto newSetp = [&](bool flag) {
+            return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                 new AstConst{flp, AstConst::BitTrue{}, flag}};
+        };
+        loopp->addStmtsp(
+            newLateActionp(flp, new AstLogNot{flp, new AstVarRef{flp, varp, VAccess::READ}}));
+        AstNodeStmt* const endp = newLateActionp(flp, new AstConst{flp, AstConst::BitFalse{}});
+        endp->addNext(newSetp(false));
+        AstNode::addNext<AstNodeStmt, AstNodeStmt>(loopp, endp);
+        return new AstIf{flp, new AstLogNot{flp, latep}, newSetp(true)};
+    }
+    // Return the initialization of a variable with a time that has not come
+    static AstInitialStatic* newNeverTimep(FileLine* flp, AstVar* varp) {
+        return new AstInitialStatic{
+            flp,
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                          new AstNot{flp, new AstConst{flp, AstConst::WidthedValue{}, 64, 0}}}};
     }
 
     // Queue the action of a PExpr clause, run in the Reactive region (IEEE 1800-2023 4.4.2.6).
@@ -3837,6 +3919,7 @@ class AssertVisitor final : public VNVisitor {
         };
         if (!m_actionEventp) {
             m_actionEventp = newTemp("Event", m_modp->findBasicDType(VBasicDTypeKwd::EVENT));
+            m_actionEventp->setAssertEvent();
             v3Global.setHasEvents();
             m_actionReactivep = new AstAlwaysReactive{
                 flp,
@@ -3893,12 +3976,18 @@ class AssertVisitor final : public VNVisitor {
         loopp->addStmtsp(new AstAssign{
             flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
             new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
+        AstNodeStmt* notep = nullptr;
+        if (ownFinishTimep()) {
+            notep = noteLateActions(flp, loopp, m_actionNames,
+                                    new AstVarRef{flp, m_afterFinishp, VAccess::READ});
+        }
         loopp->addStmtsp(forkp);
         m_actionReactivep->addStmtsp(loopp);
         queuesp = AstNode::addNext(
             queuesp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
                                    new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
                                               new AstConst{flp, 1}}});
+        queuesp = AstNode::addNextNull(queuesp, notep);
         return AstNode::addNext(
             queuesp,
             new AstFireEvent{flp, new AstVarRef{flp, m_actionEventp, VAccess::WRITE}, false});
@@ -4131,6 +4220,7 @@ class AssertVisitor final : public VNVisitor {
         }
         AstVar* const eventp
             = newStatic("MatureEvent", m_modp->findBasicDType(VBasicDTypeKwd::EVENT));
+        eventp->setAssertEvent();
         v3Global.setHasEvents();
         AstVar* const pendingp = newStatic("Pending", u32p);
         AstVar* const maturedp = newStatic("Matured", u32p);
@@ -4142,12 +4232,7 @@ class AssertVisitor final : public VNVisitor {
         AstVar* const clkCountp = newStatic("ClockCount", u64p);
         AstVar* const clkTimep = newStatic("ClockTime", u64p);
         // Never occurred
-        m_modp->addStmtsp(new AstInitialStatic{
-            flp,
-            new AstAssign{flp, wr(clkTimep),
-                          new AstNot{flp, new AstConst{flp, AstConst::WidthedValue{}, 64, 0}}}});
-        const auto newTimep
-            = [&]() { return new AstCExpr{flp, "vlSymsp->_vm_contextp__->time()", 64}; };
+        m_modp->addStmtsp(newNeverTimep(flp, clkTimep));
         // At the statement
         AstNodeStmt* queuesp = nullptr;
         // Matured, kept for the clock
@@ -4201,6 +4286,15 @@ class AssertVisitor final : public VNVisitor {
         }
         queuesp = AstNode::addNext(queuesp, newQueuePush(flp, killQp, newKillCountp(flp)));
         queuesp = AstNode::addNext(queuesp, incp(pendingp, 1));
+        AstVar* const ownFinishp = ownFinishTimep();
+        AstVar* queueTimep = nullptr;  // Time of the last one not after a $finish of the process
+        if (ownFinishp) {
+            queueTimep = newStatic("QueueTime", u64p);
+            m_modp->addStmtsp(newNeverTimep(flp, queueTimep));
+            queuesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                queuesp, new AstIf{flp, new AstNeq{flp, rd(ownFinishp), newTimep(flp)},
+                                   new AstAssign{flp, wr(queueTimep), newTimep(flp)}});
+        }
         queuesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
             queuesp, new AstFireEvent{flp, wr(eventp), false});
         // Mature the pending instances
@@ -4215,7 +4309,7 @@ class AssertVisitor final : public VNVisitor {
         matureLoopp->addStmtsp(new AstAssign{flp, wr(killp), newQueuePop(flp, killQp, u32p)});
         keepsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
             keepsp,
-            new AstIf{flp, new AstEq{flp, rd(clkTimep), newTimep()},
+            new AstIf{flp, new AstEq{flp, rd(clkTimep), newTimep(flp)},
                       newQueuePush(flp, clkQp,
                                    new AstSub{flp, rd(clkCountp),
                                               new AstConst{flp, AstConst::WidthedValue{}, 64, 1}}),
@@ -4273,11 +4367,25 @@ class AssertVisitor final : public VNVisitor {
             = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_EVENT, rd(eventp)}};
         senTreep->addSensesp(clockp->sensesp()->cloneTree(true));
         AstAlwaysObserved* const runnerp = new AstAlwaysObserved{flp, senTreep, matureLoopp};
+        if (ownFinishp) {
+            runnerp->addStmtsp(
+                new AstAssign{flp, wr(m_afterFinishp),
+                              new AstAnd{flp, new AstEq{flp, rd(ownFinishp), newTimep(flp)},
+                                         new AstNeq{flp, rd(queueTimep), newTimep(flp)}}});
+        }
         runnerp->addStmtsp(beginLoopp);
+        if (ownFinishp) {
+            runnerp->addStmtsp(
+                new AstAssign{flp, wr(m_afterFinishp), new AstConst{flp, AstConst::BitFalse{}}});
+            // Until the next is queued, also if the host gives the model no time
+            runnerp->addStmtsp(new AstAssign{
+                flp, wr(queueTimep),
+                new AstNot{flp, new AstConst{flp, AstConst::WidthedValue{}, 64, 0}}});
+        }
         // The occurrences of the leading clock
         AstAlways* const clockAlwaysp
             = new AstAlways{flp, VAlwaysKwd::ALWAYS, clockp, incp(clkCountp, 1)};
-        clockAlwaysp->addStmtsp(new AstAssign{flp, wr(clkTimep), newTimep()});
+        clockAlwaysp->addStmtsp(new AstAssign{flp, wr(clkTimep), newTimep(flp)});
         queuesAnchorp()->addNextHere(runnerp);
         queuesAnchorp()->addNextHere(clockAlwaysp);
         return newIfAssertOn(nodep->controlVarp(), queuesp, nodep->directive(), nodep->userType());
@@ -6231,6 +6339,10 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_combReads);
         VL_RESTORER(m_matureEpochp);
         m_matureEpochp = nullptr;
+        VL_RESTORER(m_ownFinishp);
+        m_ownFinishp = nullptr;
+        VL_RESTORER(m_afterFinishp);
+        m_afterFinishp = nullptr;
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsDoneVarp);
         VL_RESTORER_CLEAR(m_obsWaitsp);
@@ -6273,6 +6385,10 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_ftaskp);
         VL_RESTORER_CLEAR(m_ftaskArgs);
         VL_RESTORER(m_ftaskArgsValid);
+        VL_RESTORER(m_ownFinishp);
+        m_ownFinishp = nullptr;
+        VL_RESTORER(m_afterFinishp);
+        m_afterFinishp = nullptr;
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsDoneVarp);
         VL_RESTORER_CLEAR(m_obsWaitsp);
@@ -6371,6 +6487,69 @@ public:
 
 //######################################################################
 // Top Assert class
+
+//######################################################################
+// Note the process of each $finish and error, so that at run time an error in the time step of a
+// $finish counts unless its process executed the $finish before
+
+class AssertFinishProcessVisitor final : public VNVisitor {
+    // STATE
+    uint32_t m_process = 0;  // Of the current procedure, see VerilatedContext::finishedBy
+    bool m_runsActions = false;  // In a procedure running the actions of assertions
+
+    // METHODS
+    static uint32_t processOf(const AstNode* nodep) {
+        uint32_t process = 2;  // VerilatedContext::PROCESS_KNOWN
+        if (nodep->exists([](const AstNode* np) {
+                return VN_IS(np, NodeCCall) || VN_IS(np, NodeFTaskRef) || VN_IS(np, CNew);
+            })) {
+            process |= 1;  // VerilatedContext::PROCESS_CALLS
+        }
+        if (nodep->exists([](const AstFinish*) { return true; })
+            && nodep->exists([](const AstStop*) { return true; })) {
+            // By the place in the source, so the same for all instances, whose code is shared, and
+            // different from those of other models of the simulation
+            const FileLine* const flp = nodep->fileline();
+            V3Hash hash{flp->filename()};
+            hash += static_cast<uint32_t>(flp->lineno());
+            hash += static_cast<uint32_t>(flp->firstColumn());
+            process |= ((hash.value() & 0x3fffffffU) | 1U) << 2U;
+        }
+        return process;
+    }
+
+    // VISITORS
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_process);
+        VL_RESTORER(m_runsActions);
+        m_process = processOf(nodep);
+        m_runsActions = VN_IS(nodep, AlwaysReactive) || VN_IS(nodep, AlwaysPostponed);
+        iterateChildren(nodep);
+    }
+    void visit(AstLoop* nodep) override {
+        VL_RESTORER(m_process);
+        VL_RESTORER(m_runsActions);
+        // Runs the pending actions of one assertion, each a process
+        if (m_runsActions) m_process = processOf(nodep);
+        m_runsActions = false;
+        iterateChildren(nodep);
+    }
+    void visit(AstFinish* nodep) override { nodep->process(m_process); }
+    void visit(AstStop* nodep) override { nodep->process(m_process); }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit AssertFinishProcessVisitor(AstNetlist* nodep) { iterate(nodep); }
+};
+
+//######################################################################
+
+void V3Assert::finishProcessesAll(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { AssertFinishProcessVisitor{nodep}; }
+    V3Global::dumpCheckGlobalTree("finishprocess", 0, dumpTreeEitherLevel() >= 6);
+}
 
 void V3Assert::assertAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

@@ -995,17 +995,24 @@ public:
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
 };
 class AstFinish final : public AstNodeStmt {
+    uint32_t m_process = 0;  // Its process, see VerilatedContext::finishedBy
 public:
     explicit AstFinish(FileLine* fl)
         : ASTGEN_SUPER_Finish(fl) {}
     ASTGEN_MEMBERS_AstFinish;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
     bool isPure() override { return false; }  // SPECIAL: $display has 'visual' ordering
     bool isOutputter() override { return true; }  // SPECIAL: $display makes output
     bool isUnlikely() const override { return true; }
     uint64_t instrCount() const override { return 0; }  // Rarely executes
-    bool sameNode(const AstNode* samep) const override { return fileline() == samep->fileline(); }
+    bool sameNode(const AstNode* samep) const override {
+        return fileline() == samep->fileline() && process() == VN_DBG_AS(samep, Finish)->process();
+    }
+    uint32_t process() const { return m_process; }
+    void process(uint32_t process) { m_process = process; }
 };
 class AstFinishFork final : public AstNodeStmt {
     // $finish in fork
@@ -1523,6 +1530,7 @@ public:
 };
 class AstStop final : public AstNodeStmt {
     const bool m_isFatal;  // $fatal not $stop
+    uint32_t m_process = 0;  // Its process, see VerilatedContext::finishedBy
 public:
     AstStop(FileLine* fl, bool isFatal)
         : ASTGEN_SUPER_Stop(fl)
@@ -1536,9 +1544,13 @@ public:
     bool isOutputter() override { return true; }  // SPECIAL: $display makes output
     bool isUnlikely() const override { return true; }
     uint64_t instrCount() const override { return 0; }  // Rarely executes
-    bool sameNode(const AstNode* samep) const override { return fileline() == samep->fileline(); }
+    bool sameNode(const AstNode* samep) const override {
+        return fileline() == samep->fileline() && process() == VN_DBG_AS(samep, Stop)->process();
+    }
     string emitVerilog() const { return m_isFatal ? "$fatal" : "$stop"; }
     bool isFatal() const { return m_isFatal; }
+    uint32_t process() const { return m_process; }
+    void process(uint32_t process) { m_process = process; }
 };
 class AstStreamCheck final : public AstNodeStmt {
     // Run-time check of the stream of a streaming assignment: a warning if it is narrower than

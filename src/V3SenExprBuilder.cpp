@@ -940,6 +940,10 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             return {wrapExprWithNullCheck(flp, firedp, senp), false};
         }
         firedp = wrapExprWithNullCheck(flp, firedp, senp);
+        // One of an assertion runs what the assertion found in this time step, which a
+        // $finish in it does not cancel
+        const AstVarRef* const eventRefp = VN_CAST(senItemp->sensp(), VarRef);
+        if (eventRefp && eventRefp->varp()->isAssertEvent()) return {firedp, false};
         return {new AstLogAnd{flp, newNotFinishp(flp), firedp}, false};
     }
     case VEdgeType::ET_TRUE: {

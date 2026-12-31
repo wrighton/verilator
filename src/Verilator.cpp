@@ -412,6 +412,10 @@ static void process() {
             V3Task::taskAll(v3Global.rootp());
         }
 
+        // Note the processes of $finish and errors. Must be after V3Task put tasks into processes,
+        // before processes are split or merged.
+        if (!v3Global.opt.serializeOnly()) V3Assert::finishProcessesAll(v3Global.rootp());
+
         if (!v3Global.opt.serializeOnly()) {
             // Add __PVT's
             // After V3Task so task internal variables will get renamed

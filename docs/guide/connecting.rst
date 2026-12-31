@@ -631,6 +631,15 @@ or all inputs go directly to always_ff statements, as is typical, then you
 can change non-clock inputs on the negative edge of the input clock, which
 will be faster as there will be fewer ``eval()`` calls.
 
+An error, as of an assertion, normally ends the program in ``eval()`` with
+an error status. One that comes after a ``$finish`` in the same time step,
+from another process, does not, so that the simulation ends as with any
+``$finish``. Then ``contextp->gotError()`` and ``contextp->gotFinishError()``
+return ``true``. Either return an error status from ``main()`` if
+``gotError()``, or call ``contextp->stopOnFinishError()`` after ``final()``
+to end the program with that error, as the program that :vlopt:`--main`
+generates does.
+
 For more information on evaluation, see :file:`docs/internals.rst` in the
 distribution.
 

@@ -722,12 +722,20 @@ protected:
     std::string m_timeFormatSuffix VL_GUARDED_BY(m_timeDumpMutex);  // $timeformat printf format
     std::string m_dumpfile VL_GUARDED_BY(m_timeDumpMutex);  // $dumpfile setting
 
+    struct FinishError final {  // An error in the time step of a $finish
+        std::string m_filename;  // Source file
+        int m_linenum;  // Source line
+        std::string m_hier;  // Hierarchy
+    };
     struct NonSerialized final {  // Non-serialized information
         // These are reloaded from on command-line settings, so do not need to persist
         // Fast path
         // A worker queues $finish before the main thread callback can set m_gotFinish.
         std::atomic<uint32_t> m_finishPending{0};  // Number of queued $finish callbacks
         std::atomic<uint64_t> m_finishPendingTime{TIME_UNSET};  // Time of the first callback
+        bool m_finishEvaluated = false;  // Evaluation of a $finish at time zero ended
+        std::vector<uint32_t> m_finishProcesses;  // Processes that executed a $finish
+        std::unique_ptr<FinishError> m_finishErrorp;  // First of these, see gotFinishError
         // Running program initial blocks + models not yet initial
         std::atomic<uint32_t> m_programPending{0};
         std::atomic<bool> m_assertCtlsLocked{false};  // All assertion-control updates are ignored
@@ -929,6 +937,13 @@ public:
     }
     /// Set if got a $finish or $stop/error
     void gotFinish(bool flag) VL_MT_SAFE;
+    /// Return if got an error in the time step of a $finish, but after it, that would else have
+    /// stopped the simulation. gotError() is true then too, but the simulation ends by the
+    /// $finish.
+    bool gotFinishError() const VL_MT_SAFE;
+    /// Stop as by such an error, if gotFinishError(). Call after final(), as the main() of --main
+    /// does, to end the program with an error status.
+    void stopOnFinishError() VL_MT_SAFE;
     /// Check if generated final() code is executing
     bool executingFinal() const VL_MT_SAFE;
     /// Set if generated final() code is executing
@@ -1064,6 +1079,25 @@ public:
         const uint32_t previous = m_ns.m_finishPending.fetch_sub(1);
         assert(previous > 0);
         if (previous == 1 && !gotFinish()) m_ns.m_finishPendingTime = TIME_UNSET;
+    }
+    // Internal: Whether the first termination request came in the current time step
+    bool finishedNow() const VL_MT_SAFE {
+        return m_ns.m_finishPendingTime.load() == time() && !m_ns.m_finishEvaluated;
+    }
+    // Internal: Whether a process, or one it may be, executed a $finish. A process is zero if not
+    // known, as of a class method, else PROCESS_KNOWN, PROCESS_CALLS if it calls code of which it
+    // is not known, and above these a number if it has both a $finish and an error.
+    static constexpr uint32_t PROCESS_CALLS = 1;
+    static constexpr uint32_t PROCESS_KNOWN = 2;
+    bool finishedBy(uint32_t process) const VL_MT_SAFE;
+    void finishedByAdd(uint32_t process) VL_MT_SAFE;
+    // Internal: Note an error for gotFinishError
+    void finishErrorSet(const std::string& filename, int linenum,
+                        const std::string& hier) VL_MT_SAFE;
+    // Internal: An evaluation ended after a $finish. A time of zero may be a host giving the model
+    // no time, so each evaluation at time zero ends a time step.
+    void finishEvaluated() VL_MT_SAFE {
+        if (time() == 0) m_ns.m_finishEvaluated = true;
     }
     // Internal: Time of the first termination request, else the current time
     uint64_t finishPendingTime() const VL_MT_SAFE {
@@ -1392,6 +1426,7 @@ class Verilated final {
         // Fast path
         VerilatedContext* t_contextp = nullptr;  // Thread's context
         uint32_t t_mtaskId = 0;  // mtask# executing on this thread
+        bool t_lateAssertAction = false;  // See lateAssertAction
         uint32_t t_execGraphDepth = 0;  // Mtask graphs, nested, that this thread runs a part of
         VerilatedContext* t_execGraphContextp = nullptr;  // Context of the innermost of these
         // Messages maybe pending on thread, needs end-of-eval calls
@@ -1632,6 +1667,10 @@ public:
     // Per thread, so no need to be in VerilatedContext
     static uint32_t mtaskId() VL_MT_SAFE { return t_s.t_mtaskId; }
     static void mtaskId(uint32_t id) VL_MT_SAFE { t_s.t_mtaskId = id; }
+    // Internal: Whether running an action of an assertion that its process came to only after a
+    // $finish of its own, so that an error of it does not count
+    static bool lateAssertAction() VL_MT_SAFE { return t_s.t_lateAssertAction; }
+    static void lateAssertAction(bool flag) VL_MT_SAFE { t_s.t_lateAssertAction = flag; }
     // Internal: Exists while a thread runs its part of an mtask graph
     class ExecGraphGuard final {
         ThreadLocal& m_tls;  // Of this thread, as each access may be a call

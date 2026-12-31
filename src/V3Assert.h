@@ -132,6 +132,8 @@ public:
         string scope;  // Named blocks around it in its process, for %m
         // Its evaluation ends its attempts on an $assertkill, so a kill drops no pending action
         bool evalKills = false;
+        // Time of the last $finish of its process, if it has any
+        AstVar* ownFinishp = nullptr;
     };
 
 private:
@@ -180,6 +182,7 @@ public:
 class V3Assert final {
 public:
     static void assertAll(AstNetlist* nodep) VL_MT_DISABLED;
+    static void finishProcessesAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard
