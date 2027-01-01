@@ -715,10 +715,9 @@ dependsOn(const std::unordered_map<const AstVar*, V3TristateForcePorts::VarSets>
 // forceable or folded to a constant, else nullptr
 static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp,
                          const AstNodeModule* cellModp) {
-    // In an interface, an inout port of an interface joins only an inout port of the outer one,
-    // whatever the strengths of the drivers of the innermost one, which the outer one resolves
-    // (see rejectMiddleStrengths). So does in a module a port a force of an interface reaches, see
-    // joinForcedPorts.
+    // In an interface, an inout port of an interface joins only an inout port of the outer one. So
+    // does in a module a port a force of an interface reaches, see joinForcedPorts. A force of
+    // some with driver strengths is reported, see rejectJoinedStrengths.
     const AstVarRef* const outerRefp = VN_CAST(pinp->exprp(), VarRef);
     const bool relayed = outerRefp && outerRefp->varp()->isForceRelay();
     const bool ifaceInout
@@ -16405,58 +16404,114 @@ public:
 //######################################################################
 // Connect forced inout ports of interfaces left open to a net
 
-// Report forces of inout ports of interfaces joined to one that has a driver with a strength, and
-// that is between an outer port and an interface inside, as only the drivers of the innermost one
-// are resolved by strength with those further out. 'joinsp' has the ports each port is joined to,
-// 'relayps' those of interfaces that connect one inside, and 'connectedps' those connected to a
-// port.
-static void rejectMiddleStrengths(AstNetlist* netlistp,
-                                  const std::unordered_set<const AstVar*>& inlineNamedps,
-                                  const std::unordered_map<AstVar*, std::vector<AstVar*>>& joinsp,
-                                  const std::unordered_set<const AstVar*>& relayps,
-                                  const std::vector<const AstVar*>& connectedps) {
-    std::vector<const AstVar*> middleps;
-    for (const AstVar* const varp : connectedps) {
-        if (varp->hasStrengthAssignment() && relayps.count(varp)) middleps.push_back(varp);
-    }
-    if (middleps.empty()) return;
+// With a force of an inout port of an interface, report the drivers not resolved by strength on
+// what is joined to inout ports of interfaces. As what drives those joined into one port is
+// resolved as one driver of what is further out, those are there any with a strength other than
+// strong, and pulls. On a net too, those of high impedance for one value, and gates passing on the
+// strength of a net, which are lowered as drivers of both values, and strong ones.
+static void rejectJoinedStrengths(AstNetlist* netlistp) {
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> joinedps;  // Both ways
-    for (const auto& pair : joinsp) {
-        for (const AstVar* const joinp : pair.second) {
-            joinedps[pair.first].push_back(joinp);
-            joinedps[joinp].push_back(pair.first);
+    const auto join = [&](const AstVar* ap, const AstVar* bp) {
+        joinedps[ap].push_back(bp);
+        joinedps[bp].push_back(ap);
+    };
+    std::unordered_set<const AstVar*> throughps;  // Nets joined into a port by an alias
+    std::unordered_set<const AstVar*> weakps;  // Nets maybe with a weaker driver than strong
+    const auto addWeak = [&](const AstNode* lhsp) {
+        lhsp->foreach([&](const AstNodeVarRef* refp) { weakps.emplace(refp->varp()); });
+    };
+    const auto isWeak = [](AstStrengthSpec* specp) {
+        return specp
+               && (specp->strength0() != VStrength::STRONG
+                   || specp->strength1() != VStrength::STRONG);
+    };
+    std::vector<const AstVar*> ifacePortps;
+    netlistp->foreach([&](AstNode* nodep) {
+        if (const AstAlias* const aliasp = VN_CAST(nodep, Alias)) {
+            const AstVar* firstp = nullptr;
+            aliasp->foreach([&](const AstNodeVarRef* refp) {
+                throughps.emplace(refp->varp());
+                if (firstp) join(firstp, refp->varp());
+                firstp = refp->varp();
+            });
+            addWeak(aliasp);
+        } else if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
+            for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                const AstVar* const portp = pinp->modVarp();
+                if (!portp || !pinp->exprp() || !portp->declDirection().isWritable()) continue;
+                pinp->exprp()->foreach(
+                    [&](const AstNodeVarRef* refp) { join(portp, refp->varp()); });
+                addWeak(pinp->exprp());
+                if (VN_IS(cellp->modp(), Iface)) ifacePortps.push_back(portp);
+            }
+        } else if (const AstPull* const pullp = VN_CAST(nodep, Pull)) {
+            addWeak(pullp->lhsp());
+        } else if (AstAssignW* const assignp = VN_CAST(nodep, AssignW)) {
+            if (isWeak(assignp->strengthSpecp())
+                || assignp->rhsp()->exists([](const AstBufIf1*) { return true; })) {
+                addWeak(assignp->lhsp());
+            }
         }
-    }
-    std::unordered_map<const AstVar*, const AstVar*> middleOf;  // The first one joined to each
-    for (const AstVar* const middlep : middleps) {
-        if (!middleOf.emplace(middlep, middlep).second) continue;
-        std::vector<const AstVar*> pendingps{middlep};
+    });
+    // What is joined to an inout port of an interface, and with 'nets' also through nets
+    const auto reach = [&](bool nets) {
+        const auto through
+            = [&](const AstVar* varp) { return nets || varp->isIO() || throughps.count(varp); };
+        std::unordered_set<const AstVar*> reachedps;
+        std::vector<const AstVar*> pendingps;
+        for (const AstVar* const portp : ifacePortps) {
+            const std::vector<const AstVar*>& toRef = joinedps[portp];
+            if (std::any_of(toRef.begin(), toRef.end(), through)) pendingps.push_back(portp);
+        }
         while (!pendingps.empty()) {
             const AstVar* const varp = pendingps.back();
             pendingps.pop_back();
+            if (!reachedps.emplace(varp).second) continue;
             for (const AstVar* const joinp : joinedps[varp]) {
-                if (middleOf.emplace(joinp, middlep).second) pendingps.push_back(joinp);
+                if (through(joinp)) pendingps.push_back(joinp);
             }
         }
-    }
-    netlistp->foreach([&](AstNodeStmt* stmtp) {
-        AstNodeExpr* lhsp = nullptr;
-        if (AstAssignForce* const forcep = VN_CAST(stmtp, AssignForce)) {
-            lhsp = forcep->lhsp();
-        } else if (AstRelease* const releasep = VN_CAST(stmtp, Release)) {
-            lhsp = releasep->lhsp();
+        return reachedps;
+    };
+    const std::unordered_set<const AstVar*> portReachedps = reach(false);
+    const std::unordered_set<const AstVar*> netReachedps = reach(true);
+    const auto report = [](const std::unordered_set<const AstVar*>& reachedps,
+                           const AstNode* nodep, const AstNode* lhsp, const char* whatp) {
+        lhsp->foreach([&](const AstNodeVarRef* refp) {
+            if (!reachedps.count(refp->varp())) return;
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Force of an interface inout port, with "
+                                             << whatp << " " << refp->varp()->prettyNameQ()
+                                             << ", joined to inout ports of interfaces.");
+        });
+    };
+    netlistp->foreach([&](AstNode* nodep) {
+        if (const AstPull* const pullp = VN_CAST(nodep, Pull)) {
+            report(portReachedps, pullp, pullp->lhsp(), "a pull of");
+            return;
         }
-        while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
-        const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef);
-        if (!refp || !inlineNamedps.count(refp->varp())) return;
-        const auto it = middleOf.find(refp->varp());
-        if (it == middleOf.end()) return;
-        stmtp->v3warn(
-            E_UNSUPPORTED,
-            "Unsupported: Force/release of inout port "
-                << refp->varp()->prettyNameQ() << " joined to inout port "
-                << it->second->prettyNameQ()
-                << " with a driver strength, of an interface that connects another inside.");
+        AstAssignW* const assignp = VN_CAST(nodep, AssignW);
+        if (!assignp) return;
+        AstStrengthSpec* const specp = assignp->strengthSpecp();
+        if (isWeak(specp)) {
+            const bool highz
+                = specp->strength0() == VStrength::HIGHZ || specp->strength1() == VStrength::HIGHZ;
+            report(highz ? netReachedps : portReachedps, assignp, assignp->lhsp(),
+                   "a driver strength on");
+            return;
+        }
+        // An nmos, pmos or cmos passes the strength of its input on, and is lowered as a bufif
+        const bool passes = assignp->rhsp()->exists([&](const AstBufIf1* gatep) {
+            return gatep->rhsp()->exists([&](const AstNodeVarRef* refp) {
+                const AstVar* const varp = refp->varp();
+                return varp->isIO() || weakps.count(varp)
+                       || (varp->isNet() && !varp->varType().isWireNet()
+                           && varp->varType() != VVarType::TRIWIRE);
+            });
+        });
+        if (passes) {
+            report(netReachedps, assignp, assignp->lhsp(),
+                   "a gate that may pass a strength on to");
+        }
     });
 }
 
@@ -16486,7 +16541,6 @@ static void joinForcedPorts(AstNetlist* netlistp,
     // interfaces connected to it
     std::unordered_map<AstVar*, std::vector<AstVar*>> joinsp;
     std::unordered_set<const AstVar*> relayps;  // Those connecting an interface inside
-    std::vector<const AstVar*> connectedps;  // Inout ports of interfaces connected to a port
     for (AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
         AstNodeModule* const modp = VN_AS(nodep, NodeModule);
         const bool isIface = VN_IS(modp, Iface);
@@ -16511,7 +16565,6 @@ static void joinForcedPorts(AstNetlist* netlistp,
                 }
                 joinsp[portp].push_back(outerp);
                 if (ofIface && portp->declDirection() == VDirection::INOUT) {
-                    connectedps.push_back(portp);
                     joinsp[outerp].push_back(portp);
                     if (isIface) relayps.emplace(outerp);
                 }
@@ -16519,7 +16572,7 @@ static void joinForcedPorts(AstNetlist* netlistp,
         });
     }
     if (ifacePortps.empty()) return;
-    rejectMiddleStrengths(netlistp, inlineNamedps, joinsp, relayps, connectedps);
+    rejectJoinedStrengths(netlistp);
     std::vector<AstVar*> pendingps;
     std::unordered_set<const AstVar*> reachedps;
     const auto reach = [&](AstVar* varp) {
