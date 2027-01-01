@@ -1718,7 +1718,10 @@ private:
                     UASSERT_OBJ(dtypep, pinp, "unlinked param dtype");
                     if (modptp->childDTypep()) modptp->childDTypep()->unlinkFrBack()->deleteTree();
                     // Set this parameter to value requested by cell
-                    modptp->childDTypep(dtypep->cloneTree(false));
+                    AstNodeDType* const newDTypep = dtypep->cloneTree(false);
+                    // Not visited yet in the new module, though the clone copied the marks
+                    newDTypep->foreach([](AstNodeDType* typep) { typep->user2(false); });
+                    modptp->childDTypep(newDTypep);
                     // Later V3LinkDot will convert the ParamDType to a Typedef
                     // Not done here as may be localparams, etc, that also need conversion
                 }
