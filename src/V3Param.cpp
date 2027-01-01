@@ -5539,6 +5539,7 @@ public:
         return newModp;
     }
 
+    void addSpecializedClassp(AstClass* classp) { m_specializedClassps.push_back(classp); }
     // Return, and forget, the classes specialized since the previous call
     std::vector<AstClass*> takeSpecializedClassps() {
         std::vector<AstClass*> taken;
@@ -5850,6 +5851,8 @@ public:
     // properly widthed before any module that references those types.
     using WQKey = std::pair<bool, int>;
     std::multimap<WQKey, AstNodeModule*> m_workQueueNext;  // Modules left to process
+    // Specialized for a generate condition only, so not elaborated unless used later
+    std::unordered_set<AstNodeModule*> m_condModps;
     // Map from module to the modules that instantiate it, in the order found (may repeat).
     // Ordered, not a pointer set, so where fixLevel() breaks a cycle of parameterized classes
     // does not depend on memory layout.
@@ -5947,6 +5950,7 @@ private:
     string m_generateHierName;  // Generate portion of hierarchy name
     const AstGenBlock* m_genBlockp = nullptr;  // Generate block being visited
     bool m_inGenerateCond = false;  // Traversing a generate condition; see iterateGenerateCond
+    std::unordered_set<const AstNodeDType*> m_condDTypeps;  // Data types visited from it
     bool m_inCellParams = false;  // Specializing for the parameter values of an instance
     VDouble0 m_statGenCondRefs;  // Statistic tracking
     bool m_inClassExtends = false;  // Traversing the base of a class
@@ -7384,6 +7388,14 @@ private:
         return true;
     }
 
+    // Return whether data type 'nodep' was visited already, and mark it as such. A generate
+    // condition queues nothing, see iterateGenerateCond, so a type visited from one still has to
+    // be visited from what follows it.
+    bool visitedDType(AstNodeDType* nodep) {
+        if (!m_inGenerateCond) return nodep->user2SetOnce();
+        return nodep->user2() || !m_condDTypeps.insert(nodep).second;
+    }
+
     // A generic visitor for cells and class refs
     void visitCellOrClassRef(AstNode* nodep, bool isIface) {
         // Must do ifaces first, so push to list and do in proper order
@@ -7438,6 +7450,9 @@ private:
                 return;
             }
         }
+
+        // Elaborated once something else uses it
+        if (m_state.m_condModps.count(nodep)) return;
 
         if (m_iterateModule) {  // Iterating from processWorkQ
             UINFO(4, " MOD-under-MOD.  " << nodep);
@@ -7543,16 +7558,16 @@ private:
         visitCellOrClassRef(nodep, VN_IS(nodep->modp(), Iface));
     }
     void visit(AstIfaceRefDType* nodep) override {
-        if (nodep->user2SetOnce()) return;
+        if (visitedDType(nodep)) return;
         if (nodep->ifacep()) visitCellOrClassRef(nodep, true);
     }
     void visit(AstClassRefDType* nodep) override {
-        if (nodep->user2SetOnce()) return;
+        if (visitedDType(nodep)) return;
         checkParamNotHierRecurse(nodep->paramsp());
         visitCellOrClassRef(nodep, false);
     }
     void visit(AstNodeDType* nodep) override {
-        if (nodep->user2SetOnce()) return;
+        if (visitedDType(nodep)) return;
         iterateChildren(nodep);
         // V3Width::widthParamsEdit may move childDTypep() into the type table before this
         // scope is visited; follow moved refs so nested class references are still specialized
@@ -8104,6 +8119,7 @@ private:
     void iterateGenerateCond(AstNode* nodep) {
         VL_RESTORER(m_inGenerateCond);
         m_inGenerateCond = true;
+        m_condDTypeps.clear();
         // A parameter of another instance would read as its module's default. Before
         // iterating, which may replace the condition.
         checkParamNotHierRecurse(nodep, true, false, true);
@@ -8112,6 +8128,122 @@ private:
         iterateAndNextNull(nodep);
         // The condition may reference deferred lparams whose Dots are still pending.
         m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
+        specializeComparedTypes(nodep);
+    }
+
+    // Reference to a parameterized class or virtual interface, and the module it is in
+    using UnspecializedRef = std::pair<AstNodeDType*, AstNodeModule*>;
+    // Add to 'refpsr' the references to parameterized classes and virtual interfaces type 'dtypep'
+    // is made of, through typedefs, containers and members, that are not specialized yet. Return
+    // false if one can't be specialized now. 'ownerModp' is the module the type is in, or nullptr
+    // to look for it.
+    bool gatherUnspecialized(AstNodeDType* dtypep, AstNodeModule* ownerModp,
+                             std::unordered_set<const AstNode*>& seenr,
+                             std::vector<UnspecializedRef>& refpsr) {
+        if (VN_IS(dtypep, RefDType)) ownerModp = nullptr;
+        dtypep = dtypep->skipRefOrNullp();
+        if (!dtypep) return false;  // Unlinked, or a bad type chain
+        if (!seenr.insert(dtypep).second) return true;
+        AstPin* paramsp = nullptr;
+        if (const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType)) {
+            if (!refp->classp()) return false;
+            if (!refp->paramsp() && !refp->classp()->hasGParam()) return true;
+            paramsp = refp->paramsp();
+        } else if (const AstIfaceRefDType* const refp = VN_CAST(dtypep, IfaceRefDType)) {
+            if (!refp->isVirtual() || !refp->ifacep()) return true;
+            if (!refp->paramsp() && !refp->ifacep()->hasGParam()) return true;
+            paramsp = refp->paramsp();
+        } else if (const AstNodeUOrStructDType* const structp
+                   = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (AstMemberDType* const memberp : structp->memberspList()) {
+                if (!gatherUnspecialized(memberp->subDTypep(), ownerModp, seenr, refpsr)) {
+                    return false;
+                }
+            }
+            return true;
+        } else {
+            const AstAssocArrayDType* const assocp = VN_CAST(dtypep, AssocArrayDType);
+            if (assocp && !gatherUnspecialized(assocp->keyDTypep(), ownerModp, seenr, refpsr)) {
+                return false;
+            }
+            AstNodeDType* const subDTypep = dtypep->subDTypep();
+            return !subDTypep || gatherUnspecialized(subDTypep, ownerModp, seenr, refpsr);
+        }
+        if (!ownerModp) ownerModp = V3LinkDotIfaceCapture::findOwnerModule(dtypep);
+        if (!ownerModp) ownerModp = m_modp;
+        // A class template must stay unchanged for its clones
+        if (ownerModp != m_modp && ownerModp->hasGParam()) return false;
+        for (AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            // The genvar of a generate for has no value yet in its condition
+            if (pinp->exists([](const AstVarRef* refp) { return refp->varp()->isGenVar(); })) {
+                return false;
+            }
+            // Nor is a type with a size that is not legal evaluated, as only its use reports it
+            bool sizesOk = true;
+            pinp->foreach([&](AstRange* rangep) {
+                if (!rangep->fromBracket()) return;
+                AstRange* const clonep = rangep->cloneTree(false);
+                V3Const::constifyParamsEdit(clonep->leftp());
+                V3Const::constifyParamsEdit(clonep->rightp());
+                sizesOk = sizesOk && VN_IS(clonep->leftp(), Const)
+                          && VN_IS(clonep->rightp(), Const)
+                          && clonep->leftConst() <= clonep->rightConst();
+                VL_DO_DANGLING(pushDeletep(clonep), clonep);
+            });
+            if (!sizesOk) return false;
+            // First its type parameter values, as those specializations are named by them
+            if (AstNodeDType* const valuep = VN_CAST(pinp->exprp(), NodeDType)) {
+                if (!gatherUnspecialized(valuep, ownerModp, seenr, refpsr)) return false;
+            }
+        }
+        refpsr.emplace_back(dtypep, ownerModp);
+        return true;
+    }
+    // Specialize the classes and virtual interfaces of the types that generate condition 'nodep'
+    // compares or names. Else a type names a specialization only where something before used it,
+    // so would differ from another way to name the same one. Their bodies are not elaborated until
+    // something else uses them, as they might not be legal for a condition that is false.
+    void specializeComparedTypes(AstNode* nodep) {
+        std::unordered_set<const AstNode*> seen;
+        std::vector<UnspecializedRef> refs;
+        bool ok = true;
+        const auto gatherOfVar = [&](const AstVar* varp) {
+            AstNodeDType* const dtypep = varp ? varp->subDTypep() : nullptr;
+            ok = ok && dtypep && gatherUnspecialized(dtypep, nullptr, seen, refs);
+        };
+        nodep->foreach([&](AstAttrOf* attrp) {
+            if (attrp->attrType() != VAttrType::TYPEID
+                && attrp->attrType() != VAttrType::TYPENAME) {
+                return;
+            }
+            if (AstNodeDType* const dtypep = VN_CAST(attrp->fromp(), NodeDType)) {
+                ok = ok && gatherUnspecialized(dtypep, m_modp, seen, refs);
+            } else if (attrp->fromp()) {
+                attrp->fromp()->foreach(
+                    [&](const AstNodeVarRef* refp) { gatherOfVar(refp->varp()); });
+                attrp->fromp()->foreach([&](const AstNodeFTaskRef* refp) {
+                    gatherOfVar(refp->taskp() ? refp->taskp()->fvarp() : nullptr);
+                });
+            }
+        });
+        if (!ok || refs.empty()) return;
+        const std::vector<AstClass*> usedClassps = m_processor.takeSpecializedClassps();
+        for (const UnspecializedRef& ref : refs) {
+            // In the context of its declaration, see relinkScopedClassRef
+            AstNodeDType* const dtypep = ref.first;
+            AstNodeModule* const ownerModp = ref.second;
+            const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
+            AstNodeModule* const srcModp = classRefp
+                                               ? static_cast<AstNodeModule*>(classRefp->classp())
+                                               : VN_AS(dtypep, IfaceRefDType)->ifacep();
+            AstNodeModule* const newModp = m_processor.nodeDeparam(dtypep, srcModp, ownerModp,
+                                                                   ownerModp->someInstanceName());
+            if (newModp && !classRefp) m_state.m_condModps.insert(newModp);
+        }
+        for (AstClass* const classp : m_processor.takeSpecializedClassps()) {
+            m_state.m_condModps.insert(classp);
+        }
+        for (AstClass* const classp : usedClassps) m_processor.addSpecializedClassp(classp);
     }
 
     void visit(AstGenIf* nodep) override {
@@ -8254,6 +8386,7 @@ private:
             for (AstNode* const ep : itemp->condspList()) {
                 m_processor.resolveDeferredDotsReachableFrom(ep, m_modp);
                 specializeGenCondTypeQueryRefs(ep);
+                specializeComparedTypes(ep);
             }
         }
         V3Width::widthParamsEdit(nodep);  // Param typed widthing will NOT recurse the
@@ -8633,6 +8766,16 @@ public:
         // Remove class templates; every use elaborated a specialization.
         // Unlike modules, which we keep around and mark dead() for later V3Dead
         std::unordered_set<AstClass*> removedClassps;
+        // Likewise a specialization only a generate condition used. Each is only deleted or marked
+        // dead, so the order does not matter.
+        for (AstNodeModule* const modp : m_state.m_condModps) {
+            if (modp->user2()) continue;
+            if (AstClass* const classp = VN_CAST(modp, Class)) {
+                m_state.m_paramClasses.push_back(classp);
+            } else {
+                modp->dead(true);
+            }
+        }
         for (AstClass* const classp : m_state.m_paramClasses) {
             // If there was an error, don't remove classes as they might
             // have remained referenced, and  will crash in V3Broken or
