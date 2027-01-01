@@ -4473,6 +4473,11 @@ class WidthVisitor final : public VNVisitor {
                     // Reported where the reference resolved (see mailboxInternalCheck), so give
                     // the declared type, which no other declaration may have
                     nodep->refDTypep(nodep->findBasicDType(VBasicDTypeKwd::CHANDLE));
+                } else if (basicp && !typeofp->dtypep()->widthSized()) {
+                    // A variable has a size, also if of the type of an expression without one
+                    nodep->refDTypep(nodep->findBitOrLogicDType(typeofp->width(), typeofp->width(),
+                                                                basicp->numeric(),
+                                                                basicp->isFourstate()));
                 }
                 VL_DO_DANGLING(pushDeletep(typeofp->unlinkFrBack()), typeofp);
             }
@@ -12796,6 +12801,24 @@ class WidthVisitor final : public VNVisitor {
         VL_DO_DANGLING(V3Begin::convertToWhile(nodep), nodep);
     }
 
+    // The key type of the associative array that the self-determined index variable 'varp',
+    // assigned by 'assignp', selects in a statement after it; nullptr if not one
+    AstNodeDType* assocIndexKey(AstNodeAssign* assignp, const AstVar* varp) {
+        for (AstNode* stmtp = assignp->nextp(); stmtp; stmtp = stmtp->nextp()) {
+            AstSelBit* selp = nullptr;
+            stmtp->foreach([&](AstSelBit* subp) {
+                const AstVarRef* const refp = VN_CAST(subp->bitp(), VarRef);
+                if (refp && refp->varp() == varp) selp = subp;
+            });
+            if (!selp) continue;
+            userIterateAndNext(selp->fromp(), WidthVP{SELF, BOTH}.p());
+            if (!selp->fromp()->dtypep()) return nullptr;
+            const AstAssocArrayDType* const adtypep
+                = VN_CAST(selp->fromp()->dtypep()->skipRefp(), AssocArrayDType);
+            return adtypep ? adtypep->keyDTypep() : nullptr;
+        }
+        return nullptr;
+    }
     void visit(AstNodeAssign* nodep) override {
         // IEEE-2012 10.7, 11.8.2, 11.8.3, 11.5:  (Careful of 11.8.1 which is
         //                  only one step; final dtype depends on assign LHS.)
@@ -12833,6 +12856,24 @@ class WidthVisitor final : public VNVisitor {
                                "(IEEE 1800-2023 6.14)");
             }
             nodep->dtypeFrom(nodep->lhsp());
+            // A variable of the type of a self-determined index takes it as the select would,
+            // but the index of an associative array is taken as its key (IEEE 1800-2023 7.8.4)
+            AstVarRef* const selfRefp = VN_CAST(nodep->lhsp(), VarRef);
+            if (selfRefp && selfRefp->varp()->selfDetermined()) {
+                AstVar* const varp = selfRefp->varp();
+                AstNodeDType* const keyDTypep = assocIndexKey(nodep, varp);
+                if (!keyDTypep) {
+                    iterateCheckSizedSelf(nodep, "Bit select", nodep->rhsp(), SELF, BOTH);
+                    return;
+                }
+                varp->selfDetermined(false);
+                if (varp->childDTypep()) pushDeletep(varp->childDTypep()->unlinkFrBack());
+                varp->dtypep(keyDTypep);
+                selfRefp->dtypeFrom(varp);
+                nodep->dtypeFrom(varp);
+                iterateCheckAssocIndex(nodep, "Associative select", nodep->rhsp(), keyDTypep);
+                return;
+            }
             // The source of a stream target of no fixed size is self-determined, as it gives the
             // stream all its bits (IEEE 1800-2023 11.4.14.3)
             const bool selfSource = VN_IS(nodep->dtypep()->skipRefp(), StreamDType);

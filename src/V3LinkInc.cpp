@@ -133,7 +133,10 @@ class LinkIncVisitor final : public VNVisitor {
             for (AstNodeExpr* const exprp : {selp->rhsp(), selp->thsp()}) {
                 if (!exprp || exprp->isPure()) continue;
                 FileLine* const flp = exprp->fileline();
-                AstVar* const varp = newTempVarp(flp, "__VtempIndex", exprp);
+                FileLine* const varFlp = new FileLine{flp};
+                varFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);  // Select may use few bits
+                AstVar* const varp = newTempVarp(varFlp, "__VtempIndex", exprp);
+                varp->selfDetermined(true);
                 exprp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
                 stmtsp = AstNode::addNext(
                     stmtsp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp});
