@@ -1653,20 +1653,15 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
                                        new AstVarRef{flp, shadowVscp, VAccess::READ}});
     }
     void convertSchemeShadowVar(const NBA& nba, TargetInfo& targetInfo) {
-        AstAssignDly* const nodep = VN_AS(nba.nodep, AssignDly);
-        AstVarScope* const vscp = VN_AS(nba.targetp, VarRef)->varScopep();
+        AstVarRef* const refp = VN_AS(nba.targetp, VarRef);
         UASSERT_OBJ(targetInfo.m_scheme == Scheme::ShadowVar
                         || targetInfo.m_scheme == Scheme::ShadowVarSynced,
-                    vscp, "Inconsistent NBA scheme");
+                    refp->varScopep(), "Inconsistent NBA scheme");
         AstVarScope* const shadowVscp = targetInfo.shadowVariableKit().vscp;
 
-        // Replace the write ref on the LHS with the shadow variable
-        nodep->lhsp()->foreach([&](AstVarRef* const refp) {
-            if (!refp->access().isWriteOnly()) return;
-            UASSERT_OBJ(refp->varScopep() == vscp, nodep, "NBA not setting expected variable");
-            refp->varScopep(shadowVscp);
-            refp->varp(shadowVscp->varp());
-        });
+        // Replace the target with the shadow variable. An index might write other variables.
+        refp->varScopep(shadowVscp);
+        refp->varp(shadowVscp->varp());
     }
 
     // Scheme::ShadowVarMasked
@@ -1707,28 +1702,21 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
     }
     void convertSchemeShadowVarMasked(const NBA& nba, TargetInfo& targetInfo) {
         AstAssignDly* const nodep = VN_AS(nba.nodep, AssignDly);
-        AstVarScope* const vscp = VN_AS(nba.targetp, VarRef)->varScopep();
-        UASSERT_OBJ(targetInfo.m_scheme == Scheme::ShadowVarMasked, vscp,
+        AstVarRef* const refp = VN_AS(nba.targetp, VarRef);
+        UASSERT_OBJ(targetInfo.m_scheme == Scheme::ShadowVarMasked, refp->varScopep(),
                     "Inconsistent NBA scheme");
         AstVarScope* const shadowVscp = targetInfo.shadowVarMaskedKit().vscp;
         AstVarScope* const maskVscp = targetInfo.shadowVarMaskedKit().maskp;
 
-        AstNodeExpr* lhsClonep = nodep->lhsp()->cloneTree(false);
+        AstNodeExpr* const lhsClonep = nodep->lhsp()->cloneTree(false);
+        AstVarRef* const refClonep = refp->clonep();
 
-        // Replace the write ref on the LHS with the shadow variable
-        nodep->lhsp()->foreach([&](AstVarRef* const refp) {
-            if (!refp->access().isWriteOnly()) return;
-            UASSERT_OBJ(refp->varScopep() == vscp, nodep, "NBA not setting expected variable");
-            refp->varScopep(shadowVscp);
-            refp->varp(shadowVscp->varp());
-        });
+        // Replace the target with the shadow variable. An index might write other variables.
+        refp->varScopep(shadowVscp);
+        refp->varp(shadowVscp->varp());
         // Set the same bits in the mask to 1
-        lhsClonep->foreach([&](AstVarRef* const refp) {
-            if (!refp->access().isWriteOnly()) return;
-            UASSERT_OBJ(refp->varScopep() == vscp, nodep, "NBA not setting expected variable");
-            refp->varScopep(maskVscp);
-            refp->varp(maskVscp->varp());
-        });
+        refClonep->varScopep(maskVscp);
+        refClonep->varp(maskVscp->varp());
         FileLine* const flp = nodep->fileline();
         AstConst* const onesp = new AstConst{flp, AstConst::DTyped{}, lhsClonep->dtypep()};
         onesp->num().setAllBits1();
