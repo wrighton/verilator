@@ -155,9 +155,13 @@ std::unique_ptr<Graph> buildGraph(const ProcessList& combLogic, const ProcessLis
             SchedAcyclicVarVertex* const vvtxp = getVarVertex(vscp);
             // We want to cut the narrowest signals. Breaking a cycle on a variable whose
             // changes cannot be detected is unsupported, so cut one only as a last resort.
-            const int weight = SenExprBuilder::isSupportedDType(vscp->dtypep())
-                                   ? vscp->width() / 8 + 1
-                                   : V3GraphEdge::WEIGHT_LAST_RESORT;
+            // Rather than any other, cut an inout of the top: it is written from outside the
+            // model as well, which must run the logic that drives it.
+            const int weight = !SenExprBuilder::isSupportedDType(vscp->dtypep())
+                                   ? V3GraphEdge::WEIGHT_LAST_RESORT
+                               : vscp->varp()->isPrimaryInish() && !vscp->varp()->isSc()
+                                   ? 1
+                                   : (vscp->width() / 8 + 1) * 1024;
             // If written, add logic -> var edge
             if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite() && !vscp->user2SetOnce())
                 addEdge(lvtxp, vvtxp, weight, true);

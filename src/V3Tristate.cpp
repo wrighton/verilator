@@ -7780,12 +7780,67 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // Assign the resolved value of an inout of the top, which the design drives where drivep is
+    // one. Its other bits keep what is written from outside the model, except that those no
+    // longer driven get the resolved value once, and all do at the start if pulled.
+    void addTopInoutAssign(AstNodeModule* modp, AstVar* varp, AstNodeExpr* valuep,
+                           AstNodeExpr* drivep, bool pulled) {
+        FileLine* const fl = varp->fileline();
+        const int width = varp->width();
+        const auto newTemp = [&](const char* const prefix, int bits) {
+            AstVar* const tempp = new AstVar{fl, VVarType::MODULETEMP, prefix + varp->name(),
+                                             VFlagBitPacked{}, bits};
+            tempp->setIgnoreSchedWrite();
+            modp->addStmtsp(tempp);
+            return tempp;
+        };
+        const auto readp = [&](AstVar* rvarp) { return new AstVarRef{fl, rvarp, VAccess::READ}; };
+        const auto writep
+            = [&](AstVar* wvarp) { return new AstVarRef{fl, wvarp, VAccess::WRITE}; };
+        AstVar* const drovep = newTemp("__VinoutDrove__", width);
+        if (pulled) {
+            modp->addStmtsp(new AstInitialStatic{
+                fl, new AstAssign{fl, writep(drovep), newAllZerosOrOnes(varp, true)}});
+        }
+        AstVar* const maskp = newTemp("__VinoutMask__", width);
+        AstAssign* const assp = new AstAssign{fl, writep(varp), valuep};
+        assp->user2Or(U2_BOTH);  // Don't process further; already resolved
+        // All of it, as with one enable, else bit by bit
+        AstIf* const ifp = new AstIf{fl, new AstRedAnd{fl, readp(maskp)}, assp};
+        if (width > 1) {
+            AstVar* const bitp = newTemp("__VinoutBit__", 32);
+            AstLoop* const loopp = new AstLoop{fl};
+            loopp->addStmtsp(new AstLoopTest{
+                fl, loopp,
+                new AstLt{fl, readp(bitp), new AstConst{fl, static_cast<uint32_t>(width)}}});
+            AstAssign* const bitAssp
+                = new AstAssign{fl, new AstSel{fl, writep(varp), readp(bitp), 1},
+                                new AstSel{fl, valuep->cloneTreePure(false), readp(bitp), 1}};
+            bitAssp->user2Or(U2_BOTH);
+            loopp->addStmtsp(new AstIf{fl, new AstSel{fl, readp(maskp), readp(bitp), 1}, bitAssp});
+            loopp->addStmtsp(new AstAssign{fl, writep(bitp),
+                                           new AstAdd{fl, readp(bitp), new AstConst{fl, 1U}}});
+            AstIf* const partp = new AstIf{fl, new AstRedOr{fl, readp(maskp)},
+                                           new AstAssign{fl, writep(bitp), new AstConst{fl, 0U}}};
+            partp->addThensp(loopp);
+            ifp->addElsesp(partp);
+        }
+        AstAlways* const alwaysp = new AstAlways{
+            fl, VAlwaysKwd::CONT_ASSIGN, nullptr,
+            new AstAssign{fl, writep(maskp),
+                          new AstOr{fl, drivep->cloneTreePure(false), readp(drovep)}}};
+        alwaysp->addStmtsp(new AstAssign{fl, writep(drovep), drivep});
+        alwaysp->addStmtsp(ifp);
+        modp->addStmtsp(alwaysp);
+    }
+
     void addResolvedAssigns(AstNodeModule* modp, AstVar* invarp, AstVar* envarp, AstNodeExpr* enp,
-                            AstVar* lhsp, AstNodeExpr* orp) {
+                            AstVar* lhsp, AstNodeExpr* orp, AstNodeExpr* topDrivep = nullptr) {
         // Assign a resolved net's enable (if envarp) and value (to lhsp). The net delay of
         // invarp applies to the resolved value, including changes to and from z
         // (IEEE 1800-2023 28.16), so both go through one delayed assignment, which then
-        // carries the delay instead of the net.
+        // carries the delay instead of the net. Of an inout of the top, topDrivep is where the
+        // design drives it (see addTopInoutAssign), else nullptr.
         FileLine* const fl = invarp->fileline();
         AstNodeExpr* valuep = orp;
         AstNodeExpr* enValuep = enp;
@@ -7812,6 +7867,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFOTREE(9, enAssp, "", "enAssp");
             modp->addStmtsp(new AstAlways{enAssp});
             m_varAux(envarp).resolvedAssignp = enAssp;
+        }
+        if (topDrivep) {
+            const bool pulled = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
+            addTopInoutAssign(modp, lhsp, valuep, topDrivep, pulled);
+            return;
         }
         AstAssignW* const assp
             = new AstAssignW{fl, new AstVarRef{fl, lhsp, VAccess::WRITE}, valuep};
@@ -8082,6 +8142,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             return;
         }
 
+        AstNodeExpr* const topDrivep = isTopInout && !outvarp && enp && !invarp->delayp()
+                                               && packedNet(invarp) && !invarp->isSc()
+                                           ? enp->cloneTreePure(false)
+                                           : nullptr;
+
         // Apply pull formula: final = orp | (~enp & pull_value)
         // Always run at top level (!outvarp) so that the strength-enable expression (enp)
         // is consumed into orp even when no pull is present; pull_value is then all-zeros
@@ -8115,7 +8180,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (envarp && !enp) enp = newAllZerosOrOnes(invarp, false);
 
         // __out (child) or <in> (parent) = drive-value expression
-        addResolvedAssigns(nodep, invarp, envarp, enp, lhsp, orp);
+        addResolvedAssigns(nodep, invarp, envarp, enp, lhsp, orp, topDrivep);
         if (!isIfaceTri && !invarp->isIO() && m_aliasMap.count(invarp)) {
             m_aliasTriLhs.emplace(invarp, VN_AS(m_varAux(lhsp).resolvedAssignp->lhsp(), VarRef));
         }
