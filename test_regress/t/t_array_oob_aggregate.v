@@ -161,6 +161,27 @@ module t;
       `checkh(uuw.a, idx == 3 ? 0 : 9);
       `checkh(uu[idx].a, idx == 3 ? 0 : 9);
     end
+  end
+  // A row of wide elements read as a whole, in range or not
+  logic [127:0] wm[0:3][0:1];
+  logic [127:0] wq[0:1];
+  bit [69:0] bm[0:3][0:1];
+  bit [69:0] bq[0:1];
+  int wi;
+  always_comb wq[0:1] = wm[wi+1][0:1];
+  always_comb bq[0:1] = bm[wi+1][0:1];
+  initial begin
+    foreach (wm[i, j]) wm[i][j] = {64'(i), 64'(j + 3)};
+    foreach (bm[i, j]) bm[i][j] = 70'(i * 10 + j + 1);
+    wi = 1;
+    #1;
+    `checkh(wq[0], {64'h2, 64'h3});
+    `checkh(wq[1], {64'h2, 64'h4});
+    `checkh(bq[1], 70'd22);
+    wi = 3;
+    #1;
+    `checkh(wq[0], {128{1'b1}});
+    `checkh(bq[0], 70'd0);
     $write("*-* All Finished *-*\n");
     $finish;
   end
