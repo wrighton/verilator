@@ -2247,6 +2247,9 @@ class AstSenItem final : public AstNode {
     // @astgen op2 := condp : Optional[AstNodeExpr] // Sensitivity condition
     VEdgeType m_edgeType;  // Edge type
     bool m_forceUpdate = false;  // Of an update V3Force makes for a forceable variable
+    bool m_neverOccurs = false;  // The expression is constant whatever the variables in it are
+    bool m_startKnown = false;  // The expression starts, before time 0, at the value m_start
+    uint64_t m_start = 0;  // That value, or for an edge its least significant bit
     // Of a condition not to be evaluated for another item as well, as it has side effects or
     // random draws: a number of the item, which copies keep, as of an event control made into
     // several blocks. Else 0.
@@ -2289,6 +2292,21 @@ public:
     VEdgeType edgeType() const { return m_edgeType; }
     bool forceUpdate() const { return m_forceUpdate; }
     void forceUpdate(bool flag) { m_forceUpdate = flag; }
+    // The value the expression starts at. If it later folds to a constant, as a variable has a
+    // constant driver, that says whether this is an event at time 0.
+    bool neverOccurs() const { return m_neverOccurs; }
+    void neverOccurs(bool flag) { m_neverOccurs = flag; }
+    bool startKnown() const { return m_startKnown; }
+    uint64_t start() const { return m_start; }
+    void start(uint64_t value) {
+        m_startKnown = true;
+        m_start = value;
+    }
+    void clearStart() { m_startKnown = false; }
+    // Whether there are other items in the same list
+    bool isListed() const { return nextp() || VN_IS(backp(), SenItem); }
+    // Make this an edge that cannot occur, which V3ActiveTop deletes
+    void setNever();
     uint32_t condControl() const { return m_condControl; }
     void condControl(uint32_t control) { m_condControl = control; }
     void edgeType(VEdgeType type) {

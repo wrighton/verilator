@@ -5494,11 +5494,15 @@ void AstSenItem::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << edgeType().ascii() << "]";
     if (forceUpdate()) str << " [FORCEUPD]";
+    if (neverOccurs()) str << " [NEVER]";
+    if (startKnown()) str << " [START " << start() << "]";
     if (condControl()) str << " [CONDCTL " << condControl() << "]";
 }
 void AstSenItem::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "edgeType", edgeType().ascii());
     dumpJsonBoolFuncIf(str, forceUpdate);
+    dumpJsonBoolFuncIf(str, neverOccurs);
+    if (startKnown()) dumpJsonNum(str, "start", start());
     if (condControl()) dumpJsonNum(str, "condControl", condControl());
     dumpJsonGen(str);
 }
@@ -5508,6 +5512,14 @@ bool AstSenItem::sameEvent(const AstSenItem* otherp) const {
     };
     return edgeType() == otherp->edgeType() && same(sensp(), otherp->sensp())
            && same(condp(), otherp->condp());
+}
+void AstSenItem::setNever() {
+    AstNodeExpr* const oldp = sensp();
+    oldp->replaceWith(new AstConst{oldp->fileline(), AstConst::BitFalse{}});
+    VL_DO_DANGLING(oldp->deleteTree(), oldp);
+    edgeType(VEdgeType::ET_POSEDGE);
+    neverOccurs(false);
+    clearStart();
 }
 void AstSenTree::dump(std::ostream& str) const {
     Super::dump(str);

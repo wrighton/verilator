@@ -1546,10 +1546,109 @@ public:
 };
 
 //######################################################################
+// Find the value the expression of each event control starts at, before time 0 (IEEE 1800-2023
+// 9.4.2, 6.8). An expression that is constant whatever the variables in it are has that one.
+
+class WidthCommitSenStartVisitor final {
+    // STATE
+    // The initial value of each static variable declared with a constant one
+    std::unordered_map<const AstVar*, const AstConst*> m_initps;
+
+    // METHODS
+    // The value an initial value of a variable leaves in it, or nullptr if not known here
+    AstConst* newStartp(const AstNodeVarRef* refp) const {
+        AstVar* const varp = refp->varp();
+        if (!varp) return nullptr;
+        AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        if (varp->isParam() || varp->isClassMember() || varp->isFuncLocal()) return nullptr;
+        if (!dtypep->isIntegralOrPacked() || dtypep->isEvent()) return nullptr;
+        V3Number num{varp, dtypep->width(), 0};
+        const auto it = m_initps.find(varp);
+        if (it != m_initps.end()) {
+            if (!it->second) return nullptr;
+            num.opAssign(it->second->num());
+        } else if (dtypep->isFourstate()) {
+            num.setAllBitsX();
+        }
+        AstConst* const constp = new AstConst{refp->fileline(), num};
+        constp->dtypeFrom(refp);
+        return constp;
+    }
+    // The value of a parameter, which V3Const does not fold if of another module, else nullptr
+    static AstConst* newParamp(const AstNodeVarRef* refp) {
+        AstConst* const valuep = VN_CAST(refp->varp()->valuep(), Const);
+        return valuep ? valuep->cloneTree(false) : nullptr;
+    }
+    // Fold a copy of the expression, with the variables replaced by what they start at if 'start'.
+    // Returns a new constant, or nullptr if it doesn't fold to one.
+    AstConst* newFoldedp(AstNodeExpr* exprp, bool start) const {
+        // Has a parent, so the expression itself can be replaced
+        AstSenItem* const copyp = new AstSenItem{exprp->fileline(), VEdgeType::ET_CHANGED,
+                                                 exprp->cloneTreePure(false)};
+        std::vector<AstNodeVarRef*> refps;
+        copyp->foreach([&](AstNodeVarRef* refp) { refps.push_back(refp); });
+        for (AstNodeVarRef* const refp : refps) {
+            AstConst* const constp = refp->varp() && refp->varp()->isParam() ? newParamp(refp)
+                                     : start                                 ? newStartp(refp)
+                                                                             : nullptr;
+            if (!constp) continue;
+            refp->replaceWith(constp);
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        // Some foldings need the operands others moved
+        for (int i = 0; i < 2 && !VN_IS(copyp->sensp(), Const); ++i) {
+            V3Const::constifyEdit(copyp->sensp());
+        }
+        AstConst* const constp = VN_CAST(copyp->sensp(), Const);
+        if (constp) constp->unlinkFrBack();
+        VL_DO_DANGLING(copyp->deleteTree(), copyp);
+        return constp;
+    }
+    void findStart(AstSenItem* nodep) const {
+        const VEdgeType edgeType = nodep->edgeType();
+        if (edgeType != VEdgeType::ET_CHANGED && edgeType != VEdgeType::ET_POSEDGE
+            && edgeType != VEdgeType::ET_NEGEDGE) {
+            return;
+        }
+        AstNodeExpr* const sensp = nodep->sensp();
+        if (!sensp->isPure()) return;
+        if (AstConst* const constp = newFoldedp(sensp, false)) {
+            // Constant whatever the variables in it are
+            VL_DO_DANGLING(constp->deleteTree(), constp);
+            nodep->neverOccurs(true);
+            return;
+        }
+        if (!sensp->dtypep()->skipRefp()->isIntegralOrPacked()) return;
+        if (AstConst* const constp = newFoldedp(sensp, true)) {
+            const V3Number& num = constp->num();
+            if (edgeType != VEdgeType::ET_CHANGED) {
+                if (!num.bitIsXZ(0)) nodep->start(num.bitIs1(0));
+            } else if (!num.isFourState() && num.mostSetBitP1() <= 64) {
+                nodep->start(num.toUQuad());
+            }
+            VL_DO_DANGLING(constp->deleteTree(), constp);
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit WidthCommitSenStartVisitor(AstNetlist* nodep) {
+        nodep->foreach([&](const AstInitialStatic* initp) {
+            const AstAssign* const assp = VN_CAST(initp->stmtsp(), Assign);
+            const AstVarRef* const refp = assp ? VN_CAST(assp->lhsp(), VarRef) : nullptr;
+            if (refp) m_initps[refp->varp()] = VN_CAST(assp->rhsp(), Const);
+        });
+        nodep->foreach([&](AstSenItem* itemp) {
+            if (itemp->sensp() && itemp->isClocked()) findStart(itemp);
+        });
+    }
+};
+//######################################################################
 // V3WidthCommit class functions
 
 void V3WidthCommit::widthCommit(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { WidthCommitVisitor{nodep}; }  // Destruct before checking
+    WidthCommitSenStartVisitor{nodep};
     V3Global::dumpCheckGlobalTree("widthcommit", 0, dumpTreeEitherLevel() >= 6);
 }

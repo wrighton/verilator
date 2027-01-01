@@ -5337,6 +5337,26 @@ class ConstVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (!m_doNConst) return;
         if (AstConst* const constp = VN_CAST(nodep->sensp(), Const)) {
+            bool never = nodep->neverOccurs();
+            if (!never && nodep->startKnown()) {
+                // Starts at a known value, so tell whether going to this one is such an event
+                const V3Number& num = constp->num();
+                never = nodep->edgeType() == VEdgeType::ET_POSEDGE
+                            ? nodep->start() || num.bitIs0(0)
+                        : nodep->edgeType() == VEdgeType::ET_NEGEDGE
+                            ? !nodep->start() || num.bitIs1(0)
+                            : !num.isFourState() && num.mostSetBitP1() <= 64
+                                  && num.toUQuad() == nodep->start();
+                nodep->clearStart();
+            }
+            if (never) {
+                if (nodep->isListed()) {
+                    VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                } else {
+                    nodep->setNever();
+                }
+                return;
+            }
             // posedge/negedge on an expression that folded to constant either
             // never triggers (posedge 0/negedge 1), or might trigger precisely
             // once at time 0 (posedge 1/negedge 0), if the static initialization
@@ -5368,6 +5388,15 @@ class ConstVisitor final : public VNVisitor {
             }
             UINFO(8, "senItem(NOT...) " << nodep << " " << invert);
             if (invert) nodep->edgeType(nodep->edgeType().invert());
+            if (invert && nodep->startKnown()) {
+                // The value it starts at is inverted too, for an edge that is of one bit
+                const int width = nodep->edgeType() == VEdgeType::ET_CHANGED ? sensp->width() : 1;
+                if (width <= VL_QUADSIZE) {
+                    nodep->start(~nodep->start() & VL_MASK_Q(width));
+                } else {
+                    nodep->clearStart();
+                }
+            }
             sensp->replaceWith(lastSensp->unlinkFrBack());
             VL_DO_DANGLING(pushDeletep(sensp), sensp);
         }
