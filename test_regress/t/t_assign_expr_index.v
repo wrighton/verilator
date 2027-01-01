@@ -29,6 +29,13 @@ module t;
     return (loc[d-1] = d) + sumDown(d - 1);
   endfunction
 
+  // A call writing a variable an index reads
+  int armCond;
+  function automatic int armClear();
+    armCond = 0;
+    return 2;
+  endfunction
+
   // A combinational block
   int cv[4];
   int ci;
@@ -70,6 +77,19 @@ module t;
     `checkd(calls, 1);
     `checkd(v[1], 4);
 
+    v = '{default: 0};
+    k = 0;
+    y = (v[k++] += 3);
+    `checkd(y, 3);
+    `checkd(k, 1);
+    `checkd(v[0], 3);
+
+    v = '{2, 0, 0, 0};
+    calls = 0;
+    y = (v[f(0)] *= 5);
+    `checkd(y, 10);
+    `checkd(calls, 1);
+
     // An index reading the target
     c = '{default: 0};
     k = 0;
@@ -82,6 +102,8 @@ module t;
     k = 9;
     y = (v[k] = 5);
     `checkd(y, 5);
+    y = (v[k] += 2);
+    `checkd(y, 2);
     `checkd(v[0] + v[1] + v[2] + v[3], 0);
 
     // Cast to the target's type
@@ -169,6 +191,27 @@ module t;
     #1;
     `checkd(cy, 10);
     `checkd(cv[0] + cv[1] + cv[2] + cv[3], 0);
+
+    // A constant select past the end of a queue: the value assigned
+    begin
+      int q[$];
+      int qx;
+      q = '{1, 2};
+      qx = (q[7] = 5);
+      `checkd(qx, 5);
+    end
+
+    // A call in an arm of '?:' writing its condition's variable: one element
+    begin
+      int a[8];
+      int x;
+      a = '{default: 0};
+      armCond = 1;
+      x = (a[armCond ? armClear() : 3] += 4);
+      `checkd(x, 4);
+      `checkd(a[2], 4);
+      `checkd(a[3], 0);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

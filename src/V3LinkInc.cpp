@@ -529,21 +529,14 @@ class LinkIncVisitor final : public VNVisitor {
         return same;
     }
     void visit(AstExprStmt* nodep) override {
-        // The value of an assignment in an expression, '(x = e)' or '(x op= e)', is the value
-        // assigned, cast to the type of 'x' (IEEE 1800-2023 11.3.6), so a temporary of that type,
-        // not 'x' read again, whose index may since differ, be out of range or have side effects
-        // A target without an index that may change, be out of range or have a side effect is
-        // read again as before, as is one indexed by an item of an array method's 'with'
-        // clause, which a temporary's type cannot read
+        // An assignment in an expression has the value assigned (IEEE 1800-2023 11.3.6), so a
+        // temporary of the target's type, unless it has no select or a 'with' item indexes it
         AstNodeAssign* const assignp = VN_CAST(nodep->stmtsp(), NodeAssign);
         if (!assignp || assignp->nextp() || assignp->timingControlp()
             || !readsTarget(nodep->resultp(), assignp->lhsp())
             || assignp->lhsp()->exists([](const AstLambdaArgRef*) { return true; })
             || (assignp->lhsp()->isRepeatable()
-                && !assignp->lhsp()->exists([](const AstNodePreSel* selp) {
-                       return !VN_IS(selp->rhsp(), Const)
-                              || (selp->thsp() && !VN_IS(selp->thsp(), Const));
-                   }))) {
+                && !assignp->lhsp()->exists([](const AstNodePreSel*) { return true; }))) {
             iterateChildren(nodep);
             return;
         }
