@@ -44,8 +44,10 @@ class PremitVisitor final : public VNVisitor {
     //  AstNodeExpr::user()     -> bool.  True if iterated already
     //  AstNode::user2()        -> int.  Flags of what the tree reads.  See elementReads
     //  *::user3()              -> bool.  Used when visiting AstNodeAssign
+    //  AstNodeExpr::user4()    -> int.  See notePurity
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
+    const VNUser4InUse m_inuser4;
 
     // STATE - across all visitors
     VDouble0 m_extractedToConstPool;  // Statistic tracking
@@ -53,6 +55,7 @@ class PremitVisitor final : public VNVisitor {
     VDouble0 m_elementReadsComputed;  // Statistic tracking
 
     const bool m_arrayOfContainers = hasArrayOfContainers();  // See there
+    const uint64_t m_purityCntStart = VIsCached::setCntGbl();  // Purities computed before this
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
@@ -62,6 +65,15 @@ class PremitVisitor final : public VNVisitor {
     AstExprStmt* m_resultOfp = nullptr;
     bool m_assignLhs = false;  // Inside assignment lhs, don't breakup extracts
     bool m_inCons = false;  // Inside a NodeCons, so not the root of a value
+    bool m_inGuarded = false;  // Inside an expression evaluated only conditionally, or only after
+                               // other parts of the statement
+    bool m_inOperand = false;  // Inside an operand whose statements may need its guard
+    // Statements the operands under visit made before the current one, in order
+    std::vector<AstNodeStmt*> m_madeps;
+    size_t m_guardedEnd = 0;  // Index after the last of these that needs the guard
+    bool m_marked = false;  // A marker is before the current statement, see insertBeforeStmt
+    // Such markers, deleted once the function is done
+    std::vector<AstNodeStmt*> m_markerps;
 
     // METHODS
     bool needsTemp(AstNodeExpr* nodep) {
@@ -155,7 +167,8 @@ class PremitVisitor final : public VNVisitor {
         return reads;
     }
     // True if an arm of 'nodep' reads 'a[i][j]' as above. A temporary for it before the statement
-    // would be read even if the condition finds 'i' out of range, so where there is no such object.
+    // would be read even if the condition finds 'i' out of range, so where there is no such
+    // object.
     bool hasGuardedElement(AstCond* nodep) {
         if (!m_arrayOfContainers) return false;
         return (elementReads(nodep->thenp()) | elementReads(nodep->elsep())) & READS_WIDE;
@@ -214,7 +227,8 @@ class PremitVisitor final : public VNVisitor {
             varp = newTmpFor(nodep);
             // Assignment to put before the referencing statement
             AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::WRITE};
-            insertBeforeValue(new AstAssign{flp, refp, nodep});
+            const bool guarded = m_inOperand && !isHarmless(nodep);
+            insertBeforeValue(new AstAssign{flp, refp, nodep}, guarded);
             // Replace node with VarRef to new Var
             relinker.relink(new AstVarRef{flp, varp, VAccess::READ});
         }
@@ -223,13 +237,27 @@ class PremitVisitor final : public VNVisitor {
         return varp;
     }
 
-    // Insert a statement computing part of the value under visit, so before it is evaluated
-    void insertBeforeValue(AstNodeStmt* stmtp) {
+    // Insert a statement computing part of the value under visit, so before it is evaluated.
+    // 'guarded' if it needs the guard of the operand under visit, see isHarmless.
+    void insertBeforeValue(AstNodeStmt* stmtp, bool guarded) {
         if (m_resultOfp) {
             m_resultOfp->addStmtsp(stmtp);
         } else {
-            m_stmtp->addHereThisAsNext(stmtp);
+            insertBeforeStmt(stmtp, guarded);
         }
+    }
+    void insertBeforeStmt(AstNodeStmt* stmtp, bool guarded) {
+        if (m_inOperand && !m_marked) {
+            // The iteration continues at the first statement inserted, so that must not be one
+            // moved under an AstIf later
+            m_marked = true;
+            m_markerps.push_back(new AstComment{m_stmtp->fileline(), ""});
+            m_stmtp->addHereThisAsNext(m_markerps.back());
+        }
+        m_stmtp->addHereThisAsNext(stmtp);
+        if (!m_inOperand) return;
+        m_madeps.push_back(stmtp);
+        if (guarded) m_guardedEnd = m_madeps.size();
     }
 
     void replaceWithOvrShift(AstNodeBiop* nodep) {
@@ -358,6 +386,10 @@ class PremitVisitor final : public VNVisitor {
         m_cfuncp = nodep;
         m_tmpVarCnt = 0;
         iterateChildren(nodep);
+        for (AstNodeStmt* const markerp : m_markerps) {
+            VL_DO_DANGLING(pushDeletep(markerp->unlinkFrBack()), markerp);
+        }
+        m_markerps.clear();
     }
 
     // VISITORS - Statements
@@ -367,7 +399,13 @@ class PremitVisitor final : public VNVisitor {
     VL_RESTORER(m_assignLhs); \
     VL_RESTORER(m_stmtp); \
     VL_RESTORER(m_resultOfp); \
+    VL_RESTORER(m_inGuarded); \
+    VL_RESTORER(m_inOperand); \
+    VL_RESTORER(m_marked); \
     m_assignLhs = false; \
+    m_inGuarded = false; \
+    m_inOperand = false; \
+    m_marked = false; \
     m_stmtp = (stmtp); \
     m_resultOfp = nullptr;
 
@@ -479,7 +517,9 @@ class PremitVisitor final : public VNVisitor {
     void visit(AstExprStmt* nodep) override {
         iterateAndNextNull(nodep->stmtsp());
         VL_RESTORER(m_resultOfp);
+        VL_RESTORER(m_inGuarded);
         m_resultOfp = nodep;
+        m_inGuarded = true;
         iterate(nodep->resultp());
     }
     // Operators
@@ -668,12 +708,16 @@ class PremitVisitor final : public VNVisitor {
         // sub-expressions in both branches unconditionally.
         if (needsTemp(nodep)
             || (m_stmtp && !m_assignLhs && !nodep->isWide() && hasGuardedElement(nodep))) {
+            const bool guarded = m_inOperand && !isHarmlessCond(nodep);
             // Check if LHS variable could be used directly
             AstVarRef* const lRefp = isRhsOfAssignToVar(nodep);
             // If not, create a new temporary variable
             AstVar* varp = lRefp ? lRefp->varp() : newTmpFor(nodep);
             // Can't substitute across basic blocks
             varp->noSubst(true);
+            // Statements the condition makes are before the 'if', so are of the operand under
+            // visit
+            if (m_inOperand && !m_resultOfp) iterateAndNextNull(nodep->condp());
 
             FileLine* const flp = nodep->fileline();
             // Create 'then' assignment
@@ -689,7 +733,7 @@ class PremitVisitor final : public VNVisitor {
             // Creae 'if' and insert it before the statement
             AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
             AstIf* const ifp = new AstIf{flp, condp, thenAsspp, elseAsspp};
-            insertBeforeValue(ifp);
+            insertBeforeValue(ifp, guarded);
             // Replace the AstCond with the result variable
             nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -699,8 +743,156 @@ class PremitVisitor final : public VNVisitor {
             iterate(ifp);
             return;
         }
+        // Else convert it where an arm makes statements that must come after the condition, as
+        // '&&' and '||'
+        if (!mayNeedGuard(nodep)) {
+            iterateGuarded(nodep);
+            return;
+        }
+        iterateAndNextNull(nodep->condp());
+        const bool guardPure = isGuardPure(nodep, nodep->condp());
+        if (guardPure && isNotedPure(nodep, 1) && isNotedPure(nodep, 2)) {
+            iterateAndNextNull(nodep->thenp());
+            iterateAndNextNull(nodep->elsep());
+            return;
+        }
+        const size_t thenBegin = m_madeps.size();
+        const size_t guardedEnd = m_guardedEnd;
+        iterateOperand(nodep->thenp());
+        const size_t elseBegin = m_madeps.size();
+        iterateOperand(nodep->elsep());
+        if (needsGuard(thenBegin, guardPure)) {
+            FileLine* const flp = nodep->fileline();
+            AstVar* const varp = newTmpFor(nodep);
+            // Can't substitute across basic blocks
+            varp->noSubst(true);
+            AstNodeStmt* const elseStmtsp = AstNode::addNext(
+                unlinkMade(elseBegin), new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                                     nodep->elsep()->unlinkFrBack()});
+            AstNodeStmt* const thenStmtsp = AstNode::addNext(
+                unlinkMade(thenBegin), new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                                     nodep->thenp()->unlinkFrBack()});
+            insertBeforeStmt(
+                new AstIf{flp, nodep->condp()->unlinkFrBack(), thenStmtsp, elseStmtsp}, true);
+            nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            // Splitting to multiple statements can change purity
+            VIsCached::clearCacheTree();
+        }
+        forgetMade(thenBegin, guardedEnd);
+    }
+    // Whether a statement setting a temporary to 'nodep' may come before the guard of the operand
+    // it is in: it has no side effects
+    static bool isHarmless(AstNodeExpr* nodep) { return nodep->isPure(); }
+    // Keep of each '&&', '||' and '?:' in 'nodep' which operands have no side effects: bit N of
+    // user4() for operand N, and OPERANDS_NOTED. Asked of all before a statement is inserted, as
+    // each such edit makes every node forget its answer. What is pure stays so when changed here.
+    static constexpr int OPERANDS_NOTED = 8;
+    static void notePurity(AstNodeExpr* nodep) {
+        nodep->foreach([](AstNodeExpr* exprp) {
+            if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+                condp->user4(OPERANDS_NOTED | (condp->condp()->isPure() ? 1 : 0)
+                             | (condp->thenp()->isPure() ? 2 : 0)
+                             | (condp->elsep()->isPure() ? 4 : 0));
+            } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+                AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+                biopp->user4(OPERANDS_NOTED | (biopp->lhsp()->isPure() ? 1 : 0)
+                             | (biopp->rhsp()->isPure() ? 2 : 0));
+            }
+        });
+    }
+    static bool isNotedPure(const AstNodeExpr* nodep, int operand) {
+        return nodep->user4() & (1 << operand);
+    }
+    // Whether the first operand of 'nodep', once iterated, has no side effects: where it had, it
+    // still does unless converted. Asking it again would walk all of a chain at each operator.
+    static bool isGuardPure(const AstNodeExpr* nodep, const AstNodeExpr* guardp) {
+        return isNotedPure(nodep, 0) || VN_IS(guardp, VarRef);
+    }
+    static bool isHarmlessCond(AstCond* nodep) {
+        if (!nodep->user4()) return isHarmless(nodep);
+        return isNotedPure(nodep, 0) && isNotedPure(nodep, 1) && isNotedPure(nodep, 2);
+    }
+    // Whether statements an operand of '&&', '||' or '?:' 'nodep' makes may need its guard. Not in
+    // a guarded expression, as the statements would be evaluated outside of its guard.
+    bool mayNeedGuard(AstNodeExpr* nodep) {
+        if (!m_stmtp || m_inGuarded) return false;
+        if (nodep->user4()) return true;
+        if (isHarmless(nodep)) return false;
+        notePurity(nodep);
+        return true;
+    }
+    // Iterate a guarded expression, or one with no operand that needs its guard
+    void iterateGuarded(AstNodeExpr* nodep) {
+        VL_RESTORER(m_inGuarded);
+        m_inGuarded = true;
         iterateChildren(nodep);
     }
+    void iterateOperand(AstNodeExpr* nodep) {
+        VL_RESTORER(m_inOperand);
+        m_inOperand = true;
+        iterateAndNextNull(nodep);
+    }
+    // Whether the statements made since 'begin' must come after the guard of the operand making
+    // them: any where the guard has side effects, which may change what they read
+    bool needsGuard(size_t begin, bool guardPure) const {
+        return guardPure ? m_guardedEnd > begin : m_madeps.size() > begin;
+    }
+    // Unlink the statements made since 'begin'
+    AstNodeStmt* unlinkMade(size_t begin) {
+        AstNodeStmt* stmtsp = nullptr;
+        for (size_t i = begin; i < m_madeps.size(); ++i) {
+            stmtsp = AstNode::addNext(stmtsp, m_madeps[i]->unlinkFrBack());
+        }
+        m_madeps.resize(begin);
+        return stmtsp;
+    }
+    // Forget the statements made since 'begin', unless in an operand of another operator
+    void forgetMade(size_t begin, size_t guardedEnd) {
+        if (m_inOperand) return;
+        m_madeps.resize(begin);
+        m_guardedEnd = guardedEnd;
+    }
+    // Convert '&&' and '||' whose right operand makes statements, as for its temporaries, that
+    // must come after the left operand (see needsGuard) to an AstIf, so they run only after it and
+    // when it does not decide the result; C++ evaluates the operand itself only then already.
+    void visitLogAndOr(AstNodeBiop* nodep, const bool isAnd) {
+        if (!mayNeedGuard(nodep)) {
+            iterateGuarded(nodep);
+            return;
+        }
+        iterateAndNextNull(nodep->lhsp());
+        const bool guardPure = isGuardPure(nodep, nodep->lhsp());
+        if (guardPure && isNotedPure(nodep, 1)) {
+            iterateAndNextNull(nodep->rhsp());
+            return;
+        }
+        const size_t begin = m_madeps.size();
+        const size_t guardedEnd = m_guardedEnd;
+        iterateOperand(nodep->rhsp());
+        if (needsGuard(begin, guardPure)) {
+            FileLine* const flp = nodep->fileline();
+            AstVar* const varp = newTmpFor(nodep);
+            // Can't substitute across basic blocks
+            varp->noSubst(true);
+            AstNodeExpr* condp = new AstVarRef{flp, varp, VAccess::READ};
+            if (!isAnd) condp = new AstLogNot{flp, condp};
+            AstNodeStmt* const rhsStmtsp = AstNode::addNext(
+                unlinkMade(begin), new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                                 nodep->rhsp()->unlinkFrBack()});
+            insertBeforeStmt(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                           nodep->lhsp()->unlinkFrBack()},
+                             false);
+            insertBeforeStmt(new AstIf{flp, condp, rhsStmtsp}, true);
+            nodep->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            // Splitting to multiple statements can change purity
+            VIsCached::clearCacheTree();
+        }
+        forgetMade(begin, guardedEnd);
+    }
+    void visit(AstLogAnd* nodep) override { visitLogAndOr(nodep, true); }
+    void visit(AstLogOr* nodep) override { visitLogAndOr(nodep, false); }
     void visit(AstSFormatF* nodep) override {
         iterateChildren(nodep);
         // Any strings sent to a display must be var of string data type,
@@ -751,6 +943,8 @@ public:
     ~PremitVisitor() override {
         V3Stats::addStat("Optimizations, Prelim extracted value to ConstPool",
                          m_extractedToConstPool);
+        V3Stats::addStat("Optimizations, Prelim purities computed",
+                         VIsCached::setCntGbl() - m_purityCntStart);
         V3Stats::addStat("Optimizations, Prelim temporary variables created",
                          m_temporaryVarsCreated);
         V3Stats::addStat("Optimizations, Prelim element reads computed", m_elementReadsComputed);
