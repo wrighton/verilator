@@ -162,6 +162,10 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     VBaseOverride m_baseOverride;  // BaseOverride (inital/final/extends)
     VLifetime m_lifetime;  // Default lifetime of local vars
     VIsCached m_purity;  // Pure state
+    // dist-ast-dump-suppress
+    bool m_purityBusy = false;  // Purity is being computed
+    // dist-ast-dump-suppress
+    bool m_purityProvisional = false;  // Purity depends on one being computed
 
 protected:
     AstNodeFTask(VNType t, FileLine* fl, const string& name)

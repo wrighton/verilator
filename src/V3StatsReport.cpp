@@ -239,6 +239,8 @@ void V3Stats::infoHeader(std::ofstream& os, const string& prefix) {
 void V3Stats::statsReport() {
     UINFO(2, __FUNCTION__ << ":");
 
+    V3Stats::addStat("Optimizations, Purities computed", VIsCached::setCntGbl());
+
     uint64_t memPeak;
     uint64_t memCurrent;
     VlOs::memUsageBytes(memPeak /*ref*/, memCurrent /*ref*/);

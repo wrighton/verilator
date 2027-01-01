@@ -35,8 +35,9 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // {  Hot cache line
 // These must all initialize to zero to stay in same single hot cache-line linker section
 // Check: nm -n ../bin/verilator_bin |
-//   grep -E "s_cachedCntGbl|s_editCntGbl|s_opCount|s_setCntGbl|s_userCntGbl"
+//   grep -E "s_cachedCntGbl|s_changeCntGbl|s_editCntGbl|s_opCount|s_setCntGbl|s_userCntGbl"
 uint64_t VIsCached::s_cachedCntGbl = 0;  // Warm
+uint64_t VIsCached::s_changeCntGbl = 0;  // Warm
 uint64_t AstNode::s_editCntGbl = 0;  // Hot, leave adjacent
 std::atomic<uint64_t> V3Global::s_opCount;  // Hot, leave adjacent
 uint64_t VIsCached::s_setCntGbl = 0;  // Warm

@@ -2142,6 +2142,7 @@ class VIsCached final {
     uint64_t m_cachedCnt : 63;  // Mark of when cache was computed
     uint64_t m_state : 1;
     static uint64_t s_cachedCntGbl;  // Global computed count
+    static uint64_t s_changeCntGbl;  // Global computed count when the tree last changed
     static uint64_t s_setCntGbl;  // Results computed, for statistics
 
 public:
@@ -2149,6 +2150,8 @@ public:
         : m_cachedCnt{0}
         , m_state{0} {}
     bool isCached() const { return m_cachedCnt == s_cachedCntGbl; }
+    // Whether the result is cached, or was before a clearProvisional() that isn't for it
+    bool isCachedSinceChange() const { return m_cachedCnt >= s_changeCntGbl; }
     bool get() const { return m_state; }
     void set(bool flag) {
         ++s_setCntGbl;
@@ -2160,8 +2163,11 @@ public:
         m_state = 0;
     }
     static uint64_t setCntGbl() { return s_setCntGbl; }
+    // Clear the results, as some used another one while that was being computed
+    static void clearProvisional() { ++s_cachedCntGbl; }
     VL_ATTR_ALWINLINE static void clearCacheTree() {
         ++s_cachedCntGbl;
+        s_changeCntGbl = s_cachedCntGbl;
         // 64 bits so won't overflow
         // UASSERT_STATIC(s_cachedCntGbl < MAX_CNT, "Overflow of cache counting");
     }

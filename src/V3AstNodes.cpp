@@ -4328,8 +4328,42 @@ bool AstNodeFTask::getPurityRecurse() const {
     return true;
 }
 bool AstNodeFTask::isPure() {
-    if (!m_purity.isCached()) m_purity.set(getPurityRecurse());
-    return m_purity.get();
+    // In a cycle of calls, a function being looked at is taken as pure where it is called. Any
+    // side effect of it is found in it. But what was found pure by that might not be.
+    static uint32_t s_depth = 0;  // Functions being looked at
+    static uint64_t s_provisionalUses = 0;  // Results used that are not certain
+    static std::vector<AstNodeFTask*> s_provisionalps;  // Those found pure by such
+    if (m_purity.isCachedSinceChange()) {
+        if (m_purityProvisional) ++s_provisionalUses;
+        return m_purity.get();
+    }
+    if (m_purityBusy) {
+        ++s_provisionalUses;
+        return true;
+    }
+    const uint64_t startUses = s_provisionalUses;
+    m_purityBusy = true;
+    ++s_depth;
+    const bool pure = getPurityRecurse();
+    --s_depth;
+    m_purityBusy = false;
+    m_purity.set(pure);
+    if (s_depth) {
+        if (pure && s_provisionalUses != startUses) {
+            m_purityProvisional = true;
+            s_provisionalps.push_back(this);
+        }
+        return pure;
+    }
+    // If pure, all it calls is. Else ask again when needed.
+    for (AstNodeFTask* const taskp : s_provisionalps) {
+        taskp->m_purityProvisional = false;
+        if (!pure) taskp->m_purity.clearCache();
+    }
+    s_provisionalps.clear();
+    if (s_provisionalUses && !pure) VIsCached::clearProvisional();
+    s_provisionalUses = 0;
+    return pure;
 }
 const char* AstNodeFTaskRef::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
@@ -4389,12 +4423,7 @@ bool AstNodeFTaskRef::isPure() {
         // cached.
         return false;
     } else {
-        if (!m_purity.isCached()) {
-            m_purity.set(true);  // To prevent infinite recursion, set to true before getting
-                                 // the actual purity. If there are impure statements in the
-                                 // task/function, they'll taint this call anyway.
-            m_purity.set(this->getPurityRecurse());
-        }
+        if (!m_purity.isCached()) m_purity.set(this->getPurityRecurse());
         return m_purity.get();
     }
 }
