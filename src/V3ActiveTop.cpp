@@ -53,11 +53,6 @@ class ActiveTopVisitor final : public VNVisitor {
         if (nodep->exists([](const AstSampled* sampledp) { return sampledp->timed(); })) {
             return false;
         }
-        // Logic assigning members through virtual interfaces set later runs again then
-        const std::vector<AstNodeExpr*> handleps
-            = V3Sched::util::assignedThrough(nodep, m_virtIfaceSetVars);
-        for (AstNodeExpr* const handlep : handleps) handlep->deleteTree();
-        if (!handleps.empty()) return false;
         bool reads = false;
         // Bits of each variable written so far
         std::unordered_map<const AstVarScope*, V3Sched::util::BitRanges> written;
@@ -76,7 +71,12 @@ class ActiveTopVisitor final : public VNVisitor {
             // Read or ReadWrite: OK if written before
             if (!writtenBits.covers(bits)) reads = true;
         });
-        return !reads;
+        if (reads) return false;
+        // Logic assigning members through virtual interfaces set later runs again then
+        const std::vector<AstNodeExpr*> handleps
+            = V3Sched::util::assignedThrough(nodep, m_virtIfaceSetVars);
+        for (AstNodeExpr* const handlep : handleps) handlep->deleteTree();
+        return handleps.empty();
     }
 
     // Whether senItemp is sensitive to a variable nothing ever writes, so can never occur, as a
@@ -232,11 +232,17 @@ class ActiveTopVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     explicit ActiveTopVisitor(AstNetlist* nodep) {
-        nodep->foreach([](const AstVarRef* refp) {
+        const auto markWritten = [](const AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) refp->varScopep()->user1(true);
-        });
+        };
         if (v3Global.hasVirtIfaces()) {
-            m_virtIfaceSetVars = V3Sched::util::virtIfaceSetVars(nodep);
+            nodep->foreach([&](const AstNode* np) {
+                if (const AstVarRef* const refp = VN_CAST(np, VarRef)) markWritten(refp);
+                m_virtIfaceSetVars.add(np);
+            });
+            m_virtIfaceSetVars.finish();
+        } else {
+            nodep->foreach(markWritten);
         }
         iterate(nodep);
     }

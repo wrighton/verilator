@@ -120,14 +120,28 @@ BitRange accessedBits(const AstVarRef* refp, bool* exactp = nullptr);
 // Whether the reference is to what selects the virtual interface that a member is accessed
 // through, so writing the member does not write it
 bool selectsVirtIface(const AstNodeExpr* refp) VL_MT_DISABLED;
-// Variables and members assigned as a whole, so those that select virtual interfaces may then
-// select other instances
-using VirtIfaceSetVars = std::unordered_set<const AstVar*>;
-VirtIfaceSetVars virtIfaceSetVars(AstNetlist* netlistp) VL_MT_DISABLED;
+// Variables and members assigned as a whole after time zero, so those that select virtual
+// interfaces may then select other instances. A large model has many nodes, so this is found
+// while walking it for something else too: 'add' each variable and member reference and process
+// of the netlist, then 'finish'.
+class VirtIfaceSetVars final {
+    // Number of assignments to each, later only of those not at time zero
+    std::unordered_map<const AstVar*, size_t> m_counts;
+    std::vector<const AstNodeProcedure*> m_firstps;  // Processes only running at time zero
+
+    // The variable or member that 'nodep' assigns, if it is such a reference
+    static const AstVar* assigned(const AstNode* nodep) VL_MT_DISABLED;
+
+public:
+    void add(const AstNode* nodep) VL_MT_DISABLED;
+    void finish() VL_MT_DISABLED;
+    bool empty() const { return m_counts.empty(); }
+    bool isSet(const AstVar* varp) const { return m_counts.count(varp) != 0; }
+};
 // New expressions of the virtual interfaces that a process assigns members through, of those that
 // may be set to other instances. It must run again then, though it does not read them otherwise.
 std::vector<AstNodeExpr*> assignedThrough(AstNodeProcedure* procp,
-                                          const VirtIfaceSetVars& setVarps) VL_MT_DISABLED;
+                                          const VirtIfaceSetVars& setVars) VL_MT_DISABLED;
 // Whether a write through the reference hides later reads of the bits accessedBits gave it:
 // not if it writes some of a value without a flat bit layout, such as an unpacked structure
 bool writeCoversReads(const AstVarRef* refp, bool exact);
@@ -843,6 +857,7 @@ public:
     // with the interfaces read. They are sensitive to the triggers of those interfaces.
     std::unordered_map<const AstVarScope*, std::set<const AstIface*>> m_combReadRoots;
     VirtIfaceReads m_reads;  // Members logic may read through a VIF
+    util::VirtIfaceSetVars m_setVars;  // What may select another VIF after time zero
 
     // Return the interfaces whose members a read through a virtual interface may reach
     std::set<const AstIface*> reachableIfaces(const AstIface* ifacep) const;

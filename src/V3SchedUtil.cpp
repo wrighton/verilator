@@ -850,41 +850,50 @@ size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ra
     return count;
 }
 
-VirtIfaceSetVars virtIfaceSetVars(AstNetlist* netlistp) {
-    // Not when initialized, or at time zero, before any combinational logic runs
-    std::unordered_set<const AstNode*> firsts;
-    netlistp->foreach([&](const AstNodeProcedure* procp) {
-        if (!VN_IS(procp, InitialStatic) && (!VN_IS(procp, Initial) || procp->isSuspendable())) {
-            return;
-        }
-        procp->foreach([&](const AstNodeExpr* nodep) { firsts.emplace(nodep); });
-    });
-    VirtIfaceSetVars result;
-    netlistp->foreach([&](const AstNodeExpr* nodep) {
-        if (firsts.count(nodep)) return;
-        const AstVar* varp = nullptr;
-        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) varp = refp->varp();
-        } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
-            if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) varp = refp->varp();
-        }
-        if (varp) result.emplace(varp);
-    });
-    return result;
+const AstVar* VirtIfaceSetVars::assigned(const AstNode* nodep) {
+    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+        if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) return refp->varp();
+    } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+        if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) return refp->varp();
+    }
+    return nullptr;
 }
+
+void VirtIfaceSetVars::add(const AstNode* nodep) {
+    if (const AstVar* const varp = assigned(nodep)) {
+        ++m_counts[varp];
+    } else if (const AstNodeProcedure* const procp = VN_CAST(nodep, NodeProcedure)) {
+        if (VN_IS(procp, InitialStatic) || (VN_IS(procp, Initial) && !procp->isSuspendable())) {
+            m_firstps.push_back(procp);
+        }
+    }
+}
+
+void VirtIfaceSetVars::finish() {
+    // Not when initialized, or at time zero, before any combinational logic runs
+    for (const AstNodeProcedure* const procp : m_firstps) {
+        procp->foreach([&](const AstNodeExpr* nodep) {
+            const AstVar* const varp = assigned(nodep);
+            if (varp && !--m_counts[varp]) m_counts.erase(varp);
+        });
+    }
+    m_firstps.clear();
+}
+
 std::vector<AstNodeExpr*> assignedThrough(AstNodeProcedure* procp,
-                                          const VirtIfaceSetVars& setVarps) {
+                                          const VirtIfaceSetVars& setVars) {
     std::vector<AstNodeExpr*> resultps;
+    if (setVars.empty()) return resultps;
     std::unordered_set<VNRef<AstNode>> added;
     procp->foreach([&](const AstMemberRef* refp) {
         if (!refp->access().isWriteOrRW() || !VirtIfaceReads::isVirtIfaceRead(refp)) return;
         bool isSet = false;
         const bool known = refp->fromp()->forall([&](const AstNodeExpr* nodep) {
             if (const AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
-                isSet |= setVarps.count(varrefp->varp()) != 0;
+                isSet |= setVars.isSet(varrefp->varp());
                 return !varrefp->varp()->isFuncLocal();
             } else if (const AstMemberRef* const memberp = VN_CAST(nodep, MemberRef)) {
-                isSet |= setVarps.count(memberp->varp()) != 0;
+                isSet |= setVars.isSet(memberp->varp());
                 return true;
             }
             return VN_IS(nodep, ArraySel) || VN_IS(nodep, StructSel) || VN_IS(nodep, Const);

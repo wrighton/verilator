@@ -157,6 +157,10 @@ private:
     const std::unique_ptr<V3CallTargets> m_callTargetsp;  // For the methods a call may run
 
     // METHODS
+    void addSetVars(const AstNode* nodep) {
+        // Functions called by combinational logic are visited again as part of it
+        if (!m_calleeIfacesp) m_triggers.m_setVars.add(nodep);
+    }
     // Whether visiting logic itself, not a function it calls
     bool inLogic() const { return (m_inClocked || m_inComb) && !m_calleeIfacesp; }
     // Returns true if statement writes across a virtual interface boundary
@@ -177,7 +181,9 @@ private:
         m_inClocked = nodep->sentreep()->hasClocked();
         iterateChildren(nodep);
     }
+    void visit(AstVarRef* nodep) override { addSetVars(nodep); }
     void visit(AstMemberRef* nodep) override {
+        addSetVars(nodep);
         if (inLogic() && nodep->access().isReadOrRW() && VirtIfaceReads::isVirtIfaceRead(nodep)) {
             const auto pair = m_readVarClocked.emplace(nodep->varp(), false);
             if (m_inClocked) pair.first->second = true;
@@ -276,6 +282,7 @@ private:
         iterateChildren(nodep);
     }
     void visit(AstNodeProcedure* nodep) override {
+        addSetVars(nodep);
         // Disable lifetime optimization for variables in AlwaysPost blocks
         // that write to virtual interface members, as VIF reads may observe them
         if (VN_IS(nodep, AlwaysPost) && writesToVirtIface(nodep)) {
@@ -698,6 +705,7 @@ public:
     explicit VirtIfaceVisitor(AstNetlist* nodep)
         : m_callTargetsp{V3CallTargets::build()} {
         iterate(nodep);
+        m_triggers.m_setVars.finish();
         for (size_t i = 0; i < m_reachableIfaceCallables.size(); ++i) {
             const IfaceCallable callable = m_reachableIfaceCallables[i];
             callable.second->foreach([this, callable](AstNodeExpr* const nodep) {
