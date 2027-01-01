@@ -82,6 +82,7 @@
 #include "V3Stats.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -177,11 +178,11 @@ public:
         : SplitNodeVertex{graphp, vscp} {}
 };
 
-// The variables SplitSharedVisitor finds
-struct SplitShared final {
-    std::unordered_set<const AstVarScope*> m_written;  // Written with a blocking assignment
-    std::unordered_set<const AstVarScope*> m_computed;  // Computed from these
-    std::unordered_set<const AstVarScope*> m_nonblocking;  // Several processes write it so
+// How clocked processes share a variable, a set of these in AstVarScope::user4
+enum SplitShared : int {
+    SPLIT_SHARED_WRITTEN = 1,  // One writes it with a blocking assignment, others access it
+    SPLIT_SHARED_COMPUTED = 2,  // Combinational logic computes it from such variables
+    SPLIT_SHARED_NONBLOCKING = 4  // Several write it with nonblocking assignments
 };
 
 // Finds the variables through which clocked processes may see each other run: those one writes
@@ -192,36 +193,174 @@ struct SplitShared final {
 // the combinational logic.
 // Also finds those that several clocked processes write with nonblocking assignments, unless each
 // writes other bits or elements. The last of the processes to run decides on the value.
-class SplitSharedVisitor final : public VNVisitor {
+//
+// This looks at all references in the netlist, so numbers the variables and processes, and keeps
+// what it finds in few large vectors.
+class SplitSharedVisitor final : public VNVisitorConst {
+    // NODE STATE
+    // AstVarScope::user1  -> uint32_t: Index in m_vars, or 0 if none
+    // AstVarScope::user4  -> int: Set of SplitShared, the result, used by SplitVisitor
+    const VNUser1InUse m_inuser1;
+
     // TYPES
+    static constexpr uint32_t NONE = std::numeric_limits<uint32_t>::max();
     struct VarInfo final {
-        const AstNode* m_accessorp = nullptr;  // First clocked process accessing the variable
+        AstVarScope* m_vscp;  // The variable
+        uint32_t m_accessor = NONE;  // First clocked process accessing the variable
+        uint32_t m_lastCombRead = NONE;  // Last of m_combReads of the variable
+        uint32_t m_lastCombWrite = NONE;  // Last of m_combWrites of the variable
         bool m_multiple = false;  // Other clocked processes access it too
-        bool m_read = false;  // Clocked logic reads it, maybe through combinational logic
+        bool m_read = false;  // Clocked logic reads it
+        bool m_readThrough = false;  // Clocked logic reads it through combinational logic
         bool m_blocking = false;  // Clocked logic writes it with a blocking assignment
-        // Last clocked process seen writing the variable with a nonblocking assignment
-        const AstNode* m_nonblockingProcessp = nullptr;
-        VIntervalSet<uint64_t> m_nonblockingGrains;  // What that process writes so
-        VIntervalSet<uint64_t> m_nonblockingGrainsBefore;  // What those before write so
-        std::vector<const AstNode*> m_combReaderps;  // Combinational logic reading it
-        std::vector<const AstNode*> m_combWriterps;  // Combinational logic writing it
+        explicit VarInfo(AstVarScope* vscp)
+            : m_vscp{vscp} {}
+    };
+    // Combinational logic referencing a variable
+    struct CombRef final {
+        uint32_t m_var;  // The variable, in m_vars
+        uint32_t m_process;  // The process, in m_processes
+        uint32_t m_prev;  // Previous reference of the same variable, or NONE
+    };
+    // The references of a process of combinational logic, which are consecutive
+    struct Process final {
+        uint32_t m_readsBegin;  // First in m_combReads
+        uint32_t m_readsEnd;  // One past the last in m_combReads
+        uint32_t m_writesBegin;  // First in m_combWrites
+        uint32_t m_writesEnd;  // One past the last in m_combWrites
+    };
+    // The grains [m_lo, m_hi) (see AstNodeDType::grains()) a clocked process may write with a
+    // nonblocking assignment
+    struct Write final {
+        uint32_t m_var;  // The variable, in m_vars
+        uint32_t m_process;  // The process, in m_processes
+        uint64_t m_lo;  // First grain
+        uint64_t m_hi;  // One past the last grain
     };
 
     // STATE
-    std::unordered_map<const AstVarScope*, VarInfo> m_vars;
-    // The variables written, and read, by each process of combinational logic
-    std::unordered_map<const AstNode*, std::vector<const AstVarScope*>> m_combWrites;
-    std::unordered_map<const AstNode*, std::vector<const AstVarScope*>> m_combReads;
-    SplitShared m_shared;  // The result
-    const AstNode* m_processp = nullptr;  // Current process, or function
+    std::vector<VarInfo> m_vars;  // The variables referenced
+    std::vector<Process> m_processes;  // The processes
+    std::vector<CombRef> m_combReads;  // Variables read by combinational logic
+    std::vector<CombRef> m_combWrites;  // Variables written by combinational logic
+    std::vector<Write> m_writes;  // Nonblocking assignments by clocked processes
+    bool m_inProcess = false;  // Under a process, or function, the last of m_processes
     bool m_comb = false;  // Under combinational logic
     bool m_inDly = false;  // Under the left hand side of an AstAssignDly
+    bool m_anyWritten = false;  // Some variable is SPLIT_SHARED_WRITTEN
 
     // METHODS
+    uint32_t varIndex(AstVarScope* vscp) {
+        if (!vscp->user1()) {
+            m_vars.emplace_back(vscp);
+            vscp->user1(static_cast<int>(m_vars.size()));
+        }
+        return static_cast<uint32_t>(vscp->user1()) - 1;
+    }
+    uint32_t processIndex() const { return static_cast<uint32_t>(m_processes.size()) - 1; }
     void iterateProcess(AstNode* nodep) {
-        VL_RESTORER(m_processp);
-        if (!m_processp) m_processp = nodep;
-        iterateChildren(nodep);
+        if (m_inProcess) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        VL_RESTORER(m_inProcess);
+        m_inProcess = true;
+        const uint32_t reads = static_cast<uint32_t>(m_combReads.size());
+        const uint32_t writes = static_cast<uint32_t>(m_combWrites.size());
+        m_processes.push_back({reads, reads, writes, writes});
+        iterateChildrenConst(nodep);
+        m_processes.back().m_readsEnd = static_cast<uint32_t>(m_combReads.size());
+        m_processes.back().m_writesEnd = static_cast<uint32_t>(m_combWrites.size());
+    }
+    // Add a reference of the current process, if it is its first of the variable
+    void addCombRef(std::vector<CombRef>& refs, uint32_t var, uint32_t& lastr) const {
+        if (lastr != NONE && refs[lastr].m_process == processIndex()) return;
+        refs.push_back({var, processIndex(), lastr});
+        lastr = static_cast<uint32_t>(refs.size()) - 1;
+    }
+
+    // Mark the variables that several processes assign some of the same grains of
+    void markNonblocking() {
+        std::sort(m_writes.begin(), m_writes.end(), [](const Write& a, const Write& b) {
+            if (a.m_var != b.m_var) return a.m_var < b.m_var;
+            return a.m_lo < b.m_lo;
+        });
+        // Of the current variable, the highest end so far, of what process, and the highest end
+        // of all other processes
+        uint32_t var = NONE;
+        uint64_t hi = 0;
+        uint32_t process = NONE;
+        uint64_t otherHi = 0;
+        for (const Write& write : m_writes) {
+            if (write.m_var != var) {
+                var = write.m_var;
+                hi = 0;
+                process = NONE;
+                otherHi = 0;
+            }
+            if (write.m_lo < (write.m_process == process ? otherHi : hi)) {
+                m_vars[var].m_vscp->user4Or(SPLIT_SHARED_NONBLOCKING);
+            }
+            if (write.m_process == process) {
+                hi = std::max(hi, write.m_hi);
+            } else if (write.m_hi > hi) {
+                otherHi = hi;
+                hi = write.m_hi;
+                process = write.m_process;
+            } else {
+                otherHi = std::max(otherHi, write.m_hi);
+            }
+        }
+    }
+    // Mark the variables written with a blocking assignment, and those computed from them
+    void markBlocking() {
+        std::vector<uint32_t> queue;
+        // Find what clocked logic reads through combinational logic
+        for (uint32_t i = 0; i < m_vars.size(); ++i) {
+            if (m_vars[i].m_read && m_vars[i].m_lastCombWrite != NONE) queue.push_back(i);
+        }
+        std::vector<bool> done(m_processes.size(), false);
+        while (!queue.empty()) {
+            const uint32_t var = queue.back();
+            queue.pop_back();
+            for (uint32_t i = m_vars[var].m_lastCombWrite; i != NONE; i = m_combWrites[i].m_prev) {
+                const uint32_t process = m_combWrites[i].m_process;
+                if (done[process]) continue;
+                done[process] = true;
+                const Process& info = m_processes[process];
+                for (uint32_t n = info.m_readsBegin; n < info.m_readsEnd; ++n) {
+                    VarInfo& read = m_vars[m_combReads[n].m_var];
+                    if (read.m_readThrough) continue;
+                    read.m_readThrough = true;
+                    if (read.m_lastCombWrite != NONE) queue.push_back(m_combReads[n].m_var);
+                }
+            }
+        }
+        // Find what is written with blocking assignments, then what is computed from that
+        for (uint32_t i = 0; i < m_vars.size(); ++i) {
+            const VarInfo& info = m_vars[i];
+            if (!info.m_blocking || (!info.m_multiple && !info.m_readThrough)) continue;
+            info.m_vscp->user4Or(SPLIT_SHARED_WRITTEN);
+            m_anyWritten = true;
+            queue.push_back(i);
+        }
+        done.assign(m_processes.size(), false);
+        while (!queue.empty()) {
+            const uint32_t var = queue.back();
+            queue.pop_back();
+            for (uint32_t i = m_vars[var].m_lastCombRead; i != NONE; i = m_combReads[i].m_prev) {
+                const uint32_t process = m_combReads[i].m_process;
+                if (done[process]) continue;
+                done[process] = true;
+                const Process& info = m_processes[process];
+                for (uint32_t n = info.m_writesBegin; n < info.m_writesEnd; ++n) {
+                    AstVarScope* const vscp = m_vars[m_combWrites[n].m_var].m_vscp;
+                    if (vscp->user4() & SPLIT_SHARED_COMPUTED) continue;
+                    vscp->user4Or(SPLIT_SHARED_COMPUTED);
+                    queue.push_back(m_combWrites[n].m_var);
+                }
+            }
+        }
     }
 
     // VISITORS
@@ -229,107 +368,56 @@ class SplitSharedVisitor final : public VNVisitor {
         VL_RESTORER(m_comb);
         m_comb = nodep->hasCombo();
         // Processes that wait do not run in between
-        if (m_comb || nodep->hasClocked()) iterateChildren(nodep);
+        if (m_comb || nodep->hasClocked()) iterateChildrenConst(nodep);
     }
     void visit(AstNodeProcedure* nodep) override { iterateProcess(nodep); }
     void visit(AstAssignW* nodep) override { iterateProcess(nodep); }
     void visit(AstCFunc* nodep) override { iterateProcess(nodep); }
     void visit(AstAssignDly* nodep) override {
-        iterateAndNextNull(nodep->rhsp());
+        iterateAndNextConstNull(nodep->rhsp());
         VL_RESTORER(m_inDly);
         m_inDly = true;
-        iterateAndNextNull(nodep->lhsp());
-        if (!m_processp || m_comb) return;
+        iterateAndNextConstNull(nodep->lhsp());
+        if (!m_inProcess || m_comb) return;
         const V3StaticPrefix prefixes{nodep->lhsp()};
         for (const auto& pair : prefixes.varRefs()) {
-            const VIntervalSet<uint64_t>& grains = pair.second.m_mayWr;
-            if (grains.empty() || m_shared.m_nonblocking.count(pair.first)) continue;
             // Two processes write the state of an assertion with a 'disable iff', but both only
-            // clear it if disabled, so it does not matter which is last
+            // clear it if disabled, so it does not matter which is last. Skips all other
+            // temporary variables too, though that reason does not hold for these.
             if (pair.first->varp()->isTemp()) continue;
-            VarInfo& info = m_vars[pair.first];
-            if (info.m_nonblockingProcessp != m_processp) {
-                info.m_nonblockingProcessp = m_processp;
-                info.m_nonblockingGrainsBefore.add(info.m_nonblockingGrains);
-                info.m_nonblockingGrains = VIntervalSet<uint64_t>{};
-            }
-            info.m_nonblockingGrains.add(grains);
-            if (!(grains.minus(info.m_nonblockingGrainsBefore) == grains)) {
-                m_shared.m_nonblocking.insert(pair.first);
-            }
+            const uint32_t var = varIndex(pair.first);
+            pair.second.m_mayWr.foreach([&](uint64_t lo, uint64_t hi) {  //
+                m_writes.push_back({var, processIndex(), lo, hi});
+            });
         }
     }
     void visit(AstVarRef* nodep) override {
-        if (!m_processp) return;
-        const AstVarScope* const vscp = nodep->varScopep();
+        if (!m_inProcess) return;
         if (nodep->varp()->isConst()) return;
-        VarInfo& info = m_vars[vscp];
+        const uint32_t var = varIndex(nodep->varScopep());
+        VarInfo& info = m_vars[var];
         if (m_comb) {
-            if (nodep->access().isWriteOrRW()) {
-                m_combWrites[m_processp].push_back(vscp);
-                info.m_combWriterps.push_back(m_processp);
-            }
-            if (nodep->access().isReadOrRW()) {
-                m_combReads[m_processp].push_back(vscp);
-                info.m_combReaderps.push_back(m_processp);
-            }
+            if (nodep->access().isWriteOrRW()) addCombRef(m_combWrites, var, info.m_lastCombWrite);
+            if (nodep->access().isReadOrRW()) addCombRef(m_combReads, var, info.m_lastCombRead);
             return;
         }
-        if (!info.m_accessorp) info.m_accessorp = m_processp;
-        if (info.m_accessorp != m_processp) info.m_multiple = true;
+        if (info.m_accessor == NONE) info.m_accessor = processIndex();
+        if (info.m_accessor != processIndex()) info.m_multiple = true;
         if (nodep->access().isWriteOrRW() && !m_inDly) info.m_blocking = true;
         if (nodep->access().isReadOrRW()) info.m_read = true;
     }
-    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     // CONSTRUCTORS
     explicit SplitSharedVisitor(AstNetlist* nodep) {
-        iterate(nodep);
-        std::vector<const AstVarScope*> queue;
-        // Find what clocked logic reads through combinational logic
-        std::unordered_set<const AstVarScope*> readThrough;
-        for (const auto& pair : m_vars) {
-            if (pair.second.m_read && !pair.second.m_combWriterps.empty()) {
-                queue.push_back(pair.first);
-            }
-        }
-        while (!queue.empty()) {
-            const AstVarScope* const vscp = queue.back();
-            queue.pop_back();
-            for (const AstNode* const combp : m_vars.at(vscp).m_combWriterps) {
-                const auto it = m_combReads.find(combp);
-                if (it == m_combReads.end()) continue;
-                for (const AstVarScope* const readp : it->second) {
-                    if (readThrough.insert(readp).second) queue.push_back(readp);
-                }
-                m_combReads.erase(it);  // No need to do again
-            }
-        }
-        // Find what is written with blocking assignments, then what is computed from that
-        for (const auto& pair : m_vars) {
-            if (!pair.second.m_blocking) continue;
-            if (!pair.second.m_multiple && !readThrough.count(pair.first)) continue;
-            m_shared.m_written.insert(pair.first);
-            queue.push_back(pair.first);
-        }
-        while (!queue.empty()) {
-            const AstVarScope* const vscp = queue.back();
-            queue.pop_back();
-            for (const AstNode* const combp : m_vars.at(vscp).m_combReaderps) {
-                const auto it = m_combWrites.find(combp);
-                if (it == m_combWrites.end()) continue;
-                for (const AstVarScope* const writtenp : it->second) {
-                    if (m_shared.m_computed.insert(writtenp).second) queue.push_back(writtenp);
-                }
-                m_combWrites.erase(it);  // No need to do again
-            }
-        }
+        iterateConst(nodep);
+        markNonblocking();
+        markBlocking();
     }
 
 public:
-    static SplitShared apply(AstNetlist* nodep) {
-        return std::move(SplitSharedVisitor{nodep}.m_shared);
-    }
+    // Returns whether some variable is SPLIT_SHARED_WRITTEN
+    static bool apply(AstNetlist* nodep) { return SplitSharedVisitor{nodep}.m_anyWritten; }
 };
 
 class SplitVisitor final : public VNVisitor {
@@ -343,7 +431,9 @@ class SplitVisitor final : public VNVisitor {
 
     // NODE STATE
     // AstAlways::user3     -> bool: Block created by splitting, needs no further splitting
+    // AstVarScope::user4   -> int: Set of SplitShared, see SplitSharedVisitor
     const VNUser3InUse m_inuser3;
+    const VNUser4InUse m_inuser4;
 
     // STATE
     V3Graph* m_graphp = nullptr;  // Dependency graph to analyze statement connectivity
@@ -356,9 +446,8 @@ class SplitVisitor final : public VNVisitor {
     const AstIf* m_currIfp = nullptr;  // The AstIf whose condition is currently visited
     // The variables a fire of each event variable reads, see V3Sched::eventIffReads
     const std::unordered_map<const AstVarScope*, std::vector<AstVarScope*>> m_eventIffReads;
-    // Variables through which processes may see each other run, see SplitSharedVisitor
-    const SplitShared m_shared;
-    bool m_keepShared = false;  // Current block accesses one of m_shared.m_written
+    const bool m_anyShared;  // Some variable is SPLIT_SHARED_WRITTEN
+    bool m_keepShared = false;  // Current block accesses one that is SPLIT_SHARED_WRITTEN
     bool m_clocked = false;  // Under a clocked AstActive
     uint32_t m_lastSplitId = 0;  // The last AstAlways::splitId() given
     // Nonblocking assignments in the block with an intra-assignment timing control
@@ -573,9 +662,9 @@ class SplitVisitor final : public VNVisitor {
     // Whether the block reads or writes a variable that clocked logic writes with a blocking
     // assignment, and other processes access
     bool accessesShared(const AstAlways* nodep) const {
-        if (m_shared.m_written.empty()) return false;
+        if (!m_anyShared) return false;
         return nodep->exists([&](const AstVarRef* refp) {  //
-            return m_shared.m_written.count(refp->varScopep());
+            return refp->varScopep()->user4() & SPLIT_SHARED_WRITTEN;
         });
     }
 
@@ -753,10 +842,9 @@ class SplitVisitor final : public VNVisitor {
         // nonblocking assignments of what others also assign so. If it is the condition of an
         // 'if' that reads it, that holds for all of the 'if'.
         const bool nonblocking = m_inDly && nodep->access().isWriteOnly();
-        if (nonblocking
-                ? (m_clocked && m_shared.m_nonblocking.count(vscp))
-                : (m_keepShared
-                   && (m_shared.m_written.count(vscp) || m_shared.m_computed.count(vscp)))) {
+        if (nonblocking ? (m_clocked && (vscp->user4() & SPLIT_SHARED_NONBLOCKING))
+                        : (m_keepShared
+                           && (vscp->user4() & (SPLIT_SHARED_WRITTEN | SPLIT_SHARED_COMPUTED)))) {
             if (!m_sharedVtxp) m_sharedVtxp = new SplitSharedVertex{m_graphp, nodep};
             SplitStmtVertex* const vtxp = m_currIfp && m_currIfp->user1p()
                                               ? m_currIfp->user1u().to<SplitStmtVertex*>()
@@ -822,7 +910,7 @@ class SplitVisitor final : public VNVisitor {
     // CONSTRUCTORS
     explicit SplitVisitor(AstNetlist* nodep)
         : m_eventIffReads{V3Sched::eventIffReads(nodep)}
-        , m_shared{SplitSharedVisitor::apply(nodep)} {
+        , m_anyShared{SplitSharedVisitor::apply(nodep)} {
         // Do not give one that an earlier run of this pass gave
         nodep->foreach([this](const AstAlways* alwaysp) {
             m_lastSplitId = std::max(m_lastSplitId, alwaysp->splitId());

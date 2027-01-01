@@ -139,6 +139,11 @@ public:
 
     // ACCESSORS
     bool empty() const { return m_intervals.empty(); }
+    // Call function with the first, and one past the last value of each interval, in order
+    template <typename T_Callable>
+    void foreach(T_Callable&& f) const {
+        for (const Interval& interval : m_intervals) f(interval.m_lo, interval.m_hi);
+    }
     bool operator==(const VIntervalSet& that) const { return m_intervals == that.m_intervals; }
 };
 
