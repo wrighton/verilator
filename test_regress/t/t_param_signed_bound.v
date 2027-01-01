@@ -44,6 +44,20 @@ module narrow #(
   int sarr[S:0];
 endmodule
 
+// A value of all ones, x or z that is given is of the width of the parameter
+class Elem #(
+    int WIDTH = 5
+);
+endclass
+class Fill #(
+    int ONES = '1,
+    integer UNKNOWN = 'x,
+    type elem_t = Elem#(ONES + UNKNOWN)
+);
+  localparam int ONES_COPY = ONES;
+  localparam integer UNKNOWN_COPY = UNKNOWN;
+endclass
+
 module t;
   sub #(.P(4'hf)) u ();
   narrow #(.P(-65'sd1), .S(20)) w1 ();
@@ -149,6 +163,8 @@ module t;
     `checkd(func_vec, 2'b01);
     u.top = 4'b1000;
     `checkd(u.top[15], 1'b1);
+    `checkd(Fill#('1, 'x, Elem#(4'b0010))::ONES_COPY, -1);
+    `checkd(Fill#('1, 'x, Elem#(4'b0010))::UNKNOWN_COPY, 32'hxxxxxxxx);
     $write("*-* All Finished *-*\n");
     $finish;
   end

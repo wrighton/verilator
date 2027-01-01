@@ -2697,6 +2697,7 @@ class WidthVisitor final : public VNVisitor {
     static void sizeParamValue(AstConst* nodep) {
         const V3Number& num = nodep->num();
         if (nodep->origParamName().empty() || num.width() == nodep->width()) return;
+        if (num.autoExtend()) return;  // '1, 'x or 'z is of any width, and is extended so later
         const AstNodeDType* const typep = nodep->dtypep()->skipRefOrNullp();
         if (!nodep->width() || !typep || !typep->isIntegralOrPacked()) return;
         V3Number sized{nodep, nodep->width()};
