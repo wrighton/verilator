@@ -39,6 +39,8 @@ class SenTreeFinder;
 
 namespace V3Sched {
 
+class VirtIfaceReads;
+
 namespace util {
 using VarScopeSet = std::unordered_set<const AstVarScope*>;
 
@@ -221,11 +223,13 @@ struct LoopSteps final {
 // the variables excluded as written by a user's always_comb. A variable the process writes bits
 // of, but of which it reads only bits it does not write, would be a combinational cycle through
 // the process itself that is not one: it goes in 'triggersr' instead, with the bits read, and
-// the process is to be run by changes of those bits.
+// the process is to be run by changes of those bits. Given 'vifReadsp', 'excludedr' does not count
+// variables whose exclusion lets a process reading through virtual interfaces stay combinational.
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
                              size_t& excludedr, ReadRangesList& triggersr,
-                             LoopSteps* loopStepsp = nullptr);
+                             LoopSteps* loopStepsp = nullptr,
+                             const VirtIfaceReads* vifReadsp = nullptr);
 // Whether the node accesses state of the runtime that processes share, other than variables:
 // output streams and files ($display, $fopen, $fgets, ...), the time format ($timeformat, and
 // '%t' formatting reading it), random number generators, the command line arguments (C code

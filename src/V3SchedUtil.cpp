@@ -1499,7 +1499,8 @@ void keepOnlyWrittenFirst(AstNodeProcedure* procp, std::unordered_set<const AstV
 
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
-                             size_t& excludedr, ReadRangesList& triggersr, LoopSteps* loopStepsp) {
+                             size_t& excludedr, ReadRangesList& triggersr, LoopSteps* loopStepsp,
+                             const VirtIfaceReads* vifReadsp) {
     // Dangerous assumption:
     // A variable read after the process assigned it earlier (in tree order, with a read-write
     // reference counting as an assignment) is not an implicit sensitivity, considering it
@@ -1661,13 +1662,29 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // sensitive to what it reads as another variable than it writes (see foreignReads). One that
     // may read what it writes before writing it settles.
     if (userComb) {
+        // Changes of members read through a virtual interface only run combinational logic, not
+        // logic run by changes of its other sensitivities, as one leaving variables out is. So
+        // do not count those left out of which it only reads bits that nothing writes: it keeps
+        // nothing in them, so what it computes does not depend on how often it runs.
+        const bool readsVirtIface = vifReadsp && procp->exists([&](const AstNode* nodep) {
+            if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                return refp->access().isReadOrRW() && !vifReadsp->forMemberRef(refp).empty();
+            }
+            if (const AstCMethodCall* const callp = VN_CAST(nodep, CMethodCall)) {
+                return !vifReadsp->forMethodCall(callp->funcp()).empty();
+            }
+            const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall);
+            return callp && !vifReadsp->forCall(callp->funcp()).empty();
+        });
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
             if (!pair.second.empty() && it != soleWriters.end() && it->second == procp
                 && !foreignReads.count(vscp) && !settles(vscp)
                 && implicitSensitivities.erase(vscp)) {
-                ++excludedr;
+                const bool keepsNothing = readsVirtIface && precise && flatWidthOf(vscp->dtypep())
+                                          && !readFirst[vscp].intersects(pair.second);
+                if (!keepsNothing) ++excludedr;
             }
         }
     }

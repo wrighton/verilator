@@ -220,7 +220,7 @@ bool isReNbaCommit(const AstNetlist* netlistp, const AstNodeProcedure* procp) {
     return commitp && commitp->queuep()->varScopep() == netlistp->reNbaQueuep();
 }
 
-LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
+LogicClasses gatherLogicClasses(AstNetlist* netlistp, const VirtIfaceReads& vifReads) {
     LogicClasses result;
     VNDeleter deleter;  // Deletes the AstActives once their processes are moved
     const util::SoleWriterMap soleWriters = util::computeSoleWriters(netlistp);
@@ -284,7 +284,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                     }
                     const size_t excludedBefore = selfWritten;
                     implicitSensitivities = util::computeImplicitSensitivities(
-                        procp, soleWriters, selfWritten, triggers, &loopSteps);
+                        procp, soleWriters, selfWritten, triggers, &loopSteps, &vifReads);
                     const AstAlways* const alwaysp = VN_CAST(procp, Always);
                     if (alwaysp && alwaysp->comboStar() && selfWritten != excludedBefore) {
                         // An 'always @*' leaving out its pending reports waits for a change of
@@ -5988,7 +5988,7 @@ void schedule(AstNetlist* netlistp) {
         = libReuse ? collectFuncWrittenVarps(netlistp, true) : std::unordered_set<const AstVar*>{};
     std::unique_ptr<LibWriteFacts> libWriteFactsp;
     if (libReuse) libWriteFactsp.reset(new LibWriteFacts{netlistp});
-    LogicClasses logicClasses = gatherLogicClasses(netlistp);
+    LogicClasses logicClasses = gatherLogicClasses(netlistp, virtIfaceTriggers.m_reads);
     if (v3Global.opt.fHierReuse() && v3Global.opt.threads() > 1) {
         checkLibInputs(logicClasses, virtIfaceTriggers);
     }
