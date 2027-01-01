@@ -12,8 +12,8 @@
   end while (0)
 
 // Which assignments a following loop overwrites are removed: only those of module and automatic
-// variables, of a constant, and nothing else may name or read them. The width of an automatic
-// variable has to fill its storage.
+// variables, of a constant or in an always_comb, and nothing else may name or read them. The
+// width of an automatic variable has to fill its storage.
 module t;
   logic [31:0] d = 32'h12345678;
   // Removed: a module variable of 32 bits
@@ -110,7 +110,7 @@ module t;
     mtwice = '0;
     for (int i = 0; i < 32; ++i) mtwice[i] = d[i];
   end
-  // Kept: a value that is not constant
+  // Removed: a value that is not constant, in an always_comb of nothing else
   logic [31:0] w = 0;
   logic [31:0] mvar;
   always_comb begin

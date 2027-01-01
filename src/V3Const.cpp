@@ -975,6 +975,7 @@ class ConstLoopCover final {
         int m_width;  // Width of the variable
         const void* m_targetp;  // Variable, or variable scope once scoped
         AstNode* m_stmtp;  // The whole-variable assignment before the nest
+        bool m_isConst;  // It assigns a constant
         bool m_ok = true;  // No access in the nest is outside the element written
         bool m_written = false;  // Written in the nest, as in m_write
         Write m_write;  // The first write in the nest
@@ -1381,6 +1382,63 @@ class ConstLoopCover final {
         const AstInitialAutomaticStmt* const autop = VN_CAST(stmtp, InitialAutomaticStmt);
         return autop && autop->stmtsp() && !autop->stmtsp()->nextp() ? autop->stmtsp() : stmtp;
     }
+    // Whether each variable of 'writtens' that the expression or target 'nodep' reads is in
+    // 'assigneds'
+    static bool readsAssigned(const AstNode* nodep,
+                              const std::unordered_set<const void*>& writtens,
+                              const std::unordered_set<const void*>& assigneds) {
+        return !nodep->exists([&](const AstNodeVarRef* refp) {
+            return !refp->access().isWriteOnly() && writtens.count(targetOf(refp))
+                   && !assigneds.count(targetOf(refp));
+        });
+    }
+    // Whether the statements from 'stmtsp' on read variables of 'writtens' only after assigning
+    // them as a whole. 'assigneds' are those assigned before, on return also those that these
+    // statements always assign, which are appended to 'addeds'.
+    static bool assignsFirst(AstNode* stmtsp, const std::unordered_set<const void*>& writtens,
+                             std::unordered_set<const void*>& assigneds,
+                             std::vector<const void*>& addeds) {
+        // Statements that may not run, so what they assign isn't always assigned. Taken back
+        // rather than copying 'assigneds', as there may be many branches and many variables.
+        const auto branch = [&](AstNode* branchp) {
+            if (!branchp) return true;
+            std::vector<const void*> inBranch;
+            if (!assignsFirst(branchp, writtens, assigneds, inBranch)) return false;
+            for (const void* const targetp : inBranch) assigneds.erase(targetp);
+            return true;
+        };
+        for (AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+            if (AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
+                if (!assignsFirst(beginp->stmtsp(), writtens, assigneds, addeds)) return false;
+            } else if (AstInitialAutomaticStmt* const autop
+                       = VN_CAST(stmtp, InitialAutomaticStmt)) {
+                if (!assignsFirst(autop->stmtsp(), writtens, assigneds, addeds)) return false;
+            } else if (AstIf* const ifp = VN_CAST(stmtp, If)) {
+                if (!allPlain(ifp->condp()) || !readsAssigned(ifp->condp(), writtens, assigneds)
+                    || !branch(ifp->thensp()) || !branch(ifp->elsesp())) {
+                    return false;
+                }
+            } else if (AstLoop* const loopp = VN_CAST(stmtp, Loop)) {
+                if (loopp->contsp() || !branch(loopp->stmtsp())) return false;
+            } else if (AstLoopTest* const testp = VN_CAST(stmtp, LoopTest)) {
+                if (!allPlain(testp->condp())
+                    || !readsAssigned(testp->condp(), writtens, assigneds)) {
+                    return false;
+                }
+            } else if (AstAssign* const assignp = VN_CAST(stmtp, Assign)) {
+                if (!allPlain(assignp) || !readsAssigned(assignp, writtens, assigneds)) {
+                    return false;
+                }
+                if (const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef)) {
+                    const void* const targetp = targetOf(refp);
+                    if (assigneds.insert(targetp).second) addeds.push_back(targetp);
+                }
+            } else if (!VN_IS(stmtp, Var) && !VN_IS(stmtp, Comment)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
 public:
     // What is known of a process or function, for all its loops, as it may have many
@@ -1399,6 +1457,8 @@ public:
         // By id of each assignment of a whole variable, the number of m_uses of it before
         std::unordered_map<size_t, size_t> m_usesBefore;
         std::unordered_set<size_t> m_removeds;  // Ids of the assignments removed since
+        bool m_alikeDone = false;  // m_alike is set
+        bool m_alike = false;  // As runsAlike
 
         void findUses() {
             m_usesDone = true;
@@ -1420,6 +1480,19 @@ public:
                 }
             });
         }
+        void findAlike() {
+            m_alikeDone = true;
+            AstAlways* const alwaysp = VN_CAST(m_rootp, Always);
+            if (!alwaysp || !alwaysp->userComb()) return;
+            ++m_statWalks;
+            std::unordered_set<const void*> writtens;
+            alwaysp->foreach([&](const AstNodeVarRef* refp) {
+                if (!refp->access().isReadOnly()) writtens.insert(targetOf(refp));
+            });
+            std::unordered_set<const void*> assigneds;
+            std::vector<const void*> addeds;
+            m_alike = assignsFirst(alwaysp->stmtsp(), writtens, assigneds, addeds);
+        }
 
     public:
         Proc(AstNode* rootp, VNIdAllocator& ids, VDouble0& statWalks)
@@ -1439,6 +1512,15 @@ public:
                 if (!m_removeds.count(use.m_assignId)) return use.m_isWrite;
             }
             return false;
+        }
+        // Whether this is a process that writes the same values if it runs again while what it
+        // reads keeps its value, so it needn't run when only an unused value changes. That's so
+        // for an always_comb of plain statements, as no other process writes its variables, if it
+        // reads none that a previous run wrote. Removing an assignment that is dead doesn't
+        // change that.
+        bool runsAlike() {
+            if (!m_alikeDone) findAlike();
+            return m_alike;
         }
         // Note 'stmtp' is removed
         void removed(AstNode* stmtp) { m_removeds.emplace(m_ids(unwrapAuto(stmtp))); }
@@ -1478,12 +1560,11 @@ public:
             if (!allPlain(assignStmtp)) break;
             const void* const targetp = targetOf(lhsp);
             const int width = lhsp->varp()->width();
-            // One of a value that is not constant is among what the process is sensitive to
-            if (VN_IS(assignp->rhsp(), Const) && width == lhsp->width() && removable(lhsp->varp())
-                && !readTargets.count(targetp) && !cover.candidatep(targetp)
-                && targetp != range.m_targetp) {
+            if (width == lhsp->width() && removable(lhsp->varp()) && !readTargets.count(targetp)
+                && !cover.candidatep(targetp) && targetp != range.m_targetp) {
                 cover.m_candIndex.emplace(targetp, cover.m_cands.size());
-                cover.m_cands.push_back(Candidate{width, targetp, stmtp, true, false, Write{}});
+                cover.m_cands.push_back(Candidate{
+                    width, targetp, stmtp, VN_IS(assignp->rhsp(), Const), true, false, Write{}});
             }
             assignp->rhsp()->foreach(
                 [&](const AstNodeVarRef* refp) { readTargets.insert(targetOf(refp)); });
@@ -1495,6 +1576,8 @@ public:
         for (const Candidate& cand : cover.m_cands) {
             if (!cand.m_ok || !cand.m_written || !tiles(cand)) continue;
             if (proc.hidesWrite(cand.m_stmtp, cand.m_targetp)) continue;
+            // A value that is not constant is among what the process is sensitive to
+            if (!cand.m_isConst && !proc.runsAlike()) continue;
             dead.push_back(cand.m_stmtp);
         }
         return dead;

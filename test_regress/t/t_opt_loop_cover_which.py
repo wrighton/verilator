@@ -14,8 +14,8 @@ test.scenarios('simulator')
 test.compile(verilator_flags2=["--binary", "--stats"])
 
 if test.vlt_all:
-    # m32, r of a64, m96, m31, msame, mtwice
-    test.file_grep(test.stats, r'Optimizations, Loop-covered assignments removed\s+(\d+)', 6)
+    # m32, r of a64, m96, m31, msame, mtwice, mvar
+    test.file_grep(test.stats, r'Optimizations, Loop-covered assignments removed\s+(\d+)', 7)
 
 test.execute()
 
