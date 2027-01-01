@@ -166,6 +166,8 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     bool m_purityBusy = false;  // Purity is being computed
     // dist-ast-dump-suppress
     bool m_purityProvisional = false;  // Purity depends on one being computed
+    mutable VIsCached m_onlyOwnVars;  // Result of writesOnlyOwnVars
+    mutable VIsCached m_pureAsChecked;  // Pure as writesOnlyOwnVars, so callers need its check too
 
 protected:
     AstNodeFTask(VNType t, FileLine* fl, const string& name)
@@ -313,6 +315,8 @@ public:
 
 private:
     bool getPurityRecurse() const;
+    bool hasEffectItself(std::vector<const AstNodeFTask*>& calleeps) const;
+    bool writesOnlyOwnVars() const;
 };
 class AstNodeFile VL_NOT_FINAL : public AstNode {
     // Emitted Output file

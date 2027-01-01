@@ -1289,6 +1289,7 @@ class TaskVisitor final : public VNVisitor {
     // NODE STATE
     // Each module:
     //    AstNodeFTask::user1   // True if its been expanded
+    //    AstNodeFTaskRef::user1  // True if impure, and in a sensitivity list
     // Each funccall
     //  to 'relink' function:
     //    AstVar::user2p        // AstVarScope* to replace varref with, or AstNodeExpr*
@@ -3502,7 +3503,7 @@ class TaskVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (m_inSensesp && !nodep->isPure()) {
+        if (m_inSensesp && nodep->user1()) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Impure function calls in sensitivity lists");
             nodep->taskp(nullptr);  // So V3Broken doesn't complain
@@ -4066,6 +4067,8 @@ class TaskVisitor final : public VNVisitor {
         UASSERT_OBJ(!m_inSensesp, nodep, "Senitem under senitem?");
         VL_RESTORER(m_inSensesp);
         m_inSensesp = true;
+        // Before inlining the calls, which makes the calls in them write temporary variables
+        nodep->foreach([](AstNodeFTaskRef* refp) { refp->user1(!refp->isPure()); });
         iterateChildren(nodep);
     }
     //--------------------

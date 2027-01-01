@@ -178,6 +178,23 @@ static AstDelay* getLhsNetDelayRecurse(const AstNodeExpr* const nodep) {
     return nullptr;
 }
 
+// Return whether 'nodep' has only the side effects of what is below it, and of what it calls
+static bool hasEffectsOnlyBelow(const AstNode* nodep) {
+    if (VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, Arg) || VN_IS(nodep, StmtExpr)
+        || VN_IS(nodep, JumpBlock)) {
+        return true;
+    }
+    return !nodep->isSystemFunc()
+           && (VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop)
+               || VN_IS(nodep, NodeQuadop));
+}
+
+// Return whether 'refp' writes a variable that isn't an automatic function local
+static bool writesNonLocal(const AstNodeVarRef* refp) {
+    const AstVar* const varp = refp->varp();
+    return refp->access().isWriteOrRW() && (!varp->isFuncLocal() || varp->lifetime().isStatic());
+}
+
 //======================================================================
 // Data type names of classes and interfaces, with the values of their parameters
 
@@ -4303,29 +4320,79 @@ void AstNodeFTask::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
 }
 bool AstNodeFTask::getPurityRecurse() const {
+    m_pureAsChecked.set(false);
     if (this->dpiImport()) return this->dpiPure();
     // A function made internally without statements, e.g. randomize(), is defined later
     if (!this->verilogFunction() && !this->verilogTask() && !this->stmtsp()) return false;
     // Check the declarations and statements if they contain any impure node
     // or any write reference to a variable that isn't an automatic function local.
+    bool impureNode = false;  // Has an impure node, which might only write such a local
     for (AstNode* const listp : std::initializer_list<AstNode*>{this->declsp(), this->stmtsp()}) {
         for (AstNode* const itemp : VNList<AstNode>{listp}) {
             if (const AstVar* const varp = VN_CAST(itemp, Var)) {
                 if (varp->isInoutOrRef()) return false;
             }
-            if (!itemp->isPure()) return false;
-            if (itemp->exists([](AstNode* const nodep) {
-                    if (AstNodeVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
-                        return (!varrefp->varp()->isFuncLocal()
-                                || varrefp->varp()->lifetime().isStatic())
-                               && varrefp->access().isWriteOrRW();
+            if (itemp->exists([&impureNode](AstNode* const nodep) {
+                    if (const AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+                        return writesNonLocal(varrefp);
                     }
-                    return !nodep->isPure();
+                    if (nodep->isPure()) {
+                        // But what calls a function that writesOnlyOwnVars() found pure needs
+                        // its check, too, as does what is in a cycle of calls, where that
+                        // might not be found yet
+                        const AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef);
+                        if (!refp
+                            || (!refp->taskp()->m_pureAsChecked.get()
+                                && !refp->taskp()->m_purityBusy)) {
+                            return false;
+                        }
+                    }
+                    impureNode = true;
+                    return !hasEffectsOnlyBelow(nodep);
                 }))
                 return false;
         }
     }
-    return true;
+    if (!impureNode) return true;
+    const bool pure = writesOnlyOwnVars();
+    m_pureAsChecked.set(pure);
+    return pure;
+}
+// Return whether this has a side effect other than writing its own automatic variables. Finds also
+// those isPure() does not know of. Does not look into what this calls, but adds it to 'calleeps'.
+bool AstNodeFTask::hasEffectItself(std::vector<const AstNodeFTask*>& calleeps) const {
+    // Might be overridden
+    if (this->isVirtual()) return true;
+    if (this->dpiImport() && !this->dpiPure()) return true;
+    // Made by Verilator, so might get its statements later, e.g. randomize()
+    if (!this->stmtsp() && !this->verilogFunction() && !this->verilogTask()) return true;
+    const auto hasEffect = [&calleeps](AstNode* const nodep) {
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            return writesNonLocal(refp);
+        }
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            return refp->access().isWriteOrRW();
+        }
+        if (const AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef)) {
+            calleeps.push_back(refp->taskp());
+            return !refp->taskp();
+        }
+        if (VN_IS(nodep, NodeStmt)) {
+            return !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignCompound) || VN_IS(nodep, Begin)
+                     || VN_IS(nodep, Case) || VN_IS(nodep, Comment) || VN_IS(nodep, Foreach)
+                     || VN_IS(nodep, If) || VN_IS(nodep, InitialAutomaticStmt)
+                     || VN_IS(nodep, JumpBlock) || VN_IS(nodep, JumpGo) || VN_IS(nodep, Loop)
+                     || VN_IS(nodep, LoopTest) || VN_IS(nodep, SFormat) || VN_IS(nodep, StmtExpr));
+        }
+        if (VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG)) return true;
+        return !nodep->isPure() && !hasEffectsOnlyBelow(nodep);
+    };
+    for (AstNode* const listp : std::initializer_list<AstNode*>{this->declsp(), this->stmtsp()}) {
+        for (AstNode* const itemp : VNList<AstNode>{listp}) {
+            if (itemp->exists(hasEffect)) return true;
+        }
+    }
+    return false;
 }
 bool AstNodeFTask::isPure() {
     // In a cycle of calls, a function being looked at is taken as pure where it is called. Any
@@ -4364,6 +4431,45 @@ bool AstNodeFTask::isPure() {
     if (s_provisionalUses && !pure) VIsCached::clearProvisional();
     s_provisionalUses = 0;
     return pure;
+}
+// Return whether this, and all it calls, has no side effect other than writing their own
+// automatic variables, which may be by arguments of other functions
+bool AstNodeFTask::writesOnlyOwnVars() const {
+    // The functions this reaches, and what calls each. Their results are cached, so in total each
+    // function is checked once.
+    std::unordered_map<const AstNodeFTask*, std::vector<const AstNodeFTask*>> callers;
+    std::vector<const AstNodeFTask*> todops{this};
+    std::vector<const AstNodeFTask*> effectps;  // Those with a side effect
+    std::vector<const AstNodeFTask*> calleeps;
+    callers.emplace(this, std::vector<const AstNodeFTask*>{});
+    while (!todops.empty()) {
+        const AstNodeFTask* const taskp = todops.back();
+        todops.pop_back();
+        calleeps.clear();
+        if (taskp->m_onlyOwnVars.isCachedSinceChange() ? !taskp->m_onlyOwnVars.get()
+                                                       : taskp->hasEffectItself(calleeps)) {
+            effectps.push_back(taskp);
+            continue;
+        }
+        for (const AstNodeFTask* const calleep : calleeps) {
+            const auto pair = callers.emplace(calleep, std::vector<const AstNodeFTask*>{});
+            pair.first->second.push_back(taskp);
+            if (pair.second) todops.push_back(calleep);
+        }
+    }
+    for (const auto& pair : callers) pair.first->m_onlyOwnVars.set(true);
+    // What calls a function with a side effect has it too
+    for (const AstNodeFTask* const taskp : effectps) taskp->m_onlyOwnVars.set(false);
+    while (!effectps.empty()) {
+        const AstNodeFTask* const taskp = effectps.back();
+        effectps.pop_back();
+        for (const AstNodeFTask* const callerp : callers[taskp]) {
+            if (!callerp->m_onlyOwnVars.get()) continue;
+            callerp->m_onlyOwnVars.set(false);
+            effectps.push_back(callerp);
+        }
+    }
+    return m_onlyOwnVars.get();
 }
 const char* AstNodeFTaskRef::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());

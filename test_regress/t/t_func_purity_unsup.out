@@ -1,0 +1,26 @@
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:57:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   57 |   always @(draw_random(x));
+      |            ^~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:58:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   58 |   always @(read_file_deeper(x));
+      |            ^~~~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:59:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   59 |   always @(call_import(x));
+      |            ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:60:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   60 |   always @(create_item(x));
+      |            ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:61:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   61 |   always @(check_input(x));
+      |            ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_func_purity_unsup.v:62:12: Unsupported: Impure function calls in sensitivity lists
+                                                 : ... note: In instance 't'
+   62 |   always @(write_variable(x));
+      |            ^~~~~~~~~~~~~~
+%Error: Exiting due to
