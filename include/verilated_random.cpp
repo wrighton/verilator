@@ -3923,7 +3923,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
                 --keep;
                 continue;
             }
-            if (!result || keep || checkOnly || sizesSolved || !sizeOverLimit()) break;
+            if (!result || keep || checkOnly || sizesSolved || !sizeMaybeUnbounded()) break;
             m_randcUsedValues = randcUsed;
             m_keepSizes = true;
             // Of the same constraints, the hard ones not measured again (see relaxHard)
@@ -9230,11 +9230,15 @@ std::vector<int> VlRandomizerState::readUnsatAssumptions(VlSolverSession& sess)
     return scanIntRuns(reply);
 }
 
-// Whether a size this solve gave an array it resizes is over randArrayMax()
-bool VlRandomizerState::sizeOverLimit() const {
-    const IData limit = static_cast<IData>(Verilated::threadContextp()->randArrayMax());
+// Whether this solve grew an array it resizes so much that the constraints might leave its size
+// unbounded above, whether or not that is over randArrayMax()
+bool VlRandomizerState::sizeMaybeUnbounded() const {
+    constexpr IData large = 1024;
+    const IData limit
+        = std::min(large, static_cast<IData>(Verilated::threadContextp()->randArrayMax()));
     for (const auto& start : m_sizeStarts) {
-        if (*static_cast<const IData*>(m_vars.at(start.first)->datap(0)) > limit) return true;
+        const IData size = *static_cast<const IData*>(m_vars.at(start.first)->datap(0));
+        if (size > limit && size > start.second) return true;
     }
     return false;
 }
@@ -9246,11 +9250,13 @@ bool VlRandomizerState::sizeOverLimit() const {
 // gives a size over the limit, it is solved again. The sizes the constraints let be over the
 // limit are first kept within it together, so that keeping one does not push another over it;
 // then each keeps the size its array had (its size variable's value before), if the
-// constraints allow it, else takes the least size they allow. A solve giving sizes within the
-// limit is as before: a check before it would change how the solver answers the spreading. In
-// a session with the constraints asserted and the softs relaxed, asserts the sizes chosen, and
-// gives boundedr uniqueExprs and them if any, for a solve that asserts the constraints again;
-// false if the solver failed.
+// constraints allow it, else takes the least size they allow. A solve growing an array beyond
+// a small size is solved again too, as about one in 2,000 such sizes is within the limit but
+// 100,000s of elements; see sizeMaybeUnbounded. A solve giving only small sizes is as before: a
+// check before it would change how the solver answers the spreading. In a session with the
+// constraints asserted and the softs relaxed, asserts the sizes chosen, and gives boundedr
+// uniqueExprs and them if any, for a solve that asserts the constraints again; false if the solver
+// failed.
 bool VlRandomizerState::boundSizes(VlSolverSession& sess,
                                    const std::vector<std::string>& uniqueExprs,
                                    std::vector<std::string>& boundedr, RelaxLift& lift,
@@ -9297,6 +9303,14 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
         if (sizes.size() > 1) status = allows("(bvugt " + size.first + ' ' + hex(limit) + ')');
         if (status == VlSolverStatus::SAT) overs.push_back(size);
         if (status == VlSolverStatus::UNSAT) status = VlSolverStatus::SAT;
+    }
+    // If the constraints bound all sizes, those the first solve gave are kept, as solving them
+    // again only where one is large would make large ones rarer
+    if (status == VlSolverStatus::UNSAT && overs.empty()) {
+        for (const auto& size : sizes) {
+            const IData solved = *static_cast<const IData*>(m_vars.at(size.first)->datap(0));
+            pin("(= " + size.first + ' ' + hex(solved) + ')');
+        }
     }
     // Within the limit together, if the constraints allow it; else one of them is over the
     // limit in every solution, which array_size_ok() reports

@@ -31,7 +31,7 @@ with open(solver_log, encoding="utf8") as fh:
     for line in fh:
         if line.startswith('  (set-logic '):
             calls.append(0)
-        elif line.startswith('  (check-sat-assuming') and calls:
+        elif line.startswith('  (check-sat-assuming ( __Va') and calls:
             calls[-1] += 1
 calls = [n for n in calls if n]
 

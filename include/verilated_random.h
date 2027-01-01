@@ -1648,8 +1648,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // constArrays
     static void emitSetLogic(std::ostream& os, const char* logicp, bool constArrays);
     bool nextFlat(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
-    // Whether a size this solve gave is over randArrayMax()
-    bool sizeOverLimit() const;
+    // Whether this solve gave a size the constraints might leave unbounded
+    bool sizeMaybeUnbounded() const;
     // Keep the sizes the constraints leave unbounded; false if the solver failed
     bool boundSizes(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs,
                     std::vector<std::string>& boundedr, RelaxLift& lift,
