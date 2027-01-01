@@ -345,6 +345,65 @@ class LinkIncVisitor final : public VNVisitor {
         }
         lowerCompound(nodep);
     }
+    // Whether 'readp' reads target 'lhsp', as the value of an assignment in an expression
+    bool readsTarget(const AstNodeExpr* readp, AstNodeExpr* lhsp) {
+        AstNodeExpr* const asReadp = lhsp->cloneTree(false);
+        V3LinkLValue::linkLValueSet(asReadp, VAccess::READ, &m_memberMap);
+        const bool same = readp->sameTree(asReadp);
+        VL_DO_DANGLING(asReadp->deleteTree(), asReadp);
+        return same;
+    }
+    void visit(AstExprStmt* nodep) override {
+        // The value of an assignment in an expression, '(x = e)' or '(x op= e)', is the value
+        // assigned, cast to the type of 'x' (IEEE 1800-2023 11.3.6), so a temporary of that type,
+        // not 'x' read again, whose index may since differ, be out of range or have side effects
+        // A target without an index that may change, be out of range or have a side effect is
+        // read again as before, as is one indexed by an item of an array method's 'with'
+        // clause, which a temporary's type cannot read
+        AstNodeAssign* const assignp = VN_CAST(nodep->stmtsp(), NodeAssign);
+        if (!assignp || assignp->nextp() || assignp->timingControlp()
+            || !readsTarget(nodep->resultp(), assignp->lhsp())
+            || assignp->lhsp()->exists([](const AstLambdaArgRef*) { return true; })
+            || (assignp->lhsp()->isRepeatable()
+                && !assignp->lhsp()->exists([](const AstNodePreSel* selp) {
+                       return !VN_IS(selp->rhsp(), Const)
+                              || (selp->thsp() && !VN_IS(selp->thsp(), Const));
+                   }))) {
+            iterateChildren(nodep);
+            return;
+        }
+        FileLine* const flp = nodep->fileline();
+        AstNodeExpr* const readp = nodep->resultp()->unlinkFrBack();
+        // Typed as the target read, without the side effects of its indices, which the type of
+        // an element does not read and this visitor does not see there
+        std::vector<AstNode*> effectps;
+        readp->foreach([&](AstNode* np) {
+            if (VN_IS(np, PostInc) || VN_IS(np, PreInc) || VN_IS(np, PostDec) || VN_IS(np, PreDec)
+                || VN_IS(np, ExprStmt)) {
+                effectps.push_back(np);
+            }
+        });
+        // In reverse, so one is replaced before one it is under
+        for (auto it = effectps.rbegin(); it != effectps.rend(); ++it) {
+            AstNode* const np = *it;
+            AstNode* const valuep = VN_IS(np, ExprStmt) ? VN_AS(np, ExprStmt)->resultp()
+                                                        : VN_AS(np, NodeUniop)->lhsp();
+            np->replaceWith(valuep->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(np), np);
+        }
+        AstVar* const varp = newTempVarp(flp, "__Vassign", readp);
+        VL_DO_DANGLING(pushDeletep(readp), readp);
+        nodep->resultp(new AstVarRef{flp, varp, VAccess::READ});
+        iterateChildren(nodep);
+        // The assignment is now the last statement, after any index evaluated before it
+        AstNode* stmtp = nodep->stmtsp();
+        while (stmtp->nextp()) stmtp = stmtp->nextp();
+        AstAssign* const lastp = VN_AS(stmtp, Assign);
+        AstNodeExpr* const rhsp = lastp->rhsp()->unlinkFrBack();
+        lastp->rhsp(new AstVarRef{flp, varp, VAccess::READ});
+        lastp->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, rhsp});
+    }
     // VISITORS -- recursion
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
