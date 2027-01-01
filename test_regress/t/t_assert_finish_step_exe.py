@@ -26,7 +26,8 @@ test.file_grep(log, r'Final, cyc=4\ngotError=1 errorCount=2 gotFinishError=1\nEn
 # Or stop on it
 log = test.obj_dir + '/run_stop.log'
 test.execute(all_run_flags=['+stop'], fails=True, logfile=log)
-test.file_grep(log, r'gotFinishError=1\n%Error: t/t_assert_finish_step_final.v:\d+: Verilog \$stop')
+test.file_grep(log,
+               r'gotFinishError=1\n%Error: t/t_assert_finish_step_final.v:\d+: Verilog \$stop')
 test.file_grep_not(log, r'End of main')
 
 # Not an error below the limit

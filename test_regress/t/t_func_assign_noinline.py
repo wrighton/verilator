@@ -25,6 +25,7 @@ for filename in test.glob_some(test.obj_dir + "/*.cpp"):
     with open(filename, encoding="utf8") as fh:
         cpp += fh.read()
 if cpp.count("VL_VALUEPLUSARGS") != 3:
-    test.error("Expected 3 copies of the odd_steps body, got " + str(cpp.count("VL_VALUEPLUSARGS")))
+    test.error("Expected 3 copies of the odd_steps body, got " +
+               str(cpp.count("VL_VALUEPLUSARGS")))
 
 test.passes()

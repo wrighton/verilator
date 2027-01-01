@@ -20,7 +20,8 @@ test.execute(all_run_flags=['+verilator+coverage+file+' + test.coverage_filename
 
 test.file_grep(test.run_log_filename, r'Assertion failed in t: Immediate')
 test.file_grep(test.run_log_filename, r'Assertion failed in t: Concurrent')
-test.file_grep(test.run_log_filename, r'Final, cyc=4\n(.*\n)*%Error: t/t_assert_finish_step_final.v:')
+test.file_grep(test.run_log_filename,
+               r'Final, cyc=4\n(.*\n)*%Error: t/t_assert_finish_step_final.v:')
 test.file_grep(test.coverage_filename, r't_assert_finish_step_final.v')
 
 test.passes()

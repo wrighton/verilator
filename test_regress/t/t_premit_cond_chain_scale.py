@@ -25,8 +25,8 @@ RATIO_MAX = 16  # Linear scaling gives 8x, quadratic gives 64x
 def gen(filename, n):
     chains = [
         "".join(f"(s[{i}] ? v[{i % 16}] + {i} :\n    " for i in range(n)) + "0" + ")" * n,
-        "".join(f"(s[{i}] ?\n    " for i in range(n)) + "0" +
-        "".join(f" : v[{i % 16}] + {i})" for i in range(n)),
+        "".join(f"(s[{i}] ?\n    " for i in range(n)) + "0" + "".join(f" : v[{i % 16}] + {i})"
+                                                                      for i in range(n)),
         "(" * n + "s[0]" + "".join(f" ? v[{i % 16}] + {i} : v[{(i + 1) % 16}])\n    != 0"
                                    for i in range(n)),
     ]

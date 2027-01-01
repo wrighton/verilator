@@ -11,8 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=["--binary", "-Wno-ALWCOMBORDER", "-Wno-WIDTH", "-Wno-LATCH",
-                              "-Wno-UNOPTFLAT"])
+test.compile(verilator_flags2=[
+    "--binary", "-Wno-ALWCOMBORDER", "-Wno-WIDTH", "-Wno-LATCH", "-Wno-UNOPTFLAT"
+])
 
 test.execute()
 

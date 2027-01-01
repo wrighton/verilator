@@ -21,7 +21,8 @@ for last in ([], ['+last']):
         log = test.obj_dir + '/run' + str(kind) + ''.join(last) + '.log'
         test.execute(all_run_flags=['+kind=' + str(kind)] + last, fails=True, logfile=log)
         if kind != 4:
-            test.file_grep(log, r'%(Error|Fatal): t_assert_finish_step.v:\d+: Assertion failed in t|: Fails')
+            test.file_grep(
+                log, r'%(Error|Fatal): t_assert_finish_step.v:\d+: Assertion failed in t|: Fails')
         test.file_grep(log, r'%Error: t/t_assert_finish_step.v:\d+: Verilog \$stop')
 
 test.passes()

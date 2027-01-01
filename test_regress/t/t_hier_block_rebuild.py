@@ -7,6 +7,7 @@
 # SPDX-FileCopyrightText: 2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import itertools
 import os
 import time
 
@@ -18,14 +19,13 @@ test.clean_objs()
 source = test.obj_dir + "/t.v"
 mdir = test.obj_dir + "/build"
 text = test.file_contents(test.top_filename)
-n_run = 0
+run_numbers = itertools.count(1)
 
 
 def build(*flags, fails=False, binary=True, expect="1e 0a"):
     # Build and run as a user does, always in the same directory. Return whether Verilator ran
     # for the blocks or the model using them
-    global n_run
-    n_run += 1
+    n_run = next(run_numbers)
     logfile = f"{test.obj_dir}/build_{n_run}.log"
     test.run(logfile=logfile,
              fails=fails,
@@ -37,11 +37,11 @@ def build(*flags, fails=False, binary=True, expect="1e 0a"):
              ])
     test.file_grep_not(logfile, r"re-entered")
     if binary and not fails:
-        run(expect)
+        run(n_run, expect)
     return "hierMkArgs.f" in test.file_contents(logfile)
 
 
-def run(expect):
+def run(n_run, expect):
     logfile = f"{test.obj_dir}/sim_{n_run}.log"
     test.run(logfile=logfile, cmd=[mdir + "/Vt"])
     test.file_grep(logfile, r"RESULT (.*)", expect)
@@ -49,12 +49,11 @@ def run(expect):
 
 def make(expect="1e 0a"):
     # Build by the makefile, without Verilator
-    global n_run
-    n_run += 1
+    n_run = next(run_numbers)
     logfile = f"{test.obj_dir}/make_{n_run}.log"
     test.run(logfile=logfile, cmd=[os.environ["MAKE"], "-C", mdir, "-f", "Vt_hier.mk"])
     test.file_grep_not(logfile, r"re-entered")
-    run(expect)
+    run(n_run, expect)
     return "hierMkArgs.f" in test.file_contents(logfile)
 
 

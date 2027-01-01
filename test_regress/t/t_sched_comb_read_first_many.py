@@ -13,7 +13,6 @@ test.scenarios('vlt')
 
 test.compile(verilator_make_gmake=False, verilator_flags2=['--stats'])
 
-test.file_grep(test.stats, r'Scheduling, always_comb with too many steps through loops\s+(\d+)',
-               1)
+test.file_grep(test.stats, r'Scheduling, always_comb with too many steps through loops\s+(\d+)', 1)
 
 test.passes()

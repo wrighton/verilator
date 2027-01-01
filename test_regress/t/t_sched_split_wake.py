@@ -16,8 +16,8 @@ test.compile(verilator_flags2=["--binary", "--stats"])
 test.execute()
 
 if test.vlt_all:
-    test.file_grep(
-        test.stats,
-        r"Scheduling, logic moved to 'act' to keep split blocks in one region\s+(\d+)", 13)
+    test.file_grep(test.stats,
+                   r"Scheduling, logic moved to 'act' to keep split blocks in one region\s+(\d+)",
+                   13)
 
 test.passes()
