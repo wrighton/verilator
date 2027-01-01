@@ -4321,6 +4321,13 @@ void AstNodeFTask::dumpJson(std::ostream& str) const {
 }
 bool AstNodeFTask::getPurityRecurse() const {
     m_pureAsChecked.set(false);
+    // A call writes the caller's variables by output, inout and ref arguments. One with const ref
+    // arguments is taken as impure, too, as these must stay references to the variables.
+    for (const AstNode* const declp : this->declspList()) {
+        const AstVar* const varp = VN_CAST(declp, Var);
+        if (!varp || varp->isFuncReturn()) continue;
+        if (varp->isWritable() || varp->isConstRef()) return false;
+    }
     if (this->dpiImport()) return this->dpiPure();
     // A function made internally without statements, e.g. randomize(), is defined later
     if (!this->verilogFunction() && !this->verilogTask() && !this->stmtsp()) return false;
@@ -4329,9 +4336,6 @@ bool AstNodeFTask::getPurityRecurse() const {
     bool impureNode = false;  // Has an impure node, which might only write such a local
     for (AstNode* const listp : std::initializer_list<AstNode*>{this->declsp(), this->stmtsp()}) {
         for (AstNode* const itemp : VNList<AstNode>{listp}) {
-            if (const AstVar* const varp = VN_CAST(itemp, Var)) {
-                if (varp->isInoutOrRef()) return false;
-            }
             if (itemp->exists([&impureNode](AstNode* const nodep) {
                     if (const AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
                         return writesNonLocal(varrefp);
@@ -4516,9 +4520,6 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
     // First compute the purity of arguments
     for (AstArg* const argp : this->argspList()) {
         if (argp->exprp() && !argp->exprp()->isPure()) return false;
-        // Writing the caller's variable through an output argument is an effect of the call,
-        // though not of the subroutine, whose written variable is its own automatic local
-        if (argp->exprp() && argp->exprp()->isLValue()) return false;
     }
     return taskp->isPure();
 }

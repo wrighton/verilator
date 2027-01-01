@@ -106,6 +106,21 @@ module t (
       default: return 0;
     endcase
   endfunction
+  // verilator lint_off REALCVT
+  // verilator lint_off WIDTHEXPAND
+  // verilator lint_off WIDTHTRUNC
+  function automatic int next_by_other_types(input int in);
+    bit [6:0] narrower;
+    longint wider;
+    real number;
+    void'(get_next(in, narrower));
+    void'(get_next(in, wider));
+    void'(get_next(in, number));
+    return int'(narrower) + int'(wider) - int'(number);
+  endfunction
+  // verilator lint_on REALCVT
+  // verilator lint_on WIDTHEXPAND
+  // verilator lint_on WIDTHTRUNC
   function automatic int next_by_queues(input int in);
     int outs[$];
     int counts[int];
@@ -141,6 +156,7 @@ module t (
   int count = 0;
   int count_by_operators = 0;
   int count_by_elements = 0;
+  int count_by_other_types = 0;
   int count_by_queues = 0;
   int count_by_updates = 0;
   int count_by_recursion = 0;
@@ -152,6 +168,7 @@ module t (
   always @(next(cyc)) count = count + 1;
   always @(next_by_operators(cyc)) count_by_operators = count_by_operators + 1;
   always @(next_by_elements(cyc)) count_by_elements = count_by_elements + 1;
+  always @(next_by_other_types(cyc)) count_by_other_types = count_by_other_types + 1;
   always @(next_by_queues(cyc)) count_by_queues = count_by_queues + 1;
   always @(next_by_updates(cyc)) count_by_updates = count_by_updates + 1;
   always @(next_by_recursion(cyc)) count_by_recursion = count_by_recursion + 1;
@@ -350,6 +367,7 @@ module t (
       `checkd(count, 5);
       `checkd(count_by_operators, 5);
       `checkd(count_by_elements, 5);
+      `checkd(count_by_other_types, 5);
       `checkd(count_by_queues, 5);
       `checkd(count_by_updates, 5);
       `checkd(count_by_recursion, 5);
