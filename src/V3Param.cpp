@@ -8601,6 +8601,13 @@ public:
             }
         }
 
+        // A reference to a class template's constraint names that of its default clone
+        netlistp->foreach([&memberMap](AstConstraintRef* refp) {
+            if (AstConstraint* const newp = defaultCloneMember(memberMap, refp->constrp())) {
+                refp->constrp(newp);
+            }
+        });
+
         {
             // Names the scope of a class for each type reference it relinks. A class it adds by
             // specializing a base is not indexed, so is searched for; deletes are deferred.
