@@ -3981,7 +3981,7 @@ class WidthVisitor final : public VNVisitor {
                                                "event controls should be handled");
             }
         }
-        if (nodep->stmtsp()) nodep->addNextHere(nodep->stmtsp()->unlinkFrBack());
+        if (nodep->stmtsp()) nodep->addNextHere(nodep->stmtsp()->unlinkFrBackWithNext());
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
     }
     // Name of the class a class extends, for $typename, as other simulators give it. Only the
@@ -15723,7 +15723,7 @@ class WidthVisitor final : public VNVisitor {
                                          << varrefp->prettyName() << ".triggered'");
                     }
                 }
-                iterateNull(nodep->stmtsp());
+                iterateAndNextNull(nodep->stmtsp());
                 return;
             } else if (v3Global.opt.timing().isSetFalse()) {
                 nodep->v3warn(E_NOTIMING, "Wait statements require --timing");
