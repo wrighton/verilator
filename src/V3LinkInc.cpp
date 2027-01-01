@@ -172,16 +172,25 @@ class LinkIncVisitor final : public VNVisitor {
 
         // The increment, and saving the value into the temporary, after it for PreInc/PreDec,
         // before it for PostInc/PostDec
-        AstAssignCompound* const incp = newIncAssignp(nodep, writep);
+        const bool pre = VN_IS(nodep, PreInc) || VN_IS(nodep, PreDec);
+        // PreInc/PreDec have the value assigned (IEEE 1800-2023 11.4.2), which an element out of
+        // range does not keep, so increment the temporary instead, and then assign it
+        const bool incTemp = pre && writep->exists([](const AstNodePreSel*) { return true; });
+        AstAssignCompound* const incp
+            = newIncAssignp(nodep, incTemp ? new AstVarRef{flp, varp, VAccess::WRITE} : writep);
         AstAssign* const savep
             = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, readp->unlinkFrBack()};
         AstNodeStmt* stmtsp;
-        if (VN_IS(nodep, PreInc) || VN_IS(nodep, PreDec)) {
+        if (pre && !incTemp) {
             stmtsp = incp;
             stmtsp->addNext(savep);
         } else {
             stmtsp = savep;
             stmtsp->addNext(incp);
+            if (incTemp) {
+                stmtsp->addNext(
+                    new AstAssign{flp, writep, new AstVarRef{flp, varp, VAccess::READ}});
+            }
         }
 
         // Replace the node with the temporary, after the statements
