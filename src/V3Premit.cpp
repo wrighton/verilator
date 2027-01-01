@@ -42,12 +42,17 @@ constexpr int STATIC_CONST_MIN_WIDTH = 256;  // Minimum size to extract to stati
 class PremitVisitor final : public VNVisitor {
     // NODE STATE
     //  AstNodeExpr::user()     -> bool.  True if iterated already
+    //  AstNode::user2()        -> int.  Flags of what the tree reads.  See elementReads
     //  *::user3()              -> bool.  Used when visiting AstNodeAssign
     const VNUser1InUse m_inuser1;
+    const VNUser2InUse m_inuser2;
 
     // STATE - across all visitors
     VDouble0 m_extractedToConstPool;  // Statistic tracking
     VDouble0 m_temporaryVarsCreated;  // Statistic tracking
+    VDouble0 m_elementReadsComputed;  // Statistic tracking
+
+    const bool m_arrayOfContainers = hasArrayOfContainers();  // See there
 
     // STATE - for current visit position (use VL_RESTORER)
     AstCFunc* m_cfuncp = nullptr;  // Current block
@@ -107,6 +112,53 @@ class PremitVisitor final : public VNVisitor {
             width = std::max(width, static_cast<uint64_t>(nodep->dtypep()->widthTotalBytes()) * 8);
         }
         return width >= static_cast<uint64_t>(STATIC_CONST_MIN_WIDTH);
+    }
+
+    // True if the design has an array whose elements may be or contain a dynamic array or queue.
+    // Else there is nothing for elementReads to find.
+    static bool hasArrayOfContainers() {
+        for (const AstNodeDType* dtypep = v3Global.rootp()->typeTablep()->typesp(); dtypep;
+             dtypep = VN_AS(dtypep->nextp(), NodeDType)) {
+            const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+            if (!arrayp) continue;
+            const AstNodeDType* const elemp = arrayp->subDTypep()->skipRefp();
+            // An inner array is a type of its own
+            if (!VN_IS(elemp, UnpackArrayDType) && !VN_IS(elemp, BasicDType)
+                && !elemp->isIntegralOrPacked()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Flags of what a tree reads, computed once for each node
+    static constexpr int READS_KNOWN = 1;  // The other flags are valid
+    static constexpr int READS_INDEXED = 2;  // An element of an array, at an index not known
+    // A wide element of a dynamic array or queue which itself is such an element, as 'a[i][j]'
+    static constexpr int READS_WIDE = 4;
+    int elementReads(AstNode* nodep) {
+        if (nodep->user2()) return nodep->user2();
+        ++m_elementReadsComputed;
+        int reads = READS_KNOWN;
+        for (AstNode* listp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (; listp; listp = listp->nextp()) reads |= elementReads(listp);
+        }
+        if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+            if (!VN_IS(selp->bitp(), Const)) reads |= READS_INDEXED;
+        } else if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            if (selp->isWide() && !VN_IS(selp, WordSel)
+                && (selp->fromp()->user2() & READS_INDEXED)) {
+                reads |= READS_WIDE;
+            }
+        }
+        nodep->user2(reads);
+        return reads;
+    }
+    // True if an arm of 'nodep' reads 'a[i][j]' as above. A temporary for it before the statement
+    // would be read even if the condition finds 'i' out of range, so where there is no such object.
+    bool hasGuardedElement(AstCond* nodep) {
+        if (!m_arrayOfContainers) return false;
+        return (elementReads(nodep->thenp()) | elementReads(nodep->elsep())) & READS_WIDE;
     }
 
     AstVarRef* isRhsOfAssignToVar(AstNodeExpr* nodep) {
@@ -614,7 +666,8 @@ class PremitVisitor final : public VNVisitor {
     void visit(AstCond* nodep) override {
         // Convert AstCond to AstIf in order to avoid evaluating
         // sub-expressions in both branches unconditionally.
-        if (needsTemp(nodep)) {
+        if (needsTemp(nodep)
+            || (m_stmtp && !m_assignLhs && !nodep->isWide() && hasGuardedElement(nodep))) {
             // Check if LHS variable could be used directly
             AstVarRef* const lRefp = isRhsOfAssignToVar(nodep);
             // If not, create a new temporary variable
@@ -700,6 +753,7 @@ public:
                          m_extractedToConstPool);
         V3Stats::addStat("Optimizations, Prelim temporary variables created",
                          m_temporaryVarsCreated);
+        V3Stats::addStat("Optimizations, Prelim element reads computed", m_elementReadsComputed);
     }
 };
 
