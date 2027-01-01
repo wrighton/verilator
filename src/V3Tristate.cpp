@@ -7786,52 +7786,39 @@ class TristateVisitor final : public TristateBaseVisitor {
     void addTopInoutAssign(AstNodeModule* modp, AstVar* varp, AstNodeExpr* valuep,
                            AstNodeExpr* drivep, bool pulled) {
         FileLine* const fl = varp->fileline();
-        const int width = varp->width();
-        const auto newTemp = [&](const char* const prefix, int bits) {
+        const auto newTemp = [&](const char* const prefix) {
             AstVar* const tempp = new AstVar{fl, VVarType::MODULETEMP, prefix + varp->name(),
-                                             VFlagBitPacked{}, bits};
-            tempp->setIgnoreSchedWrite();
+                                             VFlagBitPacked{}, varp->width()};
             modp->addStmtsp(tempp);
             return tempp;
         };
-        const auto readp = [&](AstVar* rvarp) { return new AstVarRef{fl, rvarp, VAccess::READ}; };
-        const auto writep
-            = [&](AstVar* wvarp) { return new AstVarRef{fl, wvarp, VAccess::WRITE}; };
-        AstVar* const drovep = newTemp("__VinoutDrove__", width);
+        const auto newOperand = [&](const char* const prefix, AstNodeExpr* exprp) {
+            AstVar* const tempp = newTemp(prefix);
+            AstAssignW* const assp
+                = new AstAssignW{fl, new AstVarRef{fl, tempp, VAccess::WRITE}, exprp};
+            assp->user2Or(U2_BOTH);  // Don't process further; already resolved
+            modp->addStmtsp(new AstAlways{assp});
+            return new AstVarRef{fl, tempp, VAccess::READ};
+        };
+        AstVar* const drovep = newTemp("__VinoutDrove__");
+        drovep->setIgnoreSchedWrite();
         if (pulled) {
             modp->addStmtsp(new AstInitialStatic{
-                fl, new AstAssign{fl, writep(drovep), newAllZerosOrOnes(varp, true)}});
+                fl, new AstAssign{fl, new AstVarRef{fl, drovep, VAccess::WRITE},
+                                  newAllZerosOrOnes(varp, true)}});
         }
-        AstVar* const maskp = newTemp("__VinoutMask__", width);
-        AstAssign* const assp = new AstAssign{fl, writep(varp), valuep};
-        assp->user2Or(U2_BOTH);  // Don't process further; already resolved
-        // All of it, as with one enable, else bit by bit
-        AstIf* const ifp = new AstIf{fl, new AstRedAnd{fl, readp(maskp)}, assp};
-        if (width > 1) {
-            AstVar* const bitp = newTemp("__VinoutBit__", 32);
-            AstLoop* const loopp = new AstLoop{fl};
-            loopp->addStmtsp(new AstLoopTest{
-                fl, loopp,
-                new AstLt{fl, readp(bitp), new AstConst{fl, static_cast<uint32_t>(width)}}});
-            AstAssign* const bitAssp
-                = new AstAssign{fl, new AstSel{fl, writep(varp), readp(bitp), 1},
-                                new AstSel{fl, valuep->cloneTreePure(false), readp(bitp), 1}};
-            bitAssp->user2Or(U2_BOTH);
-            loopp->addStmtsp(new AstIf{fl, new AstSel{fl, readp(maskp), readp(bitp), 1}, bitAssp});
-            loopp->addStmtsp(new AstAssign{fl, writep(bitp),
-                                           new AstAdd{fl, readp(bitp), new AstConst{fl, 1U}}});
-            AstIf* const partp = new AstIf{fl, new AstRedOr{fl, readp(maskp)},
-                                           new AstAssign{fl, writep(bitp), new AstConst{fl, 0U}}};
-            partp->addThensp(loopp);
-            ifp->addElsesp(partp);
-        }
-        AstAlways* const alwaysp = new AstAlways{
-            fl, VAlwaysKwd::CONT_ASSIGN, nullptr,
-            new AstAssign{fl, writep(maskp),
-                          new AstOr{fl, drivep->cloneTreePure(false), readp(drovep)}}};
-        alwaysp->addStmtsp(new AstAssign{fl, writep(drovep), drivep});
-        alwaysp->addStmtsp(ifp);
-        modp->addStmtsp(alwaysp);
+        // Only writes the inout as far as scheduling knows, as its other bits are not an input of
+        // the logic driving it
+        AstCStmt* const stmtp = new AstCStmt{fl, "VL_ASSIGN_DRIVEN("};
+        stmtp->add(new AstVarRef{fl, varp, VAccess::WRITE});
+        stmtp->add(", ");
+        stmtp->add(new AstVarRef{fl, drovep, VAccess::READWRITE});
+        stmtp->add(", ");
+        stmtp->add(newOperand("__VinoutDrive__", drivep));
+        stmtp->add(", ");
+        stmtp->add(newOperand("__VinoutValue__", valuep));
+        stmtp->add(");");
+        modp->addStmtsp(new AstAlways{fl, VAlwaysKwd::CONT_ASSIGN, nullptr, stmtp});
     }
 
     void addResolvedAssigns(AstNodeModule* modp, AstVar* invarp, AstVar* envarp, AstNodeExpr* enp,

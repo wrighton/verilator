@@ -691,6 +691,29 @@ inline WDataOutP VL_ASSIGN_W(int obits, WDataOutP owp, WDataInP const lwp) VL_MT
     return VL_MEMCPY_W(owp, lwp, VL_WORDS_I(obits));
 }
 
+// Assign the bits of an inout of the top that the design drives, or did when last called, which
+// 'drover' holds; the others keep what is written from outside the model
+template <typename T_Data>
+void VL_ASSIGN_DRIVEN(T_Data& lhsr, T_Data& drover, IData drive, IData value) VL_PURE {
+    const IData mask = drive | drover;
+    lhsr = (lhsr & ~mask) | (value & mask);
+    drover = drive;
+}
+inline void VL_ASSIGN_DRIVEN(QData& lhsr, QData& drover, QData drive, QData value) VL_PURE {
+    const QData mask = drive | drover;
+    lhsr = (lhsr & ~mask) | (value & mask);
+    drover = drive;
+}
+template <std::size_t N_Words>
+void VL_ASSIGN_DRIVEN(VlWide<N_Words>& lhsr, VlWide<N_Words>& drover, const VlWide<N_Words>& drive,
+                      const VlWide<N_Words>& value) VL_MT_SAFE {
+    for (size_t i = 0; i < N_Words; ++i) {
+        const EData mask = drive[i] | drover[i];
+        lhsr[i] = (lhsr[i] & ~mask) | (value[i] & mask);
+        drover[i] = drive[i];
+    }
+}
+
 // EMIT_RULE: VL_ASSIGNBIT:  rclean=clean;
 inline void VL_ASSIGNBIT_II(int bit, CData& lhsr, IData rhs) VL_PURE {
     lhsr = ((lhsr & ~(VL_UL(1) << VL_BITBIT_I(bit))) | (rhs << VL_BITBIT_I(bit)));

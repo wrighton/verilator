@@ -26,6 +26,10 @@ module t (
     inout wire [7:0] each,
     inout wire [69:0] wide,
     inout wire [3:0] pulled,
+    input [38:0] some_en,
+    inout wire [38:0] some,
+    input [69:0] many_en,
+    inout wire [69:0] many,
     output wire [7:0] whole_o,
     output wire [7:0] each_o,
     output wire [69:0] wide_o,
@@ -43,6 +47,13 @@ module t (
     assign each[i] = bit_en[i] ? value[i] : 1'bz;
   end
   assign each_o = each;
+
+  for (genvar i = 0; i < 39; ++i) begin : g_some
+    assign some[i] = some_en[i] ? value[i%8] : 1'bz;
+  end
+  for (genvar i = 0; i < 70; ++i) begin : g_many
+    assign many[i] = many_en[i] ? value[i%8] : 1'bz;
+  end
 
   // Wider than the other signals of a library's wrapper
   assign wide = en ? {62'h155, value} : 70'bz;
