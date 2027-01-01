@@ -21,6 +21,12 @@ typedef enum bit [2:0] {
   M4
 } mode_e;
 
+typedef enum bit [6:0] {
+  CA = 3,
+  CB = 42,
+  CC = 125
+} cast_e;
+
 class Tag;
   rand bit [2:0] id;
 endclass
@@ -45,6 +51,29 @@ class SubItem extends Item;
   rand mode_e mode;
   rand bit [2:0] tag;
   bit [3:0] plain;
+endclass
+
+// An enum read through a non-rand handle under a cast of its own width, of an object randomized
+// through a rand handle of its base class
+class CastBase;
+  rand bit [1:0] k;
+endclass
+
+class CastLeaf extends CastBase;
+  rand cast_e a;
+endclass
+
+class CastTop;
+  rand CastBase r;
+  CastLeaf h;
+  function new;
+    h = new;
+    r = h;
+  endfunction
+  constraint c {
+    r.k != 2'd3;
+    7'(h.a) != 0;
+  }
 endclass
 
 // Reached through a globally constrained rand handle of the base class, also members of objects
@@ -1059,6 +1088,18 @@ module t;
         ok = owned.randomize();
         `checkd(ok, 1);
         `checkd(owned.in_range >= owned.bounds.low && owned.in_range <= owned.bounds.top, 1);
+      end
+    end
+
+    // The enum takes only values of its type
+    begin
+      automatic CastTop ct = new;
+      automatic int ok;
+      for (int n = 0; n < 50; ++n) begin
+        ok = ct.randomize();
+        `checkd(ok, 1);
+        `checkd(ct.h.a inside {CA, CB, CC}, 1'b1);
+        `checkd(ct.h.k != 2'd3, 1'b1);
       end
     end
 

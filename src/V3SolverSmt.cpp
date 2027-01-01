@@ -13359,8 +13359,10 @@ private:
         readp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(width)});
         readp->addPinsp(newGuardRefp(textVarp));
         readp->addPinsp(activep);
-        // The values of its enum, if one, as V3Randomize gives a registration's
-        const std::string domain = V3Randomize::enumDomain(storagep->dtypep());
+        // The values of its enum, if one, as V3Randomize gives a registration's: of the type of
+        // the variable, as a cast of the same width the constraint reads it under retypes the
+        // reference
+        const std::string domain = V3Randomize::enumDomain(memberVarp->dtypep());
         readp->addPinsp(
             new AstCExpr{fl, AstCExpr::Pure{}, domain.empty() ? "nullptr" : "\"" + domain + "\""});
         readp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{},
