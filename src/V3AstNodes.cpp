@@ -3057,6 +3057,7 @@ AstMemberRef::AstMemberRef(FileLine* fl, AstNodeExpr* fromp, AstVar* varp)
 }
 void AstMemberRef::dump(std::ostream& str) const {
     Super::dump(str);
+    if (inFTask()) str << " [INFTASK]";
     str << " " << access().arrow() << " ";
     if (varp()) {
         varp()->dump(str);
@@ -3066,12 +3067,13 @@ void AstMemberRef::dump(std::ostream& str) const {
 }
 void AstMemberRef::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "access", access().ascii());
+    dumpJsonBoolFuncIf(str, inFTask);
     dumpJsonGen(str);
 }
 bool AstMemberRef::sameNode(const AstNode* samep) const {
     const AstMemberRef* const sp = VN_DBG_AS(samep, MemberRef);
     return sp && access() == sp->access() && fromp()->isSame(sp->fromp()) && name() == sp->name()
-           && varp() == sp->varp();
+           && varp() == sp->varp() && inFTask() == sp->inFTask();
 }
 void AstModportClockingRef::dump(std::ostream& str) const {
     Super::dump(str);

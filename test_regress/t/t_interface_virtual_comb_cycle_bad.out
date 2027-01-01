@@ -1,0 +1,17 @@
+%Warning-UNOPTFLAT: t/t_interface_virtual_comb_cycle_bad.v:21:17: Signal unoptimizable: Circular combinational logic: 't.bad'
+   21 |   virtual Iface bad = i1;
+      |                 ^~~
+                    ... For warning description see https://verilator.org/warn/UNOPTFLAT?v=latest
+                    ... Use "/* verilator lint_off UNOPTFLAT */" and lint_on around source to disable this message.
+                    t/t_interface_virtual_comb_cycle_bad.v:21:17:      Example path: t.bad
+                    t/t_interface_virtual_comb_cycle_bad.v:29:3:      Example path: ALWAYS
+                    t/t_interface_virtual_comb_cycle_bad.v:21:17:      Example path: t.bad
+%Warning-UNOPTFLAT: t/t_interface_virtual_comb_cycle_bad.v:22:17: Signal unoptimizable: Circular combinational logic: 't.bad_other'
+   22 |   virtual Iface bad_other = i2;
+      |                 ^~~~~~~~~
+                    t/t_interface_virtual_comb_cycle_bad.v:22:17:      Example path: t.bad_other
+                    t/t_interface_virtual_comb_cycle_bad.v:32:3:      Example path: ALWAYS
+                    t/t_interface_virtual_comb_cycle_bad.v:23:7:      Example path: t.other
+                    t/t_interface_virtual_comb_cycle_bad.v:33:3:      Example path: ALWAYS
+                    t/t_interface_virtual_comb_cycle_bad.v:22:17:      Example path: t.bad_other
+%Error: Exiting due to

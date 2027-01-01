@@ -40,6 +40,7 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3CallTargets.h"
 #include "V3EmitV.h"
 #include "V3File.h"
 #include "V3Graph.h"
@@ -49,6 +50,7 @@
 #include "V3Stats.h"
 
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -368,9 +370,368 @@ std::string reportLoopVars(FileLine* /*warnFl*/, Graph* graphp, SchedAcyclicVarV
     return ss.str();
 }
 
-void reportCycles(Graph* graphp, const std::vector<SchedAcyclicVarVertex*>& cutVertices) {
+// Finds the interface members that logic accesses through virtual interfaces. An assignment to
+// 'vif.a' counts as a write of 'vif', so logic also reading 'vif.b' is a cycle at 'vif', though
+// 'vif' does not change by it. Cut there, it is not sensitive to 'vif' anymore, so must be to the
+// members read.
+class VirtIfaceAccesses final {
+    // What the methods a call may run access of interfaces, with the functions they call
+    struct MethodAccess final {
+        std::vector<const AstVar*> m_ownReadps;  // Members read of the instance called
+        std::unordered_set<const AstVar*> m_writeps;  // Members written, of any instance
+        bool m_readsOthers = false;  // Whether it reads members of other instances
+    };
+
+    const VirtIfaceTriggers& m_triggers;
+    std::unique_ptr<V3CallTargets> m_callTargetsp;  // Once needed
+    std::unordered_map<const AstCFunc*, MethodAccess> m_accesses;  // By function called
+
+    const MethodAccess& accessOf(const AstNodeCCall* callp) {
+        const auto pair = m_accesses.emplace(callp->funcp(), MethodAccess{});
+        MethodAccess& result = pair.first->second;
+        if (!pair.second) return result;
+        if (!m_callTargetsp) m_callTargetsp = V3CallTargets::build();
+        std::unordered_set<const AstVar*> readps;
+        for (const AstCFunc* const targetp : m_callTargetsp->getTargets(callp)) {
+            const AstScope* instancep = nullptr;  // The first one accessed is the one called
+            std::unordered_set<const AstCFunc*> seenps{targetp};
+            std::vector<const AstCFunc*> stack{targetp};
+            while (!stack.empty()) {
+                const AstCFunc* const funcp = stack.back();
+                stack.pop_back();
+                funcp->foreach([&](const AstNodeExpr* nodep) {
+                    if (const AstNodeCCall* const subp = VN_CAST(nodep, NodeCCall)) {
+                        for (const AstCFunc* const subTargetp : m_callTargetsp->getTargets(subp)) {
+                            if (seenps.insert(subTargetp).second) stack.push_back(subTargetp);
+                        }
+                    } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                        if (refp->access().isWriteOrRW()) result.m_writeps.insert(refp->varp());
+                        if (VirtIfaceReads::isVirtIfaceRead(refp)) result.m_readsOthers = true;
+                    } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                        const AstScope* const scopep = refp->varScopep()->scopep();
+                        if (refp->varp()->isFuncLocal() || !VN_IS(scopep->modp(), Iface)) return;
+                        if (!instancep) instancep = scopep;
+                        if (refp->access().isWriteOrRW()) result.m_writeps.insert(refp->varp());
+                        if (scopep != instancep) {
+                            result.m_readsOthers = true;
+                        } else if (refp->access().isReadOrRW()
+                                   && readps.insert(refp->varp()).second) {
+                            result.m_ownReadps.push_back(refp->varp());
+                        }
+                    }
+                });
+            }
+        }
+        return result;
+    }
+
+    // The virtual interface a method is called through, if any. The call is of a method of a
+    // member of it (see V3Task).
+    static AstNodeExpr* calledThrough(const AstNodeCCall* callp) {
+        const AstCMethodCall* const methodp = VN_CAST(callp, CMethodCall);
+        const AstMemberRef* const refp = methodp ? VN_CAST(methodp->fromp(), MemberRef) : nullptr;
+        return refp && VirtIfaceReads::isVirtIfaceRead(refp) ? refp->fromp() : nullptr;
+    }
+    // The select of an element or bits at a constant position from the node, if any
+    static const AstNodeExpr* constSelect(const AstNode* nodep) {
+        if (const AstArraySel* const selp = VN_CAST(nodep->backp(), ArraySel)) {
+            return selp->fromp() == nodep && VN_IS(selp->bitp(), Const) ? selp : nullptr;
+        }
+        const AstSel* const selp = VN_CAST(nodep->backp(), Sel);
+        return selp && selp->fromp() == nodep && VN_IS(selp->lsbp(), Const) ? selp : nullptr;
+    }
+    // Whether two expressions select the same virtual interface, be it to read or to write
+    static bool sameSelect(const AstNode* ap, const AstNode* bp) {
+        while (true) {
+            const AstMemberRef* const aMemberp = VN_CAST(ap, MemberRef);
+            const AstMemberRef* const bMemberp = VN_CAST(bp, MemberRef);
+            const AstArraySel* const aSelp = VN_CAST(ap, ArraySel);
+            const AstArraySel* const bSelp = VN_CAST(bp, ArraySel);
+            if (aMemberp && bMemberp) {
+                if (aMemberp->varp() != bMemberp->varp()) return false;
+                ap = aMemberp->fromp();
+                bp = bMemberp->fromp();
+            } else if (aSelp && bSelp) {
+                if (!aSelp->bitp()->sameTree(bSelp->bitp())) return false;
+                ap = aSelp->fromp();
+                bp = bSelp->fromp();
+            } else if (VN_IS(ap, StructSel) && VN_IS(bp, StructSel)) {
+                if (ap->name() != bp->name()) return false;
+                ap = VN_AS(ap, StructSel)->fromp();
+                bp = VN_AS(bp, StructSel)->fromp();
+            } else {
+                const AstVarRef* const aRefp = VN_CAST(ap, VarRef);
+                const AstVarRef* const bRefp = VN_CAST(bp, VarRef);
+                return aRefp && bRefp && aRefp->varScopep() == bRefp->varScopep();
+            }
+        }
+    }
+    // Whether the parts of the same member that two references select may overlap
+    static bool mayOverlap(const AstNodeExpr* ap, const AstNodeExpr* bp) {
+        while (true) {
+            ap = constSelect(ap);
+            bp = constSelect(bp);
+            if (!ap || !bp) return true;
+            if (const AstSel* const aSelp = VN_CAST(ap, Sel)) {
+                const AstSel* const bSelp = VN_CAST(bp, Sel);
+                return !bSelp
+                       || (aSelp->lsbConst() < bSelp->lsbConst() + bSelp->widthConst()
+                           && bSelp->lsbConst() < aSelp->lsbConst() + aSelp->widthConst());
+            }
+            if (!VN_IS(bp, ArraySel)) return true;
+            if (!VN_AS(ap, ArraySel)->bitp()->sameTree(VN_AS(bp, ArraySel)->bitp())) return false;
+        }
+    }
+
+    // Call 'f' on the variables that select a virtual interface
+    template <typename T_Func>
+    static void foreachRoot(const AstNodeExpr* handlep, const T_Func& f) {
+        handlep->foreach([&](const AstVarRef* refp) { f(refp->varScopep()); });
+    }
+
+public:
+    explicit VirtIfaceAccesses(const VirtIfaceTriggers& triggers)
+        : m_triggers{triggers} {}
+
+    // Variable selecting virtual interfaces -> members of them accessed
+    using MemberMap = std::unordered_map<const AstVarScope*, std::unordered_set<const AstVar*>>;
+    struct Members final {
+        MemberMap m_reads;  // Members read
+        MemberMap m_writes;  // Members written
+        bool m_unknown = false;  // Accesses may be of others
+    };
+    // The members that logic accesses, leaving out the reads of what it writes itself
+    Members membersOf(const AstNodeProcedure* procp) {
+        Members result;
+        procp->foreach([&](const AstNodeExpr* nodep) {
+            if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                if (!VirtIfaceReads::isVirtIfaceRead(refp)) return;
+                foreachRoot(refp->fromp(), [&](const AstVarScope* vscp) {
+                    if (refp->access().isReadOrRW()) result.m_reads[vscp].insert(refp->varp());
+                    if (refp->access().isWriteOrRW()) result.m_writes[vscp].insert(refp->varp());
+                });
+            } else if (const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+                const AstNodeExpr* const handlep = calledThrough(callp);
+                const MethodAccess& access = accessOf(callp);
+                if (!handlep || access.m_readsOthers) {
+                    // Of no interest if it accesses no interface
+                    if (access.m_readsOthers || !access.m_ownReadps.empty()
+                        || !access.m_writeps.empty()) {
+                        result.m_unknown = true;
+                    }
+                    return;
+                }
+                foreachRoot(handlep, [&](const AstVarScope* vscp) {
+                    result.m_reads[vscp].insert(access.m_ownReadps.begin(),
+                                                access.m_ownReadps.end());
+                    result.m_writes[vscp].insert(access.m_writeps.begin(), access.m_writeps.end());
+                });
+            }
+        });
+        for (const auto& pair : result.m_writes) {
+            const auto it = result.m_reads.find(pair.first);
+            if (it == result.m_reads.end()) continue;
+            for (const AstVar* const varp : pair.second) it->second.erase(varp);
+        }
+        return result;
+    }
+
+    // Call 'f' on a new expression for each read of the logic, given the variables cut. What the
+    // logic writes itself does not run it (IEEE 1800-2023 9.2.2.2.1), and might do so forever.
+    void foreachRead(AstNodeProcedure* procp, const std::vector<AstVarScope*>& cutps,
+                     const std::function<void(AstNodeExpr*)>& f) {
+        const std::unordered_set<const AstVarScope*> cuts{cutps.begin(), cutps.end()};
+        const auto isCut = [&](const AstNodeExpr* handlep) {
+            return handlep->exists(
+                [&](const AstVarRef* refp) { return cuts.count(refp->varScopep()); });
+        };
+        // Whether logic uses a virtual interface that is, or is held in, a variable cut
+        if (!procp->exists([&](const AstNodeExpr* nodep) {
+                const AstNodeDType* const dtypep = nodep->dtypep();
+                const AstIfaceRefDType* const ifacep
+                    = dtypep ? VN_CAST(dtypep->skipRefp(), IfaceRefDType) : nullptr;
+                return ifacep && ifacep->isVirtual() && isCut(nodep);
+            })) {
+            return;
+        }
+        // An 'always @*' does not run on what is only read in functions (IEEE 1800-2023 9.4.2.2)
+        const AstAlways* const alwaysp = VN_CAST(procp, Always);
+        const bool star = alwaysp && alwaysp->comboStar();
+        std::vector<AstMemberRef*> readps;
+        std::unordered_map<const AstVar*, std::vector<const AstMemberRef*>> writeps;
+        std::vector<AstNodeCCall*> callps;
+        std::unordered_set<const AstVarScope*> assigned;  // Variables, not members of one
+        std::unordered_set<const AstVar*> callWriteps;  // Members written by functions called
+        std::set<size_t> sets;  // Members read of any instance (see VirtIfaceReads)
+        procp->foreach([&](AstNodeExpr* nodep) {
+            if (AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+                if (!VirtIfaceReads::isVirtIfaceRead(refp)) return;
+                if (refp->access().isReadOrRW() && !(star && refp->inFTask())) {
+                    readps.push_back(refp);
+                }
+                if (refp->access().isWriteOrRW()) writeps[refp->varp()].push_back(refp);
+            } else if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                if (refp->access().isWriteOrRW() && !util::selectsVirtIface(refp)) {
+                    assigned.insert(refp->varScopep());
+                }
+            } else if (AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+                if (!star) callps.push_back(callp);
+                const MethodAccess& access = accessOf(callp);
+                callWriteps.insert(access.m_writeps.begin(), access.m_writeps.end());
+            }
+        });
+        const auto addSets = [&](const VirtIfaceReads::Sets& indices) {
+            sets.insert(indices.begin(), indices.end());
+        };
+        // Whether the virtual interface selected is known where triggers are computed
+        const auto isKnown = [&](const AstNodeExpr* handlep) {
+            return handlep->forall([&](const AstNode* nodep) {
+                if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                    return !refp->varp()->isFuncLocal() && !assigned.count(refp->varScopep());
+                }
+                return VN_IS(nodep, MemberRef) || VN_IS(nodep, ArraySel) || VN_IS(nodep, StructSel)
+                       || VN_IS(nodep, Const);
+            });
+        };
+        const auto isOwn = [&](const AstVar* varp, const AstNodeExpr* handlep,
+                               const AstMemberRef* refp) {
+            const auto it = writeps.find(varp);
+            if (it == writeps.end()) return false;
+            return std::any_of(
+                it->second.begin(), it->second.end(), [&](const AstMemberRef* ownp) {
+                    return sameSelect(ownp->fromp(), handlep) && (!refp || mayOverlap(ownp, refp));
+                });
+        };
+        for (const AstMemberRef* const refp : readps) {
+            if (!isKnown(refp->fromp())) {
+                addSets(m_triggers.m_reads.forMemberRef(refp));
+            } else if (isCut(refp->fromp()) && SenExprBuilder::isSupportedDType(refp->dtypep())
+                       && !isOwn(refp->varp(), refp->fromp(), refp)) {
+                const AstNodeExpr* readp = refp;
+                while (const AstNodeExpr* const selp = constSelect(readp)) readp = selp;
+                AstNodeExpr* const newp = const_cast<AstNodeExpr*>(readp)->cloneTree(false);
+                newp->foreach([](AstMemberRef* np) {
+                    np->access(VAccess::READ);
+                    np->inFTask(false);
+                });
+                newp->foreach([](AstVarRef* np) { np->access(VAccess::READ); });
+                f(newp);
+            }
+        }
+        for (const AstNodeCCall* const callp : callps) {
+            const AstNodeExpr* const handlep = calledThrough(callp);
+            const MethodAccess& access = accessOf(callp);
+            if (!handlep || access.m_readsOthers || !isKnown(handlep)) {
+                addSets(VN_IS(callp, CMethodCall)
+                            ? m_triggers.m_reads.forMethodCall(callp->funcp())
+                            : m_triggers.m_reads.forCall(callp->funcp()));
+                continue;
+            }
+            if (!isCut(handlep)) continue;
+            for (const AstVar* const varp : access.m_ownReadps) {
+                if (callWriteps.count(varp) || isOwn(varp, handlep, nullptr)) continue;
+                if (!SenExprBuilder::isSupportedDType(varp->dtypep())) continue;
+                AstNodeExpr* const fromp = const_cast<AstNodeExpr*>(handlep)->cloneTree(false);
+                fromp->foreach([](AstMemberRef* np) {
+                    np->access(VAccess::READ);
+                    np->inFTask(false);
+                });
+                fromp->foreach([](AstVarRef* np) { np->access(VAccess::READ); });
+                AstMemberRef* const newp
+                    = new AstMemberRef{callp->fileline(), fromp, const_cast<AstVar*>(varp)};
+                newp->access(VAccess::READ);
+                f(newp);
+            }
+        }
+        for (const size_t index : sets) {
+            for (AstVarScope* const vscp : m_triggers.m_reads.set(index)) {
+                if (callWriteps.count(vscp->varp()) || writeps.count(vscp->varp())) break;
+                if (!SenExprBuilder::isSupportedDType(vscp->dtypep())) break;
+                f(new AstVarRef{procp->fileline(), vscp, VAccess::READ});
+            }
+        }
+    }
+};
+
+// Return the variables cycles are at only as virtual interfaces, not by the members of them read
+// and written, given the vertices left are those of cycles
+std::unordered_set<const AstVarScope*> onlyVirtIfaceCycles(Graph* graphp,
+                                                           VirtIfaceAccesses& virtIfaceAccesses) {
+    // The same graph, with a vertex for each member instead of one for the virtual interface
+    std::unordered_set<const AstVarScope*> result;
+    V3Graph memberGraph;
+    std::unordered_map<const V3GraphVertex*, V3GraphVertex*> vtxps;
+    std::map<std::pair<const V3GraphVertex*, const AstVar*>, V3GraphVertex*> memberps;
+    const auto copyOf = [&](const V3GraphVertex* vtxp) {
+        V3GraphVertex*& copyp = vtxps[vtxp];
+        if (!copyp) copyp = new V3GraphVertex{&memberGraph};
+        return copyp;
+    };
+    const auto memberOf = [&](const V3GraphVertex* vtxp, const AstVar* varp) {
+        V3GraphVertex*& memberp = memberps[{vtxp, varp}];
+        if (!memberp) memberp = new V3GraphVertex{&memberGraph};
+        return memberp;
+    };
+    std::unordered_map<const AstVarScope*, const V3GraphVertex*> varVtxps;
+    for (const V3GraphVertex& vtx : graphp->vertices()) {
+        const SchedAcyclicVarVertex* const vvtxp = vtx.cast<SchedAcyclicVarVertex>();
+        if (vvtxp) varVtxps.emplace(vvtxp->vscp(), &vtx);
+    }
+    for (V3GraphVertex& vtx : graphp->vertices()) {
+        SchedAcyclicLogicVertex* const lvtxp = vtx.cast<SchedAcyclicLogicVertex>();
+        if (!lvtxp) continue;
+        V3GraphVertex* const logicp = copyOf(&vtx);
+        const auto addEdge = [&](V3GraphVertex* varVtxp, bool read) {
+            new V3GraphEdge{&memberGraph, read ? varVtxp : logicp, read ? logicp : varVtxp, 1};
+        };
+        VirtIfaceAccesses::Members members = virtIfaceAccesses.membersOf(lvtxp->procp());
+        if (members.m_unknown) members = {};
+        const auto addMembers = [&](const VirtIfaceAccesses::MemberMap& map, bool read) {
+            for (const auto& pair : map) {
+                const auto it = varVtxps.find(pair.first);
+                if (it == varVtxps.end()) continue;
+                result.insert(pair.first);
+                for (const AstVar* const varp : pair.second) {
+                    addEdge(memberOf(it->second, varp), read);
+                }
+            }
+        };
+        addMembers(members.m_reads, true);
+        addMembers(members.m_writes, false);
+        for (V3GraphEdge& edge : vtx.inEdges()) {
+            const SchedAcyclicVarVertex* const vvtxp = edge.fromp()->as<SchedAcyclicVarVertex>();
+            if (!members.m_reads.count(vvtxp->vscp())) addEdge(copyOf(vvtxp), true);
+        }
+        for (V3GraphEdge& edge : vtx.outEdges()) {
+            const SchedAcyclicVarVertex* const vvtxp = edge.top()->as<SchedAcyclicVarVertex>();
+            if (!members.m_writes.count(vvtxp->vscp())) addEdge(copyOf(vvtxp), false);
+        }
+    }
+    // One also accessed itself is each of its members
+    for (const auto& pair : memberps) {
+        const auto it = vtxps.find(pair.first.first);
+        if (it == vtxps.end()) continue;
+        new V3GraphEdge{&memberGraph, it->second, pair.second, 1};
+        new V3GraphEdge{&memberGraph, pair.second, it->second, 1};
+    }
+    memberGraph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
+    const auto erase = [&](const V3GraphVertex* vtxp, const V3GraphVertex* copyp) {
+        const SchedAcyclicVarVertex* const vvtxp = vtxp->cast<SchedAcyclicVarVertex>();
+        if (vvtxp && copyp->color()) result.erase(vvtxp->vscp());
+    };
+    for (const auto& pair : vtxps) erase(pair.first, pair.second);
+    for (const auto& pair : memberps) erase(pair.first.first, pair.second);
+    return result;
+}
+
+void reportCycles(Graph* graphp, const std::vector<SchedAcyclicVarVertex*>& cutVertices,
+                  VirtIfaceAccesses& virtIfaceAccesses) {
+    std::unordered_set<const AstVarScope*> onlyVirtIfaces;
+    if (v3Global.hasVirtIfaces()) onlyVirtIfaces = onlyVirtIfaceCycles(graphp, virtIfaceAccesses);
+
     for (SchedAcyclicVarVertex* vvtxp : cutVertices) {
         AstVarScope* const vscp = vvtxp->vscp();
+        if (onlyVirtIfaces.count(vscp)) continue;
         FileLine* const flp = vscp->fileline();
 
         // First v3warn not inside warnIsOff so we can see the suppressions with --debug
@@ -459,7 +820,8 @@ void dumpSccs(V3Graph* graphp) {
 
 ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
                     ProcessList& hybridLogic,
-                    const std::vector<SchedAcyclicVarVertex*>& cutVertices) {
+                    const std::vector<SchedAcyclicVarVertex*>& cutVertices,
+                    VirtIfaceAccesses& virtIfaceAccesses) {
     const VNUser1InUse user1InUse;  // AstNodeProcedure::user1() -> bool: already in 'lvtxps'
 
     // For all logic that reads a cut vertex, build a map from logic -> list of cut AstVarScope
@@ -498,6 +860,9 @@ ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
             AstSenItem* const nextp = new AstSenItem{flp, VEdgeType::ET_HYBRID, refp};
             senItemsp = AstNode::addNext(senItemsp, nextp);
         }
+        virtIfaceAccesses.foreachRead(process.m_procp, lvtx2Cuts[lvtxp], [&](AstNodeExpr* exprp) {
+            AstNode::addNext(senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, exprp});
+        });
         AstSenTree* const senTreep = new AstSenTree{flp, senItemsp};
         fixes.emplace(process.m_procp, Fix{finder.getSenTree(senTreep), &lvtx2Cuts[lvtxp]});
         // SenTreeFinder::getSenTree clones, so clean up
@@ -529,7 +894,8 @@ ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
 
 }  // namespace
 
-void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) {
+void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses,
+                 const VirtIfaceTriggers& virtIfaceTriggers) {
     // Build the dataflow (dependency) graph
     const std::unique_ptr<Graph> graphp = buildGraph(logicClasses.m_comb, logicClasses.m_hybrid);
 
@@ -555,14 +921,15 @@ void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) {
     resetEdgeWeights(cutVertices);
 
     // Report warnings/diagnostics
-    reportCycles(graphp.get(), cutVertices);
+    VirtIfaceAccesses virtIfaceAccesses{virtIfaceTriggers};
+    reportCycles(graphp.get(), cutVertices, virtIfaceAccesses);
 
     // Debug dump
     if (dumpLevel() >= 6) dumpSccs(graphp.get());
 
     // Fix cuts by converting dependent logic to use hybrid sensitivities
-    for (Process& process :
-         fixCuts(netlistp, logicClasses.m_comb, logicClasses.m_hybrid, cutVertices)) {
+    for (Process& process : fixCuts(netlistp, logicClasses.m_comb, logicClasses.m_hybrid,
+                                    cutVertices, virtIfaceAccesses)) {
         logicClasses.m_hybrid.add(std::move(process));
     }
 }

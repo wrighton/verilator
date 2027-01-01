@@ -45,13 +45,19 @@ class ActiveTopVisitor final : public VNVisitor {
     // STATE
     SenTreeFinder m_finder;  // Find global sentree's / add them under the AstTopScope
     std::unordered_set<const AstVarScope*> m_neverWrittenps;  // Sensed, never written
+    V3Sched::util::VirtIfaceSetVars m_virtIfaceSetVars;  // See V3Sched::util::assignedThrough
 
     // METHODS
-    static bool isInitial(AstNode* nodep) {
+    bool isInitial(AstNodeProcedure* nodep) const {
         // Return true if no variables that read, nor a value following the time (see V3Sampled)
         if (nodep->exists([](const AstSampled* sampledp) { return sampledp->timed(); })) {
             return false;
         }
+        // Logic assigning members through virtual interfaces set later runs again then
+        const std::vector<AstNodeExpr*> handleps
+            = V3Sched::util::assignedThrough(nodep, m_virtIfaceSetVars);
+        for (AstNodeExpr* const handlep : handleps) handlep->deleteTree();
+        if (!handleps.empty()) return false;
         bool reads = false;
         // Bits of each variable written so far
         std::unordered_map<const AstVarScope*, V3Sched::util::BitRanges> written;
@@ -63,6 +69,7 @@ class ActiveTopVisitor final : public VNVisitor {
             // written (see V3Sched::util::computeImplicitSensitivities)
             // TODO: Use live variable analysis.
             if (access.isWriteOnly()) {
+                if (V3Sched::util::selectsVirtIface(refp)) return;
                 if (V3Sched::util::writeCoversReads(refp, exact)) writtenBits.add(bits);
                 return;
             }
@@ -228,6 +235,9 @@ public:
         nodep->foreach([](const AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) refp->varScopep()->user1(true);
         });
+        if (v3Global.hasVirtIfaces()) {
+            m_virtIfaceSetVars = V3Sched::util::virtIfaceSetVars(nodep);
+        }
         iterate(nodep);
     }
     ~ActiveTopVisitor() override {

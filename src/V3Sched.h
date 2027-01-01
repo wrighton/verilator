@@ -115,6 +115,17 @@ using ReadRangesList = std::vector<std::pair<AstVarScope*, std::vector<BitRange>
 // unpacked array in order. '*exactp' is set to whether it accesses all those bits, as at
 // constant positions.
 BitRange accessedBits(const AstVarRef* refp, bool* exactp = nullptr);
+// Whether the reference is to what selects the virtual interface that a member is accessed
+// through, so writing the member does not write it
+bool selectsVirtIface(const AstNodeExpr* refp) VL_MT_DISABLED;
+// Variables and members assigned as a whole, so those that select virtual interfaces may then
+// select other instances
+using VirtIfaceSetVars = std::unordered_set<const AstVar*>;
+VirtIfaceSetVars virtIfaceSetVars(AstNetlist* netlistp) VL_MT_DISABLED;
+// New expressions of the virtual interfaces that a process assigns members through, of those that
+// may be set to other instances. It must run again then, though it does not read them otherwise.
+std::vector<AstNodeExpr*> assignedThrough(AstNodeProcedure* procp,
+                                          const VirtIfaceSetVars& setVarps) VL_MT_DISABLED;
 // Whether a write through the reference hides later reads of the bits accessedBits gave it:
 // not if it writes some of a value without a flat bit layout, such as an unpacked structure
 bool writeCoversReads(const AstVarRef* refp, bool exact);
@@ -174,11 +185,12 @@ public:
     }
 };
 // The sensitivity tree, from 'finder', of a process run by a change of any of 'vscps', in the
-// order 'procp' reads them, or of the bits 'triggers' lists: a hybrid one, also run at time zero,
-// or for 'edge' ET_CHANGED, a clocked one
+// order 'procp' reads them, of the bits 'triggers' lists, or of 'exprps', which are consumed: a
+// hybrid one, also run at time zero, or for 'edge' ET_CHANGED, a clocked one
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
-                          const ReadRangesList& triggers, VEdgeType edge = VEdgeType::ET_HYBRID);
+                          const ReadRangesList& triggers, VEdgeType edge = VEdgeType::ET_HYBRID,
+                          const std::vector<AstNodeExpr*>& exprps = {});
 
 // Call 'f' with each scope. V3Scope puts each in the statements of its module, the top one in
 // the AstTopScope there, so its logic is found without walking the bodies of the logic.
@@ -919,7 +931,8 @@ void transformForks(AstNetlist* const netlistp) VL_MT_DISABLED;
 void schedule(AstNetlist*) VL_MT_DISABLED;
 
 // Sub-steps
-void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) VL_MT_DISABLED;
+void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses,
+                 const VirtIfaceTriggers& virtIfaceTriggers) VL_MT_DISABLED;
 LogicRegions partition(LogicClasses& logicClasses,
                        const std::vector<SuspendableCode>& suspendables) VL_MT_DISABLED;
 LogicReplicas replicateLogic(LogicRegions&) VL_MT_DISABLED;

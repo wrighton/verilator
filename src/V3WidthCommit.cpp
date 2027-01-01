@@ -1376,6 +1376,7 @@ private:
             iterateChildren(nodep);
         }
         editDType(nodep);
+        if (m_ftaskp) nodep->inFTask(true);
         // V3Width reports these (see WidthVisitor::mailboxInternalCheck)
         UASSERT_OBJ(!nodep->varp() || !nodep->varp()->isInternal()
                         || !nodep->varp()->isHideLocal(),

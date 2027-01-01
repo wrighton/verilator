@@ -850,9 +850,65 @@ size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ra
     return count;
 }
 
+VirtIfaceSetVars virtIfaceSetVars(AstNetlist* netlistp) {
+    // Not when initialized, or at time zero, before any combinational logic runs
+    std::unordered_set<const AstNode*> firsts;
+    netlistp->foreach([&](const AstNodeProcedure* procp) {
+        if (!VN_IS(procp, InitialStatic) && (!VN_IS(procp, Initial) || procp->isSuspendable())) {
+            return;
+        }
+        procp->foreach([&](const AstNodeExpr* nodep) { firsts.emplace(nodep); });
+    });
+    VirtIfaceSetVars result;
+    netlistp->foreach([&](const AstNodeExpr* nodep) {
+        if (firsts.count(nodep)) return;
+        const AstVar* varp = nullptr;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) varp = refp->varp();
+        } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (refp->access().isWriteOrRW() && !selectsVirtIface(refp)) varp = refp->varp();
+        }
+        if (varp) result.emplace(varp);
+    });
+    return result;
+}
+std::vector<AstNodeExpr*> assignedThrough(AstNodeProcedure* procp,
+                                          const VirtIfaceSetVars& setVarps) {
+    std::vector<AstNodeExpr*> resultps;
+    std::unordered_set<VNRef<AstNode>> added;
+    procp->foreach([&](const AstMemberRef* refp) {
+        if (!refp->access().isWriteOrRW() || !VirtIfaceReads::isVirtIfaceRead(refp)) return;
+        bool isSet = false;
+        const bool known = refp->fromp()->forall([&](const AstNodeExpr* nodep) {
+            if (const AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+                isSet |= setVarps.count(varrefp->varp()) != 0;
+                return !varrefp->varp()->isFuncLocal();
+            } else if (const AstMemberRef* const memberp = VN_CAST(nodep, MemberRef)) {
+                isSet |= setVarps.count(memberp->varp()) != 0;
+                return true;
+            }
+            return VN_IS(nodep, ArraySel) || VN_IS(nodep, StructSel) || VN_IS(nodep, Const);
+        });
+        if (!known || !isSet) return;
+        AstNodeExpr* const newp = refp->fromp()->cloneTree(false);
+        newp->foreach([](AstMemberRef* np) {
+            np->access(VAccess::READ);
+            np->inFTask(false);
+        });
+        newp->foreach([](AstVarRef* np) { np->access(VAccess::READ); });
+        if (added.emplace(*newp).second) {
+            resultps.push_back(newp);
+        } else {
+            VL_DO_DANGLING(newp->deleteTree(), newp);
+        }
+    });
+    return resultps;
+}
+
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
-                          const ReadRangesList& triggers, VEdgeType edge) {
+                          const ReadRangesList& triggers, VEdgeType edge,
+                          const std::vector<AstNodeExpr*>& exprps) {
     FileLine* const flp = procp->fileline();
     AstSenItem* senItemsp = nullptr;
     std::unordered_set<const AstVarScope*> added;
@@ -879,6 +935,9 @@ AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                                                              new AstSenItem{flp, edge, exprp});
                             });
         }
+    }
+    for (AstNodeExpr* const exprp : exprps) {
+        senItemsp = AstNode::addNext(senItemsp, new AstSenItem{flp, edge, exprp});
     }
     AstSenTree* const senTreep = new AstSenTree{flp, senItemsp};
     AstSenTree* const resultp = finder.getSenTree(senTreep);
@@ -1415,6 +1474,22 @@ public:
 
 int flatWidth(const AstNodeDType* dtypep) { return flatWidthOf(dtypep); }
 
+bool selectsVirtIface(const AstNodeExpr* refp) {
+    const AstNode* nodep = refp;
+    while (true) {
+        const AstNode* const backp = nodep->backp();
+        if (const AstMemberRef* const memberp = VN_CAST(backp, MemberRef)) {
+            if (memberp->fromp() != nodep) return false;
+            if (VirtIfaceReads::isVirtIfaceRead(memberp)) return true;
+        } else if (const AstArraySel* const selp = VN_CAST(backp, ArraySel)) {
+            if (selp->fromp() != nodep) return false;
+        } else if (!VN_IS(backp, StructSel)) {
+            return false;
+        }
+        nodep = backp;
+    }
+}
+
 void keepOnlyWrittenFirst(AstNodeProcedure* procp, std::unordered_set<const AstVarScope*>& varps,
                           LoopSteps& loopStepsr) {
     const std::unordered_set<const AstVarScope*> othersRead
@@ -1490,6 +1565,11 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     };
     foreachLogicActionRef(procp, [&](const AstVarRef* refp, VAccess access, bool inAction) {
         AstVarScope* const vscp = refp->varScopep();
+        // Assigning a member through a virtual interface leaves what selects that as it was
+        if (access.isWriteOrRW() && selectsVirtIface(refp)) {
+            if (!access.isReadOrRW()) return;
+            access = VAccess::READ;
+        }
         bool exact = true;
         const BitRange bits = precise ? accessedBits(refp, &exact) : wholeBits;
         if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) {

@@ -228,6 +228,8 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
     size_t selfWritten = 0;  // Variables excluded from the sensitivity of their always_comb
     size_t searchSteps = 0;  // Nodes examined to find the logic, for complexity
     SenTreeFinder finder{netlistp};
+    util::VirtIfaceSetVars virtIfaceSetVars;
+    if (v3Global.hasVirtIfaces()) virtIfaceSetVars = util::virtIfaceSetVars(netlistp);
 
     util::foreachScope(netlistp, [&](AstScope* scopep) {
         for (AstNode* const blockp : scopep->blockspList()) {
@@ -275,7 +277,11 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                 // Only combinational logic has implicit sensitivities
                 std::unordered_set<const AstVarScope*> implicitSensitivities;
                 util::ReadRangesList triggers;
+                std::vector<AstNodeExpr*> handleps;  // See assignedThrough
                 if (senTreep->hasCombo()) {
+                    if (logicClassp == &result.m_comb) {
+                        handleps = util::assignedThrough(procp, virtIfaceSetVars);
+                    }
                     const size_t excludedBefore = selfWritten;
                     implicitSensitivities = util::computeImplicitSensitivities(
                         procp, soleWriters, selfWritten, triggers, &loopSteps);
@@ -287,7 +293,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                         result.m_clocked.add(
                             {scopep,
                              util::changeSenTree(finder, procp, implicitSensitivities, triggers,
-                                                 VEdgeType::ET_CHANGED),
+                                                 VEdgeType::ET_CHANGED, handleps),
                              procp,
                              {}});
                         continue;
@@ -300,22 +306,26 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                         // changes only, which also run once at time zero, when the 'act' region
                         // first runs; it is not settled in 'stl', which would run it again. One
                         // sensitive to nothing runs at time zero only.
-                        if (implicitSensitivities.empty() && triggers.empty()) {
+                        if (implicitSensitivities.empty() && triggers.empty()
+                            && handleps.empty()) {
                             result.m_initial.add({scopep, senTreep, procp, {}});
                         } else {
                             result.m_changed.add(
                                 {scopep,
                                  util::changeSenTree(finder, procp, implicitSensitivities,
-                                                     triggers),
+                                                     triggers, VEdgeType::ET_HYBRID, handleps),
                                  procp,
                                  {}});
                         }
                         continue;
                     }
                 }
-                // Logic run by changes of bits of variables it writes is hybrid logic
-                if (!triggers.empty() && logicClassp == &result.m_comb) {
-                    result.m_hybrid.add({scopep, util::changeSenTree(finder, procp, {}, triggers),
+                // Logic run by changes of bits of variables it writes, or of the virtual
+                // interfaces it assigns members through, is hybrid logic
+                if ((!triggers.empty() || !handleps.empty()) && logicClassp == &result.m_comb) {
+                    result.m_hybrid.add({scopep,
+                                         util::changeSenTree(finder, procp, {}, triggers,
+                                                             VEdgeType::ET_HYBRID, handleps),
                                          procp, std::move(implicitSensitivities)});
                     continue;
                 }
@@ -6020,7 +6030,7 @@ void schedule(AstNetlist* netlistp) {
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-final");
 
     // Step 5: Break combinational cycles by introducing hybrid logic
-    breakCycles(netlistp, logicClasses);
+    breakCycles(netlistp, logicClasses, virtIfaceTriggers);
     // Now what runs each process is final
     bool libGuardable = true;  // Whether the library may skip evaluations with the same inputs
     if (libReuse) {

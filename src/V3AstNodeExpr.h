@@ -2349,6 +2349,7 @@ class AstMemberRef final : public AstNodeExpr {
     string m_name;
     VAccess m_access;  // Read or write, as in AstNodeVarRef
     VIsCached m_purity;  // Pure state
+    bool m_inFTask = false;  // Is, or was before inlining, in a function or task
 public:
     AstMemberRef(FileLine* fl, AstNodeExpr* fromp, VFlagChildDType, const string& name)
         : ASTGEN_SUPER_MemberRef(fl)
@@ -2364,6 +2365,8 @@ public:
     void name(const string& name) override { m_name = name; }
     VAccess access() const { return m_access; }
     void access(const VAccess& flag) { m_access = flag; }
+    bool inFTask() const { return m_inFTask; }
+    void inFTask(bool flag) { m_inFTask = flag; }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
