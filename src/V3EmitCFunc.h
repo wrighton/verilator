@@ -453,6 +453,8 @@ public:
             if (extp->classp()->useVirtualPublic()) continue;
             const AstCFunc* const ctorp
                 = VN_CAST(m_memberMap.findMember(extp->classp(), "new"), CFunc);
+            // A coroutine constructor only calls kill(), which returns at once or never
+            // resumes, so the arguments need not keep their handles (see m_inAwait)
             if (ctorp && ctorp->isCoroutine()) puts("co_await ");
             puts(EmitCUtil::prefixNameProtect(extp->classp()));
             puts("::init");

@@ -331,8 +331,7 @@ class ParamProcessor final {
     //   AstNodeModule::user2() // bool   True if processed
     //   AstGenFor::user2()     // bool   True if processed
     //   AstVar::user2()        // bool   True if constant propagated
-    //   AstIfaceRefDType::user2()      // bool   True if visited
-    //   AstClassRefDType::user2()      // bool   True if visited
+    //   AstNodeDType::user2()  // bool   True if visited
     //   AstNodeModule::user3p()  // AstNodeModule* Unaltered copy of a module an instance copy
     //                               evaluated items in before it was specialized, see
     //                               keepOriginal; specializations are cloned from it.
@@ -5860,7 +5859,7 @@ public:
 class ParamVisitor final : public VNVisitor {
     // NODE STATE
     // AstNodeModule::user1 -> bool: already fixed level (temporary)
-    // AstNodeDType::user2  -> bool: already visited from typedef
+    // AstNodeDType::user2  -> bool: already visited via cross-reference
 
     // STATE - across all visitors
     ParamState& m_state;  // Common state
@@ -7480,11 +7479,7 @@ private:
             nodep->v3error("Typedef's type is circular: " << nodep->prettyName());
         } else if (nodep->typedefp() && nodep->subDTypep()
                    && (VN_IS(nodep->subDTypep()->skipRefOrNullp(), IfaceRefDType)
-                       || VN_IS(nodep->subDTypep()->skipRefOrNullp(), ClassRefDType))
-                   && !nodep->skipRefp()->user2SetOnce()) {
-            // The visit() function for every valid nodep->skipRefp() type below
-            // must include a `user2SetOnce()` check to avoid adding duplicate
-            // nodes to m_cellps
+                       || VN_IS(nodep->subDTypep()->skipRefOrNullp(), ClassRefDType))) {
             iterate(nodep->skipRefp());
         }
         iterateChildren(nodep);
@@ -7545,13 +7540,23 @@ private:
         visitCellOrClassRef(nodep, VN_IS(nodep->modp(), Iface));
     }
     void visit(AstIfaceRefDType* nodep) override {
-        nodep->skipRefp()->user2SetOnce();
+        if (nodep->user2SetOnce()) return;
         if (nodep->ifacep()) visitCellOrClassRef(nodep, true);
     }
     void visit(AstClassRefDType* nodep) override {
-        nodep->skipRefp()->user2SetOnce();
+        if (nodep->user2SetOnce()) return;
         checkParamNotHierRecurse(nodep->paramsp());
         visitCellOrClassRef(nodep, false);
+    }
+    void visit(AstNodeDType* nodep) override {
+        if (nodep->user2SetOnce()) return;
+        iterateChildren(nodep);
+        // V3Width::widthParamsEdit may move childDTypep() into the type table before this
+        // scope is visited; follow moved refs so nested class references are still specialized
+        if (m_modp) {
+            if (AstNodeDType* const refp = nodep->virtRefDTypep()) iterate(refp);
+            if (AstNodeDType* const ref2p = nodep->virtRefDType2p()) iterate(ref2p);
+        }
     }
     void visit(AstClassOrPackageRef* nodep) override {
         // If it points to a typedef it is not really a class reference. That typedef will be

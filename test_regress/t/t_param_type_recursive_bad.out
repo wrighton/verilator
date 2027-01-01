@@ -121,15 +121,15 @@
 %Error: t/t_param_type_recursive_bad.v:22:9: Typedef's type is circular: a_t
    22 | typedef a_t cd_t[];
       |         ^~~
+%Error: t/t_param_type_recursive_bad.v:26:3: Typedef's type is circular: a_t
+   26 |   a_t m;
+      |   ^~~
 %Error: t/t_param_type_recursive_bad.v:23:9: Typedef's type is circular: a_t
    23 | typedef a_t ua_t[3];
       |         ^~~
 %Error: t/t_param_type_recursive_bad.v:24:9: Typedef's type is circular: a_t
    24 | typedef a_t [1:0] pa_t;
       |         ^~~
-%Error: t/t_param_type_recursive_bad.v:26:3: Typedef's type is circular: a_t
-   26 |   a_t m;
-      |   ^~~
 %Error: t/t_param_type_recursive_bad.v:29:24: Typedef's type is circular: a_t
    29 | typedef struct packed {a_t [1:0] m;} ps_t;
       |                        ^~~
