@@ -9578,7 +9578,16 @@ static void addEnumDomains(AstNetlist* nodep) {
         if (methodp->method() == VCMethod::RANDOMIZER_WRITE_VAR) writeVarps.push_back(methodp);
     });
     for (AstCMethodHard* const writeVarp : writeVarps) {
-        const std::string domain = V3Randomize::enumDomain(writeVarp->pinsp()->dtypep());
+        // The type of the variable, as a cast of the same width the constraint reads it under
+        // can retype the reference
+        const AstNodeExpr* const varExprp = writeVarp->pinsp();
+        AstNodeDType* dtp = varExprp->dtypep();
+        if (const AstNodeVarRef* const refp = VN_CAST(varExprp, NodeVarRef)) {
+            dtp = refp->varp()->dtypep();
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(varExprp, MemberRef)) {
+            dtp = memberRefp->varp()->dtypep();
+        }
+        const std::string domain = V3Randomize::enumDomain(dtp);
         if (domain.empty()) continue;
         FileLine* const fl = writeVarp->fileline();
         AstNode* const namep = writeVarp->pinsp()->nextp()->nextp();  // After variable, width
@@ -9591,9 +9600,8 @@ static void addEnumDomains(AstNetlist* nodep) {
         VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainStmtp);
         // The values of an enum of each element, as ranges, for the runtime to sample within
         // without parsing the domain
-        const AstEnumDType* const enumDtp = VN_CAST(
-            RandomizeUtil::arrayElementDTypep(writeVarp->pinsp()->dtypep())->skipRefToEnump(),
-            EnumDType);
+        const AstEnumDType* const enumDtp
+            = VN_CAST(RandomizeUtil::arrayElementDTypep(dtp)->skipRefToEnump(), EnumDType);
         if (!enumDtp || enumDtp->width() > VL_IDATASIZE) continue;
         std::vector<uint32_t> values;
         for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
