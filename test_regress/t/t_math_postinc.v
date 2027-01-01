@@ -307,4 +307,296 @@ module t;
     $write("*-* All Finished *-*\n");
     $finish;
   end
+
+  // An associative array's key with a side effect, written by ++/-- or a compound assignment,
+  // is cast to the key type as for '=' (IEEE 1800-2023 7.8.4), its calls evaluated once, in order
+  int keyCalls;
+  function automatic bit [7:0] key8(bit [7:0] x);
+    ++keyCalls;
+    return x + 8'd253;
+  endfunction
+  function automatic bit [7:0] keyOrder(bit [7:0] x);
+    keyCalls = keyCalls * 10 + int'(x);
+    return x;
+  endfunction
+  // verilator lint_off WIDTHEXPAND
+  // verilator lint_off WIDTHTRUNC
+  initial begin
+    int c[int];
+    int c2[int][int];
+    int q[$];
+    int fixed[4];
+    bit [7:0] u;
+    u = 8'd2;
+    keyCalls = 0;
+    c[key8(2) + u] = 5;
+    c[key8(2) + u] += 1;
+    c[key8(2) + u]++;
+    ++c[key8(2) + u];
+    `checkh(c.num(), 1);
+    `checkh(c[257], 8);
+    `checkh(keyCalls, 4);
+    keyCalls = 0;
+    c[keyOrder(1) + keyOrder(2)] += 1;
+    `checkh(keyCalls, 12);
+    `checkh(c[3], 1);
+    keyCalls = 0;
+    c2[key8(4)][key8(2) + u]++;
+    `checkh(c2[1][257], 1);
+    `checkh(keyCalls, 2);
+    q = '{0, 0, 0};
+    keyCalls = 0;
+    q[key8(4) + u - 8'd3] += 2;
+    `checkh(q[0], 2);
+    fixed = '{0, 0, 0, 0};
+    fixed[key8(4) + u]++;
+    `checkh(fixed[3], 1);
+    // Through division, modulus and power, which have no side effect of their own either
+    c.delete();
+    keyCalls = 0;
+    c[(key8(2) + u) / 8'd1] += 1;
+    c[(key8(2) + u) % 8'd255] += 1;
+    c[(key8(2) + u) ** 8'd1] += 1;
+    `checkh(c[257], 2);
+    `checkh(c[2], 1);
+    `checkh(c.num(), 2);
+    `checkh(keyCalls, 3);
+  end
+  // A key that is itself a call, also narrower than an integer, is evaluated once
+  function automatic byte keyByte(int x);
+    ++keyCalls;
+    return byte'(x);
+  endfunction
+  initial begin
+    int c[int];
+    int sum;
+    #1;
+    keyCalls = 0;
+    c[1] = 4;
+    ++c[keyByte(3) % 2];
+    `checkh(c[1], 5);
+    `checkh(keyCalls, 1);
+    c.delete();
+    repeat (50) c[$urandom_range(3, 0) + 0] += 1;
+    sum = 0;
+    foreach (c[k]) sum += c[k];
+    `checkh(sum, 50);
+    // Under a unary operator, and as the condition of '?:' with unsized arms
+    c.delete();
+    keyCalls = 0;
+    c[-keyByte(2)] += 1;
+    c[~keyByte(2)] += 1;
+    c[keyByte(3) ? 1 : 2] += 1;
+    `checkh(c[-2], 1);
+    `checkh(c[-3], 1);
+    `checkh(c[1], 1);
+    `checkh(c.num(), 3);
+    `checkh(keyCalls, 3);
+    // The value assigned changing a variable the key reads, one key is read and written
+    begin
+      bit [7:0] uu;
+      c.delete();
+      uu = 2;
+      c[257] = 10;
+      c[key8(2) + uu] += uu++;
+      `checkh(c[257], 12);
+      `checkh(c.num(), 1);
+    end
+  end
+  // Each part of an index that may change is evaluated once: a read of the target, a cast of
+  // a side effect, a call writing the index's variable, a random draw, and an object a call
+  // returns
+  class IdxHolder;
+    int a[4];
+  endclass
+  IdxHolder idxHolder = new;
+  int gets;
+  int hidx;
+  function automatic IdxHolder getHolder();
+    ++gets;
+    return idxHolder;
+  endfunction
+  function automatic int setIdx();
+    hidx = 1;
+    return 2;
+  endfunction
+  function automatic int zero();
+    ++keyCalls;
+    return 0;
+  endfunction
+  initial begin
+    int a[4];
+    int q[$];
+    int c[int];
+    int x;
+    bit sel;
+    bit [7:0] u;
+    #2;
+    a = '{0, 5, 30, 40};
+    keyCalls = 0;
+    x = ++a[a[0] + zero()];
+    `checkh(x, 1);
+    `checkh(a[1], 5);
+    `checkh(keyCalls, 1);
+    a = '{0, 5, 30, 40};
+    x = ++a[a[0]];
+    `checkh(x, 1);
+    a = '{10, 10, 10, 10};
+    hidx = 0;
+    a[int'(hidx++)] += 3;
+    `checkh(a[0], 13);
+    `checkh(hidx, 1);
+    a = '{10, 20, 30, 40};
+    q = '{1, 9};
+    a[zero() + q[0]] += q.pop_front() + 2;
+    `checkh(a[1], 23);
+    a = '{10, 20, 30, 40};
+    hidx = 0;
+    a[zero() + hidx] += setIdx();
+    `checkh(a[0], 12);
+    `checkh(a[1], 20);
+    sel = 1;
+    u = 2;
+    c[257] = 10;
+    keyCalls = 0;
+    c[(sel ? key8(2) + u : 8'd0) + 32'd0] += 3;
+    `checkh(c[257], 13);
+    `checkh(c.num(), 1);
+    idxHolder.a = '{1, 2, 3, 4};
+    hidx = 0;
+    gets = 0;
+    x = getHolder().a[hidx++]++;
+    `checkh(x, 1);
+    `checkh(idxHolder.a[0], 2);
+    `checkh(gets, 1);
+    a = '{0, 0, 0, 0};
+    repeat (40) a[$urandom % 4] += 1;
+    `checkh(a[0] + a[1] + a[2] + a[3], 40);
+  end
+  // A call in an arm of '?:' writing its condition's variable: one element read and written
+  int armCond;
+  function automatic int armClear();
+    armCond = 0;
+    return 2;
+  endfunction
+  function automatic int armSet();
+    armCond = 1;
+    return 5;
+  endfunction
+  initial begin
+    int a[8];
+    int x;
+    #3;
+    a = '{default: 0};
+    armCond = 1;
+    a[armCond ? armClear() : 3] += 10;
+    `checkh(a[2], 10);
+    `checkh(a[3], 0);
+    a = '{default: 0};
+    armCond = 1;
+    a[armCond ? armClear() : 3]++;
+    `checkh(a[2], 1);
+    `checkh(a[3], 0);
+    a = '{default: 0};
+    armCond = 0;
+    a[armCond ? 3 : armSet()] += 7;
+    `checkh(a[5], 7);
+    `checkh(a[3], 0);
+    a = '{default: 0};
+    armCond = 1;
+    x = ++a[armCond ? armClear() : 3];
+    `checkh(x, 1);
+    `checkh(a[3], 0);
+    a = '{default: 0};
+    armCond = 1;
+    a[(armCond ? armClear() : 3) + 1] -= 1;
+    `checkh(a[3], -1);
+    `checkh(a[4], 0);
+    a = '{default: 0};
+    armCond = 1;
+    a[armCond ? (armCond ? armClear() : 6) : 3] += 1;
+    `checkh(a[2], 1);
+    `checkh(a[6], 0);
+  end
+  // IEEE does not order the parts of a target, so where the effect of one part changes what another
+  // reads, the element written is that '=' writes, and the one read
+  int placeIdx;
+  int placeCalls;
+  bit placeKeys[int] = '{1: 1'b1};
+  bit placeOne = 1;
+  function automatic int placeCall();
+    ++placeCalls;
+    ++placeIdx;
+    return 1;
+  endfunction
+  function automatic int placeRead();
+    return placeIdx;
+  endfunction
+  int placeQueue[$];
+  function automatic int placePush();
+    ++placeCalls;
+    placeQueue.push_back(0);
+    return 1;
+  endfunction
+  initial begin
+    int n[4][4];
+    int h[8];
+    int q[$];
+    int x;
+    #4;
+`define PLACE(stmt, written, value) \
+    foreach (n[i, j]) n[i][j] = 10 * i + j; \
+    foreach (h[i]) h[i] = 10 * i; \
+    q = '{2, 3, 1}; \
+    placeIdx = 1; \
+    placeCalls = 0; \
+    stmt; \
+    `checkh(written, value); \
+    `checkh(placeCalls, 1); \
+    x = 0; \
+    foreach (n[i, j]) if (n[i][j] != 10 * i + j) ++x; \
+    foreach (h[i]) if (h[i] != 10 * i) ++x; \
+    `checkh(x, 1);
+    `PLACE(n[placeIdx][placeCall()] = 7, n[2][1], 7)
+    `PLACE(n[placeIdx][placeCall()] += 7, n[2][1], 28)
+    `PLACE(n[placeIdx][placeCall()] <<= 1, n[2][1], 42)
+    `PLACE(n[placeIdx][placeCall()]++, n[2][1], 22)
+    `PLACE(--n[placeIdx][placeCall()], n[2][1], 20)
+    `PLACE(q[0] = ++n[placeIdx][placeCall()], n[2][1], 22)
+    `PLACE(q[0] = n[placeIdx][placeCall()]--, n[2][1], 20)
+    `PLACE(n[placeCall()][placeIdx] += 7, n[1][2], 19)
+    `PLACE(h[placeIdx + placeCall()] += 7, h[3], 37)
+    `PLACE(h[placeIdx + placeCall()]++, h[3], 31)
+    // Functions are called in order, before what is read in place, as a built-in method
+    `PLACE(h[placeRead() + placeCall()] += 7, h[2], 27)
+    `PLACE(h[placeQueue.size() + placePush()]++, h[2], 21)
+    `PLACE(h[int'(3'(placeIdx)) + placeCall()] += 7, h[3], 37)
+    `PLACE(h[(placeKeys.exists(placeCall()) & placeOne) ? placeRead() : 0] += 7, h[2], 27)
+    `PLACE(h[placeIdx] += placeCall(), h[2], 21)
+    // The value changes what the index reads
+    `PLACE(h[q[0]] += q.pop_front() + placeCall(), h[3], 33)
+    `PLACE(h[q[0]] += (placeIdx == 1 ? q.pop_front() : 0) - 8'd4 + placeCall(), h[3], 29)
+    `PLACE(h[placeRead()] += placeCall(), h[2], 21)
+    `PLACE(h[q[0] + q.pop_front()] += placeCall(), h[4], 41)
+  end
+  // verilator lint_on WIDTHTRUNC
+  // verilator lint_on WIDTHEXPAND
+
+  // A method with a wider argument under a cast, which has no width warnings
+  initial begin
+    int m[4];
+    int c[int];
+    string str;
+    bit [47:0] key;
+    c[5] = 0;
+    str = "ab";
+    key = 48'd5;
+    m = '{0, 0, 0, 0};
+    m[2'(c.exists(key & 7))]++;
+    `checkh(m[1], 1);
+    m[2'(c.exists(key) - 1)] += 3;
+    `checkh(m[0], 3);
+    ++m[int'(2'(str.getc(key - 5)))];
+    `checkh(m[1], 2);
+  end
 endmodule

@@ -32,10 +32,11 @@
 //        A compound assignment 'x op= e' becomes 'x = x op e'.
 //
 //      hoistIndices
-//        Impure index expressions in the lvalue of a compound assignment or ++/--
-//        are evaluated once, in order, into temporaries __VtempIndexN:
-//          '__VtempIndex1 = something_with_side_eff;
-//           array[__VtempIndex1] = array[__VtempIndex1] + e'
+//        Each part of an index in the lvalue of a compound assignment or ++/-- that may give
+//        another value when evaluated again is evaluated once, into a temporary __VtempIndexN;
+//        the operators around it stay:
+//          '__VtempIndex1 = f();
+//           array[__VtempIndex1 + i] = array[__VtempIndex1 + i] + e'
 //
 //*************************************************************************
 
@@ -118,42 +119,216 @@ class LinkIncVisitor final : public VNVisitor {
         }
         nodep->v3fatalSrc("Unhandled compound assignment operation");
     }
-    // Whether expression 'exprp' of select 'selp' is saved in a temporary, to be evaluated once
-    static bool savedIndex(AstNodePreSel* selp, AstNodeExpr* exprp) {
-        if (!exprp->isPure()) return true;
-        // An index that is not repeatable is saved too, as one calling a function writing through
-        // a class handle; but not the width of an indexed part select or a bound of a range, which
-        // are constant, nor an index where '$' stands for the last element of a queue
-        if (exprp != selp->rhsp() || VN_IS(selp, SelExtract)) return false;
-        if (exprp->exists([](const AstUnbounded*) { return true; })) return false;
-        return !exprp->isRepeatable();
+    using VarSet = std::unordered_set<const AstVar*>;
+    VarSet m_takenps;  // Temporaries of indices, which are only written before they are read
+    bool m_underCast = false;  // Taking parts of the operand of a cast to an integral type
+    // Whether evaluating the expression has an effect, or may give another value each time, as
+    // that of a random number, or of a function writing through a class handle
+    static bool hasEffect(AstNodeExpr* exprp) {
+        return !exprp->isPure() || !exprp->isRepeatable()
+               || exprp->exists([](const AstRand*) { return true; });
     }
-    AstAssign* hoistIndices(AstNodeExpr* nodep) {
-        if (AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
-            return hoistIndices(memberRefp->fromp());
-        }
-        if (AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-            return hoistIndices(repp->srcp());
-        }
-        if (AstConcat* const catp = VN_CAST(nodep, Concat)) {
-            return AstNode::addNextNull(hoistIndices(catp->lhsp()), hoistIndices(catp->rhsp()));
-        }
-        if (AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
-            AstAssign* stmtsp = hoistIndices(selp->fromp());
-            for (AstNodeExpr* const exprp : {selp->rhsp(), selp->thsp()}) {
-                if (!exprp || !savedIndex(selp, exprp)) continue;
-                FileLine* const flp = exprp->fileline();
-                FileLine* const varFlp = new FileLine{flp};
-                varFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);  // Select may use few bits
-                AstVar* const varp = newTempVarp(varFlp, "__VtempIndex", exprp);
-                varp->selfDetermined(true);
-                exprp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
-                stmtsp = AstNode::addNext(
-                    stmtsp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp});
+    // Whether the expression reads something an effect may change
+    bool readsState(const AstNodeExpr* exprp) const {
+        return exprp->exists([&](const AstNode* np) {
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                return !m_takenps.count(refp->varp());
             }
-            return stmtsp;
+            return VN_IS(np, NodeFTaskRef) || VN_IS(np, MemberRef);
+        });
+    }
+    // The parts of a target, in the order evaluated
+    struct TargetParts final {
+        std::vector<AstNodePreSel*> m_selps;  // Selects
+        std::vector<AstNodeExpr*> m_baseps;  // What is selected from, if not a variable
+        VarSet m_varps;  // Variables that are, or hold, the target
+    };
+    static void addTargetParts(AstNodeExpr* nodep, TargetParts& parts) {
+        if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            parts.m_varps.emplace(refp->varp());
+        } else if (AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
+            addTargetParts(memberRefp->fromp(), parts);
+        } else if (AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            addTargetParts(repp->srcp(), parts);
+        } else if (AstConcat* const catp = VN_CAST(nodep, Concat)) {
+            addTargetParts(catp->lhsp(), parts);
+            addTargetParts(catp->rhsp(), parts);
+        } else if (AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
+            addTargetParts(selp->fromp(), parts);
+            parts.m_selps.push_back(selp);
+        } else {
+            parts.m_baseps.push_back(nodep);
         }
-        return nullptr;
+    }
+    // Take what may differ when evaluated a second time, to write target 'lhsp' after it is read,
+    // into temporaries, so it is evaluated once (IEEE 1800-2023 11.4.1). 'valuep' is the value of
+    // a compound assignment, nullptr for ++/--, whose target is read again after it is written.
+    //
+    // IEEE does not order the parts of a target, which are evaluated as those of an expression:
+    // each index with an effect as a whole, in order, its calls first, and then what is left.
+    AstNodeStmt* hoistIndices(AstNodeExpr* lhsp, AstNodeExpr* valuep = nullptr) {
+        const auto isCallp = [](AstNodeExpr* partp) {
+            if (hasEffect(partp)
+                && !partp->exists([](const AstMethodCall* np) { return isInPlace(np); }))
+                return true;
+            return partp->exists([](const AstNodeFTaskRef* refp) { return !isInPlace(refp); });
+        };
+        const auto isStatep
+            = [this](AstNodeExpr* partp) { return hasEffect(partp) || readsState(partp); };
+        TargetParts parts;
+        addTargetParts(lhsp, parts);
+        size_t effectsLeft = valuep && hasEffect(valuep);  // Parts with an effect left to evaluate
+        for (AstNodePreSel* const selp : parts.m_selps) effectsLeft += hasEffect(selp->rhsp());
+        for (AstNodeExpr* const basep : parts.m_baseps) effectsLeft += hasEffect(basep);
+        AstNodeStmt* stmtsp = nullptr;
+        std::vector<AstNodePreSel*> plainps;  // Selects with nothing left in the index to change
+        for (AstNodePreSel* const selp : parts.m_selps) {
+            const bool effect = hasEffect(selp->rhsp());
+            effectsLeft -= effect;
+            for (AstNodeExpr* const exprp : {selp->rhsp(), selp->thsp()}) {
+                if (!exprp) continue;
+                // The width of an indexed part select and a bound of a range are constant, and
+                // '$' stands for the last element of a queue: taken whole only with an effect
+                if (exprp != selp->rhsp() || VN_IS(selp, SelExtract)
+                    || exprp->exists([](const AstUnbounded*) { return true; })) {
+                    if (!exprp->isPure()) stmtsp = AstNode::addNext(stmtsp, newTakenp(exprp));
+                } else {
+                    if (effect) {
+                        stmtsp = AstNode::addNextNull(stmtsp, takeParts(exprp, isCallp));
+                    }
+                    // What is left is evaluated now if anything after it might change it
+                    if (effect && (effectsLeft || hasEffect(selp->rhsp()))) {
+                        stmtsp = AstNode::addNextNull(stmtsp, takeParts(selp->rhsp(), isStatep));
+                    } else {
+                        plainps.push_back(selp);
+                    }
+                }
+            }
+        }
+        // As a call returning the object of a member
+        for (AstNodeExpr* const basep : parts.m_baseps) {
+            if (hasEffect(basep)) stmtsp = AstNode::addNext(stmtsp, newTakenp(basep));
+        }
+        // The other indices are evaluated after all effects, those of the value included. They are
+        // the same again unless the value changes what they read in between, or they read the
+        // target.
+        const VarSet changedps = valuep ? changedInPlace(valuep) : std::move(parts.m_varps);
+        const bool anyChange = !valuep || hasEffect(valuep);
+        const auto mayDiffer = [&](const AstNodeExpr* partp) {
+            return partp->exists([&](const AstNode* np) {
+                if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                    return changedps.count(refp->varp()) != 0;
+                }
+                return (anyChange && VN_IS(np, NodeFTaskRef)) || (!valuep && VN_IS(np, MemberRef));
+            });
+        };
+        if (valuep) {
+            // Evaluate the effects of the value before them then
+            const bool any = std::any_of(plainps.begin(), plainps.end(), [&](AstNodePreSel* selp) {
+                return mayDiffer(selp->rhsp());
+            });
+            return any ? AstNode::addNextNull(stmtsp, takeParts(valuep, hasEffect)) : stmtsp;
+        }
+        for (AstNodePreSel* const selp : plainps) {
+            stmtsp = AstNode::addNextNull(stmtsp, takeParts(selp->rhsp(), mayDiffer));
+        }
+        return stmtsp;
+    }
+    // Whether the node is a built-in method that reads or changes its object, which is done where
+    // it is evaluated, not before the statement, as functions are called and other effects done.
+    // The type of the object is not known yet, unless it is a variable.
+    static bool isInPlace(const AstNodeFTaskRef* nodep) {
+        static const std::unordered_set<std::string> s_names{
+            "and",      "atobin", "atohex",  "atoi",    "atooct",    "atoreal",
+            "compare",  "exists", "first",   "getc",    "len",       "last",
+            "icompare", "max",    "min",     "name",    "next",      "num",
+            "or",       "prev",   "product", "size",    "pop_front", "pop_back",
+            "substr",   "sum",    "xor",     "tolower", "toupper"};
+        const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+        if (!callp || !s_names.count(callp->name())) return false;
+        const AstNodeVarRef* const refp = VN_CAST(callp->fromp(), NodeVarRef);
+        const AstNodeDType* const dtypep = refp ? refp->varp()->subDTypep() : nullptr;
+        return !dtypep || !VN_IS(dtypep->skipRefp(), ClassRefDType);
+    }
+    // The queues 'exprp' removes an element of, see isInPlace
+    static VarSet changedInPlace(const AstNodeExpr* exprp) {
+        VarSet varps;
+        exprp->foreach([&](const AstMethodCall* callp) {
+            if (callp->name() != "pop_front" && callp->name() != "pop_back") return;
+            callp->fromp()->foreach([&](const AstNodeVarRef* refp) {  //
+                varps.emplace(refp->varp());
+            });
+        });
+        return varps;
+    }
+    static bool isIndexOperator(const AstNode* nodep) {
+        return VN_IS(nodep, Add) || VN_IS(nodep, Sub) || VN_IS(nodep, Mul) || VN_IS(nodep, Div)
+               || VN_IS(nodep, ModDiv) || VN_IS(nodep, Pow) || VN_IS(nodep, And)
+               || VN_IS(nodep, Or) || VN_IS(nodep, Xor) || VN_IS(nodep, ShiftL)
+               || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS);
+    }
+    // Take each part of 'exprp', an index or value, that 'pred' holds for into a temporary of its
+    // own type, in order, so the operators around it, which have no effect of their own and whose
+    // width the select or assignment gives, stay there (IEEE 1800-2023 7.8.4, 11.6.1). An arm of
+    // '?:' is taken only where chosen.
+    AstNodeStmt* takeParts(AstNodeExpr* exprp, const std::function<bool(AstNodeExpr*)>& pred) {
+        if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            AstNodeStmt* const thensp = takeParts(condp->thenp(), pred);
+            AstNodeStmt* const elsesp = takeParts(condp->elsep(), pred);
+            if (!thensp && !elsesp) return takeParts(condp->condp(), pred);
+            // The arms may change what the condition reads. Take it whole, as a bit.
+            AstNodeStmt* const stmtsp = pred(condp->condp()) || readsState(condp->condp())
+                                            ? newTakenp(condp->condp())
+                                            : nullptr;
+            return AstNode::addNextNull<AstNodeStmt>(
+                stmtsp, new AstIf{condp->fileline(), condp->condp()->cloneTreePure(false), thensp,
+                                  elsesp});
+        }
+        if (isIndexOperator(exprp)) {
+            AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+            AstNodeStmt* const lhsStmtsp = takeParts(biopp->lhsp(), pred);
+            return AstNode::addNextNull(lhsStmtsp, takeParts(biopp->rhsp(), pred));
+        }
+        if (VN_IS(exprp, Negate) || VN_IS(exprp, Not)) {
+            return takeParts(VN_AS(exprp, NodeUniop)->lhsp(), pred);
+        }
+        // V3WidthSel must see a size cast in an index. A stream only has a type with its cast.
+        const AstCastParse* const sizep = VN_CAST(exprp, CastParse);
+        const AstCast* const typep = VN_CAST(exprp, Cast);
+        AstNodeExpr* const castedp = sizep ? sizep->lhsp() : typep ? typep->fromp() : nullptr;
+        if (castedp && !VN_IS(castedp, NodeStream)) {
+            VL_RESTORER(m_underCast);
+            const AstNodeDType* const dtypep
+                = sizep ? VN_CAST(sizep->dtp(), NodeDType) : typep->subDTypep();
+            m_underCast = !dtypep || dtypep->skipRefp()->isIntegralOrPacked();
+            return takeParts(castedp, pred);
+        }
+        return pred(exprp) ? newTakenp(exprp) : nullptr;
+    }
+    // Replace 'exprp' with a temporary of its type, returning the assignment of it
+    AstAssign* newTakenp(AstNodeExpr* exprp) {
+        FileLine* const flp = exprp->fileline();
+        const AstCond* const condp = VN_CAST(exprp->backp(), Cond);
+        if (condp && condp->condp() == exprp) {
+            // As a bit, as the condition may be a method with a wider result
+            VNRelinker relinker;
+            exprp->unlinkFrBack(&relinker);
+            exprp = new AstCond{flp, exprp, new AstConst{flp, AstConst::BitTrue{}},
+                                new AstConst{flp, AstConst::BitFalse{}}};
+            relinker.relink(exprp);
+        }
+        FileLine* const varFlp = new FileLine{flp};
+        varFlp->warnOff(V3ErrorCode::UNUSEDSIGNAL, true);  // A cast may only use some bits
+        AstVar* const varp = newTempVarp(varFlp, "__VtempIndex", exprp);
+        m_takenps.emplace(varp);
+        varp->underCast(m_underCast);
+        const AstNodePreSel* const selp = VN_CAST(exprp->backp(), NodePreSel);
+        if (selp && selp->fromp() != exprp) {
+            // The whole index. Assigned as the select took it, self-determined.
+            varp->selfDetermined(true);
+        }
+        exprp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+        return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp};
     }
     void lowerCompound(AstAssignCompound* nodep) {
         AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
@@ -340,7 +515,7 @@ class LinkIncVisitor final : public VNVisitor {
     void visit(AstPostDec* nodep) override { lowerIncDec(nodep); }
     void visit(AstAssignCompound* nodep) override {
         iterateChildren(nodep);
-        if (AstAssign* const stmtsp = hoistIndices(nodep->lhsp())) {
+        if (AstNodeStmt* const stmtsp = hoistIndices(nodep->lhsp(), nodep->rhsp())) {
             nodep->addHereThisAsNext(stmtsp);
         }
         lowerCompound(nodep);

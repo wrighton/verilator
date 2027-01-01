@@ -12859,6 +12859,8 @@ class WidthVisitor final : public VNVisitor {
             // A variable of the type of a self-determined index takes it as the select would,
             // but the index of an associative array is taken as its key (IEEE 1800-2023 7.8.4)
             AstVarRef* const selfRefp = VN_CAST(nodep->lhsp(), VarRef);
+            VL_RESTORER(m_underCast);
+            if (selfRefp && selfRefp->varp()->underCast()) m_underCast = true;
             if (selfRefp && selfRefp->varp()->selfDetermined()) {
                 AstVar* const varp = selfRefp->varp();
                 AstNodeDType* const keyDTypep = assocIndexKey(nodep, varp);
@@ -18698,7 +18700,9 @@ class WidthVisitor final : public VNVisitor {
 
     AstNodeDType* iterateEditMoveDTypep(AstNode* parentp, AstNodeDType* dtnodep) {
         VL_RESTORER(m_underCast);
-        m_underCast = false;  // A type's definition is outside the cast expression.
+        // A type's definition is outside the cast expression, but not that of a part taken from it
+        const AstVar* const varp = VN_CAST(parentp, Var);
+        m_underCast = varp && varp->underCast();
         UASSERT_OBJ(dtnodep, parentp, "Caller should check for nullptr before computing dtype");
         // Iterate into a data type to resolve that type.
         // The data type may either:

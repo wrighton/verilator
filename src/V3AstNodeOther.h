@@ -2749,6 +2749,7 @@ class AstVar final : public AstNode {
     bool m_eventsUnshared : 1;  // No other variable refers to its events, see V3CCtors
     bool m_noReset : 1;  // Do not do automated reset/randomization
     bool m_selfDetermined : 1;  // Assigned self-determined, as an index (IEEE 11.5.1)
+    bool m_underCast : 1;  // Of an expression under a cast, which has no width warnings
     bool m_zeroReset : 1;  // Reset to zero when constructed, never randomized
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_solverText : 1;  // Holds text a randomizer gives the solver, see V3Randomize
@@ -2844,6 +2845,7 @@ class AstVar final : public AstNode {
         m_eventsUnshared = false;
         m_noReset = false;
         m_selfDetermined = false;
+        m_underCast = false;
         m_zeroReset = false;
         m_noSubst = false;
         m_solverText = false;
@@ -3070,6 +3072,8 @@ public:
     void noReset(bool flag) { m_noReset = flag; }
     bool selfDetermined() const { return m_selfDetermined; }
     void selfDetermined(bool flag) { m_selfDetermined = flag; }
+    bool underCast() const { return m_underCast; }
+    void underCast(bool flag) { m_underCast = flag; }
     bool zeroReset() const { return m_zeroReset; }
     void zeroReset(bool flag) { m_zeroReset = flag; }
     bool noSubst() const { return m_noSubst; }
