@@ -118,6 +118,16 @@ class LinkIncVisitor final : public VNVisitor {
         }
         nodep->v3fatalSrc("Unhandled compound assignment operation");
     }
+    // Whether expression 'exprp' of select 'selp' is saved in a temporary, to be evaluated once
+    static bool savedIndex(AstNodePreSel* selp, AstNodeExpr* exprp) {
+        if (!exprp->isPure()) return true;
+        // An index that is not repeatable is saved too, as one calling a function writing through
+        // a class handle; but not the width of an indexed part select or a bound of a range, which
+        // are constant, nor an index where '$' stands for the last element of a queue
+        if (exprp != selp->rhsp() || VN_IS(selp, SelExtract)) return false;
+        if (exprp->exists([](const AstUnbounded*) { return true; })) return false;
+        return !exprp->isRepeatable();
+    }
     AstAssign* hoistIndices(AstNodeExpr* nodep) {
         if (AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
             return hoistIndices(memberRefp->fromp());
@@ -131,7 +141,7 @@ class LinkIncVisitor final : public VNVisitor {
         if (AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
             AstAssign* stmtsp = hoistIndices(selp->fromp());
             for (AstNodeExpr* const exprp : {selp->rhsp(), selp->thsp()}) {
-                if (!exprp || exprp->isPure()) continue;
+                if (!exprp || !savedIndex(selp, exprp)) continue;
                 FileLine* const flp = exprp->fileline();
                 FileLine* const varFlp = new FileLine{flp};
                 varFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);  // Select may use few bits

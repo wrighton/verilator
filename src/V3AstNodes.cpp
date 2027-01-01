@@ -614,10 +614,15 @@ void AstNode::dumpTreeJson(std::ostream& os, const string& indent) const {
 
 bool AstNode::isRepeatable() {
     if (!isPure()) return false;
-    const auto isRandom = [](const AstNodeExpr* const nodep) {
-        return VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG);
+    const auto unrepeatable = [](const AstNode* const nodep) {
+        if (VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG)) return true;
+        // A call of a function with a side effect isPure() does not count, as a write through a
+        // class handle or a hierarchical reference, or drawing a random value, also in what it
+        // calls (see writesOnlyOwnVars)
+        const AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef);
+        return refp && (!refp->taskp() || !refp->taskp()->writesOnlyOwnVars());
     };
-    return !exists(isRandom);
+    return !exists(unrepeatable);
 }
 void AstNode::dumpTreeBoolIf(std::ostream& os, const std::string& name, bool val) {
     if (val) os << " [" << name << ']';

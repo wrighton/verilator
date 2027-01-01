@@ -313,10 +313,13 @@ public:
         underGenerate(fromp->underGenerate());
     }
 
+    // Whether calls of it have no side effect but writing its own automatic variables, also as
+    // what it calls; unlike isPure, false with a write through a class handle
+    bool writesOnlyOwnVars() const;
+
 private:
     bool getPurityRecurse() const;
     bool hasEffectItself(std::vector<const AstNodeFTask*>& calleeps) const;
-    bool writesOnlyOwnVars() const;
 };
 class AstNodeFile VL_NOT_FINAL : public AstNode {
     // Emitted Output file
