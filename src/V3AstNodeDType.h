@@ -210,6 +210,11 @@ public:
         return m_widthMin ? m_widthMin : m_width;
     }
     int widthPow2() const;
+    // Whether a value of a packed type of this width has no unused bits in its C++ storage
+    bool fillsStorage() const {
+        return width() > VL_QUADSIZE ? width() % VL_EDATASIZE == 0
+                                     : width() >= VL_BYTESIZE && widthPow2() == width();
+    }
     void widthMinFromWidth() { m_widthMin = m_width; }
     bool widthSized() const VL_MT_SAFE { return !m_widthMin || m_widthMin == m_width; }
     bool generic() const VL_MT_SAFE { return m_generic; }

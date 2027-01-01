@@ -973,6 +973,7 @@ class ConstLoopCover final {
     };
     struct Candidate final {
         int m_width;  // Width of the variable
+        const void* m_targetp;  // Variable, or variable scope once scoped
         AstNode* m_stmtp;  // The whole-variable assignment before the nest
         bool m_ok = true;  // No access in the nest is outside the element written
         bool m_written = false;  // Written in the nest, as in m_write
@@ -1037,6 +1038,8 @@ class ConstLoopCover final {
         const AstVarRef* const initRefp = VN_AS(initp->lhsp(), VarRef);
         const AstVar* const varp = initRefp->varp();
         if (!varp->dtypep()->skipRefp()->isIntegralOrPacked() || varp->width() > 64) return false;
+        // Nothing else may write the loop variable
+        if (varp->isIO() || !onlyName(varp)) return false;
         const AstLoopTest* const testp = VN_CAST(loopp->stmtsp(), LoopTest);
         if (!testp || loopp->contsp()) return false;
         // 'hi > v' or 'v < hi'
@@ -1215,29 +1218,61 @@ class ConstLoopCover final {
         const int64_t offset = pos.m_c - wpos.m_c;
         return offset >= 0 && offset + width <= cand.m_write.m_width;
     }
-    // Whether 'nodep' is pure and calls nothing that might read a variable
-    static bool callFree(AstNode* nodep) {
-        return nodep->isPure() && !nodep->exists([](const AstNode* subp) {
-            return VN_IS(subp, NodeFTaskRef) || VN_IS(subp, NodeCCall) || VN_IS(subp, ExprStmt)
-                   || VN_IS(subp, CExpr);
-        });
+    // Whether nothing but references to 'varp' reads or writes its storage. That isn't so for a
+    // ref or inout formal or port, a member of a class or an interface, nor if public or
+    // forceable, so read and written from outside the design. Ports and wires may be a copy of
+    // another variable, but are due to change only after the process that writes that one.
+    static bool onlyName(const AstVar* varp) {
+        return !varp->direction().isInoutOrRef() && !varp->isClassMember() && !varp->isIfaceRef()
+               && !varp->isVirtIface() && !varp->isSigPublic() && !varp->isForced();
+    }
+    // Whether the assignment of 'varp' may go: a variable of a module or an automatic one, not a
+    // port, formal or static variable of a function or task, that is the only name of its storage.
+    // Writes of its parts keep the bits beyond its width in the storage, which must be zero. They
+    // are zero already in a variable of the model, unless something in the design may write them,
+    // in this variable or in one copied to it. One that is, or as a temporary may become, a local
+    // of a C++ function has any, unless its width fills the storage. V3Localize makes others a
+    // local only if a whole assignment comes before each read.
+    static bool removable(const AstVar* varp) {
+        const bool automatic = varp->lifetime().isAutomatic();
+        const bool inModel = varp->varType().isSignal() && !varp->isFuncLocal() && !automatic
+                             && !v3Global.writesBeyondWidth();
+        const bool staticLocal = varp->isFuncLocal() && !automatic;
+        return (varp->dtypep()->fillsStorage() || inModel) && !varp->isIO() && !staticLocal
+               && onlyName(varp);
+    }
+    // Whether 'nodep' is a statement or operator known to do only what its operands say: it reads
+    // and writes variables only by references below it, neither leaves the loop nor lets another
+    // process run. So anything else, such as a call, C++ code or a wait, is not.
+    static bool isPlain(AstNode* nodep) {
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return onlyName(refp->varp());
+        if (const AstNodeAssign* const assignp = VN_CAST(nodep, NodeAssign)) {
+            return (VN_IS(assignp, Assign) || VN_IS(assignp, AssignDly))
+                   && !assignp->timingControlp();
+        }
+        if (VN_IS(nodep, NodeExpr)) {
+            // Purity is of the operands too, so check it once for each expression. One later in
+            // a list, such as a condition of a CaseItem, isn't an operand of the one before.
+            if (!VN_IS(nodep->firstAbovep(), NodeExpr) && !nodep->isPure()) return false;
+            return VN_IS(nodep, Const) || VN_IS(nodep, ArraySel) || VN_IS(nodep, StructSel)
+                   || VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
+        }
+        return VN_IS(nodep, If) || VN_IS(nodep, Case) || VN_IS(nodep, CaseItem)
+               || VN_IS(nodep, Begin) || VN_IS(nodep, InitialAutomaticStmt) || VN_IS(nodep, Var)
+               || VN_IS(nodep, Comment) || VN_IS(nodep, StmtPragma) || VN_IS(nodep, CoverInc)
+               || VN_IS(nodep, CoverToggle);
+    }
+    // Whether all of 'nodep' is plain
+    static bool allPlain(AstNode* nodep) {
+        return !nodep->exists([](AstNode* subp) { return !isPlain(subp); });
     }
     // Check the references of 'nodep' to candidates, all reads but in 'writep' itself
     void checkRefs(AstNode* nodep, const AstNodeExpr* writep) {
+        if (!allPlain(nodep)) {
+            m_fail = true;
+            return;
+        }
         nodep->foreach([&](const AstNode* subp) {
-            // Control flow leaving the body, a suspension, or code that may read or write anything
-            if (VN_IS(subp, NodeFTaskRef) || VN_IS(subp, NodeCCall) || VN_IS(subp, ExprStmt)
-                || VN_IS(subp, CExpr) || VN_IS(subp, CStmt) || VN_IS(subp, JumpGo)
-                || VN_IS(subp, JumpBlock) || VN_IS(subp, LoopTest) || VN_IS(subp, Loop)
-                || VN_IS(subp, Delay) || VN_IS(subp, EventControl) || VN_IS(subp, Wait)
-                || VN_IS(subp, Fork) || VN_IS(subp, CAwait) || VN_IS(subp, Disable)
-                || VN_IS(subp, Finish) || VN_IS(subp, FinishFork) || VN_IS(subp, Stop)) {
-                m_fail = true;
-                return;
-            }
-            if (const AstNodeAssign* const assignp = VN_CAST(subp, NodeAssign)) {
-                if (assignp->timingControlp()) m_fail = true;
-            }
             const AstNodeVarRef* const refp = VN_CAST(subp, NodeVarRef);
             if (!refp) return;
             if (isLoopVar(targetOf(refp))) {
@@ -1247,18 +1282,16 @@ class ConstLoopCover final {
             Candidate* const candp = candidatep(targetOf(refp));
             if (!candp || !candp->m_ok) return;
             // The outermost of the selects of the reference
-            const AstSel* selp = nullptr;
-            for (const AstNode* fromp = refp;
-                 VN_IS(fromp->backp(), Sel) && VN_AS(fromp->backp(), Sel)->fromp() == fromp;
-                 fromp = fromp->backp()) {
-                selp = VN_AS(fromp->backp(), Sel);
+            const AstNodeExpr* selp = refp;
+            while (VN_IS(selp->backp(), Sel) && VN_AS(selp->backp(), Sel)->fromp() == selp) {
+                selp = VN_AS(selp->backp(), Sel);
             }
-            const bool selected = selp;
-            if (selected && selp == writep) return;
+            if (selp == writep && refp->access().isWriteOnly()) return;
+            // Read only what this iteration of the body always wrote before
             const void* targetp = nullptr;
             Affine pos;
             int width = 0;
-            if (refp->access().isReadOnly() && selected && selOf(selp, targetp, pos, width)
+            if (refp->access().isReadOnly() && selOf(selp, targetp, pos, width)
                 && withinWrite(*candp, pos, width)) {
                 return;
             }
@@ -1343,11 +1376,77 @@ class ConstLoopCover final {
         return extent == cand.m_width;
     }
 
+    // The assignment that is 'stmtp', or that initializes an automatic variable in 'stmtp'
+    static AstNode* unwrapAuto(AstNode* stmtp) {
+        const AstInitialAutomaticStmt* const autop = VN_CAST(stmtp, InitialAutomaticStmt);
+        return autop && autop->stmtsp() && !autop->stmtsp()->nextp() ? autop->stmtsp() : stmtp;
+    }
+
 public:
-    // Return the whole-variable assignments before loop 'loopp' that it overwrites before any
-    // read, with every bit, so are dead
-    static std::vector<AstNode*> deadDefaults(AstLoop* loopp) {
-        return {};  // Off: a loop writing every bit leaves bits beyond the width in the storage
+    // What is known of a process or function, for all its loops, as it may have many
+    class Proc final {
+        // A reference to a variable
+        struct Use final {
+            size_t m_assignId;  // Id of the assignment of a whole variable it is in, or 0
+            bool m_isWrite;  // It writes the variable
+        };
+        VNIdAllocator& m_ids;  // Node id allocator, as statements may be replaced
+        VDouble0& m_statWalks;  // Times the statements were walked
+        AstNode* const m_rootp;  // The process or function
+        bool m_usesDone = false;  // m_uses and m_usesBefore are set
+        // References to each variable, in order
+        std::unordered_map<const void*, std::vector<Use>> m_uses;
+        // By id of each assignment of a whole variable, the number of m_uses of it before
+        std::unordered_map<size_t, size_t> m_usesBefore;
+        std::unordered_set<size_t> m_removeds;  // Ids of the assignments removed since
+
+        void findUses() {
+            m_usesDone = true;
+            ++m_statWalks;
+            AstNode* assignp = nullptr;  // Last assignment of a whole variable
+            m_rootp->foreach([&](AstNode* nodep) {
+                if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+                    size_t assignId = 0;
+                    for (const AstNode* upp = refp; assignp && !VN_IS(upp, NodeStmt);) {
+                        upp = upp->backp();
+                        if (upp == assignp) assignId = m_ids(assignp);
+                    }
+                    m_uses[targetOf(refp)].push_back(Use{assignId, refp->access().isWriteOrRW()});
+                } else if (AstAssign* const newp = VN_CAST(nodep, Assign)) {
+                    if (const AstVarRef* const lhsp = VN_CAST(newp->lhsp(), VarRef)) {
+                        assignp = newp;
+                        m_usesBefore[m_ids(newp)] = m_uses[targetOf(lhsp)].size();
+                    }
+                }
+            });
+        }
+
+    public:
+        Proc(AstNode* rootp, VNIdAllocator& ids, VDouble0& statWalks)
+            : m_ids{ids}
+            , m_statWalks{statWalks}
+            , m_rootp{rootp} {}
+        // Whether the last statement before 'stmtp' that uses the variable 'stmtp' assigns,
+        // writes it. That write is dead, and may be all that reads something, but is only found
+        // to be dead by 'stmtp' following it.
+        bool hidesWrite(AstNode* stmtp, const void* targetp) {
+            if (!m_usesDone) findUses();
+            const auto it = m_usesBefore.find(m_ids(unwrapAuto(stmtp)));
+            if (it == m_usesBefore.end()) return true;  // Is new, so wait for the next V3Const
+            const std::vector<Use>& uses = m_uses[targetp];
+            for (size_t i = it->second; i > 0; --i) {
+                const Use& use = uses[i - 1];
+                if (!m_removeds.count(use.m_assignId)) return use.m_isWrite;
+            }
+            return false;
+        }
+        // Note 'stmtp' is removed
+        void removed(AstNode* stmtp) { m_removeds.emplace(m_ids(unwrapAuto(stmtp))); }
+    };
+
+    // Return the whole-variable assignments before loop 'loopp' of 'proc' that it overwrites
+    // before any read, with every bit, so are dead
+    static std::vector<AstNode*> deadDefaults(AstLoop* loopp, Proc& proc) {
         ConstLoopCover cover;
         // The initialization of the loop variable
         AstNode* prevp = loopp->backp();
@@ -1371,22 +1470,20 @@ public:
                 break;
             }
             // An assignment, possibly the initialization of an automatic variable
-            AstNode* assignStmtp = stmtp;
-            const AstInitialAutomaticStmt* const autop = VN_CAST(stmtp, InitialAutomaticStmt);
-            if (autop && autop->stmtsp() && !autop->stmtsp()->nextp()) {
-                assignStmtp = autop->stmtsp();
-            }
+            AstNode* const assignStmtp = unwrapAuto(stmtp);
             const AstAssign* const assignp = VN_CAST(assignStmtp, Assign);
             const AstVarRef* const lhsp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
-            if (!lhsp || assignp->timingControlp()) break;
-            // A call may read any variable, so earlier assignments may be observed
-            if (!callFree(assignp->rhsp())) break;
+            if (!lhsp) break;
+            // Anything else may read any variable, so earlier assignments may be observed
+            if (!allPlain(assignStmtp)) break;
             const void* const targetp = targetOf(lhsp);
             const int width = lhsp->varp()->width();
-            if (width == lhsp->width() && !readTargets.count(targetp) && !cover.candidatep(targetp)
+            // One of a value that is not constant is among what the process is sensitive to
+            if (VN_IS(assignp->rhsp(), Const) && width == lhsp->width() && removable(lhsp->varp())
+                && !readTargets.count(targetp) && !cover.candidatep(targetp)
                 && targetp != range.m_targetp) {
                 cover.m_candIndex.emplace(targetp, cover.m_cands.size());
-                cover.m_cands.push_back(Candidate{width, stmtp, true, false, Write{}});
+                cover.m_cands.push_back(Candidate{width, targetp, stmtp, true, false, Write{}});
             }
             assignp->rhsp()->foreach(
                 [&](const AstNodeVarRef* refp) { readTargets.insert(targetOf(refp)); });
@@ -1397,6 +1494,7 @@ public:
         std::vector<AstNode*> dead;
         for (const Candidate& cand : cover.m_cands) {
             if (!cand.m_ok || !cand.m_written || !tiles(cand)) continue;
+            if (proc.hidesWrite(cand.m_stmtp, cand.m_targetp)) continue;
             dead.push_back(cand.m_stmtp);
         }
         return dead;
@@ -1447,6 +1545,8 @@ class ConstVisitor final : public VNVisitor {
     uint64_t m_pureBitwiseEditCnt = 0;  // AstNode::editCountGbl() when m_pureBitwisep was made
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    ConstLoopCover::Proc* m_coverProcp = nullptr;  // What is known of current process or function
+    std::unique_ptr<ConstLoopCover::Proc> m_partProcup;  // m_coverProcp if visiting part of one
     const AstArraySel* m_selp = nullptr;  // Current select
     // Types made for converting a value, by its type and the type of the element
     using ConvertedDTypes
@@ -1468,6 +1568,7 @@ class ConstVisitor final : public VNVisitor {
     VDouble0 m_statMemberAccessVisits;  // Nodes visited by containsMemberAccessRecurse
     VDouble0 m_statSelSelPadded;  // Selects of selects reading the value padded above
     VDouble0 m_statLoopCoveredDefaults;  // Assignments a following loop overwrites
+    VDouble0 m_statLoopCoveredWalks;  // Processes walked for m_statLoopCoveredDefaults
     const bool m_globalPass;  // ConstVisitor invoked as a global pass
     static uint32_t s_globalPassNum;  // Counts number of times ConstVisitor invoked as global pass
     V3UniqueNames m_concswapNames;  // For generating unique temporary variable names
@@ -4047,6 +4148,9 @@ class ConstVisitor final : public VNVisitor {
     void visit(AstCFunc* nodep) override {
         // No ASSIGNW removals under funcs, we've long eliminated INITIALs
         // (We should perhaps rename the assignw's to just assigns)
+        ConstLoopCover::Proc coverProc{nodep, m_ids, m_statLoopCoveredWalks};
+        VL_RESTORER(m_coverProcp);
+        m_coverProcp = &coverProc;
         VL_RESTORER(m_wremove);
         m_wremove = false;
         iterateChildren(nodep);
@@ -6154,7 +6258,16 @@ class ConstVisitor final : public VNVisitor {
             }
         }
     }
+    void visit(AstNodeProcedure* nodep) override {
+        ConstLoopCover::Proc coverProc{nodep, m_ids, m_statLoopCoveredWalks};
+        VL_RESTORER(m_coverProcp);
+        m_coverProcp = &coverProc;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeFTask* nodep) override {
+        ConstLoopCover::Proc coverProc{nodep, m_ids, m_statLoopCoveredWalks};
+        VL_RESTORER(m_coverProcp);
+        m_coverProcp = &coverProc;
         VL_RESTORER(m_ftaskp);
         m_ftaskp = nodep;
         VL_RESTORER(m_underRecFunc);
@@ -6217,8 +6330,18 @@ class ConstVisitor final : public VNVisitor {
         // Delete assignments of whole variables the loop overwrites before reading them. They
         // are expressions without declarations, so need no lifted statics to delete.
         if (m_doV && m_doNConst && !m_params) {
-            for (AstNode* const stmtp : ConstLoopCover::deadDefaults(nodep)) {
+            if (!m_coverProcp) {  // Only visiting part of a process or function
+                AstNode* rootp = nodep;
+                while (rootp->backp() && !VN_IS(rootp, NodeProcedure) && !VN_IS(rootp, NodeFTask)
+                       && !VN_IS(rootp, CFunc) && !VN_IS(rootp, NodeModule)) {
+                    rootp = rootp->backp();
+                }
+                m_partProcup.reset(new ConstLoopCover::Proc{rootp, m_ids, m_statLoopCoveredWalks});
+                m_coverProcp = m_partProcup.get();
+            }
+            for (AstNode* const stmtp : ConstLoopCover::deadDefaults(nodep, *m_coverProcp)) {
                 UINFO(4, "Loop-covered assignment " << stmtp);
+                m_coverProcp->removed(stmtp);
                 VL_DO_DANGLING(pushDeletep(stmtp->unlinkFrBack()), stmtp);
                 ++m_statLoopCoveredDefaults;
             }
@@ -6824,6 +6947,8 @@ public:
         V3Stats::addStatSum("Optimizations, Selects of selects padded", m_statSelSelPadded);
         V3Stats::addStatSum("Optimizations, Loop-covered assignments removed",
                             m_statLoopCoveredDefaults);
+        V3Stats::addStatSum("Optimizations, Loop-covered assignment process walks",
+                            m_statLoopCoveredWalks);
     }
 
     AstNode* mainAcceptEdit(AstNode* nodep) {

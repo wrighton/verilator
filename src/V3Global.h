@@ -112,6 +112,7 @@ class V3Global final {
     bool m_hasTable = false;  // Desgin has the UDP Table.
     bool m_hasVirtIfaces = false;  // Design uses virtual interfaces
     bool m_usesProbDist = false;  // Uses $dist_*
+    bool m_writesBeyondWidth = false;  // Bits beyond the width of some variable may be written
     // Number of each source line, by file and line number, warning at run time of a missing
     // associative array element passed to a const ref argument as a copy
     std::unordered_map<uint64_t, uint32_t> m_refCopySites;
@@ -258,6 +259,8 @@ public:
     void setUsesTiming() { m_usesTiming = true; }
     bool usesZeroDelay() const { return m_usesZeroDelay; }
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
+    bool writesBeyondWidth() const { return m_writesBeyondWidth; }
+    void setWritesBeyondWidth() { m_writesBeyondWidth = true; }
     bool waitsDynamicEvents() const { return m_waitsDynamicEvents; }
     void setWaitsDynamicEvents() { m_waitsDynamicEvents = true; }
     bool triggersEventSeqs() const { return m_triggersEventSeqs; }

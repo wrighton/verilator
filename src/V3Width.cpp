@@ -3435,6 +3435,41 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetBit();
         }
     }
+    // The packed type 'dtypep' is, or the elements of an array of it are, if any
+    static const AstNodeDType* packedElement(const AstNodeDType* dtypep) {
+        while (dtypep) {
+            dtypep = dtypep->skipRefp();
+            if (dtypep->isIntegralOrPacked()) return dtypep;
+            if (!VN_IS(dtypep, UnpackArrayDType) && !VN_IS(dtypep, DynArrayDType)
+                && !VN_IS(dtypep, QueueDType) && !VN_IS(dtypep, AssocArrayDType)) {
+                return nullptr;
+            }
+            dtypep = dtypep->subDTypep();
+        }
+        return nullptr;
+    }
+    // Note if a system task writing whole bytes, such as $sformat, may leave bits beyond the
+    // width of a target in 'exprsp'
+    static void noteBytesWritten(const AstNodeExpr* exprsp) {
+        for (const AstNode* nodep = exprsp; nodep; nodep = nodep->nextp()) {
+            const AstNodeDType* const dtypep = packedElement(nodep->dtypep());
+            if (dtypep && dtypep->width() % 8) v3Global.setWritesBeyondWidth();
+        }
+    }
+    // Note if the C++ code of the user in 'nodep' may write bits beyond the width of a variable:
+    // any it is given, or that is within one, unless of a type without such bits
+    static void noteUserCpp(const AstNode* nodep) {
+        if (nodep->fileline()->filename() == V3Options::getStdPackagePath()) return;  // None there
+        nodep->foreach([](const AstNodeExpr* exprp) {
+            if (VN_IS(exprp, Const) || VN_IS(exprp, CExprUser)) return;
+            const AstNodeDType* const dtypep
+                = exprp->dtypep() ? exprp->dtypep()->skipRefp() : nullptr;
+            const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+            if (basicp && (basicp->isString() || basicp->isDouble() || basicp->isOpaque())) return;
+            if (dtypep && dtypep->isIntegralOrPacked() && dtypep->fillsStorage()) return;
+            v3Global.setWritesBeyondWidth();
+        });
+    }
     void visit(AstCExpr* nodep) override {
         // Inserted by V3Width only so we know has been resolved
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
@@ -3445,6 +3480,7 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetBitUnsized(32, 1, VSigning::UNSIGNED);  // We don't care
             // All arguments seek their natural sizes
             userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
+            noteUserCpp(nodep);
         }
         if (m_vup->final()) {
             AstNodeDType* const expDTypep = m_vup->dtypeOverridep(nodep->dtypep());
@@ -13155,6 +13191,7 @@ class WidthVisitor final : public VNVisitor {
         assertAtStatement(nodep);
         userIterateAndNext(nodep->fmtp(), WidthVP{SELF, BOTH}.p());
         userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH}.p());
+        noteBytesWritten(nodep->lhsp());
     }
     void visit(AstToStringN* nodep) override {
         // Inserted by V3Width only so we know has been resolved
@@ -13321,6 +13358,7 @@ class WidthVisitor final : public VNVisitor {
                 nodep->strp()->v3warn(E_UNSUPPORTED,
                                       "Unsupported: $ferror into " << dtypep->prettyDTypeNameQ());
             }
+            noteBytesWritten(nodep->strp());
         }
     }
     void visit(AstFEof* nodep) override {
@@ -13347,6 +13385,7 @@ class WidthVisitor final : public VNVisitor {
         if (m_vup->prelim()) {
             iterateCheckFileDesc(nodep, nodep->filep(), BOTH);
             userIterateAndNext(nodep->strgp(), WidthVP{SELF, BOTH}.p());
+            noteBytesWritten(nodep->strgp());
         }
     }
     void visit(AstFUngetC* nodep) override {
@@ -13360,6 +13399,7 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->memp(), WidthVP{SELF, BOTH}.p());
+            noteBytesWritten(nodep->memp());
             iterateCheckFileDesc(nodep, nodep->filep(), BOTH);
             if (nodep->startp()) {
                 iterateCheckSigned32(nodep, "$fread start", nodep->startp(), BOTH);
@@ -13375,6 +13415,7 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckFileDesc(nodep, nodep->filep(), BOTH);
             if (nodep->formatp()) iterateCheckString(nodep, "format", nodep->formatp(), BOTH);
             userIterateAndNext(nodep->exprsp(), WidthVP{SELF, BOTH}.p());
+            noteBytesWritten(nodep->exprsp());
         }
     }
     void visit(AstSScanF* nodep) override {
@@ -13383,6 +13424,7 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH}.p());
             if (nodep->formatp()) iterateCheckString(nodep, "format", nodep->formatp(), BOTH);
             userIterateAndNext(nodep->exprsp(), WidthVP{SELF, BOTH}.p());
+            noteBytesWritten(nodep->exprsp());
         }
     }
     void visit(AstStackTraceF* nodep) override { nodep->dtypeSetString(); }
@@ -13490,6 +13532,7 @@ class WidthVisitor final : public VNVisitor {
         // Just let all arguments seek their natural sizes
         assertAtStatement(nodep);
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
+        noteUserCpp(nodep);
     }
     void checkDeferredAction(const AstNodeCoverOrAssert* nodep, const AstNode* stmtsp) {
         // IEEE 1800-2023 16.4: A deferred assertion action is a single subroutine call.

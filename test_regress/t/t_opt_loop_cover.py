@@ -14,8 +14,8 @@ test.scenarios('simulator')
 test.compile(verilator_flags2=["--binary", "--stats"])
 
 if test.vlt_all:
-    # Switched off: none is removed
-    test.file_grep_not(test.stats, r'Optimizations, Loop-covered assignments removed')
+    # a, b of sub; within2, cond_true, cond_false, long_var, unsigned_var
+    test.file_grep(test.stats, r'Optimizations, Loop-covered assignments removed\s+(\d+)', 7)
 
 test.execute()
 
