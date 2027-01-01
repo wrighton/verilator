@@ -19335,8 +19335,8 @@ class WidthVisitor final : public VNVisitor {
         bool hasOpen = false;
         for (AstNode* const declp : nodep->declspList()) {
             if (AstVar* const portp = VN_CAST(declp, Var)) {
-                // Only a port may be one. Others might not have a type yet, if this is called while
-                // V3Width resolves that of a temporary (see V3LinkInc)
+                // Only a port may be one. Others might not have a type yet, if this is called
+                // while V3Width resolves that of a temporary (see V3LinkInc)
                 if (portp->isFuncReturn() || !portp->dtypep()) continue;
                 if (portp->isDpiOpenArray() || hasOpenArrayDTypeRecurse(portp->dtypep())) {
                     portp->isDpiOpenArray(true);

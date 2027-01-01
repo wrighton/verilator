@@ -1073,8 +1073,7 @@ public:
     }
     bool sameNode(const AstNode* samep) const override {
         const AstCReset* const resetp = VN_DBG_AS(samep, CReset);
-        return constructing() == resetp->constructing()
-               && renewsEvents() == resetp->renewsEvents()
+        return constructing() == resetp->constructing() && renewsEvents() == resetp->renewsEvents()
                && nullsHandles() == resetp->nullsHandles();
     }
     bool constructing() const { return m_constructing; }
