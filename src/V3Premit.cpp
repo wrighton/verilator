@@ -42,7 +42,7 @@ constexpr int STATIC_CONST_MIN_WIDTH = 256;  // Minimum size to extract to stati
 class PremitVisitor final : public VNVisitor {
     // NODE STATE
     //  AstNodeExpr::user()     -> bool.  True if iterated already
-    //  AstNode::user2()        -> int.  Flags of what the tree reads.  See elementReads
+    //  AstNode::user2()        -> int.  See readsUnchecked; 0 = unknown, 1 = no, 2 = yes
     //  *::user3()              -> bool.  Used when visiting AstNodeAssign
     //  AstNodeExpr::user4()    -> int.  See notePurity
     const VNUser1InUse m_inuser1;
@@ -53,8 +53,6 @@ class PremitVisitor final : public VNVisitor {
     VDouble0 m_extractedToConstPool;  // Statistic tracking
     VDouble0 m_temporaryVarsCreated;  // Statistic tracking
     VDouble0 m_elementReadsComputed;  // Statistic tracking
-
-    const bool m_arrayOfContainers = hasArrayOfContainers();  // See there
     const uint64_t m_purityCntStart = VIsCached::setCntGbl();  // Purities computed before this
 
     // STATE - for current visit position (use VL_RESTORER)
@@ -124,54 +122,6 @@ class PremitVisitor final : public VNVisitor {
             width = std::max(width, static_cast<uint64_t>(nodep->dtypep()->widthTotalBytes()) * 8);
         }
         return width >= static_cast<uint64_t>(STATIC_CONST_MIN_WIDTH);
-    }
-
-    // True if the design has an array whose elements may be or contain a dynamic array or queue.
-    // Else there is nothing for elementReads to find.
-    static bool hasArrayOfContainers() {
-        for (const AstNodeDType* dtypep = v3Global.rootp()->typeTablep()->typesp(); dtypep;
-             dtypep = VN_AS(dtypep->nextp(), NodeDType)) {
-            const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
-            if (!arrayp) continue;
-            const AstNodeDType* const elemp = arrayp->subDTypep()->skipRefp();
-            // An inner array is a type of its own
-            if (!VN_IS(elemp, UnpackArrayDType) && !VN_IS(elemp, BasicDType)
-                && !elemp->isIntegralOrPacked()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Flags of what a tree reads, computed once for each node
-    static constexpr int READS_KNOWN = 1;  // The other flags are valid
-    static constexpr int READS_INDEXED = 2;  // An element of an array, at an index not known
-    // A wide element of a dynamic array or queue which itself is such an element, as 'a[i][j]'
-    static constexpr int READS_WIDE = 4;
-    int elementReads(AstNode* nodep) {
-        if (nodep->user2()) return nodep->user2();
-        ++m_elementReadsComputed;
-        int reads = READS_KNOWN;
-        for (AstNode* listp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            for (; listp; listp = listp->nextp()) reads |= elementReads(listp);
-        }
-        if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
-            if (!VN_IS(selp->bitp(), Const)) reads |= READS_INDEXED;
-        } else if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
-            if (selp->isWide() && !VN_IS(selp, WordSel)
-                && (selp->fromp()->user2() & READS_INDEXED)) {
-                reads |= READS_WIDE;
-            }
-        }
-        nodep->user2(reads);
-        return reads;
-    }
-    // True if an arm of 'nodep' reads 'a[i][j]' as above. A temporary for it before the statement
-    // would be read even if the condition finds 'i' out of range, so where there is no such
-    // object.
-    bool hasGuardedElement(AstCond* nodep) {
-        if (!m_arrayOfContainers) return false;
-        return (elementReads(nodep->thenp()) | elementReads(nodep->elsep())) & READS_WIDE;
     }
 
     AstVarRef* isRhsOfAssignToVar(AstNodeExpr* nodep) {
@@ -706,8 +656,7 @@ class PremitVisitor final : public VNVisitor {
     void visit(AstCond* nodep) override {
         // Convert AstCond to AstIf in order to avoid evaluating
         // sub-expressions in both branches unconditionally.
-        if (needsTemp(nodep)
-            || (m_stmtp && !m_assignLhs && !nodep->isWide() && hasGuardedElement(nodep))) {
+        if (needsTemp(nodep)) {
             const bool guarded = m_inOperand && !isHarmlessCond(nodep);
             // Check if LHS variable could be used directly
             AstVarRef* const lRefp = isRhsOfAssignToVar(nodep);
@@ -751,7 +700,8 @@ class PremitVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->condp());
         const bool guardPure = isGuardPure(nodep, nodep->condp());
-        if (guardPure && isNotedPure(nodep, 1) && isNotedPure(nodep, 2)) {
+        if (guardPure && isNotedPure(nodep, 1) && isNotedPure(nodep, 2)
+            && !readsUnchecked(nodep->thenp()) && !readsUnchecked(nodep->elsep())) {
             iterateAndNextNull(nodep->thenp());
             iterateAndNextNull(nodep->elsep());
             return;
@@ -781,9 +731,26 @@ class PremitVisitor final : public VNVisitor {
         }
         forgetMade(thenBegin, guardedEnd);
     }
+    // Whether evaluating 'nodep' stops the simulation if a handle in it is null, or reads what is
+    // not there if an index of a fixed size array in it is out of range. Kept per node, as asked
+    // of an operand and then of the operands in it.
+    bool readsUnchecked(AstNode* nodep) {
+        if (!nodep->user2()) {
+            ++m_elementReadsComputed;
+            bool reads = VN_IS(nodep, MemberRef) || VN_IS(nodep, NullCheck);
+            if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+                reads = !VN_IS(selp->bitp(), Const);
+            }
+            for (AstNode* listp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+                for (; !reads && listp; listp = listp->nextp()) reads = readsUnchecked(listp);
+            }
+            nodep->user2(reads ? 2 : 1);
+        }
+        return nodep->user2() == 2;
+    }
     // Whether a statement setting a temporary to 'nodep' may come before the guard of the operand
-    // it is in: it has no side effects
-    static bool isHarmless(AstNodeExpr* nodep) { return nodep->isPure(); }
+    // it is in: it has no side effects, and does not read what the guard may find not to be there
+    bool isHarmless(AstNodeExpr* nodep) { return nodep->isPure() && !readsUnchecked(nodep); }
     // Keep of each '&&', '||' and '?:' in 'nodep' which operands have no side effects: bit N of
     // user4() for operand N, and OPERANDS_NOTED. Asked of all before a statement is inserted, as
     // each such edit makes every node forget its answer. What is pure stays so when changed here.
@@ -809,9 +776,10 @@ class PremitVisitor final : public VNVisitor {
     static bool isGuardPure(const AstNodeExpr* nodep, const AstNodeExpr* guardp) {
         return isNotedPure(nodep, 0) || VN_IS(guardp, VarRef);
     }
-    static bool isHarmlessCond(AstCond* nodep) {
+    bool isHarmlessCond(AstCond* nodep) {
         if (!nodep->user4()) return isHarmless(nodep);
-        return isNotedPure(nodep, 0) && isNotedPure(nodep, 1) && isNotedPure(nodep, 2);
+        return isNotedPure(nodep, 0) && isNotedPure(nodep, 1) && isNotedPure(nodep, 2)
+               && !readsUnchecked(nodep);
     }
     // Whether statements an operand of '&&', '||' or '?:' 'nodep' makes may need its guard. Not in
     // a guarded expression, as the statements would be evaluated outside of its guard.
@@ -863,7 +831,7 @@ class PremitVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->lhsp());
         const bool guardPure = isGuardPure(nodep, nodep->lhsp());
-        if (guardPure && isNotedPure(nodep, 1)) {
+        if (guardPure && isNotedPure(nodep, 1) && !readsUnchecked(nodep->rhsp())) {
             iterateAndNextNull(nodep->rhsp());
             return;
         }

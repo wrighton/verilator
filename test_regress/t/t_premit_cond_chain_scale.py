@@ -13,9 +13,9 @@ test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/" + test.name + ".v"
 
 # Long chains of '?:', nested in the last arm, in the first arm and in the condition. V3Premit
-# asks for each '?:' if an arm reads a wide element of a queue in an array, which takes time
-# linear in the size of the chain only if the answers are kept for the arms inside. It does not
-# ask at all in a design without an array of queues or the like.
+# asks for each '?:' if an arm reads through a handle or an element of an array at an index not
+# known, which takes time linear in the size of the chain only if the answers are kept for the
+# arms inside.
 # Only the answers computed are checked, the model is not built.
 SIZE_SMALL = 250
 SIZE_LARGE = SIZE_SMALL * 8
