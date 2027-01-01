@@ -86,36 +86,84 @@ void addTriggerIndices(ProcessList& procList, const TriggerKit& trigKit, bool pr
     }
 }
 
-// Add the VIF triggers that a given VarScope should be sensitive to, if any.
-// Case 2 (non-virtual interface read): sensitive to that specific VarScope's trigger only
-// Case 3 (virtual interface read): also to all member triggers of the interface types it reaches
-void addTriggeredIface(const AstVarScope* vscp, const VirtIfaceTriggers::VscpTrigMap& vscpToTrig,
-                       const VirtIfaceTriggers::IfaceTrigMap& ifaceToTrig,
-                       const VirtIfaceTriggers& virtIfaceTriggers, std::set<uint32_t>& triggers) {
-    // Add all member triggers of the given interface type
-    const auto addIface = [&](const AstIface* ifacep) {
-        const auto it = ifaceToTrig.find(ifacep);
-        if (it != ifaceToTrig.end()) triggers.insert(it->second.begin(), it->second.end());
-    };
-    // Interface member -- sensitive to this VarScope's trigger. This includes a virtual interface
-    // variable that is itself an interface member written through a virtual interface.
-    const auto ownIt = vscpToTrig.find(vscp);
-    if (ownIt != vscpToTrig.end()) triggers.insert(ownIt->second);
-    if (vscp->varp()->isVirtIface()) {
-        // Virtual interface variable -- sensitive to all member triggers of this interface type,
-        // and of the interface types of its virtual interface members, e.g. for 'vif.sub_vif.x'
-        const std::set<const AstIface*> ifaceps = virtIfaceTriggers.reachableIfaces(
-            VN_AS(vscp->varp()->dtypep()->skipRefp(), IfaceRefDType)->ifacep());
-        for (const AstIface* const ifacep : ifaceps) addIface(ifacep);
+// Sets of external triggers of variables. A variable selecting virtual interfaces is sensitive to
+// all member triggers of all instances of the interface types it reaches, which may be many, as
+// may be the variables that reach the same. So each distinct set is made only once.
+class ExternalTriggerSets final {
+    // TYPES
+    // Triggers every one of which a set has: a shared set, or nullptr, some others, and those of
+    // the members of some interface types
+    using Key
+        = std::tuple<const std::set<uint32_t>*, std::set<uint32_t>, std::set<const AstIface*>>;
+
+    // STATE
+    const VirtIfaceTriggers& m_virtIfaceTriggers;  // The VIF triggers
+    const VirtIfaceTriggers::VscpTrigMap& m_vscpToTrig;  // Trigger of each interface member
+    const VirtIfaceTriggers::IfaceTrigMap& m_ifaceToTrig;  // Triggers of each interface type
+    std::map<Key, std::set<uint32_t>> m_sets;  // The sets made, only looked up by the key
+    VDouble0 m_statTriggers;  // Statistic tracking, triggers in the sets
+
+public:
+    // CONSTRUCTOR
+    ExternalTriggerSets(const VirtIfaceTriggers& virtIfaceTriggers,
+                        const VirtIfaceTriggers::VscpTrigMap& vscpToTrig,
+                        const VirtIfaceTriggers::IfaceTrigMap& ifaceToTrig)
+        : m_virtIfaceTriggers{virtIfaceTriggers}
+        , m_vscpToTrig{vscpToTrig}
+        , m_ifaceToTrig{ifaceToTrig} {}
+    ~ExternalTriggerSets() {
+        V3Stats::addStatSum("Scheduling, external triggers in distinct sets", m_statTriggers);
     }
-    // Selects virtual interfaces read by combinational logic -- sensitive to all member
-    // triggers of their interface types
-    const auto rootIt = virtIfaceTriggers.m_combReadRoots.find(vscp);
-    if (rootIt != virtIfaceTriggers.m_combReadRoots.end()) {
-        for (const AstIface* const ifacep : rootIt->second) addIface(ifacep);
+    VL_UNCOPYABLE(ExternalTriggerSets);
+
+    // METHODS
+    // The triggers in 'sharedp', if given, which must outlive this, and in 'others', and, if
+    // given a VarScope, the VIF triggers that it should be sensitive to, if any. The same pointer
+    // for the same combination, and nullptr if none.
+    // Case 2 (non-virtual interface read): sensitive to that specific VarScope's trigger only
+    // Case 3 (virtual interface read): also to all member triggers of the interface types it
+    // reaches
+    const std::set<uint32_t>* get(const AstVarScope* vscp, const std::set<uint32_t>* sharedp,
+                                  std::set<uint32_t>&& others) {
+        // Interface member -- sensitive to this VarScope's trigger. This includes a virtual
+        // interface variable that is itself an interface member written through a virtual
+        // interface.
+        const auto ownIt = m_vscpToTrig.find(vscp);
+        if (ownIt != m_vscpToTrig.end()) others.insert(ownIt->second);
+        std::set<const AstIface*> ifaceps;
+        if (vscp && vscp->varp()->isVirtIface()) {
+            // Virtual interface variable -- sensitive to all member triggers of this interface
+            // type, and of the interface types of its virtual interface members, e.g. for
+            // 'vif.sub_vif.x'
+            ifaceps = m_virtIfaceTriggers.reachableIfaces(
+                VN_AS(vscp->varp()->dtypep()->skipRefp(), IfaceRefDType)->ifacep());
+        }
+        // Selects virtual interfaces read by combinational logic -- sensitive to all member
+        // triggers of their interface types
+        const auto rootIt = m_virtIfaceTriggers.m_combReadRoots.find(vscp);
+        if (rootIt != m_virtIfaceTriggers.m_combReadRoots.end()) {
+            ifaceps.insert(rootIt->second.begin(), rootIt->second.end());
+        }
+        // May add none if sensIfacep() is set but no VIF write targets this member
+        if (others.empty() && ifaceps.empty()) return sharedp;
+        const auto pair = m_sets.emplace(Key{sharedp, std::move(others), std::move(ifaceps)},
+                                         std::set<uint32_t>{});
+        std::set<uint32_t>& triggers = pair.first->second;
+        if (pair.second) {
+            const Key& key = pair.first->first;
+            triggers = std::get<1>(key);
+            if (sharedp) triggers.insert(sharedp->begin(), sharedp->end());
+            for (const AstIface* const ifacep : std::get<2>(key)) {
+                const auto it = m_ifaceToTrig.find(ifacep);
+                if (it != m_ifaceToTrig.end()) {
+                    triggers.insert(it->second.begin(), it->second.end());
+                }
+            }
+            m_statTriggers += triggers.size();
+        }
+        return &triggers;
     }
-    // May add none if sensIfacep() is set but no VIF write targets this member
-}
+};
 
 //============================================================================
 // Eval region builder
@@ -1957,8 +2005,11 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     for (const auto& pair : publicAnalysis.m_outFlagps)
         outFlag2varp.emplace(pair.second, pair.first);
 
+    ExternalTriggerSets externalTriggerSets{virtIfaceTriggers, vifVscpToTrigIco,
+                                            vifIfaceToTrigIco};
     // The external triggers of a variable
-    const auto addIcoTriggers = [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
+    const auto icoTriggers = [&](const AstVarScope* vscp) -> const std::set<uint32_t>* {
+        std::set<uint32_t> triggers;
         AstVar* const varp = vscp->varp();
         // The flag standing for the change of a public variable 'ico' logic writes
         const auto flagIt = outFlag2varp.find(vscp);
@@ -1969,7 +2020,7 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
             } else {
                 triggers.insert(firstIterTrigger);
             }
-            return;
+            return externalTriggerSets.get(nullptr, nullptr, std::move(triggers));
         }
         // If it has an explicit change detect trigger, use that,
         // otherwise fall back to using the 'first iteration' trigger
@@ -1985,21 +2036,15 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
         // Add other triggers
         if (varp->isWrittenByDpi())
             triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
-        addTriggeredIface(vscp, vifVscpToTrigIco, vifIfaceToTrigIco, virtIfaceTriggers, triggers);
+        return externalTriggerSets.get(vscp, nullptr, std::move(triggers));
     };
-    // Each distinct set of external triggers, stored once
-    std::set<std::set<uint32_t>> icoTriggerSets;
 
     applySkips(logic);
 
     // Create and Order the body function
-    AstCFunc* const icoFuncp = V3Order::order(
-        {&logic}, trigKit, trigKit.vscp(), cgRefBindings, virtIfaceTriggers.m_reads, "ico", false,
-        false, [&](const AstVarScope* vscp) {
-            std::set<uint32_t> triggers;
-            addIcoTriggers(vscp, triggers);
-            return &*icoTriggerSets.emplace(std::move(triggers)).first;
-        });
+    AstCFunc* const icoFuncp
+        = V3Order::order({&logic}, trigKit, trigKit.vscp(), cgRefBindings,
+                         virtIfaceTriggers.m_reads, "ico", false, false, icoTriggers);
     if (publicDetect && icoFuncp) {
         icoAfterCppFirstIteration(icoFuncp, trigKit, publicChangeDetect, firstIterTrigger);
     }
@@ -6189,10 +6234,9 @@ void schedule(AstNetlist* netlistp) {
     const auto& vifVscpToTrig = virtIfaceTriggers.makeVscpToTrigMap(trigKit, firstVifTriggerIndex);
     const auto& vifIfaceToTrig
         = virtIfaceTriggers.makeIfaceToTrigMap(trigKit, firstVifTriggerIndex);
-    // The timing triggers of a variable with its other external triggers, made once for each
-    // distinct combination, as many variables share the same, often large, timing triggers
-    std::map<std::pair<const std::set<uint32_t>*, std::set<uint32_t>>, std::set<uint32_t>>
-        combinedTriggers;
+    // The timing triggers of a variable with its other external triggers. Many variables share the
+    // same, often large, timing triggers.
+    ExternalTriggerSets externalTriggerSets{virtIfaceTriggers, vifVscpToTrig, vifIfaceToTrig};
     const V3Order::ExternalTriggersProvider externalTriggers
         = [&](const AstVarScope* vscp) -> const std::set<uint32_t>* {
         const auto it = timingTriggers.m_triggersps.find(vscp);
@@ -6205,16 +6249,7 @@ void schedule(AstNetlist* netlistp) {
         if (reactResumedVscp && vscp->varp()->isWrittenBySuspendable()) {
             others.insert(trigKit.extraTriggerIndex(reactResumedTriggerIndex));
         }
-        addTriggeredIface(vscp, vifVscpToTrig, vifIfaceToTrig, virtIfaceTriggers, others);
-        if (others.empty()) return timingp;
-        const auto pair = combinedTriggers.emplace(std::make_pair(timingp, std::move(others)),
-                                                   std::set<uint32_t>{});
-        if (pair.second) {
-            std::set<uint32_t>& triggers = pair.first->second;
-            triggers = pair.first->first.second;
-            if (timingp) triggers.insert(timingp->begin(), timingp->end());
-        }
-        return &pair.first->second;
+        return externalTriggerSets.get(vscp, timingp, std::move(others));
     };
 
     AstCFunc* const actFuncp = V3Order::order(
